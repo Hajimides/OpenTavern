@@ -294,6 +294,50 @@ OpenTavern uses the standard **OpenAI-compatible** chat completions API (`/v1/ch
 
 ---
 
+---
+
+## 🚀 部署到腾讯 EdgeOne (Pages)
+
+本项目已适配 **腾讯 EdgeOne Pages**（静态托管 + Pages Functions），替代原 Cloudflare Pages/Workers。
+
+### 与原 Cloudflare 项目的差异
+
+| 功能 | Cloudflare | EdgeOne Pages |
+| --- | --- | --- |
+| 静态站点 `index.html` | Pages | Pages（直接托管） |
+| TTS 代理 `worker.js` | Workers (`export default { fetch }`) | Pages Functions `functions/v1/audio/speech.js` + `functions/v1/tts.js` |
+| 角色卡 API `functions/api/card.js` | Pages Functions + **D1** 数据库 | Pages Functions + 静态 `cards.json` 清单（**EdgeOne 无 D1**） |
+| 角色卡数据 | D1 表 | 静态文件 `cards/*.json`（应用直接读取，无需数据库） |
+
+> ⚠️ **EdgeOne 没有 D1 数据库**，原 `functions/api/card.js` 依赖的 SQL 查询已改为读取仓库内生成的 `cards.json`（构建/提交时由 `cards/` 目录生成）。应用本身一直直接加载 `/cards/*.json`，因此角色卡功能无需任何数据库即可工作。
+
+### 部署步骤
+
+1. 登录 [腾讯云 EdgeOne 控制台](https://console.cloud.tencent.com/edgeone/pages)，创建 **Pages** 项目，关联本 Git 仓库。
+2. 构建配置：
+   - **构建命令**：留空（纯静态，无需构建）
+   - **输出目录**：`.`（仓库根目录，含 `index.html` 与 `functions/`）
+3. 点击「部署」。EdgeOne 会自动构建 `functions/` 下的 Pages Functions。
+4. （可选）在「域名管理」中绑定自定义域名。
+
+### 本地调试
+
+```bash
+npm install -g edgeone
+edgeone login
+edgeone pages link   # 绑定你的 Pages 项目
+edgeone pages dev    # 启动本地调试（静态 + Functions）
+```
+
+### 接口说明
+
+- `GET /api/cards?search=xxx&tags=温柔,校园&limit=30` — 角色卡列表（来自 `cards.json`）
+- `GET /api/cards/:id` — 单个角色卡完整 JSON
+- `POST /v1/audio/speech` — OpenAI 兼容 TTS 代理（请求头 `X-OpenAI-Key` 或 `Authorization: Bearer <key>`）
+- `POST /v1/tts` — Fish Audio TTS 代理（请求头 `X-Fish-Key` / `X-Fish-Model`）
+
+---
+
 ## 许可说明/License
 
 本项目（包括源代码和附带的 SillyTavern 角色卡 JSON 文件）均采用 **GNU Affero General Public License v3.0 (AGPL-3.0)** 许可。如需商业用途（闭源使用、商业产品集成、SaaS 服务等），请联系作者获取商业许可。
