@@ -16490,8 +16490,10 @@ function normalizeTtsEndpoint(url) {
     return u + '/v1/audio/speech';
 }
 
+var FISH_AUDIO_DEFAULT_ENDPOINT = '/v1/tts';
+
 function normalizeFishTtsEndpoint(url) {
-    var u = String(url || '').trim() || 'https://api.fish.audio/v1/tts';
+    var u = String(url || '').trim() || FISH_AUDIO_DEFAULT_ENDPOINT;
     u = u.replace(/\/+$/, '');
     if (/\/v1\/tts$/i.test(u)) return u;
     if (/\/v1$/i.test(u)) return u + '/tts';
@@ -16745,7 +16747,7 @@ async function testTtsApiConnection() {
     ensureTtsSettings();
     state.settings.ttsEnabled = true;
     state.settings.ttsProvider = (document.getElementById('ttsProvider') || {}).value === 'fish' ? 'fish' : 'openai';
-    state.settings.ttsApiEndpoint = ((document.getElementById('ttsApiEndpoint') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 'https://api.fish.audio/v1/tts' : defaultSettings().ttsApiEndpoint);
+    state.settings.ttsApiEndpoint = ((document.getElementById('ttsApiEndpoint') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? FISH_AUDIO_DEFAULT_ENDPOINT : defaultSettings().ttsApiEndpoint);
     state.settings.ttsApiKey = ((document.getElementById('ttsApiKey') || {}).value || '').trim();
     state.settings.ttsModel = ((document.getElementById('ttsModel') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 's2.1-pro-free' : 'tts-1');
     state.settings.ttsVoice = ((document.getElementById('ttsVoice') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? '' : 'alloy');
@@ -17290,11 +17292,11 @@ function bindEvents() {
             var provider = dom.ttsProvider.value;
             var openAiEndpoint = defaultSettings().ttsApiEndpoint;
             if (provider === 'fish') {
-                if (dom.ttsApiEndpoint && (force || !dom.ttsApiEndpoint.value.trim() || dom.ttsApiEndpoint.value.trim() === openAiEndpoint)) dom.ttsApiEndpoint.value = 'https://api.fish.audio/v1/tts';
+                if (dom.ttsApiEndpoint && (force || !dom.ttsApiEndpoint.value.trim() || dom.ttsApiEndpoint.value.trim() === openAiEndpoint)) dom.ttsApiEndpoint.value = FISH_AUDIO_DEFAULT_ENDPOINT;
                 if (dom.ttsModel && (force || !dom.ttsModel.value.trim() || dom.ttsModel.value.trim() === 'tts-1')) dom.ttsModel.value = 's2.1-pro-free';
                 if (dom.ttsVoice && dom.ttsVoice.value.trim() === 'alloy') dom.ttsVoice.value = '';
             } else {
-                if (dom.ttsApiEndpoint && (force || !dom.ttsApiEndpoint.value.trim() || dom.ttsApiEndpoint.value.trim() === 'https://api.fish.audio/v1/tts')) dom.ttsApiEndpoint.value = openAiEndpoint;
+                if (dom.ttsApiEndpoint && (force || !dom.ttsApiEndpoint.value.trim() || dom.ttsApiEndpoint.value.trim() === FISH_AUDIO_DEFAULT_ENDPOINT)) dom.ttsApiEndpoint.value = openAiEndpoint;
                 if (dom.ttsModel && (force || !dom.ttsModel.value.trim() || dom.ttsModel.value.trim() === 's2.1-pro-free')) dom.ttsModel.value = 'tts-1';
                 if (dom.ttsVoice && !dom.ttsVoice.value.trim()) dom.ttsVoice.value = 'alloy';
             }
@@ -17652,7 +17654,7 @@ function bindEvents() {
         ensureTtsSettings();
         if (dom.ttsEnabled) state.settings.ttsEnabled = !!dom.ttsEnabled.checked;
         if (dom.ttsProvider) state.settings.ttsProvider = dom.ttsProvider.value === 'fish' ? 'fish' : 'openai';
-        if (dom.ttsApiEndpoint) state.settings.ttsApiEndpoint = dom.ttsApiEndpoint.value.trim() || (state.settings.ttsProvider === 'fish' ? 'https://api.fish.audio/v1/tts' : defaultSettings().ttsApiEndpoint);
+        if (dom.ttsApiEndpoint) state.settings.ttsApiEndpoint = dom.ttsApiEndpoint.value.trim() || (state.settings.ttsProvider === 'fish' ? FISH_AUDIO_DEFAULT_ENDPOINT : defaultSettings().ttsApiEndpoint);
         if (dom.ttsApiKey) state.settings.ttsApiKey = dom.ttsApiKey.value.trim();
         state.settings.saveTtsApiKey = dom.saveTtsApiKey ? !!dom.saveTtsApiKey.checked : false;
         if (dom.ttsModel) state.settings.ttsModel = dom.ttsModel.value.trim() || (state.settings.ttsProvider === 'fish' ? 's2.1-pro-free' : 'tts-1');
