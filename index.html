@@ -10652,43 +10652,50 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         var fullContent = '';
         var fullCot = '';
 
+        function completeStream() {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            state.abortController = null;
+            var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
+            onComplete(finalParts.content, finalParts.cot);
+        }
+
+        function processLine(rawLine) {
+            var line = rawLine.trim();
+            if (!line || line.indexOf('data: ') !== 0) return false;
+            var data = line.slice(6);
+            if (data === '[DONE]') return true;
+            try {
+                var json = JSON.parse(data);
+                var delta = json.choices && json.choices[0] && json.choices[0].delta;
+                var cotDelta = captureCot ? extractCotDelta(delta) : '';
+                var contentDelta = delta && delta.content ? delta.content : '';
+                if (cotDelta) fullCot += cotDelta;
+                if (contentDelta) fullContent += contentDelta;
+                if (contentDelta || cotDelta) {
+                    var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
+                    onToken(contentDelta, parts.content, parts.cot);
+                }
+            } catch(e) { /* skip malformed */ }
+            return false;
+        }
+
         function pump() {
             reader.read().then(function(result) {
                 if (result.done) {
-                    state.isGenerating = false;
-                    appStore.notify('isGenerating');
-                    state.abortController = null;
-                    var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                    onComplete(finalParts.content, finalParts.cot);
+                    buffer += decoder.decode();
+                    if (buffer) processLine(buffer);
+                    completeStream();
                     return;
                 }
                 buffer += decoder.decode(result.value, { stream: true });
                 var lines = buffer.split('\n');
                 buffer = lines.pop() || '';
                 for (var i = 0; i < lines.length; i++) {
-                    var line = lines[i].trim();
-                    if (!line || line.indexOf('data: ') !== 0) continue;
-                    var data = line.slice(6);
-                    if (data === '[DONE]') {
-                        state.isGenerating = false;
-                        appStore.notify('isGenerating');
-                        state.abortController = null;
-                        var doneParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                        onComplete(doneParts.content, doneParts.cot);
+                    if (processLine(lines[i])) {
+                        completeStream();
                         return;
                     }
-                    try {
-                        var json = JSON.parse(data);
-                        var delta = json.choices && json.choices[0] && json.choices[0].delta;
-                        var cotDelta = captureCot ? extractCotDelta(delta) : '';
-                        var contentDelta = delta && delta.content ? delta.content : '';
-                        if (cotDelta) fullCot += cotDelta;
-                        if (contentDelta) fullContent += contentDelta;
-                        if (contentDelta || cotDelta) {
-                            var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                            onToken(contentDelta, parts.content, parts.cot);
-                        }
-                    } catch(e) { /* skip malformed */ }
                 }
                 pump();
             }).catch(function(e) {
