@@ -2582,6 +2582,9 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
             <input type="checkbox" id="announceDontShow" class="accent-amber-500 w-4 h-4 flex-shrink-0">
             <span data-i18n="announce_dont_show">我已阅读并理解上述免责声明</span>
         </label>
+        <p id="announceAckError" class="hidden text-xs text-amber-300 mb-4 px-1" role="alert" data-i18n="announce_ack_required">
+            请先勾选“我已阅读并理解上述免责声明”后再关闭。
+        </p>
 
         <!-- Primary action -->
         <button id="announceGotItBtn"
@@ -3965,6 +3968,7 @@ var i18n = {
         announce_hint: '严禁利用本网站生成、发布或传播违法违规、侵害他人权益或涉及未成年人的不当内容。如发现相关内容，请立即停止使用并向网站管理方反馈。',
         announce_dont_show: '我已阅读并理解上述免责声明',
         announce_got_it: '我已知悉并同意',
+        announce_ack_required: '请先勾选“我已阅读并理解上述免责声明”后再关闭。',
         announce_lang_label: '语言 / Language',
 
         // Phase 4 Storage & Backup (新增)
@@ -4445,6 +4449,7 @@ var i18n = {
         announce_hint: '嚴禁利用本網站生成、發布或傳播違法違規、侵害他人權益或涉及未成年人的不當內容。如發現相關內容，請立即停止使用並向網站管理方回報。',
         announce_dont_show: '我已閱讀並理解上述免責聲明',
         announce_got_it: '我已知悉並同意',
+        announce_ack_required: '請先勾選「我已閱讀並理解上述免責聲明」後再關閉。',
         announce_lang_label: '語言 / Language',
 
         // Phase 4 Storage & Backup
@@ -4877,6 +4882,7 @@ var i18n = {
         announce_hint: 'Do not use this website to generate, publish, or distribute illegal content, content that infringes others\' rights, or inappropriate content involving minors. Stop using the website and report such content to the administrator if discovered.',
         announce_dont_show: 'I have read and understood this disclaimer',
         announce_got_it: 'I Understand and Agree',
+        announce_ack_required: 'Please check “I have read and understood this disclaimer” before closing.',
         announce_lang_label: 'Language',
 
         // Phase 4 Storage & Backup
@@ -14777,7 +14783,7 @@ function cacheDom() {
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
         'comfyNegativePrompt','comfyPromptTemplate','comfyImportWorkflowBtn','comfyWorkflowFile','comfyTestBtn','comfyWorkflowStatus',
         // Announcement modal
-        'announceModal','announceBackdrop','announceCloseBtn','announceDontShow','announceGotItBtn',
+        'announceModal','announceBackdrop','announceCloseBtn','announceDontShow','announceAckError','announceGotItBtn',
         // New Chat Character Picker
         'newChatPickerModal','newChatPickerBackdrop','newChatPickerCloseBtn','newChatPickerList',
         'newChatNoCharacterBtn','newChatImportCharacterBtn',
@@ -16285,6 +16291,7 @@ function showAnnouncementModal() {
     if (!dom.announceModal) return;
     // 每次打开默认不勾选，让用户主动决定是否永久关闭
     if (dom.announceDontShow) dom.announceDontShow.checked = false;
+    setAnnouncementAckError(false);
     applyAnnouncementTranslations();   // 应用当前语言
     updateAnnouncementLangButtons();   // 高亮当前语言按钮
     dom.announceModal.classList.remove('hidden');
@@ -16293,6 +16300,24 @@ function showAnnouncementModal() {
 function hideAnnouncementModal() {
     if (!dom.announceModal) return;
     dom.announceModal.classList.add('hidden');
+}
+
+function setAnnouncementAckError(visible) {
+    if (!dom.announceAckError) return;
+    dom.announceAckError.classList.toggle('hidden', !visible);
+}
+
+function canCloseAnnouncement() {
+    var acknowledged = !!(dom.announceDontShow && dom.announceDontShow.checked);
+    setAnnouncementAckError(!acknowledged);
+    if (!acknowledged && dom.announceDontShow) dom.announceDontShow.focus();
+    return acknowledged;
+}
+
+function tryCloseAnnouncement() {
+    if (!canCloseAnnouncement()) return false;
+    dismissAnnouncement(true);
+    return true;
 }
 
 function dismissAnnouncement(permanent) {
@@ -18332,18 +18357,23 @@ function bindEvents() {
     // Announcement modal bindings
     if (dom.announceCloseBtn) {
         dom.announceCloseBtn.addEventListener('click', function() {
-            hideAnnouncementModal(); // 仅关闭，不永久记录
+            tryCloseAnnouncement();
         });
     }
     if (dom.announceBackdrop) {
         dom.announceBackdrop.addEventListener('click', function() {
-            hideAnnouncementModal(); // 仅关闭，不永久记录
+            tryCloseAnnouncement();
         });
     }
     if (dom.announceGotItBtn) {
         dom.announceGotItBtn.addEventListener('click', function() {
-            var dontShow = !!(dom.announceDontShow && dom.announceDontShow.checked);
-            dismissAnnouncement(dontShow); // 勾选则永久关闭，否则仅本次关闭
+            tryCloseAnnouncement();
+        });
+    }
+
+    if (dom.announceDontShow) {
+        dom.announceDontShow.addEventListener('change', function() {
+            if (this.checked) setAnnouncementAckError(false);
         });
     }
 
@@ -18371,7 +18401,7 @@ function bindEvents() {
             if (dom.summaryHistoryModal && !dom.summaryHistoryModal.classList.contains('hidden')) dom.summaryHistoryModal.classList.add('hidden');
             if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) dom.summaryManagerModal.classList.add('hidden');
             if (!dom.worldBookModal.classList.contains('hidden')) closeWorldBookModal();
-            if (!dom.announceModal.classList.contains('hidden')) hideAnnouncementModal();
+            if (!dom.announceModal.classList.contains('hidden')) tryCloseAnnouncement();
         }
     });
 }
