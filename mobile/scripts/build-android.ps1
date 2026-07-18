@@ -46,6 +46,25 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Gradle build failed with exit code $LASTEXITCODE."
         }
+
+        $apkDir = if ($Variant -eq 'release') {
+            Join-Path (Get-Location) 'app\build\outputs\apk\release'
+        } else {
+            Join-Path (Get-Location) 'app\build\outputs\apk\debug'
+        }
+        $built = Get-ChildItem $apkDir -Filter '*.apk' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($built) {
+            $dist = Join-Path $mobileRoot 'dist'
+            New-Item -ItemType Directory -Force -Path $dist | Out-Null
+            $pkg = Get-Content (Join-Path $mobileRoot 'package.json') -Raw | ConvertFrom-Json
+            $ver = if ($pkg.version) { $pkg.version } else { '0.0.0' }
+            $name = "OpenTavern-$ver-$Variant.apk"
+            $dest = Join-Path $dist $name
+            Copy-Item $built.FullName $dest -Force
+            Write-Host "APK copied to $dest ($([math]::Round($built.Length/1MB, 2)) MB)"
+        }
     } finally {
         Pop-Location
     }
