@@ -10,6 +10,7 @@ import com.getcapacitor.BridgeActivity;
 /**
  * Starts the local reverse proxy on 127.0.0.1:8787 and injects its base URL
  * into the WebView as window.__OT_PROXY_BASE__.
+ * Also exposes OpenTavernNative for export/download (WebView ignores a[download]).
  */
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "OpenTavernMain";
@@ -18,8 +19,26 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        registerNativeBridge();
         startProxy();
         injectProxyBaseWhenReady();
+    }
+
+    private void registerNativeBridge() {
+        try {
+            Bridge bridge = getBridge();
+            if (bridge == null) {
+                return;
+            }
+            WebView webView = bridge.getWebView();
+            if (webView == null) {
+                return;
+            }
+            webView.addJavascriptInterface(new OtAndroidBridge(this), "OpenTavernNative");
+            Log.i(TAG, "OpenTavernNative bridge registered");
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to register OpenTavernNative: " + e.getMessage(), e);
+        }
     }
 
     @Override

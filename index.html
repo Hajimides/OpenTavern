@@ -3762,6 +3762,8 @@ var i18n = {
         conv_import_title: '导入对话',
         conv_export_all_btn: '全部导出',
         conv_import_btn: '导入',
+        export_failed: '导出失败',
+        export_android_hint: '导出已触发。若未出现系统分享面板，请到「下载」文件夹查看，或更新 APK。',
         import_conv_error: '无效的对话导出文件。',
         import_conv_success: '已导入',
         import_conv_success_suffix: '个对话。',
@@ -4243,6 +4245,8 @@ var i18n = {
         conv_import_title: '匯入對話',
         conv_export_all_btn: '全部匯出',
         conv_import_btn: '匯入',
+        export_failed: '匯出失敗',
+        export_android_hint: '匯出已觸發。若未出現系統分享面板，請到「下載」資料夾查看，或更新 APK。',
         import_conv_error: '無效的對話匯出檔案。',
         import_conv_success: '已匯入',
         import_conv_success_suffix: '個對話。',
@@ -4677,6 +4681,8 @@ var i18n = {
         conv_import_title: 'Import conversations',
         conv_export_all_btn: 'Export All',
         conv_import_btn: 'Import',
+        export_failed: 'Export failed',
+        export_android_hint: 'Export triggered. If no share sheet appears, check the Downloads folder or update the APK.',
         import_conv_error: 'Invalid conversation export file.',
         import_conv_success: 'Imported ',
         import_conv_success_suffix: ' conversation(s).',
@@ -11486,7 +11492,35 @@ function generateSummary(messages, callback) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
         body: JSON.stringify({ model: model, messages: summaryMessages, max_tokens: effectiveMaxTokens, temperature: 0.3, stream: false })
-    }).then(function(r) { return r.json(); }).then(function(data) {
+    }).then(function(r) {
+        return r.text().then(function(text) {
+            if (!r.ok) {
+                var errMsg = 'API Error ' + r.status;
+                try {
+                    var errJson = JSON.parse(text);
+                    if (errJson.error && errJson.error.message) errMsg += ': ' + errJson.error.message;
+                    else if (errJson.message) errMsg += ': ' + errJson.message;
+                } catch (e) {
+                    if (text) errMsg += ': ' + String(text).slice(0, 200);
+                }
+                throw new Error(errMsg);
+            }
+            // Detect accidental binary/gzip bodies (common when a reverse proxy
+            // forwards Accept-Encoding and then strips Content-Encoding).
+            // Gzip magic is 0x1f 0x8b; first byte survives as text char 0x1f.
+            if (text && text.charCodeAt(0) === 0x1f) {
+                throw new Error('Summary response looks compressed (gzip) instead of JSON. Update the Android local proxy (Accept-Encoding handling).');
+            }
+            var data;
+            try {
+                data = JSON.parse(text);
+            } catch (parseErr) {
+                var preview = String(text || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 80);
+                throw new Error('Invalid JSON from summary API: ' + (parseErr.message || parseErr) + (preview ? ' | body: ' + preview : ''));
+            }
+            return data;
+        });
+    }).then(function(data) {
         if (data.choices && data.choices[0] && data.choices[0].message) {
             var choice = data.choices[0];
             var raw = (choice.message.content || '').trim();
@@ -11500,6 +11534,8 @@ function generateSummary(messages, callback) {
                 }
             }
             callback(null, raw);
+        } else if (data.error && data.error.message) {
+            callback(new Error(data.error.message));
         } else {
             callback(new Error('Unexpected API response'));
         }
@@ -11648,7 +11684,14 @@ function autoSummarize() {
     // 安全兜底（正常情况下因为触发条件 + 调参，长度会明显大于 4）
     if (toSummarize.length < 5) return;
 
-    performSummarization(toSummarize, lastCovered + 1, newCoveredEnd, function() {
+    performSummarization(toSummarize, lastCovered + 1, newCoveredEnd, function(err) {
+        if (err) {
+            console.warn('[autoSummarize]', err);
+            try {
+                alert('Summary error: ' + (err.message || err));
+            } catch (e) { /* ignore alert failures */ }
+            return;
+        }
         renderTokenBar();
     });
 }
@@ -15333,16 +15376,141 @@ function exportAllConversations() {
     recordBackupMade();
 }
 
-function downloadJsonFile(data, filename) {
-    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+/**
+ * File download helper.
+ * Desktop browsers: <a download> + blob URL works.
+ * Android WebView/Capacitor: a[download] is ignored for blob/data URLs, so we
+ * use the native OpenTavernNative bridge (chunked base64 → Downloads + share sheet),
+ * then Web Share API, then anchor fallback.
+ */
+function uint8ToBase64(u8) {
+    var binary = '';
+    var chunk = 0x8000;
+    for (var i = 0; i < u8.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + chunk, u8.length)));
+    }
+    return btoa(binary);
+}
+
+function isAndroidShellDownload() {
+    return !!(window.__OT_IS_ANDROID_SHELL__ || (typeof window.OpenTavernNative !== 'undefined' && window.OpenTavernNative));
+}
+
+function fallbackAnchorDownload(blob, filename) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = filename || 'download';
+    a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    setTimeout(function() {
+        try { if (a.parentNode) a.parentNode.removeChild(a); } catch (e) {}
+        try { URL.revokeObjectURL(url); } catch (e2) {}
+    }, 1500);
+}
+
+function downloadViaNativeBridge(blob, filename) {
+    return new Promise(function(resolve, reject) {
+        var native = window.OpenTavernNative;
+        if (!native || typeof native.beginExport !== 'function') {
+            reject(new Error('OpenTavernNative bridge unavailable'));
+            return;
+        }
+        var mime = (blob && blob.type) || 'application/octet-stream';
+        var id = native.beginExport(filename || 'download.bin', mime);
+        if (!id) {
+            reject(new Error('beginExport failed'));
+            return;
+        }
+        var cancel = function() {
+            try { if (typeof native.cancelExport === 'function') native.cancelExport(id); } catch (e) {}
+        };
+        // Prefer arrayBuffer; fall back to FileReader for older WebViews.
+        var toBytes = blob.arrayBuffer
+            ? blob.arrayBuffer().then(function(buf) { return new Uint8Array(buf); })
+            : new Promise(function(res, rej) {
+                var reader = new FileReader();
+                reader.onload = function() { res(new Uint8Array(reader.result)); };
+                reader.onerror = function() { rej(reader.error || new Error('FileReader failed')); };
+                reader.readAsArrayBuffer(blob);
+            });
+
+        toBytes.then(function(bytes) {
+            try {
+                // ~240 KiB raw ≈ ~320 KiB base64 — under typical Binder limits.
+                var CHUNK = 240 * 1024;
+                for (var i = 0; i < bytes.length; i += CHUNK) {
+                    var slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+                    if (!native.appendExportChunk(id, uint8ToBase64(slice))) {
+                        cancel();
+                        reject(new Error('appendExportChunk failed'));
+                        return;
+                    }
+                }
+                if (!native.finishExport(id)) {
+                    reject(new Error('finishExport failed'));
+                    return;
+                }
+                resolve(true);
+            } catch (e) {
+                cancel();
+                reject(e);
+            }
+        }).catch(function(err) {
+            cancel();
+            reject(err);
+        });
+    });
+}
+
+function downloadViaWebShare(blob, filename) {
+    if (typeof File === 'undefined' || !navigator.share || typeof navigator.canShare !== 'function') {
+        return Promise.reject(new Error('Web Share unsupported'));
+    }
+    var file = new File([blob], filename || 'download.bin', {
+        type: (blob && blob.type) || 'application/octet-stream'
+    });
+    if (!navigator.canShare({ files: [file] })) {
+        return Promise.reject(new Error('canShare(files) false'));
+    }
+    return navigator.share({ files: [file], title: filename || 'download' });
+}
+
+function downloadBlobFile(blob, filename) {
+    filename = filename || 'download.bin';
+    if (!blob) return Promise.reject(new Error('empty blob'));
+
+    if (isAndroidShellDownload() && window.OpenTavernNative) {
+        return downloadViaNativeBridge(blob, filename).catch(function(err) {
+            console.warn('[download] native bridge failed, trying share/anchor:', err);
+            return downloadViaWebShare(blob, filename).catch(function(err2) {
+                if (err2 && err2.name === 'AbortError') return false;
+                console.warn('[download] Web Share failed:', err2);
+                fallbackAnchorDownload(blob, filename);
+                try {
+                    alert(t('export_android_hint') || '导出已触发。若未出现系统分享/保存面板，请更新 APK 或检查存储权限。');
+                } catch (e) {}
+                return false;
+            });
+        });
+    }
+
+    // Non-Android: try share only when clearly mobile-like; otherwise anchor is fine.
+    fallbackAnchorDownload(blob, filename);
+    return Promise.resolve(true);
+}
+
+function downloadJsonFile(data, filename) {
+    try {
+        var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        return downloadBlobFile(blob, filename || 'export.json');
+    } catch (e) {
+        console.error('[downloadJsonFile]', e);
+        try { alert((t('export_failed') || 'Export failed') + ': ' + (e.message || e)); } catch (e2) {}
+        return Promise.reject(e);
+    }
 }
 
 function importConversations(file) {
@@ -16172,15 +16340,10 @@ function exportCharacter() {
         console.log('[Character Export] 已自动嵌入 character_book，共 ' + characterBook.entries.length + ' 条目');
     }
 
-    var blob = new Blob([JSON.stringify(card, null, 2)], { type: 'application/json' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = (c.name || 'character').replace(/[^a-zA-Z0-9一-鿿]/g, '_') + '_card.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadJsonFile(
+        card,
+        (c.name || 'character').replace(/[^a-zA-Z0-9一-鿿]/g, '_') + '_card.json'
+    );
 }
 
 function renderAll() {
@@ -17043,14 +17206,7 @@ function getTtsWorkerProxyCode() {
 
 function downloadTtsWorkerProxyCode() {
     var blob = new Blob([getTtsWorkerProxyCode()], { type: 'text/javascript;charset=utf-8' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = 'worker.js';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(function() { URL.revokeObjectURL(url); }, 0);
+    downloadBlobFile(blob, 'worker.js');
 }
 window.downloadTtsWorkerProxyCode = downloadTtsWorkerProxyCode;
 

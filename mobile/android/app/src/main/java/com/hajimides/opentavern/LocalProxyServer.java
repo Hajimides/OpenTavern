@@ -42,7 +42,7 @@ import okio.BufferedSink;
  */
 public final class LocalProxyServer {
     public static final int DEFAULT_PORT = 8787;
-    public static final String VERSION = "1.0.1";
+    public static final String VERSION = "1.0.2";
     private static final String TAG = "OTLocalProxy";
     private static final byte[] CRLF = new byte[]{'\r', '\n'};
 
@@ -291,7 +291,17 @@ public final class LocalProxyServer {
         for (Map.Entry<String, String> e : req.headers.entrySet()) {
             String name = e.getKey();
             String lower = name.toLowerCase(Locale.US);
-            if (isHopByHop(lower) || "host".equals(lower) || "content-length".equals(lower)) {
+            // Do NOT forward Accept-Encoding / Content-Encoding.
+            // If the client sets Accept-Encoding, OkHttp disables its transparent
+            // gzip/deflate decompression and returns raw compressed bytes. This
+            // proxy then re-chunks the body without Content-Encoding, so the
+            // WebView tries to JSON.parse binary (error: Unexpected token '').
+            // Letting OkHttp own encoding keeps chat SSE and non-stream summary JSON valid.
+            if (isHopByHop(lower)
+                    || "host".equals(lower)
+                    || "content-length".equals(lower)
+                    || "accept-encoding".equals(lower)
+                    || "content-encoding".equals(lower)) {
                 continue;
             }
             builder.header(name, e.getValue());

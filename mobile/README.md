@@ -8,6 +8,7 @@ This directory contains the Capacitor 6 Android wrapper for OpenTavern.
 - **Excludes** `cards/Contributors/**`
 - **Local reverse proxy** on `http://127.0.0.1:8787` (App-only, not exposed externally)
 - **Transparent auto-proxy**: users keep normal API URLs in settings; `fetch` / `XHR` are rewritten automatically
+- **Native export bridge** (`OpenTavernNative`): WebView ignores `a[download]` for blob URLs; exports use chunked native save → Downloads + system share sheet
 
 ## Build
 
