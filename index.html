@@ -7172,6 +7172,39 @@ function getGroupMembers(conv) {
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
+function getCharacterRegistryKey(character) {
+    return character && character.name ? character.name.trim().toLowerCase() : '';
+}
+
+function getLatestCharacterPreviewImage(character) {
+    const key = getCharacterRegistryKey(character);
+    const registered = key && state.characters ? state.characters[key] : null;
+    return (registered && (registered.previewImage || registered.avatar)) ||
+        (character && (character.previewImage || character.avatar)) || '';
+}
+
+function syncCharacterPreviewImage(character, previewImage) {
+    const key = getCharacterRegistryKey(character);
+    if (!key || !previewImage) return false;
+
+    let changed = false;
+    Object.values(state.conversations || {}).forEach(function(conv) {
+        if (conv.character && getCharacterRegistryKey(conv.character) === key) {
+            conv.character.previewImage = previewImage;
+            changed = true;
+        }
+        if (conv.group && Array.isArray(conv.group.members)) {
+            conv.group.members.forEach(function(member) {
+                if (member && member.character && getCharacterRegistryKey(member.character) === key) {
+                    member.character.previewImage = previewImage;
+                    changed = true;
+                }
+            });
+        }
+    });
+    return changed;
+}
+
 function cloneJsonData(value) {
     if (typeof structuredClone === 'function') {
         try { return structuredClone(value); } catch (e) {}
@@ -14899,23 +14932,10 @@ function triggerCardImageUpload(char) {
             const key = (char.name || '').trim().toLowerCase();
             if (state.characters && state.characters[key]) {
                 state.characters[key].previewImage = dataUrl;
+                syncCharacterPreviewImage(state.characters[key], dataUrl);
                 persistState(true);
                 if (typeof renderMyCards === 'function') renderMyCards();
-                // Refresh active chat avatars if this card is loaded
-                try {
-                    if (currentCharacterName && currentCharacterName.trim().toLowerCase() === key) {
-                        const chAvatar = document.getElementById('charAvatar');
-                        if (chAvatar) {
-                            chAvatar.innerHTML = `<img src="${dataUrl}" class="w-full h-full object-cover rounded-xl" alt="${(char.name || '').replace(/"/g,'&quot;')}">`;
-                            chAvatar.className = 'w-9 h-9 rounded-xl overflow-hidden bg-zinc-900 flex-shrink-0 border border-white/10';
-                        }
-                        const cardAvatar = document.getElementById('charCardAvatar');
-                        if (cardAvatar) {
-                            cardAvatar.innerHTML = `<img src="${dataUrl}" class="w-full h-full object-cover rounded-lg" alt="${(char.name || '').replace(/"/g,'&quot;')}">`;
-                            cardAvatar.className = 'w-7 h-7 rounded-lg overflow-hidden bg-zinc-900 flex-shrink-0 border border-white/10';
-                        }
-                    }
-                } catch (e) {}
+                renderCharacterUI();
             }
             document.body.removeChild(input);
         };
@@ -16741,7 +16761,7 @@ function renderTopBar() {
 
     if (conv.character) {
         const ch = conv.character;
-        const src = ch.previewImage || ch.avatar;
+        const src = getLatestCharacterPreviewImage(ch);
         if (dom.charAvatar) {
             if (src) {
                 dom.charAvatar.innerHTML = `<img src="${src}" class="w-full h-full object-cover rounded-xl" alt="${ch.name || ''}">`;
@@ -16833,7 +16853,7 @@ function renderCharacterCard() {
         if (dom.charExportBtn) dom.charExportBtn.classList.remove('hidden');
         if (dom.charRemoveBtn) dom.charRemoveBtn.classList.remove('hidden');
 
-        const src = character.previewImage || character.avatar;
+        const src = getLatestCharacterPreviewImage(character);
         if (dom.charCardAvatar) {
             if (src) {
                 dom.charCardAvatar.innerHTML = `<img src="${src}" class="w-full h-full object-cover rounded-lg" alt="${character.name || ''}">`;
