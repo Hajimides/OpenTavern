@@ -1923,6 +1923,17 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
 
                 <p class="text-[10px] text-zinc-500" id="storageHint" data-i18n="storage_hint_opfs">正在使用 OPFS（容量大），localStorage 作为强快照兜底。</p>
 
+                <!-- 一键清除已导入的自定义背景图片（不删除对话/角色等其它数据） -->
+                <div class="mt-3">
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="background_clear_section">自定义背景</label>
+                    <p class="text-[10px] text-zinc-500 mt-0.5 mb-1.5" data-i18n="background_clear_hint">移除已导入的聊天背景图，恢复默认背景动画。不影响对话、角色卡与其它设置。</p>
+                    <button id="clearCustomBackgroundBtn" type="button"
+                            class="w-full px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 active:bg-white/15 text-zinc-300 border border-white/10 transition-all font-medium flex items-center justify-center gap-1"
+                            data-i18n="background_clear_btn">
+                        清除已导入的背景图片
+                    </button>
+                </div>
+
                 <!-- 清除按钮：IndexedDB 主数据 + localStorage 快照 + OPFS 镜像/恢复数据 -->
                 <button id="clearOPFSBtn"
                         class="mt-2 w-full px-3 py-1.5 text-xs rounded-lg bg-red-500/10 hover:bg-red-500/20 active:bg-red-500/30 text-red-400 border border-red-500/20 transition-all font-medium flex items-center justify-center gap-1"
@@ -3878,6 +3889,13 @@ var i18n = {
         background_import_invalid: '请选择有效的图片文件。',
         background_import_too_large: '图片文件不能超过 20 MB。',
         background_import_failed: '背景图片导入失败',
+        background_clear_section: '自定义背景',
+        background_clear_hint: '移除已导入的聊天背景图，恢复默认背景动画。不影响对话、角色卡与其它设置。',
+        background_clear_btn: '清除已导入的背景图片',
+        background_clear_confirm: '确定清除已导入的背景图片？将恢复默认背景。',
+        background_clear_confirm_title: '清除背景图片',
+        background_clear_success: '已清除自定义背景图片',
+        background_clear_none: '当前没有已导入的背景图片',
         scroll_to_bottom: '回到底部',
         welcome_title: '欢迎来到 OpenTavern',
         welcome_hint: '导入角色卡开始对话，或直接在下方输入消息。',
@@ -4366,6 +4384,13 @@ var i18n = {
         background_import_invalid: '請選擇有效的圖片檔案。',
         background_import_too_large: '圖片檔案不能超過 20 MB。',
         background_import_failed: '背景圖片匯入失敗',
+        background_clear_section: '自訂背景',
+        background_clear_hint: '移除已匯入的聊天背景圖，恢復預設背景動畫。不影響對話、角色卡與其它設定。',
+        background_clear_btn: '清除已匯入的背景圖片',
+        background_clear_confirm: '確定清除已匯入的背景圖片？將恢復預設背景。',
+        background_clear_confirm_title: '清除背景圖片',
+        background_clear_success: '已清除自訂背景圖片',
+        background_clear_none: '目前沒有已匯入的背景圖片',
         scroll_to_bottom: '回到底部',
         welcome_title: '歡迎來到 OpenTavern',
         welcome_hint: '匯入角色卡開始對話，或直接在下方輸入訊息。',
@@ -4807,6 +4832,13 @@ var i18n = {
         background_import_invalid: 'Choose a valid image file.',
         background_import_too_large: 'Image files must be 20 MB or smaller.',
         background_import_failed: 'Background image import failed',
+        background_clear_section: 'Custom background',
+        background_clear_hint: 'Remove the imported chat background and restore the default animation. Conversations, characters, and other settings are not affected.',
+        background_clear_btn: 'Clear imported background image',
+        background_clear_confirm: 'Clear the imported background image and restore the default background?',
+        background_clear_confirm_title: 'Clear background image',
+        background_clear_success: 'Custom background image cleared',
+        background_clear_none: 'No imported background image to clear',
         scroll_to_bottom: 'Scroll to bottom',
         welcome_title: 'Welcome to OpenTavern',
         welcome_hint: 'Import a character card to get started, or just type a message below.',
@@ -5379,9 +5411,45 @@ async function importCustomBackgroundFile(file) {
         applyCustomBackgroundImage(dataUrl);
         await persistState(true);
         showBackgroundImportNotice(t('background_import_success'));
+        try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
     } catch (error) {
         console.error('[Background] Import failed:', error);
         alert(t('background_import_failed') + ': ' + (error.message || error));
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+async function clearCustomBackgroundImage(options) {
+    options = options || {};
+    var current = (state.settings && state.settings.customBackgroundImage) || '';
+    var hasImage = typeof current === 'string' && current.indexOf('data:image/') === 0;
+    if (!hasImage) {
+        if (!options.silent) showBackgroundImportNotice(t('background_clear_none'));
+        return false;
+    }
+    if (!options.skipConfirm) {
+        var ok = await showGlassConfirm(t('background_clear_confirm'), {
+            title: t('background_clear_confirm_title'),
+            danger: true,
+            okText: t('background_clear_btn')
+        });
+        if (!ok) return false;
+    }
+
+    var button = document.getElementById('clearCustomBackgroundBtn');
+    if (button) button.disabled = true;
+    try {
+        state.settings.customBackgroundImage = '';
+        applyCustomBackgroundImage('');
+        await persistState(true);
+        if (!options.silent) showBackgroundImportNotice(t('background_clear_success'));
+        try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
+        return true;
+    } catch (error) {
+        console.error('[Background] Clear failed:', error);
+        if (!options.silent) alert(t('background_import_failed') + ': ' + (error.message || error));
+        return false;
     } finally {
         if (button) button.disabled = false;
     }
@@ -15678,7 +15746,7 @@ function cacheDom() {
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
-        'sidebarSettingsBtn','topSettingsBtn','backgroundImportBtn','backgroundImportFile','viewPromptBtn',
+        'sidebarSettingsBtn','topSettingsBtn','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
         'charCardPreview','charCardActions','charCardAvatar','charCardName',
         'charCardTagCount','charCardEmptyHint',
@@ -19077,6 +19145,9 @@ function bindEvents() {
         var file = e.target.files && e.target.files[0];
         e.target.value = '';
         if (file) await importCustomBackgroundFile(file);
+    });
+    if (dom.clearCustomBackgroundBtn) dom.clearCustomBackgroundBtn.addEventListener('click', function() {
+        clearCustomBackgroundImage();
     });
     if (dom.settingsCloseBtn) dom.settingsCloseBtn.addEventListener('click', closeSettings);
     if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
