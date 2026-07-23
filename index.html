@@ -112,6 +112,29 @@ body {
     position:fixed; inset:0; z-index:1; pointer-events:none;
     background: radial-gradient(ellipse at center, transparent 35%, rgba(4,4,10,0.55) 85%, rgba(2,2,6,0.82) 100%);
 }
+#customBackgroundLayer {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: cover;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+}
+#customBackgroundLayer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: rgba(4,4,10,0.34);
+}
+body.has-custom-background #customBackgroundLayer { opacity: 1; }
+body.has-custom-background #shaderCanvas { display: none !important; }
+body.has-custom-background #backgroundImportBtn {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
 
 .glass {
     background: var(--glass-bg);
@@ -312,7 +335,10 @@ button[title="删除角色卡"] {
     #messagesContainer { padding: 12px 12px; }
 
     #chatTopBar { padding: 8px 12px; }
-    #chatTopBar .topbar-actions { gap: 2px; }
+    #chatTopBar .topbar-actions { gap: 4px; }
+
+    /* The import action takes the settings slot on compact chat headers. */
+    #topSettingsBtn { display: none !important; }
 
     /* Keep the archive action accessible in mobile chat; language can still be changed in the library. */
     #chatTopBar .chat-language-switcher {
@@ -730,6 +756,27 @@ body.theme-new-dark #vignetteOverlay { display: none !important; }
 body.theme-new-light #main-layout,
 body.theme-new-dark #main-layout {
     background: linear-gradient(90deg, var(--ot-bg-soft) 0 270px, var(--ot-bg) 270px 100%), var(--ot-bg) !important;
+}
+
+body.has-custom-background.theme-new-light #customBackgroundLayer::after {
+    background: rgba(247,245,239,0.24);
+}
+body.has-custom-background.theme-new-dark #customBackgroundLayer::after {
+    background: rgba(18,17,15,0.38);
+}
+body.has-custom-background.theme-new-light #main-layout,
+body.has-custom-background.theme-new-dark #main-layout {
+    background: transparent !important;
+}
+body.has-custom-background.theme-new-light #messagesContainer {
+    background: rgba(247,245,239,0.76) !important;
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+}
+body.has-custom-background.theme-new-dark #messagesContainer {
+    background: rgba(31,30,27,0.72) !important;
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
 }
 
 body.theme-new-light .glass,
@@ -1447,6 +1494,7 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
 </script>
 
 <canvas id="shaderCanvas"></canvas>
+<div id="customBackgroundLayer" aria-hidden="true"></div>
 <div id="vignetteOverlay"></div>
 
 <!-- ===== Settings Modal ===== -->
@@ -2892,6 +2940,17 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                     <span class="sm:hidden text-[10px] font-semibold uppercase leading-none">Sum</span>
                 </button>
                 <button id="archiveBtn" class="mobile-hide-sm px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all" data-i18n="archive" data-i18n-title="archive_title">Archive</button>
+                <button id="backgroundImportBtn" type="button"
+                        class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
+                        data-i18n-title="background_import_title" data-i18n-aria-label="background_import_title"
+                        title="导入背景图片" aria-label="导入背景图片">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="3" width="18" height="18" rx="2"/>
+                        <circle cx="8.5" cy="8.5" r="1.5"/>
+                        <path d="m21 15-5-5L5 21"/>
+                    </svg>
+                </button>
+                <input id="backgroundImportFile" type="file" accept="image/*" class="hidden">
                 <button id="topSettingsBtn" class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors" aria-label="Settings">Set</button>
 
                 <!-- GitHub Link -->
@@ -3814,6 +3873,11 @@ var i18n = {
         view_prompt_title: '查看完整提示词',
         archive: '存档',
         archive_title: '复制当前对话到历史记录',
+        background_import_title: '导入或替换背景图片',
+        background_import_success: '背景图片已更新',
+        background_import_invalid: '请选择有效的图片文件。',
+        background_import_too_large: '图片文件不能超过 20 MB。',
+        background_import_failed: '背景图片导入失败',
         scroll_to_bottom: '回到底部',
         welcome_title: '欢迎来到 OpenTavern',
         welcome_hint: '导入角色卡开始对话，或直接在下方输入消息。',
@@ -4297,6 +4361,11 @@ var i18n = {
         view_prompt_title: '檢視完整提示詞',
         archive: '存檔',
         archive_title: '複製當前對話到歷史記錄',
+        background_import_title: '匯入或替換背景圖片',
+        background_import_success: '背景圖片已更新',
+        background_import_invalid: '請選擇有效的圖片檔案。',
+        background_import_too_large: '圖片檔案不能超過 20 MB。',
+        background_import_failed: '背景圖片匯入失敗',
         scroll_to_bottom: '回到底部',
         welcome_title: '歡迎來到 OpenTavern',
         welcome_hint: '匯入角色卡開始對話，或直接在下方輸入訊息。',
@@ -4733,6 +4802,11 @@ var i18n = {
         view_prompt_title: 'View full prompt',
         archive: 'Archive',
         archive_title: 'Archive current conversation',
+        background_import_title: 'Import or replace background image',
+        background_import_success: 'Background image updated',
+        background_import_invalid: 'Choose a valid image file.',
+        background_import_too_large: 'Image files must be 20 MB or smaller.',
+        background_import_failed: 'Background image import failed',
         scroll_to_bottom: 'Scroll to bottom',
         welcome_title: 'Welcome to OpenTavern',
         welcome_hint: 'Import a character card to get started, or just type a message below.',
@@ -5215,6 +5289,101 @@ function applyUiTheme(theme) {
         try { if (typeof window.__pauseShader === 'function') window.__pauseShader(); } catch (e) {}
     } else if (!document.body.classList.contains('low-power')) {
         try { if (typeof window.__resumeShader === 'function') window.__resumeShader(); } catch (e) {}
+    }
+}
+
+function applyCustomBackgroundImage(dataUrl) {
+    var value = typeof dataUrl === 'string' ? dataUrl : '';
+    var layer = document.getElementById('customBackgroundLayer');
+    var enabled = value.indexOf('data:image/') === 0;
+    if (layer) {
+        layer.style.backgroundImage = enabled ? 'url("' + value.replace(/"/g, '%22') + '")' : '';
+    }
+    if (document.body) document.body.classList.toggle('has-custom-background', enabled);
+    var button = document.getElementById('backgroundImportBtn');
+    if (button) button.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+}
+
+function showBackgroundImportNotice(message) {
+    var existing = document.getElementById('backgroundImportNotice');
+    if (existing) existing.remove();
+    var notice = document.createElement('div');
+    notice.id = 'backgroundImportNotice';
+    notice.className = 'fixed bottom-4 left-1/2 -translate-x-1/2 z-[200] px-4 py-2 rounded-2xl glass text-sm text-amber-300 border border-amber-500/30 shadow-xl';
+    notice.textContent = message;
+    document.body.appendChild(notice);
+    setTimeout(function() {
+        notice.style.transition = 'opacity 0.3s';
+        notice.style.opacity = '0';
+        setTimeout(function() { notice.remove(); }, 300);
+    }, 1800);
+}
+
+function normalizeBackgroundImageFile(file) {
+    return new Promise(function(resolve, reject) {
+        var objectUrl = URL.createObjectURL(file);
+        var image = new Image();
+        image.onload = function() {
+            try {
+                var width = image.naturalWidth || image.width;
+                var height = image.naturalHeight || image.height;
+                if (!width || !height) throw new Error('Image dimensions are unavailable');
+
+                var maxDimension = 2400;
+                var maxPixels = 4500000;
+                var scale = Math.min(
+                    1,
+                    maxDimension / Math.max(width, height),
+                    Math.sqrt(maxPixels / (width * height))
+                );
+                var canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(width * scale));
+                canvas.height = Math.max(1, Math.round(height * scale));
+                var context = canvas.getContext('2d');
+                if (!context) throw new Error('Canvas is unavailable');
+                context.fillStyle = '#111111';
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/jpeg', 0.84));
+            } catch (error) {
+                reject(error);
+            } finally {
+                URL.revokeObjectURL(objectUrl);
+            }
+        };
+        image.onerror = function() {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('Image decode failed'));
+        };
+        image.src = objectUrl;
+    });
+}
+
+async function importCustomBackgroundFile(file) {
+    var validType = /^image\//i.test(file && file.type || '') ||
+        /\.(avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(file && file.name || '');
+    if (!file || !validType) {
+        alert(t('background_import_invalid'));
+        return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+        alert(t('background_import_too_large'));
+        return;
+    }
+
+    var button = document.getElementById('backgroundImportBtn');
+    if (button) button.disabled = true;
+    try {
+        var dataUrl = await normalizeBackgroundImageFile(file);
+        state.settings.customBackgroundImage = dataUrl;
+        applyCustomBackgroundImage(dataUrl);
+        await persistState(true);
+        showBackgroundImportNotice(t('background_import_success'));
+    } catch (error) {
+        console.error('[Background] Import failed:', error);
+        alert(t('background_import_failed') + ': ' + (error.message || error));
+    } finally {
+        if (button) button.disabled = false;
     }
 }
 // ==================== Storage Engine (简化版：OPFS 主 + localStorage 强快照兜底) ====================
@@ -6791,6 +6960,9 @@ function defaultSettings() {
         // 界面主题（classic / new-light / new-dark）
         uiTheme: 'new-light',
 
+        // User-imported background, normalized to a compact JPEG data URL.
+        customBackgroundImage: '',
+
         // 效能模式（用户自由切换，降低手机发热）
         lowPowerMode: false,
 
@@ -7902,6 +8074,9 @@ async function initState() {
     if (typeof applyPerformanceMode === 'function') {
         applyPerformanceMode(state.settings.lowPowerMode);
     }
+
+    // Restore the user-imported background after settings have loaded.
+    applyCustomBackgroundImage(state.settings.customBackgroundImage || '');
 
     // Security migration for API key persistence
     var hadApiKey = !!(state.settings && state.settings.apiKey);
@@ -15503,7 +15678,7 @@ function cacheDom() {
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
-        'sidebarSettingsBtn','topSettingsBtn','viewPromptBtn',
+        'sidebarSettingsBtn','topSettingsBtn','backgroundImportBtn','backgroundImportFile','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
         'charCardPreview','charCardActions','charCardAvatar','charCardName',
         'charCardTagCount','charCardEmptyHint',
@@ -18895,6 +19070,14 @@ function bindEvents() {
     }
     if (dom.sidebarSettingsBtn) dom.sidebarSettingsBtn.addEventListener('click', openSettings);
     if (dom.topSettingsBtn) dom.topSettingsBtn.addEventListener('click', openSettings);
+    if (dom.backgroundImportBtn) dom.backgroundImportBtn.addEventListener('click', function() {
+        if (dom.backgroundImportFile) dom.backgroundImportFile.click();
+    });
+    if (dom.backgroundImportFile) dom.backgroundImportFile.addEventListener('change', async function(e) {
+        var file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (file) await importCustomBackgroundFile(file);
+    });
     if (dom.settingsCloseBtn) dom.settingsCloseBtn.addEventListener('click', closeSettings);
     if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
     [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled].forEach(function(toggle) {
