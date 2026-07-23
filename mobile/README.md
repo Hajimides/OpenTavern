@@ -4,7 +4,8 @@ This directory contains the Capacitor 6 Android wrapper for OpenTavern.
 
 ## Features
 
-- Packages `index.html` + `icon.png` + **`cards/Hajimides/**`** (public card images/JSON)
+- Packages `index.html` + `icon.png` + **`cards/Hajimides/**/*.json`** (public card text data)
+- **Card preview images are not packed by default** (~90MB saved); APK loads them from `https://opentavern.pages.dev`
 - **Excludes** `cards/Contributors/**`
 - **Local reverse proxy** on `http://127.0.0.1:8787` (App-only, not exposed externally)
 - **Transparent auto-proxy**: users keep normal API URLs in settings; `fetch` / `XHR` are rewritten automatically
@@ -19,21 +20,37 @@ npm run android:debug
 npm run android:release
 ```
 
-Optional: skip large card assets (shell-only, images will be missing):
+Optional build flags:
 
 ```powershell
+# Shell-only: skip card JSON library entirely
 $env:INCLUDE_HAJIMIDES_CARDS = '0'
+npm run android:release
+
+# Pack preview images into the APK (large; offline images without network)
+$env:INCLUDE_CARD_IMAGES = '1'
 npm run android:release
 ```
 
 Release APK is copied to `mobile/dist/OpenTavern-<version>-release.apk`.
+
+## Public card images (remote by default)
+
+`ot-android-bootstrap.js` sets:
+
+```text
+window.__OT_CARD_ASSET_BASE__ = 'https://opentavern.pages.dev'
+```
+
+`index.html` rewrites catalog paths like `/cards/Hajimides/.../foo.png` to that host when rendering previews. Card **JSON** still loads from local Capacitor assets (`/cards/...json`) so import works offline; **images need network** (or set `INCLUDE_CARD_IMAGES=1` when building).
 
 ## Local reverse proxy (automatic)
 
 Started by `MainActivity` on launch. The WebView loads `ot-android-bootstrap.js` which:
 
 1. Sets `window.__OT_PROXY_BASE__` = `http://127.0.0.1:8787`
-2. Patches `window.fetch` and `XMLHttpRequest` so **cross-origin** `http(s)` requests go through:
+2. Sets `window.__OT_CARD_ASSET_BASE__` for remote public card images
+3. Patches `window.fetch` and `XMLHttpRequest` so **cross-origin** `http(s)` requests go through:
 
 ```text
 https://api.deepseek.com/v1/chat/completions

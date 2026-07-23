@@ -143,7 +143,7 @@ writeFileSync(
     'Included: index.html, icon.png, cards/Hajimides/**/*.json (when enabled)',
     includeCardImages
       ? 'Card images: included (INCLUDE_CARD_IMAGES=1)'
-      : 'Card images: excluded by default (set INCLUDE_CARD_IMAGES=1 to pack png/jpg)',
+      : 'Card images: excluded by default; Android loads them from https://opentavern.pages.dev via __OT_CARD_ASSET_BASE__ (set INCLUDE_CARD_IMAGES=1 to pack png/jpg)',
     'Excluded: cards/Contributors/** and all non-runtime repository files.',
     'Transparent local reverse proxy: http://127.0.0.1:8787 (ot-android-bootstrap.js patches fetch/XHR)',
     '',

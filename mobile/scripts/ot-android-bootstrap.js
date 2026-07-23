@@ -1,6 +1,7 @@
 /* OpenTavern Android bootstrap
  * - Exposes local reverse proxy base
  * - Transparent fetch/XHR rewrite so users keep normal API URLs
+ * - Remote base for public card preview images (not packed into APK by default)
  */
 (function () {
   'use strict';
@@ -8,14 +9,19 @@
   var PROXY_HOST = '127.0.0.1';
   var PROXY_PORT = '8787';
   var PROXY_BASE = 'http://' + PROXY_HOST + ':' + PROXY_PORT;
+  // Public card PNG/JPG stay on the website so the APK stays small.
+  // JSON is still packaged locally under /cards/ for offline import.
+  var CARD_ASSET_BASE = 'https://opentavern.pages.dev';
 
   window.__OT_PROXY_BASE__ = PROXY_BASE;
   window.__OT_IS_ANDROID_SHELL__ = true;
   window.__OT_PROXY_AUTO__ = true;
+  window.__OT_CARD_ASSET_BASE__ = CARD_ASSET_BASE;
 
   try {
     localStorage.setItem('ot_proxy_base', PROXY_BASE);
     localStorage.setItem('ot_proxy_auto', '1');
+    localStorage.setItem('ot_card_asset_base', CARD_ASSET_BASE);
   } catch (e) {}
 
   function isAlreadyProxyUrl(urlObj) {
@@ -129,6 +135,7 @@
   // If WS is blocked on a device, Comfy already falls back to history polling.
 
   console.info('[OpenTavern Android] Transparent reverse proxy enabled:', PROXY_BASE);
+  console.info('[OpenTavern Android] Card preview images base:', CARD_ASSET_BASE);
   console.info('[OpenTavern Android] Keep normal URLs in settings (e.g. https://api.deepseek.com).');
   console.info('[OpenTavern Android] Health:', PROXY_BASE + '/health');
 })();
