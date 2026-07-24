@@ -7888,8 +7888,7 @@ function buildGroupSystemPrompt(conv, wiByPos) {
             let charBlock = `=== ${charName} ===\n`;
 
             if (c.system_prompt) charBlock += `System Prompt: ${replacePlaceholders(c.system_prompt, charName, userName)}\n\n`;
-            const postHistory = getEffectivePostHistoryInstructions(c);
-            if (postHistory) charBlock += `Post-History Instructions: ${replacePlaceholders(postHistory, charName, userName)}\n\n`;
+            // post_history_instructions 改由 buildMessagesForAPI 在 history 之后注入（对齐 ST 压尾语义）
             if (c.personality) charBlock += `Personality: ${replacePlaceholders(c.personality, charName, userName)}\n\n`;
             if (c.scenario) charBlock += `Scenario: ${replacePlaceholders(c.scenario, charName, userName)}\n\n`;
             if (c.description) charBlock += `Description: ${replacePlaceholders(c.description, charName, userName)}\n\n`;
@@ -8514,6 +8513,53 @@ function getEffectivePostHistoryInstructions(character, stage) {
     return character ? String(character.post_history_instructions || '') : '';
 }
 
+/**
+ * Build post_history_instructions as a message that should sit AFTER chat history
+ * (SillyTavern-style "press at the end" semantics). Returns null when empty.
+ *
+ * - Global settings.postHistoryInstructions overrides and injects once.
+ * - Single chat: character card PHI (or global override).
+ * - Group chat (no global override): each member's own PHI, labeled by name.
+ */
+function buildPostHistoryInstructionsMessage(conv) {
+    if (!conv) return null;
+    var userName = (state.settings && state.settings.userName) || 'User';
+    var customPostHistory = String((state.settings && state.settings.postHistoryInstructions) || '').trim();
+
+    if (isGroupChat(conv)) {
+        if (customPostHistory) {
+            var speaker = getCurrentSpeakerCharacter(conv);
+            var speakerName = speaker ? speaker.name : 'Assistant';
+            return {
+                role: 'system',
+                content: replacePlaceholders(customPostHistory, speakerName, userName)
+            };
+        }
+        var parts = [];
+        getGroupMembers(conv).forEach(function(member, index) {
+            var c = member.character || {};
+            var name = c.name || ('角色' + (index + 1));
+            var phi = String(c.post_history_instructions || '').trim();
+            if (!phi) return;
+            parts.push(
+                '=== ' + name + ' · Post-History Instructions ===\n' +
+                replacePlaceholders(phi, name, userName)
+            );
+        });
+        if (!parts.length) return null;
+        return { role: 'system', content: parts.join('\n\n') };
+    }
+
+    var character = conv.character;
+    var postHistory = getEffectivePostHistoryInstructions(character);
+    if (!postHistory || !String(postHistory).trim()) return null;
+    var charName = character ? character.name : 'Assistant';
+    return {
+        role: 'system',
+        content: replacePlaceholders(postHistory, charName, userName)
+    };
+}
+
 // World Info position constants (must be defined early)
 var WI_POS = {
     BEFORE_CHAR: 0, AFTER_CHAR: 1,
@@ -8695,10 +8741,7 @@ function buildSystemPrompt(character, worldInfoByPos) {
         parts.push('User\'s Persona: ' + replacePlaceholders(userDesc.trim(), charName, userName));
     }
 
-    var postHistory = getEffectivePostHistoryInstructions(character);
-    if (postHistory) {
-        parts.push(replacePlaceholders(postHistory, charName, userName));
-    }
+    // post_history_instructions 不放在 system 前部，改由 buildMessagesForAPI 在 history 之后注入
 
     if (character) {
         var charInfo = [];
@@ -8865,6 +8908,8 @@ function buildMessagesForAPI() {
     // 【核心修复1 兼容增强】基于最后一个 summary 的 coveredEnd 向前裁剪
     // 1. 新总结会通过 performSummarization 物理移除消息（最优路径）
     // 2. 旧存档 / 未 prune 的对话也能立刻受益，不会把已总结的旧消息再塞进 prompt
+    // 注意：coveredEnd 的索引空间包含所有非 system 消息（含第二阶段），因此先按该空间切片，
+    // 再剔除 stage==='second'，避免选项/提示 XML 污染主生成 history。
     var regularMsgs = conv.messages.filter(function(m) {
         return m.role !== 'system' && String(m.content || '').trim();
     });
@@ -8878,6 +8923,11 @@ function buildMessagesForAPI() {
         regularMsgs = regularMsgs.slice(lastCovered + 1);
     }
 
+    // 第二阶段（选项/提示等）仅用于 UI 与二阶段重生成，不进入主对话 prompt
+    regularMsgs = regularMsgs.filter(function(m) {
+        return !m || m.stage !== 'second';
+    });
+
     if (regularMsgs.length > maxMsgs) {
         regularMsgs = regularMsgs.slice(regularMsgs.length - maxMsgs);
     }
@@ -8887,6 +8937,12 @@ function buildMessagesForAPI() {
         return { role: m.role, content: m.content };
     });
     apiMessages = apiMessages.concat(clonedRegularMsgs);
+
+    // post_history_instructions：紧跟 chat history 之后（ST 压尾语义），再接 afterHistory presets
+    var postHistoryMsg = buildPostHistoryInstructionsMessage(conv);
+    if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) {
+        apiMessages.push(postHistoryMsg);
+    }
 
     if (presetBuckets.afterHistory.length > 0) {
         apiMessages = apiMessages.concat(presetBuckets.afterHistory.map(function(m) {
