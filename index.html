@@ -237,6 +237,7 @@ body.has-custom-background #backgroundImportBtn {
 .msg-action-btn.speak-btn:hover,
 .msg-action-btn.speak-btn.speaking { color: #34d399; border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.08); }
 .msg-action-btn.retry-btn:hover { color: #f59e0b; border-color: rgba(245,158,11,0.3); background: rgba(245,158,11,0.08); }
+.msg-action-btn.continue-btn:hover { color: #34d399; border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.08); }
 .msg-action-btn.history-btn { width: auto; min-width: 28px; padding: 0 7px; gap: 4px; }
 .msg-action-btn.history-btn:hover { color: #38bdf8; border-color: rgba(56,189,248,0.3); background: rgba(56,189,248,0.08); }
 .msg-history-count { font-size: 10px; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -1179,6 +1180,12 @@ body.theme-new-dark .msg-action-btn.retry-btn:hover {
     color: #D56C4E !important;
     border-color: rgba(213,108,78,0.3) !important;
     background: rgba(213,108,78,0.08) !important;
+}
+body.theme-new-light .msg-action-btn.continue-btn:hover,
+body.theme-new-dark .msg-action-btn.continue-btn:hover {
+    color: #34d399 !important;
+    border-color: rgba(52,211,153,0.3) !important;
+    background: rgba(52,211,153,0.08) !important;
 }
 
 /* === #D56C4E accent overrides for new workspace themes === */
@@ -3896,6 +3903,7 @@ var i18n = {
         tts_api_failed_no_fallback: 'TTS API 请求失败，且浏览器内置朗读后备未开启。',
         delete_msg: '删除消息',
         regenerate: '重新生成',
+        continue_msg: '继续写',
         edit_msg: '编辑消息',
         message_edited: '已编辑',
         save_edit: '保存',
@@ -4401,6 +4409,7 @@ var i18n = {
         tts_api_failed_no_fallback: 'TTS API 請求失敗，且瀏覽器內建朗讀備援未開啟。',
         delete_msg: '刪除訊息',
         regenerate: '重新生成',
+        continue_msg: '繼續寫',
         edit_msg: '編輯訊息',
         message_edited: '已編輯',
         save_edit: '儲存',
@@ -4859,6 +4868,7 @@ var i18n = {
         tts_api_failed_no_fallback: 'TTS API request failed, and browser built-in speech fallback is disabled.',
         delete_msg: 'Delete message',
         regenerate: 'Regenerate',
+        continue_msg: 'Continue',
         edit_msg: 'Edit message',
         message_edited: 'Edited',
         save_edit: 'Save',
@@ -8508,6 +8518,45 @@ function renderResponseHistoryButton(conv, msg, actualIdx) {
         '<span class="msg-history-count">' + versions.length + '</span></button>';
 }
 
+function isMessageHiddenForContinue(conv, msg) {
+    if (!conv || !msg || !conv._continueHideMsgId) return false;
+    return !!(msg.id && msg.id === conv._continueHideMsgId);
+}
+
+/** Last non-second-stage assistant message in the conversation (continue target). */
+function findLastMainAssistantMessage(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return null;
+    for (var i = conv.messages.length - 1; i >= 0; i--) {
+        var m = conv.messages[i];
+        if (m && m.role === 'assistant' && m.stage !== 'second' && !isMessageHiddenForContinue(conv, m)) {
+            return m;
+        }
+    }
+    return null;
+}
+
+function isLastMainAssistantMessage(conv, msg) {
+    if (!conv || !msg || msg.role !== 'assistant' || msg.stage === 'second') return false;
+    var last = findLastMainAssistantMessage(conv);
+    if (!last) return false;
+    if (last === msg) return true;
+    return !!(last.id && msg.id && last.id === msg.id);
+}
+
+function shouldShowContinueButton(conv, msg) {
+    if (state.isGenerating) return false;
+    if (!conv || !msg || msg.role !== 'assistant' || msg.stage === 'second') return false;
+    if (!String(msg.content || '').trim()) return false;
+    return isLastMainAssistantMessage(conv, msg);
+}
+
+function renderContinueButton(conv, msg, actualIdx) {
+    if (!shouldShowContinueButton(conv, msg)) return '';
+    var label = t('continue_msg');
+    return '<button class="msg-action-btn continue-btn" data-action="continue" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg></button>';
+}
+
 function renderMessageEditedLabel(msg) {
     if (!msg || msg.role !== 'user' || !msg.editedAt) return '';
     var label = t('message_edited');
@@ -8546,6 +8595,7 @@ function appendFinalAssistantMessage(conv, fullContent, fullCot) {
                 </button>
                 ${renderSpeakButton(actualIdx)}
                 <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                ${renderContinueButton(conv, lastMsg, actualIdx)}
                 <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
                 </button>
@@ -9503,6 +9553,27 @@ function buildMessagesForAPI() {
     return apiMessages.map(function(m) {
         return { role: m.role, content: replacePlaceholders(m.content, charName, userName) };
     });
+}
+
+function getContinueInstructionText() {
+    var lang = (state.settings && state.settings.lang) || 'zh-CN';
+    if (lang === 'en') {
+        return 'Continue seamlessly from the end of the previous assistant message. Do not repeat what was already written, do not restart the scene or re-introduce yourself, keep the same POV and style, and output only the continuation.';
+    }
+    if (lang === 'zh-TW') {
+        return '請從上一則助手回覆的末尾無縫續寫。不要重複已寫內容，不要重新開場或自我介紹，保持同一視角與文風，直接輸出續寫正文。';
+    }
+    return '请从上一则助手回复的末尾无缝续写。不要重复已写内容，不要重新开场或自我介绍，保持同一视角与文风，直接输出续写正文。';
+}
+
+/**
+ * Continue-writing prompt: same as main generation, with a short system
+ * instruction appended last so the model extends the current assistant reply.
+ */
+function buildMessagesForContinue() {
+    var messages = buildMessagesForAPI();
+    messages.push({ role: 'system', content: getContinueInstructionText() });
+    return messages;
 }
 
 function formatPromptMessages(messages) {
@@ -17461,7 +17532,9 @@ function renderMessages() {
         container.innerHTML = '';
     }
 
-    var allMessages = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var allMessages = conv.messages.filter(function(m) {
+        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
+    });
 
     if (allMessages.length === 0) {
         container.innerHTML = '';
@@ -17526,6 +17599,7 @@ function renderMessages() {
                         <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
                         ${isUser ? renderMessageEditedLabel(msg) : ''}
                         ${!isUser ? `
+                        ${renderContinueButton(conv, msg, actualIdx)}
                         <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
                         </button>
@@ -17576,6 +17650,7 @@ function renderMessages() {
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
         if (isUser) html += renderMessageEditedLabel(msg);
         if (!isUser) {
+            html += renderContinueButton(conv, msg, actualIdx);
             html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
             html += renderResponseHistoryButton(conv, msg, actualIdx);
         }
@@ -17618,7 +17693,9 @@ function renderMessagesFullHistory(conv) {
         conv._lastRenderedVisibleCount = 0;   // 全量渲染后增量计数失效
     }
     var container = dom.messagesContainer;
-    var messages = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var messages = conv.messages.filter(function(m) {
+        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
+    });
 
     var html = '';
     for (var i = 0; i < messages.length; i++) {
@@ -17638,6 +17715,7 @@ function renderMessagesFullHistory(conv) {
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
         if (isUser) html += renderMessageEditedLabel(msg);
         if (!isUser) {
+            html += renderContinueButton(conv, msg, actualIdx);
             html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
             html += renderResponseHistoryButton(conv, msg, actualIdx);
         }
@@ -18468,6 +18546,145 @@ function deleteMessage(actualIdx) {
     persistState();
     renderMessagesOnly();
     renderConversationListOnly();
+}
+
+function continueMessage(actualIdx) {
+    if (state.isGenerating) return;
+    var conv = getActiveConv();
+    if (!conv) return;
+    var msg = conv.messages[actualIdx];
+    if (!shouldShowContinueButton(conv, msg)) return;
+
+    ensureMessageIdentity(msg, 'main');
+    var originalContent = String(msg.content || '');
+    var originalCot = msg.cot ? String(msg.cot) : '';
+    if (!originalContent.trim()) return;
+
+    // Snapshot pre-continue version so history can restore the shorter reply
+    syncActiveResponseVersion(conv, msg);
+    var versions = ensureResponseVersions(conv, msg);
+    versions.push(createResponseVersionRecord(conv, msg, Date.now()));
+    msg.activeResponseVersion = versions.length - 1;
+
+    if (isGroupChat(conv)) {
+        var speakerChar = getMessageSpeakerCharacter(msg, conv);
+        if (speakerChar) conv._nextGroupSpeaker = speakerChar;
+    }
+
+    var removedSecondStage = [];
+    if (state.settings.twoStageEnabled) {
+        removedSecondStage = getLinkedSecondStageMessages(conv, msg).map(function(item) {
+            return cloneJsonData(item);
+        });
+        removeLinkedSecondStageMessages(conv, msg);
+    }
+
+    // Hide the target bubble while streaming the extended text (prefix + new tokens).
+    // Use a conversation-level flag so ephemeral UI state is not stored on the message.
+    conv._continueHideMsgId = msg.id || null;
+    conv._lastRenderedVisibleCount = 0;
+    renderMessagesOnly();
+    renderConversationListOnly();
+
+    var prefix = originalContent;
+    var streamLabel = getMessageSenderName(msg, conv);
+
+    function restoreAfterContinueFailure() {
+        delete conv._continueHideMsgId;
+        msg.content = originalContent;
+        if (originalCot) msg.cot = originalCot;
+        else delete msg.cot;
+        if (Array.isArray(msg.responseVersions) && msg.responseVersions.length > 1) {
+            msg.responseVersions.pop();
+            msg.activeResponseVersion = msg.responseVersions.length - 1;
+        }
+        if (removedSecondStage.length) {
+            var insertAt = conv.messages.indexOf(msg);
+            if (insertAt < 0) insertAt = conv.messages.length - 1;
+            var restored = removedSecondStage.map(function(item) { return cloneJsonData(item); });
+            conv.messages.splice.apply(conv.messages, [insertAt + 1, 0].concat(restored));
+        }
+        syncActiveResponseVersion(conv, msg);
+        conv.updated = Date.now();
+        conv._lastRenderedVisibleCount = 0;
+        persistState();
+        renderMessagesOnly();
+        renderConversationListOnly();
+    }
+
+    var start = function() {
+        var messages;
+        try {
+            messages = buildMessagesForContinue();
+        } catch (err) {
+            console.error('buildMessagesForContinue failed:', err);
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            restoreAfterContinueFailure();
+            alert('构建续写提示词时出错：' + (err.message || err));
+            return;
+        }
+
+        streamChatWithMessages(
+            messages,
+            function onToken(token, fullContent, fullCot) {
+                updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot);
+            },
+            function onComplete(fullContent, fullCot) {
+                var streamingEl = document.getElementById('streamingMsg');
+                if (streamingEl) streamingEl.remove();
+
+                delete conv._continueHideMsgId;
+
+                // Abort with no tokens keeps the original text
+                var continued = fullContent ? (prefix + fullContent) : prefix;
+                msg.content = continued;
+                if (fullCot) msg.cot = fullCot;
+                syncActiveResponseVersion(conv, msg);
+                conv.updated = Date.now();
+                conv._lastRenderedVisibleCount = 0;
+                persistState();
+
+                var c = getActiveConv();
+                if (!c || c.id !== conv.id) {
+                    state.isGenerating = false;
+                    appStore.notify('isGenerating');
+                    return;
+                }
+
+                renderMessagesOnly();
+                renderConversationListOnly();
+
+                if (state.settings.twoStageEnabled) {
+                    runSecondStageGeneration(msg, function() {
+                        completeGenerationTurn(c);
+                    });
+                } else {
+                    completeGenerationTurn(c);
+                }
+            },
+            function onError(err) {
+                var streamingEl = document.getElementById('streamingMsg');
+                if (streamingEl) streamingEl.remove();
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                restoreAfterContinueFailure();
+                alert('Error: ' + (err.message || err));
+            }
+        );
+        updateInputState();
+    };
+
+    if (isWebLLMBackend()) {
+        ensureWebLLMEngine(getWebLLMModelId()).then(start).catch(function(e) {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            restoreAfterContinueFailure();
+            alert('Error: ' + (e.message || e));
+        });
+    } else {
+        start();
+    }
 }
 
 function regenerateMessage(actualIdx) {
@@ -19387,6 +19604,9 @@ function bindEvents() {
         } else if (action === 'retry') {
             if (state.isGenerating) return;
             regenerateMessage(idx);
+        } else if (action === 'continue') {
+            if (state.isGenerating) return;
+            continueMessage(idx);
         } else if (action === 'history') {
             openReplyHistory(idx);
         } else if (action === 'edit') {
