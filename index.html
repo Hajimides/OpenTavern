@@ -243,6 +243,31 @@ body.has-custom-background #backgroundImportBtn {
 .msg-action-btn.del-btn:hover { color: #f87171; border-color: rgba(248,113,113,0.3); background: rgba(248,113,113,0.08); }
 .msg-action-btn.edit-btn:hover { color: #a78bfa; border-color: rgba(167,139,250,0.3); background: rgba(167,139,250,0.08); }
 .msg-action-btn.edit-btn { font-size: 13px; line-height: 1; }
+.msg-edited-label { align-self: center; color: #71717a; font-size: 10px; line-height: 1; padding: 0 3px; }
+.msg-edit-form { min-width: min(320px, 72vw); white-space: normal; }
+.msg-edit-textarea {
+    width: 100%; min-height: 86px; max-height: 420px; padding: 10px 12px;
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 10px;
+    background: rgba(0,0,0,0.16); color: inherit; font: inherit; line-height: 1.6;
+    resize: vertical; outline: none;
+}
+.msg-edit-textarea:focus { border-color: rgba(245,158,11,0.55); box-shadow: 0 0 0 3px rgba(245,158,11,0.10); }
+.msg-edit-textarea.is-invalid { border-color: rgba(248,113,113,0.75); }
+.msg-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 9px; }
+.msg-edit-btn {
+    min-height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12);
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: rgba(255,255,255,0.07); color: #d4d4d8; font-size: 12px; font-weight: 600;
+}
+.msg-edit-btn:hover { background: rgba(255,255,255,0.12); }
+.msg-edit-btn.primary { border-color: rgba(245,158,11,0.38); background: rgba(245,158,11,0.16); color: #fbbf24; }
+.msg-edit-btn.primary:hover { background: rgba(245,158,11,0.24); }
+.msg-edit-btn:disabled { cursor: not-allowed; opacity: 0.45; }
+body.theme-new-light .msg-edit-textarea { border-color: rgba(39,39,42,0.22); background: rgba(255,255,255,0.72); color: #27272a; }
+body.theme-new-light .msg-edit-btn { border-color: rgba(39,39,42,0.16); background: rgba(255,255,255,0.68); color: #3f3f46; }
+body.theme-new-light .msg-edit-btn:hover { background: rgba(255,255,255,0.92); }
+body.theme-new-light .msg-edit-btn.primary { border-color: rgba(180,83,9,0.32); background: rgba(217,119,6,0.14); color: #92400e; }
+body.theme-new-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.22); }
 
 .scroll-to-bottom-btn {
     position: absolute;
@@ -3872,6 +3897,11 @@ var i18n = {
         delete_msg: '删除消息',
         regenerate: '重新生成',
         edit_msg: '编辑消息',
+        message_edited: '已编辑',
+        save_edit: '保存',
+        save_and_regenerate: '保存并重新生成',
+        cancel_edit: '取消',
+        edit_regenerate_confirm: '这会移除该消息之后的 {count} 条消息并重新生成回复。是否继续？',
         reply_history: '历史回复',
         reply_history_title: '回复生成历史',
         reply_history_count: '共 {count} 个版本',
@@ -3879,6 +3909,8 @@ var i18n = {
         reply_history_current: '当前使用',
         reply_history_use: '使用此版本',
         reply_history_empty: '暂无历史回复记录',
+        reply_history_user_input: '用户输入',
+        reply_history_legacy_current: '旧回复 · 归于当前输入',
         import_title: '导入角色卡',
         import_desc: '支持 SillyTavern',
         import_desc2: '格式的 JSON 文件。',
@@ -4370,6 +4402,11 @@ var i18n = {
         delete_msg: '刪除訊息',
         regenerate: '重新生成',
         edit_msg: '編輯訊息',
+        message_edited: '已編輯',
+        save_edit: '儲存',
+        save_and_regenerate: '儲存並重新生成',
+        cancel_edit: '取消',
+        edit_regenerate_confirm: '這會移除該訊息之後的 {count} 則訊息並重新生成回覆。是否繼續？',
         reply_history: '歷史回覆',
         reply_history_title: '回覆生成歷史',
         reply_history_count: '共 {count} 個版本',
@@ -4377,6 +4414,8 @@ var i18n = {
         reply_history_current: '目前使用',
         reply_history_use: '使用此版本',
         reply_history_empty: '暫無歷史回覆記錄',
+        reply_history_user_input: '用戶輸入',
+        reply_history_legacy_current: '舊回覆 · 歸於目前輸入',
         import_title: '匯入角色卡',
         import_desc: '支援 SillyTavern',
         import_desc2: '格式的 JSON 檔案。',
@@ -4821,6 +4860,11 @@ var i18n = {
         delete_msg: 'Delete message',
         regenerate: 'Regenerate',
         edit_msg: 'Edit message',
+        message_edited: 'Edited',
+        save_edit: 'Save',
+        save_and_regenerate: 'Save and regenerate',
+        cancel_edit: 'Cancel',
+        edit_regenerate_confirm: 'This will remove {count} later messages and regenerate the reply. Continue?',
         reply_history: 'Reply history',
         reply_history_title: 'Reply generation history',
         reply_history_count: '{count} versions',
@@ -4828,6 +4872,8 @@ var i18n = {
         reply_history_current: 'Currently used',
         reply_history_use: 'Use this version',
         reply_history_empty: 'No reply history yet',
+        reply_history_user_input: 'User input',
+        reply_history_legacy_current: 'Legacy replies · current input',
         import_title: 'Import Character Card',
         import_desc: 'Supports SillyTavern',
         import_desc2: 'format JSON files.',
@@ -5642,6 +5688,7 @@ async function clearCustomBackgroundImage(options) {
 // - 不再使用 IndexedDB，彻底移除 idb 封装和相关复杂度
 
 var STORAGE_KEY = 'opentavern-data-v1';
+var MESSAGE_HISTORY_VERSION = 3;
 var STORAGE_CLEAR_KEY = 'opentavern-cleared-at';
 var STORAGE_BACKUP_PREFIX = 'opentavern-data-v1-backup-';
 var UI_THEME_CACHE_KEY = 'opentavern-ui-theme';
@@ -7008,6 +7055,7 @@ async function restoreFromStorageCandidate(candidate) {
 
         // 保存到当前主后端
         const dataToSave = {
+            messageHistoryVersion: MESSAGE_HISTORY_VERSION,
             settings: getSafeSettingsForPersist(),
             conversations: state.conversations,
             conversationOrder: state.conversationOrder,
@@ -7799,6 +7847,74 @@ function cloneJsonData(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
+function normalizeUserVersionRecord(record, fallbackTime) {
+    if (typeof record === 'string') {
+        return { id: makeId(), content: record, createdAt: fallbackTime || Date.now() };
+    }
+    if (!record || typeof record !== 'object' || typeof record.content === 'undefined') return null;
+    var createdAt = Number(record.createdAt || record.editedAt || fallbackTime || Date.now());
+    return {
+        id: record.id || makeId(),
+        content: String(record.content || ''),
+        createdAt: Number.isFinite(createdAt) ? createdAt : Date.now()
+    };
+}
+
+function ensureUserVersions(conv, msg) {
+    if (!msg || msg.role !== 'user') return [];
+    ensureMessageIdentity(msg);
+    var fallbackTime = Number(msg.createdAt || (conv && (conv.updated || conv.created)) || Date.now());
+    if (!Number.isFinite(fallbackTime)) fallbackTime = Date.now();
+    if (!msg.createdAt) msg.createdAt = fallbackTime;
+
+    var sourceVersions = Array.isArray(msg.userVersions) && msg.userVersions.length
+        ? msg.userVersions
+        : (Array.isArray(msg.editHistory) ? msg.editHistory : []);
+    var versions = sourceVersions.map(function(record) {
+        return normalizeUserVersionRecord(record, fallbackTime);
+    }).filter(Boolean);
+    var active = Number(msg.activeUserVersion);
+    var hasValidActive = Number.isInteger(active) && active >= 0 && active < versions.length;
+
+    if (hasValidActive) {
+        versions[active].content = String(msg.content || versions[active].content || '');
+    } else {
+        var currentContent = String(msg.content || '');
+        active = versions.findIndex(function(version) { return version.content === currentContent; });
+        if (active < 0) {
+            versions.push({ id: makeId(), content: currentContent, createdAt: fallbackTime });
+            active = versions.length - 1;
+        }
+    }
+
+    msg.userVersions = versions;
+    msg.activeUserVersion = active;
+    msg.content = versions[active] ? versions[active].content : String(msg.content || '');
+    delete msg.editHistory;
+    if (msg.editedAt != null) {
+        var editedAt = Number(msg.editedAt);
+        if (Number.isFinite(editedAt)) msg.editedAt = editedAt;
+        else delete msg.editedAt;
+    }
+    return msg.userVersions;
+}
+
+function selectOrCreateUserVersion(conv, msg, content) {
+    var versions = ensureUserVersions(conv, msg);
+    var active = Number(msg.activeUserVersion);
+    if (versions[active]) versions[active].content = String(msg.content || '');
+    var nextContent = String(content || '');
+    var next = versions.findIndex(function(version) { return version.content === nextContent; });
+    if (next < 0) {
+        versions.push({ id: makeId(), content: nextContent, createdAt: Date.now() });
+        next = versions.length - 1;
+    }
+    msg.activeUserVersion = next;
+    msg.content = versions[next].content;
+    msg.editedAt = Date.now();
+    return versions[next];
+}
+
 function createResponseMessageSnapshot(msg) {
     var snapshot = {};
     Object.keys(msg || {}).forEach(function(key) {
@@ -7824,8 +7940,38 @@ function getLinkedSecondStageMessages(conv, parentMsg) {
     });
 }
 
-function createResponseVersionRecord(conv, msg, createdAt) {
+function getTurnUserMessage(conv, assistantMsg) {
+    if (!conv || !assistantMsg || !Array.isArray(conv.messages)) return null;
+    var anchor = assistantMsg;
+    if (assistantMsg.stage === 'second' && assistantMsg.parentId) {
+        anchor = conv.messages.find(function(item) {
+            return item && item.id === assistantMsg.parentId;
+        }) || assistantMsg;
+    }
+    var anchorIndex = conv.messages.indexOf(anchor);
+    if (anchorIndex < 0) anchorIndex = conv.messages.indexOf(assistantMsg);
+    for (var i = anchorIndex - 1; i >= 0; i--) {
+        if (conv.messages[i] && conv.messages[i].role === 'user') return conv.messages[i];
+    }
+    return null;
+}
+
+function getResponseUserVersionLink(conv, msg) {
+    var userMsg = getTurnUserMessage(conv, msg);
+    if (!userMsg) return null;
+    var userVersions = ensureUserVersions(conv, userMsg);
+    var active = Number(userMsg.activeUserVersion);
+    var userVersion = userVersions[active];
+    if (!userVersion) return null;
     return {
+        userMessageId: userMsg.id,
+        userVersionId: userVersion.id,
+        userContent: userVersion.content
+    };
+}
+
+function createResponseVersionRecord(conv, msg, createdAt) {
+    var record = {
         id: makeId(),
         createdAt: createdAt || Date.now(),
         message: createResponseMessageSnapshot(msg),
@@ -7833,6 +7979,9 @@ function createResponseVersionRecord(conv, msg, createdAt) {
             ? []
             : getLinkedSecondStageMessages(conv, msg).map(function(linked) { return createLinkedResponseMessageSnapshot(linked); })
     };
+    var userLink = getResponseUserVersionLink(conv, msg);
+    if (userLink) Object.assign(record, userLink);
+    return record;
 }
 
 function normalizeResponseVersionRecord(record, conv, msg) {
@@ -7845,7 +7994,7 @@ function normalizeResponseVersionRecord(record, conv, msg) {
     var messageSnapshot = record.message && typeof record.message === 'object'
         ? createResponseMessageSnapshot(record.message)
         : createResponseMessageSnapshot(msg);
-    return {
+    var normalized = {
         id: record.id || makeId(),
         createdAt: Number(record.createdAt || record.created || Date.now()),
         message: messageSnapshot,
@@ -7853,6 +8002,12 @@ function normalizeResponseVersionRecord(record, conv, msg) {
             ? record.linkedMessages.map(function(linked) { return createLinkedResponseMessageSnapshot(linked); })
             : []
     };
+    // Missing association fields are intentionally preserved as legacy records.
+    // Switching those versions changes only the assistant reply.
+    if (record.userMessageId) normalized.userMessageId = String(record.userMessageId);
+    if (record.userVersionId) normalized.userVersionId = String(record.userVersionId);
+    if (typeof record.userContent !== 'undefined') normalized.userContent = String(record.userContent || '');
+    return normalized;
 }
 
 function ensureResponseVersions(conv, msg) {
@@ -7914,6 +8069,7 @@ function normalizeConversation(conv, options) {
 
     conv.messages.forEach(function(msg) {
         if (msg && msg.role === 'assistant') ensureResponseVersions(conv, msg);
+        if (msg && msg.role === 'user') ensureUserVersions(conv, msg);
     });
 
     return conv;
@@ -8352,6 +8508,14 @@ function renderResponseHistoryButton(conv, msg, actualIdx) {
         '<span class="msg-history-count">' + versions.length + '</span></button>';
 }
 
+function renderMessageEditedLabel(msg) {
+    if (!msg || msg.role !== 'user' || !msg.editedAt) return '';
+    var label = t('message_edited');
+    var date = new Date(msg.editedAt);
+    var title = Number.isNaN(date.getTime()) ? label : label + ' · ' + date.toLocaleString();
+    return '<span class="msg-edited-label" title="' + escapeHtml(title) + '">' + escapeHtml(label) + '</span>';
+}
+
 // 流式完成后增量追加最终消息（避免全量重绘导致滚动跳到底部）
 function appendFinalAssistantMessage(conv, fullContent, fullCot) {
     if (!conv || !dom.messagesContainer || !fullContent) return;
@@ -8601,6 +8765,7 @@ var _persistTimeout = null;
 
 function persistState(immediate) {
     const dataToSave = {
+        messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         settings: getSafeSettingsForPersist(),
         conversations: state.conversations,
         conversationOrder: state.conversationOrder,
@@ -16803,7 +16968,7 @@ function exportConversation(id) {
         payload = conv;
     }
     downloadJsonFile(
-        { version: 3, type: 'opentavern-export', messageHistoryVersion: 1, exported_at: new Date().toISOString(), conversations: [payload] },
+        { version: 3, type: 'opentavern-export', messageHistoryVersion: MESSAGE_HISTORY_VERSION, exported_at: new Date().toISOString(), conversations: [payload] },
         (conv.title || 'conversation').replace(/[^a-zA-Z0-9一-鿿]/g, '_') + '.json'
     );
 }
@@ -16823,7 +16988,7 @@ function exportAllConversations() {
     var exportData = {
         version: 3,
         type: 'opentavern-full-export',
-        messageHistoryVersion: 1,
+        messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         exported_at: new Date().toISOString(),
         settings: getSafeSettingsForPersist(),
         conversations: convs,
@@ -17359,6 +17524,7 @@ function renderMessages() {
                         </button>
                         ${renderSpeakButton(actualIdx)}
                         <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                        ${isUser ? renderMessageEditedLabel(msg) : ''}
                         ${!isUser ? `
                         <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
@@ -17408,6 +17574,7 @@ function renderMessages() {
         html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
         html += renderSpeakButton(actualIdx);
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
+        if (isUser) html += renderMessageEditedLabel(msg);
         if (!isUser) {
             html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
             html += renderResponseHistoryButton(conv, msg, actualIdx);
@@ -17469,6 +17636,7 @@ function renderMessagesFullHistory(conv) {
         html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
         html += renderSpeakButton(actualIdx);
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
+        if (isUser) html += renderMessageEditedLabel(msg);
         if (!isUser) {
             html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
             html += renderResponseHistoryButton(conv, msg, actualIdx);
@@ -18105,6 +18273,95 @@ function closeReplyHistory() {
     if (dom.replyHistoryModal) dom.replyHistoryModal.classList.add('hidden');
 }
 
+function getResponseHistoryGroups(conv, msg, versions) {
+    var currentUser = getTurnUserMessage(conv, msg);
+    var currentUserVersion = null;
+    if (currentUser) {
+        var userVersions = ensureUserVersions(conv, currentUser);
+        currentUserVersion = userVersions[currentUser.activeUserVersion] || null;
+    }
+    var groups = [];
+    var byKey = {};
+
+    versions.forEach(function(version, index) {
+        var isLegacy = !version.userVersionId;
+        var key = isLegacy
+            ? 'user:' + (currentUserVersion ? currentUserVersion.id : 'legacy-none')
+            : 'user:' + version.userVersionId;
+        var group = byKey[key];
+        if (!group) {
+            var content = typeof version.userContent !== 'undefined' ? version.userContent : '';
+            if (!content && !isLegacy && currentUser) {
+                var linked = currentUser.userVersions.find(function(userVersion) {
+                    return userVersion.id === version.userVersionId;
+                });
+                if (linked) content = linked.content;
+            }
+            if (isLegacy && currentUserVersion) content = currentUserVersion.content;
+            group = { key: key, content: content, hasLegacy: false, hasLinked: false, versions: [] };
+            byKey[key] = group;
+            groups.push(group);
+        }
+        group.hasLegacy = group.hasLegacy || isLegacy;
+        group.hasLinked = group.hasLinked || !isLegacy;
+        group.versions.push({ version: version, index: index });
+    });
+    return groups;
+}
+
+function restoreResponseUserVersion(conv, assistantMsg, responseVersion) {
+    if (!responseVersion || !responseVersion.userVersionId) return null;
+    var userMsg = null;
+    if (responseVersion.userMessageId) {
+        userMsg = conv.messages.find(function(item) {
+            return item && item.role === 'user' && item.id === responseVersion.userMessageId;
+        }) || null;
+    }
+    if (!userMsg) userMsg = getTurnUserMessage(conv, assistantMsg);
+    if (!userMsg) return null;
+
+    var versions = ensureUserVersions(conv, userMsg);
+    var targetIndex = versions.findIndex(function(version) {
+        return version.id === responseVersion.userVersionId;
+    });
+    if (targetIndex < 0 && typeof responseVersion.userContent !== 'undefined') {
+        versions.push({
+            id: responseVersion.userVersionId,
+            content: String(responseVersion.userContent || ''),
+            createdAt: Number(responseVersion.createdAt || Date.now())
+        });
+        targetIndex = versions.length - 1;
+    }
+    if (targetIndex < 0) return null;
+
+    var changed = userMsg.activeUserVersion !== targetIndex || userMsg.content !== versions[targetIndex].content;
+    userMsg.activeUserVersion = targetIndex;
+    userMsg.content = versions[targetIndex].content;
+    if (versions.length > 1 && !userMsg.editedAt) {
+        userMsg.editedAt = Number(responseVersion.createdAt || Date.now());
+    }
+    return { message: userMsg, index: conv.messages.indexOf(userMsg), changed: changed };
+}
+
+function renderResponseHistoryVersion(msg, row) {
+    var version = row.version;
+    var index = row.index;
+    var isCurrent = index === msg.activeResponseVersion;
+    var date = version.createdAt ? new Date(version.createdAt).toLocaleString() : '';
+    var snapshot = version.message || {};
+    return '<article class="rounded-2xl border ' + (isCurrent ? 'border-amber-500/50 bg-amber-500/10' : 'border-white/10 bg-white/5') + ' p-3 sm:p-4">' +
+        '<div class="flex items-center justify-between gap-3 mb-3">' +
+            '<div class="min-w-0"><span class="text-xs font-semibold text-zinc-200">' + escapeHtml(t('reply_history_version').replace('{number}', index + 1)) + '</span>' +
+            (date ? '<span class="text-[10px] text-zinc-500 ml-2">' + escapeHtml(date) + '</span>' : '') + '</div>' +
+            (isCurrent
+                ? '<span class="flex-shrink-0 text-[10px] font-semibold text-amber-300">' + escapeHtml(t('reply_history_current')) + '</span>'
+                : '<button class="reply-history-use px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/15 text-zinc-200 transition-colors" data-version-idx="' + index + '">' + escapeHtml(t('reply_history_use')) + '</button>') +
+        '</div>' +
+        (snapshot.cot ? renderCotBlock(snapshot.cot) : '') +
+        '<div class="msg-bubble max-w-none">' + renderMessageBubbleContent(snapshot, false) + '</div>' +
+    '</article>';
+}
+
 function openReplyHistory(actualIdx) {
     var conv = getActiveConv();
     if (!conv) return;
@@ -18118,21 +18375,16 @@ function openReplyHistory(actualIdx) {
     if (!versions.length) {
         dom.replyHistoryList.innerHTML = '<p class="text-sm text-zinc-500 text-center py-10">' + escapeHtml(t('reply_history_empty')) + '</p>';
     } else {
-        dom.replyHistoryList.innerHTML = versions.map(function(version, index) {
-            var isCurrent = index === msg.activeResponseVersion;
-            var date = version.createdAt ? new Date(version.createdAt).toLocaleString() : '';
-            var snapshot = version.message || {};
-            return '<article class="rounded-2xl border ' + (isCurrent ? 'border-amber-500/50 bg-amber-500/10' : 'border-white/10 bg-white/5') + ' p-3 sm:p-4">' +
-                '<div class="flex items-center justify-between gap-3 mb-3">' +
-                    '<div class="min-w-0"><span class="text-xs font-semibold text-zinc-200">' + escapeHtml(t('reply_history_version').replace('{number}', index + 1)) + '</span>' +
-                    (date ? '<span class="text-[10px] text-zinc-500 ml-2">' + escapeHtml(date) + '</span>' : '') + '</div>' +
-                    (isCurrent
-                        ? '<span class="flex-shrink-0 text-[10px] font-semibold text-amber-300">' + escapeHtml(t('reply_history_current')) + '</span>'
-                        : '<button class="reply-history-use px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/15 text-zinc-200 transition-colors" data-version-idx="' + index + '">' + escapeHtml(t('reply_history_use')) + '</button>') +
+        var groups = getResponseHistoryGroups(conv, msg, versions);
+        dom.replyHistoryList.innerHTML = groups.map(function(group) {
+            var groupLabel = group.hasLinked ? t('reply_history_user_input') : t('reply_history_legacy_current');
+            return '<section class="reply-history-user-group space-y-2">' +
+                '<div class="border-l-2 border-amber-500/40 pl-3 py-1">' +
+                    '<div class="text-[10px] font-semibold uppercase text-amber-400">' + escapeHtml(groupLabel) + '</div>' +
+                    '<p class="mt-1 text-xs leading-relaxed text-zinc-400 whitespace-pre-wrap break-words max-h-24 overflow-y-auto">' + escapeHtml(group.content || '') + '</p>' +
                 '</div>' +
-                (snapshot.cot ? renderCotBlock(snapshot.cot) : '') +
-                '<div class="msg-bubble max-w-none">' + renderMessageBubbleContent(snapshot, false) + '</div>' +
-            '</article>';
+                group.versions.map(function(row) { return renderResponseHistoryVersion(msg, row); }).join('') +
+            '</section>';
         }).join('');
     }
     dom.replyHistoryModal.classList.remove('hidden');
@@ -18151,6 +18403,7 @@ function switchResponseVersion(actualIdx, versionIdx) {
 
     var stableId = msg.id;
     var selected = versions[versionIdx];
+    var restoredUser = restoreResponseUserVersion(conv, msg, selected);
     if (msg.stage !== 'second') removeLinkedSecondStageMessages(conv, msg);
 
     Object.keys(msg).forEach(function(key) { delete msg[key]; });
@@ -18177,6 +18430,9 @@ function switchResponseVersion(actualIdx, versionIdx) {
     conv.updated = Date.now();
     conv._wiCache = null;
     conv._lastRenderedVisibleCount = 0;
+    if (restoredUser && restoredUser.changed && restoredUser.index >= 0) {
+        invalidateConversationAfterUserEdit(conv, restoredUser.index);
+    }
     persistState();
     renderMessagesOnly();
     renderConversationListOnly();
@@ -18682,99 +18938,209 @@ function copyMessageText(text) {
     }
 }
 
-/**
- * 内联编辑消息内容（支持用户消息和助手消息）
- * 通过传入触发的按钮元素来准确定位对应的气泡 DOM
- */
+function prepareUserEditRegeneration(conv, userMsg, actualIdx) {
+    var suffix = conv.messages.slice(actualIdx + 1);
+    var nextUserOffset = suffix.findIndex(function(item) { return item && item.role === 'user'; });
+    var originalTurn = nextUserOffset >= 0 ? suffix.slice(0, nextUserOffset) : suffix;
+    var oldMainReply = originalTurn.find(function(item) {
+        return item && item.role === 'assistant' && item.stage !== 'second';
+    });
+
+    delete conv._pendingResponseRegeneration;
+    if (oldMainReply) {
+        ensureMessageIdentity(oldMainReply, 'main');
+        syncActiveResponseVersion(conv, oldMainReply);
+        var linked = getLinkedSecondStageMessages(conv, oldMainReply);
+        conv._pendingResponseRegeneration = {
+            targetId: oldMainReply.id,
+            stage: 'main',
+            insertIndex: actualIdx + 1,
+            responseVersions: cloneJsonData(oldMainReply.responseVersions || []),
+            activeResponseVersion: oldMainReply.activeResponseVersion,
+            messages: [oldMainReply].concat(linked).map(function(item) { return cloneJsonData(item); })
+        };
+    }
+
+    conv.messages.splice(actualIdx + 1);
+    return suffix.filter(function(item) { return item && item.role !== 'system'; }).length;
+}
+
+function invalidateConversationAfterUserEdit(conv, actualIdx) {
+    var bubbleIndex = conv.messages.slice(0, actualIdx + 1).filter(function(item) {
+        return item && item.role !== 'system';
+    }).length - 1;
+    if (Array.isArray(conv.summaries)) {
+        conv.summaries = conv.summaries.filter(function(summary) {
+            return typeof summary.coveredEnd === 'number' && summary.coveredEnd < bubbleIndex;
+        });
+    }
+    conv._wiCache = null;
+    conv._wiBudgetWarning = false;
+    conv._wiTimedEffects = {};
+    conv._lastRenderedVisibleCount = 0;
+}
+
+function generateAfterUserEdit(conv) {
+    var lastMsg = conv && conv.messages && conv.messages[conv.messages.length - 1];
+    if (!conv || !lastMsg || lastMsg.role !== 'user') return;
+
+    if (isGroupChat(conv)) {
+        var mentioned = parseGroupMention(lastMsg.content || '', conv);
+        conv._nextGroupSpeaker = mentioned || getNextGroupSpeaker(conv);
+    }
+
+    persistState();
+    requestFullRender();
+
+    var start = function() {
+        streamChat(
+            function onToken(token, fullContent, fullCot) {
+                updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
+            },
+            handlePrimaryAssistantComplete,
+            function onError(err) {
+                var streamingEl = document.getElementById('streamingMsg');
+                if (streamingEl) streamingEl.remove();
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                restoreFailedResponseRegeneration(conv);
+                renderMessagesOnly();
+                alert('Error: ' + (err.message || err));
+            }
+        );
+        updateInputState();
+    };
+
+    if (isWebLLMBackend()) {
+        ensureWebLLMEngine(getWebLLMModelId()).then(start).catch(function(e) {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            restoreFailedResponseRegeneration(conv);
+            renderMessagesOnly();
+            alert('Error: ' + (e.message || e));
+        });
+    } else {
+        start();
+    }
+}
+
+/** Inline editor for both user and assistant messages. */
 function editMessage(actualIdx, triggerBtn) {
     var conv = getActiveConv();
-    if (!conv || !conv.messages[actualIdx]) return;
-    if (state.isGenerating) return; // 生成中禁止编辑
+    if (!conv || !conv.messages[actualIdx] || state.isGenerating) return;
 
     var msg = conv.messages[actualIdx];
     var originalContent = msg.content || '';
-
-    // 找到对应的 msg-wrapper 和 bubble
     var bubble = null;
     if (triggerBtn) {
         var wrapper = triggerBtn.closest('.msg-wrapper');
         if (wrapper) bubble = wrapper.querySelector('.msg-bubble');
     }
     if (!bubble) {
-        // 兜底：通过 data-msg-idx 查找
         var btn = dom.messagesContainer.querySelector('.msg-action-btn[data-action="edit"][data-msg-idx="' + actualIdx + '"]');
         if (btn) {
-            var w = btn.closest('.msg-wrapper');
-            if (w) bubble = w.querySelector('.msg-bubble');
+            var fallbackWrapper = btn.closest('.msg-wrapper');
+            if (fallbackWrapper) bubble = fallbackWrapper.querySelector('.msg-bubble');
         }
     }
-    if (!bubble) {
-        // 最后兜底：直接全量重渲染后进入编辑（较少发生）
-        conv.messages[actualIdx].content = originalContent; // 占位
-        renderMessagesOnly();
-        return;
-    }
+    if (!bubble) return;
 
-    // 记录原始气泡的实际渲染宽度（关键：保留原有对话框大小）
-    var originalBubbleWidth = bubble.offsetWidth;
-
-    // 创建编辑态 textarea（保留原有宽度 + 允许高度自动扩展）
-    var ta = document.createElement('textarea');
-    ta.value = originalContent;
-    // 注意：不再使用 w-full，而是通过 JS 精确设置宽度，保留原消息气泡的视觉宽度
-    ta.className = 'px-3 py-2.5 glass rounded-2xl text-[0.95rem] text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 resize-y leading-relaxed';
-    ta.style.fontFamily = 'inherit';
-    ta.style.boxSizing = 'border-box';
-    ta.style.width = originalBubbleWidth + 'px';
-    ta.style.maxWidth = '100%'; // 防止极端情况下溢出
-
-    // 短消息保护：给予一个最小可用编辑宽度，避免极短消息编辑极度狭窄
-    // 但仍尽量尊重原气泡的实际宽度
-    if (originalBubbleWidth < 280) {
-        ta.style.minWidth = Math.min(280, originalBubbleWidth * 1.15) + 'px';
-    }
-
-    // 保存原始内容以便取消
     var originalHTML = bubble.innerHTML;
-    bubble.innerHTML = '';
-    bubble.appendChild(ta);
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
+    var originalBubbleWidth = bubble.offsetWidth;
+    var form = document.createElement('div');
+    form.className = 'msg-edit-form';
+    form.style.width = Math.max(280, originalBubbleWidth) + 'px';
+    form.style.maxWidth = '100%';
 
-    // 自动高度调整（编辑长消息时更友好）
+    var ta = document.createElement('textarea');
+    ta.className = 'msg-edit-textarea';
+    ta.value = originalContent;
+    ta.setAttribute('aria-label', t('edit_msg'));
+
+    var actions = document.createElement('div');
+    actions.className = 'msg-edit-actions';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'msg-edit-btn';
+    cancelBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg><span>' + escapeHtml(t('cancel_edit')) + '</span>';
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'msg-edit-btn primary';
+    var saveLabel = msg.role === 'user' ? t('save_and_regenerate') : t('save_edit');
+    saveBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span>' + escapeHtml(saveLabel) + '</span>';
+    actions.appendChild(cancelBtn);
+    actions.appendChild(saveBtn);
+    form.appendChild(ta);
+    form.appendChild(actions);
+    bubble.innerHTML = '';
+    bubble.appendChild(form);
+
+    var saving = false;
     function autoResizeTextarea() {
         ta.style.height = 'auto';
-        var maxHeight = 420; // 最大高度限制
-        ta.style.height = Math.min(ta.scrollHeight, maxHeight) + 'px';
+        ta.style.height = Math.min(ta.scrollHeight, 420) + 'px';
+        ta.classList.remove('is-invalid');
+        saveBtn.disabled = !ta.value.trim();
     }
-    ta.addEventListener('input', autoResizeTextarea);
-    // 初始自适应
-    setTimeout(autoResizeTextarea, 0);
-
-    function saveEdit() {
-        var newVal = ta.value.trim();
-        if (newVal !== originalContent) {
-            conv.messages[actualIdx].content = newVal;
-            if (conv.messages[actualIdx].role === 'assistant') {
-                syncActiveResponseVersion(conv, conv.messages[actualIdx]);
-            }
-            conv.updated = Date.now();
-            conv._wiCache = null;
-            conv._lastRenderedVisibleCount = 0;
-            persistState();
-            renderMessagesOnly();
-            renderConversationListOnly();
-        } else {
-            // 内容没变，直接恢复
-            bubble.innerHTML = originalHTML;
-        }
-    }
-
     function cancelEdit() {
+        if (saving) return;
         bubble.innerHTML = originalHTML;
     }
+    async function saveEdit() {
+        if (saving) return;
+        var newVal = ta.value.trim();
+        if (!newVal) {
+            ta.classList.add('is-invalid');
+            ta.focus();
+            return;
+        }
+        if (newVal === originalContent) {
+            cancelEdit();
+            return;
+        }
 
-    ta.addEventListener('blur', saveEdit);
+        saving = true;
+        saveBtn.disabled = true;
+        if (msg.role === 'user') {
+            var suffix = conv.messages.slice(actualIdx + 1).filter(function(item) {
+                return item && item.role !== 'system';
+            });
+            var hasLaterUserTurn = suffix.some(function(item) { return item.role === 'user'; });
+            if (hasLaterUserTurn) {
+                var confirmText = t('edit_regenerate_confirm').replace('{count}', suffix.length);
+                var confirmed = await showGlassConfirm(confirmText, {
+                    title: t('edit_msg'),
+                    okText: t('save_and_regenerate')
+                });
+                if (!confirmed) {
+                    saving = false;
+                    saveBtn.disabled = false;
+                    ta.focus();
+                    return;
+                }
+            }
+
+            selectOrCreateUserVersion(conv, msg, newVal);
+            prepareUserEditRegeneration(conv, msg, actualIdx);
+            invalidateConversationAfterUserEdit(conv, actualIdx);
+            conv.updated = Date.now();
+            generateAfterUserEdit(conv);
+            return;
+        }
+
+        msg.content = newVal;
+        syncActiveResponseVersion(conv, msg);
+        conv.updated = Date.now();
+        conv._wiCache = null;
+        conv._lastRenderedVisibleCount = 0;
+        persistState();
+        renderMessagesOnly();
+        renderConversationListOnly();
+    }
+
+    ta.addEventListener('input', autoResizeTextarea);
+    cancelBtn.addEventListener('click', cancelEdit);
+    saveBtn.addEventListener('click', saveEdit);
     ta.addEventListener('keydown', function(e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
@@ -18784,6 +19150,9 @@ function editMessage(actualIdx, triggerBtn) {
             cancelEdit();
         }
     });
+    autoResizeTextarea();
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
 // ==================== Send Message ====================
@@ -18794,7 +19163,15 @@ function sendMessage() {
     var conv = getActiveConv();
     if (!conv) return;
 
-    conv.messages.push({ role: 'user', content: text });
+    var userCreatedAt = Date.now();
+    conv.messages.push({
+        role: 'user',
+        content: text,
+        id: makeId(),
+        createdAt: userCreatedAt,
+        userVersions: [{ id: makeId(), content: text, createdAt: userCreatedAt }],
+        activeUserVersion: 0
+    });
     conv.updated = Date.now();
     conv._wiBudgetWarning = false; // clear previous budget warning on new turn
     if (conv.title === t('title_new_chat_match')) {
