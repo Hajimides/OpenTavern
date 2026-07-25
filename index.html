@@ -1785,6 +1785,20 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
             </div>
             <div>
                 <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_frequency_penalty">频率惩罚</label>
+                    <span id="freqPenaltyVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0</span>
+                </div>
+                <input type="range" id="frequencyPenalty" min="-2" max="2" step="0.05" value="0" class="w-full">
+            </div>
+            <div>
+                <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_presence_penalty">存在惩罚</label>
+                    <span id="presPenaltyVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0</span>
+                </div>
+                <input type="range" id="presencePenalty" min="-2" max="2" step="0.05" value="0" class="w-full">
+            </div>
+            <div>
+                <div class="flex items-center justify-between mb-1.5">
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_top_p">Top P</label>
                     <span id="topPVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0.9</span>
                 </div>
@@ -3849,6 +3863,8 @@ var i18n = {
         settings_context_length: '上下文长度（对话气泡数）',
         settings_max_tokens: '最大回复 Token 数',
         settings_temperature: '温度',
+        settings_frequency_penalty: '频率惩罚',
+        settings_presence_penalty: '存在惩罚',
         settings_top_p: 'Top P',
         settings_user_name: '你的名字（替换 {{user}}）',
         settings_system_prompt: '自定义系统提示词',
@@ -4355,6 +4371,8 @@ var i18n = {
         settings_context_length: '上下文長度（對話氣泡數）',
         settings_max_tokens: '最大回覆 Token 數',
         settings_temperature: '溫度',
+        settings_frequency_penalty: '頻率懲罰',
+        settings_presence_penalty: '存在懲罰',
         settings_top_p: 'Top P',
         settings_user_name: '你的名字（替換 {{user}}）',
         settings_system_prompt: '自訂系統提示詞',
@@ -4814,6 +4832,8 @@ var i18n = {
         settings_context_length: 'Context Length (chat bubbles)',
         settings_max_tokens: 'Max Response Tokens',
         settings_temperature: 'Temperature',
+        settings_frequency_penalty: 'Frequency Penalty',
+        settings_presence_penalty: 'Presence Penalty',
         settings_top_p: 'Top P',
         settings_user_name: 'Your Name (replaces {{user}})',
         settings_system_prompt: 'Custom System Prompt',
@@ -7242,6 +7262,8 @@ function defaultSettings() {
         contextLength: 20,
         maxTokens: 8192,
         temperature: 0.7,
+        frequencyPenalty: 0,
+        presencePenalty: 0,
         topP: 0.9,
         userName: 'User',
         systemPrompt: '',
@@ -11589,6 +11611,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         messages: messages,
         max_tokens: requestOptions.maxTokens || settings.maxTokens,
         temperature: typeof requestOptions.temperature === 'number' ? requestOptions.temperature : settings.temperature,
+        frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
+        presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
         stream: true
     };
@@ -12004,6 +12028,8 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         messages: messages,
         max_tokens: requestOptions.maxTokens || settings.maxTokens || 8192,
         temperature: typeof requestOptions.temperature === 'number' ? requestOptions.temperature : (typeof settings.temperature === 'number' ? settings.temperature : 0.7),
+        frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
+        presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : (typeof settings.topP === 'number' ? settings.topP : 0.9),
         stream: true
     };
@@ -16455,7 +16481,7 @@ function cacheDom() {
         'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
-        'maxTokens','maxTokensVal','temperature','tempVal','topP','topPVal',
+        'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
         'userName','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','userDescription',
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetImportFile','stPresetStatus','stPresetList',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
@@ -19774,6 +19800,16 @@ function bindEvents() {
         dom.maxTokensVal.textContent = state.settings.maxTokens;
         dom.temperature.value = state.settings.temperature;
         dom.tempVal.textContent = state.settings.temperature;
+        if (dom.frequencyPenalty) {
+            var fpLoad = typeof state.settings.frequencyPenalty === 'number' ? state.settings.frequencyPenalty : 0;
+            dom.frequencyPenalty.value = fpLoad;
+            if (dom.freqPenaltyVal) dom.freqPenaltyVal.textContent = fpLoad;
+        }
+        if (dom.presencePenalty) {
+            var ppLoad = typeof state.settings.presencePenalty === 'number' ? state.settings.presencePenalty : 0;
+            dom.presencePenalty.value = ppLoad;
+            if (dom.presPenaltyVal) dom.presPenaltyVal.textContent = ppLoad;
+        }
         dom.topP.value = state.settings.topP;
         dom.topPVal.textContent = state.settings.topP;
         dom.userName.value = state.settings.userName;
@@ -20137,6 +20173,14 @@ function bindEvents() {
         state.settings.contextLength = parseInt(dom.contextLength.value) || 20;
         state.settings.maxTokens = parseInt(dom.maxTokens.value) || 8192;
         state.settings.temperature = parseFloat(dom.temperature.value) || 0.7;
+        if (dom.frequencyPenalty) {
+            var fpSave = parseFloat(dom.frequencyPenalty.value);
+            state.settings.frequencyPenalty = Number.isFinite(fpSave) ? fpSave : 0;
+        }
+        if (dom.presencePenalty) {
+            var ppSave = parseFloat(dom.presencePenalty.value);
+            state.settings.presencePenalty = Number.isFinite(ppSave) ? ppSave : 0;
+        }
         state.settings.topP = parseFloat(dom.topP.value) || 0.9;
         state.settings.userName = dom.userName.value.trim() || 'User';
         state.settings.systemPrompt = dom.systemPrompt.value.trim();
@@ -20289,6 +20333,8 @@ function bindEvents() {
     bindSlider(dom.contextLength, dom.contextLenVal);
     bindSlider(dom.maxTokens, dom.maxTokensVal);
     bindSlider(dom.temperature, dom.tempVal);
+    if (dom.frequencyPenalty && dom.freqPenaltyVal) bindSlider(dom.frequencyPenalty, dom.freqPenaltyVal);
+    if (dom.presencePenalty && dom.presPenaltyVal) bindSlider(dom.presencePenalty, dom.presPenaltyVal);
     bindSlider(dom.topP, dom.topPVal);
     if (dom.ttsSpeed && dom.ttsSpeedVal) bindSlider(dom.ttsSpeed, dom.ttsSpeedVal);
     if (dom.twoStageTemperature && dom.twoStageTempVal) bindSlider(dom.twoStageTemperature, dom.twoStageTempVal);
