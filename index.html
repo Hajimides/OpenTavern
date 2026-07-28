@@ -225,6 +225,32 @@ body.has-custom-background #backgroundImportBtn {
 .msg-actions { display: flex; gap: 4px; margin-top: 6px; opacity: 0; transition: opacity 0.2s ease; }
 .msg-wrapper:hover .msg-actions { opacity: 1; }
 .msg-user .msg-actions { justify-content: flex-end; }
+/* Per-message token usage (display-only; data may exist on msg.usage regardless) */
+.msg-token-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 4px;
+    font-size: 10px;
+    line-height: 1.4;
+    color: #71717a;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+}
+.msg-user .msg-token-meta { justify-content: flex-end; }
+.msg-token-meta .msg-token-part {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+}
+.msg-token-meta .msg-token-icon {
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+    opacity: 0.85;
+}
 .msg-action-btn {
     width: 28px; height: 28px; border-radius: 8px;
     display: flex; align-items: center; justify-content: center;
@@ -1144,6 +1170,14 @@ body.theme-new-light #tokenBar {
 
 body.theme-new-dark #tokenBar {
     opacity: 0.76;
+}
+
+body.theme-new-light .msg-token-meta {
+    color: #9ca3af;
+}
+
+body.theme-new-dark .msg-token-meta {
+    color: #71717a;
 }
 
 body.theme-new-light .msg-wrapper,
@@ -2181,6 +2215,17 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                 </div>
                 <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
                     <input type="checkbox" id="showReplyAvatar" class="sr-only peer">
+                    <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                </label>
+            </div>
+            <hr class="border-white/5">
+            <div class="flex items-center justify-between">
+                <div>
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_show_msg_token_usage_label">显示消息 Token 统计</label>
+                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_show_msg_token_usage_hint">启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。</p>
+                </div>
+                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                    <input type="checkbox" id="showMsgTokenUsage" class="sr-only peer">
                     <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
                 </label>
             </div>
@@ -4216,6 +4261,10 @@ var i18n = {
         settings_low_power_hint: '开启后暂停背景 WebGL 动画、关闭玻璃模糊（backdrop-filter），并精简部分过渡动画。可显著降低手机 GPU/CPU 负载与发热。随时可关闭，不影响聊天功能。',
         settings_show_reply_avatar_label: '显示回复头像',
         settings_show_reply_avatar_hint: '启用后在助手消息气泡上方显示角色小头像（头像在左、名字在右，与导航栏相同图片）；无图片时显示名称首字母。默认关闭。',
+        settings_show_msg_token_usage_label: '显示消息 Token 统计',
+        settings_show_msg_token_usage_hint: '启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。',
+        msg_token_usage_cached: 'cached',
+        msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理后端',
         settings_backend_remote: '远程 API（OpenAI 兼容）',
         settings_backend_webllm: '浏览器本地 (WebLLM)',
@@ -4724,6 +4773,10 @@ var i18n = {
         settings_low_power_hint: '開啟後暫停背景 WebGL 動畫、關閉玻璃模糊（backdrop-filter），並精簡部分過渡動畫。可顯著降低手機 GPU/CPU 負載與發熱。隨時可關閉，不影響聊天功能。',
         settings_show_reply_avatar_label: '顯示回覆頭像',
         settings_show_reply_avatar_hint: '啟用後在助手訊息氣泡上方顯示角色小頭像（頭像在左、名字在右，與導覽列相同圖片）；無圖片時顯示名稱首字母。預設關閉。',
+        settings_show_msg_token_usage_label: '顯示訊息 Token 統計',
+        settings_show_msg_token_usage_hint: '啟用後在助手氣泡下方顯示本輪輸入/輸出 Token 與生成速度。僅控制介面顯示；有 API 資料時仍會寫入訊息，舊訊息無資料則不顯示。預設關閉。',
+        msg_token_usage_cached: 'cached',
+        msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理後端',
         settings_backend_remote: '遠端 API（OpenAI 相容）',
         settings_backend_webllm: '瀏覽器本地 (WebLLM)',
@@ -5184,6 +5237,10 @@ var i18n = {
         settings_low_power_hint: 'Pauses the animated WebGL background, disables glass blur (backdrop-filter), and reduces heavy transitions/animations. Significantly lowers mobile GPU/CPU load and heat. Can be turned off anytime; does not affect chat, summaries, or any functionality.',
         settings_show_reply_avatar_label: 'Show reply avatars',
         settings_show_reply_avatar_hint: 'When enabled, show a small character avatar above assistant bubbles (avatar left, name right; same image as the top bar). Falls back to the name initial if no image. Off by default.',
+        settings_show_msg_token_usage_label: 'Show message token stats',
+        settings_show_msg_token_usage_hint: 'When enabled, show prompt/completion tokens and generation speed under assistant bubbles. Display only — usage is still stored when the API provides it; older messages without data stay hidden. Off by default.',
+        msg_token_usage_cached: 'cached',
+        msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: 'Inference Backend',
         settings_backend_remote: 'Remote API (OpenAI compatible)',
         settings_backend_webllm: 'Browser Local (WebLLM)',
@@ -7373,6 +7430,9 @@ function defaultSettings() {
         // 助手回复气泡上方显示角色小头像（默认关闭）
         showReplyAvatar: false,
 
+        // 助手气泡下方显示本轮 token 统计（仅控制显示层；usage 有则始终写入消息，默认关闭）
+        showMsgTokenUsage: false,
+
         // Summarization API (separate from main chat API)
         summarizeUseMainAPI: true,
         summarizeApiEndpoint: '',
@@ -8696,6 +8756,7 @@ function appendFinalAssistantMessage(conv, fullContent, fullCot) {
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                 </button>
             </div>
+            ${renderMsgTokenMeta(lastMsg)}
         </div>`;
 
     var scrollSnapshot = captureMessagesScroll(container);
@@ -8805,6 +8866,10 @@ async function initState() {
     }
     if (typeof state.settings.showReplyAvatar === 'undefined') {
         state.settings.showReplyAvatar = false;
+    }
+    // 旧存档无此字段时默认关闭（仅显示层；消息上的 usage 字段保持兼容）
+    if (typeof state.settings.showMsgTokenUsage !== 'boolean') {
+        state.settings.showMsgTokenUsage = false;
     }
     if (typeof state.settings.ollamaCompatMode !== 'boolean') {
         state.settings.ollamaCompatMode = false;
@@ -11654,6 +11719,151 @@ function splitInlineCot(content, existingCot) {
     return { content: text, cot: cot.trim() };
 }
 
+// ==================== Message token usage (storage always; display gated by setting) ====================
+// Stored on assistant messages as optional `usage`. Missing field = legacy message (compatible).
+// Settings.showMsgTokenUsage only controls rendering, never whether we parse/store usage.
+
+function isMsgTokenUsageDisplayEnabled() {
+    return !!(state && state.settings && state.settings.showMsgTokenUsage);
+}
+
+function parseApiUsage(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    var u = payload.usage;
+    if (!u || typeof u !== 'object') return null;
+    var prompt = Number(u.prompt_tokens != null ? u.prompt_tokens : u.promptTokens);
+    var completion = Number(u.completion_tokens != null ? u.completion_tokens : u.completionTokens);
+    var total = Number(u.total_tokens != null ? u.total_tokens : u.totalTokens);
+    var cached = NaN;
+    if (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens != null) {
+        cached = Number(u.prompt_tokens_details.cached_tokens);
+    } else if (u.prompt_cache_hit_tokens != null) {
+        cached = Number(u.prompt_cache_hit_tokens);
+    } else if (u.cached_tokens != null) {
+        cached = Number(u.cached_tokens);
+    } else if (u.prompt_tokens_details && u.prompt_tokens_details.cachedTokens != null) {
+        cached = Number(u.prompt_tokens_details.cachedTokens);
+    }
+    if (!Number.isFinite(prompt) && !Number.isFinite(completion)) return null;
+    var meta = {
+        promptTokens: Number.isFinite(prompt) ? Math.max(0, Math.round(prompt)) : 0,
+        completionTokens: Number.isFinite(completion) ? Math.max(0, Math.round(completion)) : 0,
+        source: 'api'
+    };
+    if (Number.isFinite(cached) && cached > 0) meta.cachedTokens = Math.round(cached);
+    if (Number.isFinite(total) && total > 0) meta.totalTokens = Math.round(total);
+    return meta;
+}
+
+function finalizeUsageMeta(meta, durationMs) {
+    if (!meta || typeof meta !== 'object') return null;
+    var prompt = Number(meta.promptTokens);
+    var completion = Number(meta.completionTokens);
+    if (!Number.isFinite(prompt)) prompt = 0;
+    if (!Number.isFinite(completion)) completion = 0;
+    if (!(prompt > 0 || completion > 0)) return null;
+    var out = {
+        promptTokens: Math.max(0, Math.round(prompt)),
+        completionTokens: Math.max(0, Math.round(completion)),
+        source: meta.source === 'estimate' ? 'estimate' : 'api'
+    };
+    var cached = Number(meta.cachedTokens);
+    if (Number.isFinite(cached) && cached > 0) out.cachedTokens = Math.round(cached);
+    var total = Number(meta.totalTokens);
+    if (Number.isFinite(total) && total > 0) out.totalTokens = Math.round(total);
+    if (Number.isFinite(durationMs) && durationMs > 0) {
+        out.durationMs = Math.round(durationMs);
+        if (out.completionTokens > 0) {
+            out.tokensPerSecond = Math.round((out.completionTokens / (durationMs / 1000)) * 10) / 10;
+        }
+    }
+    return out;
+}
+
+/** Rough char/4 estimate for local engines that do not return usage. */
+function estimateUsageFromTexts(promptChars, completionChars, durationMs) {
+    var promptTokens = Math.max(0, Math.round((Number(promptChars) || 0) / 4));
+    var completionTokens = Math.max(0, Math.round((Number(completionChars) || 0) / 4));
+    return finalizeUsageMeta({
+        promptTokens: promptTokens,
+        completionTokens: completionTokens,
+        totalTokens: promptTokens + completionTokens,
+        source: 'estimate'
+    }, durationMs);
+}
+
+function estimatePromptCharsFromMessages(messages) {
+    if (!Array.isArray(messages)) return 0;
+    var total = 0;
+    for (var i = 0; i < messages.length; i++) {
+        var m = messages[i];
+        if (!m) continue;
+        if (typeof m.content === 'string') total += m.content.length;
+        else if (Array.isArray(m.content)) {
+            for (var j = 0; j < m.content.length; j++) {
+                var part = m.content[j];
+                if (part && typeof part.text === 'string') total += part.text.length;
+            }
+        }
+    }
+    return total;
+}
+
+function formatTokenCount(n) {
+    var v = Number(n);
+    if (!Number.isFinite(v) || v < 0) return '0';
+    if (v >= 1000000) {
+        var m = v / 1000000;
+        return (Math.round(m * 10) / 10).toString().replace(/\.0$/, '') + 'M';
+    }
+    if (v >= 1000) {
+        var k = v / 1000;
+        return (Math.round(k * 10) / 10).toString().replace(/\.0$/, '') + 'K';
+    }
+    return String(Math.round(v));
+}
+
+/**
+ * Render per-message token meta under the bubble.
+ * Display gated by showMsgTokenUsage; missing/legacy usage is silently omitted.
+ */
+function renderMsgTokenMeta(msg) {
+    if (!isMsgTokenUsageDisplayEnabled()) return '';
+    if (!msg || msg.role === 'user') return '';
+    var u = msg.usage;
+    if (!u || typeof u !== 'object') return '';
+    var prompt = Number(u.promptTokens);
+    var completion = Number(u.completionTokens);
+    if (!Number.isFinite(prompt)) prompt = 0;
+    if (!Number.isFinite(completion)) completion = 0;
+    if (!(prompt > 0 || completion > 0)) return '';
+
+    var approx = u.source === 'estimate' ? '≈' : '';
+    var cachedLabel = t('msg_token_usage_cached') || 'cached';
+    var speedLabel = t('msg_token_usage_tok_s') || 'tok/s';
+    var parts = [];
+    var inText = '↑ ' + approx + formatTokenCount(prompt) + ' tokens';
+    var cached = Number(u.cachedTokens);
+    if (Number.isFinite(cached) && cached > 0) {
+        inText += ' (' + formatTokenCount(cached) + ' ' + escapeHtml(cachedLabel) + ')';
+    }
+    parts.push('<span class="msg-token-part">' + inText + '</span>');
+    parts.push('<span class="msg-token-part">↓ ' + approx + formatTokenCount(completion) + ' tokens</span>');
+    var speed = Number(u.tokensPerSecond);
+    if (!Number.isFinite(speed) || speed <= 0) {
+        var durationMs = Number(u.durationMs);
+        if (Number.isFinite(durationMs) && durationMs > 0 && completion > 0) {
+            speed = Math.round((completion / (durationMs / 1000)) * 10) / 10;
+        }
+    }
+    if (Number.isFinite(speed) && speed > 0) {
+        // Stroke lightning icon — matches msg-action lucide style (currentColor, 2px stroke)
+        var boltIcon = '<svg class="msg-token-icon" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>';
+        parts.push('<span class="msg-token-part">' + boltIcon + speed.toFixed(1) + ' ' + escapeHtml(speedLabel) + '</span>');
+    }
+    return '<div class="msg-token-meta">' + parts.join('') + '</div>';
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
     if (isWebLLMBackend()) {
@@ -11686,6 +11896,10 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
         stream: true
     };
+    // OpenAI-compatible: include usage on the final SSE chunk. Skip for Ollama-style endpoints.
+    if (!shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
+        payload.stream_options = { include_usage: true };
+    }
 
     fetch(endpoint, {
         method: 'POST',
@@ -11714,13 +11928,21 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         var buffer = '';
         var fullContent = '';
         var fullCot = '';
+        var lastUsage = null;
+        var streamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+
+        function streamElapsedMs() {
+            var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            return now - streamStartedAt;
+        }
 
         function completeStream() {
             state.isGenerating = false;
             appStore.notify('isGenerating');
             state.abortController = null;
             var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-            onComplete(finalParts.content, finalParts.cot);
+            var usageMeta = finalizeUsageMeta(lastUsage, streamElapsedMs());
+            onComplete(finalParts.content, finalParts.cot, usageMeta);
         }
 
         function processLine(rawLine) {
@@ -11730,6 +11952,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
             if (data === '[DONE]') return true;
             try {
                 var json = JSON.parse(data);
+                var parsedUsage = parseApiUsage(json);
+                if (parsedUsage) lastUsage = parsedUsage;
                 var delta = json.choices && json.choices[0] && json.choices[0].delta;
                 var cotDelta = captureCot ? extractCotDelta(delta) : '';
                 var contentDelta = delta && delta.content ? delta.content : '';
@@ -11767,7 +11991,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 state.abortController = null;
                 if (e.name === 'AbortError') {
                     var abortParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                    onComplete(abortParts.content, abortParts.cot);
+                    var abortUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
+                    onComplete(abortParts.content, abortParts.cot, abortUsage);
                 }
                 else onError(e);
             });
@@ -11777,7 +12002,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state.abortController = null;
-        if (e.name === 'AbortError') onComplete('', '');
+        if (e.name === 'AbortError') onComplete('', '', null);
         else onError(e);
     });
 }
@@ -12107,15 +12332,31 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     // 用于停止
     var aborted = false;
     state._webllmAbort = function() { aborted = true; };
+    var lastUsage = null;
+    var streamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var fullContent = '';
+    var fullCot = '';
+
+    function streamElapsedMs() {
+        var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        return now - streamStartedAt;
+    }
+
+    function buildWebLLMUsage(content, cot) {
+        var apiUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
+        if (apiUsage) return apiUsage;
+        var completionText = String(content || '') + String(cot || '');
+        return estimateUsageFromTexts(estimatePromptCharsFromMessages(messages), completionText.length, streamElapsedMs());
+    }
 
     try {
         // stream: true 返回 async iterable
         const stream = await webllmEngine.chat.completions.create(req);
-        var fullContent = '';
-        var fullCot = '';
 
         for await (const chunk of stream) {
             if (aborted) break;
+            var parsedUsage = parseApiUsage(chunk);
+            if (parsedUsage) lastUsage = parsedUsage;
             var delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
             var cotDelta = captureCot ? extractCotDelta(delta) : '';
             var contentDelta = delta && delta.content ? delta.content : '';
@@ -12131,14 +12372,14 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         appStore.notify('isGenerating');
         state._webllmAbort = null;
         var finalParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
-        onComplete(finalParts.content, finalParts.cot);
+        onComplete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
     } catch (e) {
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state._webllmAbort = null;
         if (aborted || (e && e.name === 'AbortError')) {
             var abortParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
-            onComplete(abortParts.content, abortParts.cot);
+            onComplete(abortParts.content, abortParts.cot, buildWebLLMUsage(abortParts.content, abortParts.cot));
         } else {
             onError(e);
         }
@@ -12309,7 +12550,7 @@ function updateStreamingBubble(fullContent, conv, label, fullCot) {
     }
     restoreMessagesScroll(container, scrollSnapshot, false);
 }
-function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentId, fullCot) {
+function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentId, fullCot, usageMeta) {
     if (!conv || !fullContent) return null;
     var pending = conv._pendingResponseRegeneration;
     var expectedStage = stage === 'second' ? 'second' : 'main';
@@ -12319,6 +12560,9 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     if (speakerForMsg) pushObj.speaker = speakerForMsg;
     if (stage) pushObj.stage = stage;
     if (parentId) pushObj.parentId = parentId;
+    // Always store when present (display gated separately). Legacy messages simply omit this field.
+    var normalizedUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
+    if (normalizedUsage) pushObj.usage = normalizedUsage;
     conv.messages.push(pushObj);
     if (pending) {
         pushObj.responseVersions = Array.isArray(pending.responseVersions) ? cloneJsonData(pending.responseVersions) : [];
@@ -12364,13 +12608,13 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, t('two_stage_sender') || '第二阶段', fullCot);
             },
-            function onComplete(fullContent, fullCot) {
+            function onComplete(fullContent, fullCot, usageMeta) {
                 var streamingEl = document.getElementById('streamingMsg');
                 if (streamingEl) streamingEl.remove();
                 var c = getActiveConv();
                 if (c && fullContent) {
                     var speaker = firstStageMessage.speaker || null;
-                    finishAssistantMessage(c, fullContent, speaker, 'second', firstStageMessage.id, fullCot);
+                    finishAssistantMessage(c, fullContent, speaker, 'second', firstStageMessage.id, fullCot, usageMeta);
                 } else if (c) {
                     restoreFailedResponseRegeneration(c);
                 }
@@ -12427,7 +12671,7 @@ function completeGenerationTurn(conv) {
     }
 }
 
-function handlePrimaryAssistantComplete(fullContent, fullCot) {
+function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
     var streamingEl = document.getElementById('streamingMsg');
     if (streamingEl) streamingEl.remove();
     var conv = getActiveConv();
@@ -12441,7 +12685,7 @@ function handlePrimaryAssistantComplete(fullContent, fullCot) {
     var speakerForMsg = isGroupChat(conv)
         ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv))
         : null;
-    var firstStageMsg = finishAssistantMessage(conv, fullContent, speakerForMsg, 'main', null, fullCot);
+    var firstStageMsg = finishAssistantMessage(conv, fullContent, speakerForMsg, 'main', null, fullCot, usageMeta);
 
     if (state.settings.twoStageEnabled && firstStageMsg) {
         runSecondStageGeneration(firstStageMsg, function() {
@@ -16598,7 +16842,7 @@ function cacheDom() {
         'wiImportFile',
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
-        'uiTheme','lowPowerMode','showReplyAvatar',
+        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage',
         'summarizeUseMainAPI','summarizeApiEndpoint','summarizeApiKey','summarizeModel',
         'summarizeCustomApiSection',
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
@@ -17704,6 +17948,7 @@ function renderMessages() {
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                         </button>
                     </div>
+                    ${!isUser ? renderMsgTokenMeta(msg) : ''}
                 </div>`;
 
             fragment.appendChild(msgDiv);
@@ -17752,6 +17997,7 @@ function renderMessages() {
         }
         html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
         html += '</div>';
+        if (!isUser) html += renderMsgTokenMeta(msg);
         html += '</div></div>';
     }
 
@@ -17817,6 +18063,7 @@ function renderMessagesFullHistory(conv) {
         }
         html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
         html += '</div>';
+        if (!isUser) html += renderMsgTokenMeta(msg);
         html += '</div></div>';
     }
 
@@ -18726,7 +18973,7 @@ function continueMessage(actualIdx) {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot);
             },
-            function onComplete(fullContent, fullCot) {
+            function onComplete(fullContent, fullCot, usageMeta) {
                 var streamingEl = document.getElementById('streamingMsg');
                 if (streamingEl) streamingEl.remove();
 
@@ -18736,6 +18983,9 @@ function continueMessage(actualIdx) {
                 var continued = fullContent ? (prefix + fullContent) : prefix;
                 msg.content = continued;
                 if (fullCot) msg.cot = fullCot;
+                // Store this continuation segment's usage when available (display gated by setting)
+                var contUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
+                if (contUsage) msg.usage = contUsage;
                 syncActiveResponseVersion(conv, msg);
                 conv.updated = Date.now();
                 conv._lastRenderedVisibleCount = 0;
@@ -19955,6 +20205,11 @@ function bindEvents() {
             dom.showReplyAvatar.checked = !!state.settings.showReplyAvatar;
         }
 
+        // 消息 Token 统计（仅显示层）
+        if (dom.showMsgTokenUsage) {
+            dom.showMsgTokenUsage.checked = !!state.settings.showMsgTokenUsage;
+        }
+
         // Summarization API
         dom.summarizeUseMainAPI.checked = state.settings.summarizeUseMainAPI !== false;
         dom.summarizeApiEndpoint.value = state.settings.summarizeApiEndpoint || '';
@@ -20290,6 +20545,10 @@ function bindEvents() {
         var prevShowReplyAvatar = !!state.settings.showReplyAvatar;
         state.settings.showReplyAvatar = dom.showReplyAvatar ? !!dom.showReplyAvatar.checked : false;
 
+        // 消息 Token 统计显示（仅显示层；变更时强制重绘）
+        var prevShowMsgTokenUsage = !!state.settings.showMsgTokenUsage;
+        state.settings.showMsgTokenUsage = dom.showMsgTokenUsage ? !!dom.showMsgTokenUsage.checked : false;
+
         // Summarization API
         state.settings.summarizeUseMainAPI = dom.summarizeUseMainAPI.checked;
         state.settings.summarizeApiEndpoint = dom.summarizeApiEndpoint.value.trim();
@@ -20335,8 +20594,9 @@ function bindEvents() {
         if (conv) {
             conv._wiCache = null;
         }
-        // 回复头像开关变化时全量重绘消息，避免增量路径不更新 DOM
-        if (prevShowReplyAvatar !== !!state.settings.showReplyAvatar && conv) {
+        // 显示层开关变化时全量重绘消息，避免增量路径不更新 DOM
+        if ((prevShowReplyAvatar !== !!state.settings.showReplyAvatar ||
+             prevShowMsgTokenUsage !== !!state.settings.showMsgTokenUsage) && conv) {
             conv._lastRenderedVisibleCount = 0;
             if (typeof renderMessagesOnly === 'function') renderMessagesOnly();
         }
