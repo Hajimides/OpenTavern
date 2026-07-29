@@ -5,6 +5,7 @@ This directory contains the Capacitor 6 Android wrapper for OpenTavern.
 ## Features
 
 - Packages `index.html` + `icon.png` + **`cards/Hajimides/**/*.json`** (public card text data)
+- **Offline UI deps**: bundles `vendor/tailwindcss.js` + `vendor/purify.min.js` (no CDN required for layout)
 - **Card preview images are not packed by default** (~90MB saved); APK loads them from `https://opentavern.pages.dev`
 - **Excludes** `cards/Contributors/**`
 - **Local reverse proxy** on `http://127.0.0.1:8787` (App-only, not exposed externally)

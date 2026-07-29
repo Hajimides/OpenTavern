@@ -12,8 +12,10 @@ import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
+const mobileRoot = join(scriptDir, '..');
 const repoRoot = join(scriptDir, '..', '..');
 const webDir = join(scriptDir, '..', 'www');
+const vendorDir = join(mobileRoot, 'vendor');
 
 // Default ON so public card JSON library works offline in the APK.
 // Set INCLUDE_HAJIMIDES_CARDS=0 to skip card assets during shell-only builds.
@@ -32,6 +34,22 @@ const IMAGE_EXTS = new Set([
   '.svg',
   '.avif',
 ]);
+
+/** CDN scripts that must be local in the APK (China network / offline breaks layout). */
+const VENDOR_SCRIPTS = [
+  {
+    file: 'tailwindcss.js',
+    // Match any tailwind CDN script tag (Play CDN has no path suffix)
+    pattern: /<script\s+src=["']https:\/\/cdn\.tailwindcss\.com[^"']*["']\s*><\/script>/i,
+    localTag: '<script src="./vendor/tailwindcss.js"></script>',
+  },
+  {
+    file: 'purify.min.js',
+    pattern:
+      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/dompurify@[^"']+["']\s*><\/script>/i,
+    localTag: '<script src="./vendor/purify.min.js"></script>',
+  },
+];
 
 function copyTreeFiltered(srcDir, dstDir, { includeImages }) {
   mkdirSync(dstDir, { recursive: true });
@@ -77,6 +95,53 @@ function copyTreeFiltered(srcDir, dstDir, { includeImages }) {
   return { copied, skippedImages, skippedOther };
 }
 
+function installVendorAssets() {
+  if (!existsSync(vendorDir)) {
+    throw new Error(
+      `Missing mobile/vendor/ (expected offline Tailwind + DOMPurify). ` +
+        `Place tailwindcss.js and purify.min.js under ${vendorDir}`,
+    );
+  }
+  const outVendor = join(webDir, 'vendor');
+  mkdirSync(outVendor, { recursive: true });
+  const installed = [];
+  for (const { file } of VENDOR_SCRIPTS) {
+    const src = join(vendorDir, file);
+    if (!existsSync(src)) {
+      throw new Error(`Missing vendor script: ${src}`);
+    }
+    const st = statSync(src);
+    if (st.size < 1000) {
+      throw new Error(`Vendor script looks empty/corrupt: ${src} (${st.size} bytes)`);
+    }
+    cpSync(src, join(outVendor, file));
+    installed.push(`${file} (${st.size} bytes)`);
+  }
+  console.log(`[sync:www] Bundled offline vendor scripts: ${installed.join(', ')}`);
+  return installed;
+}
+
+/**
+ * Rewrite CDN script tags → local vendor/ so the APK UI does not depend on
+ * cdn.tailwindcss.com / jsdelivr (common failure mode in CN networks: unstyled
+ * HTML, .hidden ignored, library+chat stacked, native file inputs visible).
+ */
+function rewriteCdnToLocal(html) {
+  let out = html;
+  const replaced = [];
+  for (const { file, pattern, localTag } of VENDOR_SCRIPTS) {
+    if (!pattern.test(out)) {
+      throw new Error(
+        `Could not find CDN script tag for ${file} in index.html — update VENDOR_SCRIPTS patterns.`,
+      );
+    }
+    out = out.replace(pattern, localTag);
+    replaced.push(file);
+  }
+  console.log(`[sync:www] Rewrote CDN → local vendor: ${replaced.join(', ')}`);
+  return out;
+}
+
 rmSync(webDir, { recursive: true, force: true });
 mkdirSync(webDir, { recursive: true });
 
@@ -113,6 +178,9 @@ if (includeCards) {
   console.log('[sync:www] Skipping cards (INCLUDE_HAJIMIDES_CARDS=0)');
 }
 
+// Offline CSS/JS critical for layout (Tailwind Play CDN + DOMPurify)
+const vendorInstalled = installVendorAssets();
+
 // Android shell bootstrap: transparent reverse proxy for all cross-origin HTTP(S).
 const bootstrapSrc = join(scriptDir, 'ot-android-bootstrap.js');
 if (!existsSync(bootstrapSrc)) {
@@ -122,6 +190,8 @@ cpSync(bootstrapSrc, join(webDir, 'ot-android-bootstrap.js'));
 console.log('[sync:www] Installed ot-android-bootstrap.js (auto reverse proxy)');
 
 let html = readFileSync(join(webDir, 'index.html'), 'utf8');
+html = rewriteCdnToLocal(html);
+
 if (!html.includes('ot-android-bootstrap.js')) {
   if (/<head[^>]*>/i.test(html)) {
     html = html.replace(
@@ -131,9 +201,10 @@ if (!html.includes('ot-android-bootstrap.js')) {
   } else {
     html = '<script src="./ot-android-bootstrap.js"></script>\n' + html;
   }
-  writeFileSync(join(webDir, 'index.html'), html, 'utf8');
   console.log('[sync:www] Injected ot-android-bootstrap.js into index.html');
 }
+
+writeFileSync(join(webDir, 'index.html'), html, 'utf8');
 
 writeFileSync(
   join(webDir, 'BUILD_NOTICE.txt'),
@@ -141,11 +212,13 @@ writeFileSync(
     'OpenTavern Android web assets',
     'Copyright (c) Hajimides - see LICENSE.txt',
     'Included: index.html, icon.png, cards/Hajimides/**/*.json (when enabled)',
+    'Included: vendor/tailwindcss.js + vendor/purify.min.js (offline; no CDN for layout)',
     includeCardImages
       ? 'Card images: included (INCLUDE_CARD_IMAGES=1)'
       : 'Card images: excluded by default; Android loads them from https://opentavern.pages.dev via __OT_CARD_ASSET_BASE__ (set INCLUDE_CARD_IMAGES=1 to pack png/jpg)',
     'Excluded: cards/Contributors/** and all non-runtime repository files.',
     'Transparent local reverse proxy: http://127.0.0.1:8787 (ot-android-bootstrap.js patches fetch/XHR)',
+    `Vendor: ${vendorInstalled.join('; ')}`,
     '',
   ].join('\n'),
   'utf8',
