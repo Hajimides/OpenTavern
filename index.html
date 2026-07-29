@@ -343,6 +343,66 @@ body.theme-new-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.
 
 @media (prefers-reduced-motion: reduce) {
     .scroll-to-bottom-btn { transition: none; }
+    .stream-anim-unit {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
+    }
+}
+
+/* ===== Streaming token text animations (new tokens only) =====
+   Inspired by Tobias Ahlin Moving Letters enter motions, adapted for incremental chat streams. */
+#streamingContent {
+    --stream-anim-duration: 120ms;
+    --stream-anim-distance: 0.8em;
+    --stream-anim-scale: 1.1;
+}
+.stream-anim-unit {
+    display: inline-block;
+    vertical-align: baseline;
+    animation-duration: var(--stream-anim-duration);
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-fill-mode: both;
+    will-change: opacity, transform;
+}
+.stream-anim-fade { animation-name: streamAnimFade; }
+.stream-anim-rise { animation-name: streamAnimRise; }
+.stream-anim-slide { animation-name: streamAnimSlide; }
+.stream-anim-scale { animation-name: streamAnimScale; }
+.stream-anim-drop { animation-name: streamAnimDrop; }
+
+@keyframes streamAnimFade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes streamAnimRise {
+    from { opacity: 0; transform: translate3d(0, var(--stream-anim-distance), 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes streamAnimSlide {
+    from { opacity: 0; transform: translate3d(var(--stream-anim-distance), 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes streamAnimScale {
+    from { opacity: 0; transform: scale(var(--stream-anim-scale)); }
+    to { opacity: 1; transform: scale(1); }
+}
+@keyframes streamAnimDrop {
+    from { opacity: 0; transform: translate3d(0, calc(var(--stream-anim-distance) * -1), 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+body.low-power .stream-anim-unit {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+}
+
+#streamAnimPreviewBox {
+    min-height: 2.75rem;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-word;
 }
 
 /* 编辑模式下的 textarea 优化 */
@@ -2236,6 +2296,72 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                     <input type="checkbox" id="showMsgTokenUsage" class="sr-only peer">
                     <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
                 </label>
+            </div>
+            <hr class="border-white/5">
+            <div class="glass rounded-2xl p-3 border border-white/5">
+                <div class="flex items-center justify-between gap-3">
+                    <div>
+                        <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_stream_anim_label">流式文字动画</label>
+                        <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_anim_hint">仅对「新出现的 token」播放进入动画（不重播已有文字）。效能模式或系统「减少动态效果」开启时自动关闭。含状态栏/选项卡等结构化内容时回退为普通渲染。</p>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                        <input type="checkbox" id="streamTextAnimEnabled" class="sr-only peer">
+                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                    </label>
+                </div>
+                <div id="streamTextAnimDetails" class="settings-detail-region space-y-3 hidden">
+                    <div>
+                        <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_effect">动画效果</label>
+                        <select id="streamTextAnimEffect" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="fade" data-i18n="settings_stream_anim_effect_fade">淡入</option>
+                            <option value="rise" data-i18n="settings_stream_anim_effect_rise">上移淡入</option>
+                            <option value="slide" data-i18n="settings_stream_anim_effect_slide">侧入淡入</option>
+                            <option value="scale" data-i18n="settings_stream_anim_effect_scale">缩放淡入</option>
+                            <option value="drop" data-i18n="settings_stream_anim_effect_drop">下落淡入</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_unit">动画粒度</label>
+                        <select id="streamTextAnimUnit" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="char" data-i18n="settings_stream_anim_unit_char">按字符（默认）</option>
+                            <option value="token" data-i18n="settings_stream_anim_unit_token">按 Token 批次</option>
+                        </select>
+                        <p class="text-[10px] text-zinc-600 mt-1" data-i18n="settings_stream_anim_unit_hint">Token 批次：每个流式增量整段动画一次。字符：增量内逐字 stagger。</p>
+                    </div>
+                    <div class="flex items-center justify-between mb-0.5">
+                        <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_duration">时长 (ms)</label>
+                        <span id="streamTextAnimDurationVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">120</span>
+                    </div>
+                    <input type="range" id="streamTextAnimDuration" min="50" max="400" step="10" value="120" class="w-full">
+                    <div id="streamTextAnimDistanceRow">
+                        <div class="flex items-center justify-between mb-0.5">
+                            <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_distance">位移幅度 (em)</label>
+                            <span id="streamTextAnimDistanceVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0.80</span>
+                        </div>
+                        <input type="range" id="streamTextAnimDistance" min="0.05" max="0.80" step="0.01" value="0.80" class="w-full">
+                    </div>
+                    <div id="streamTextAnimScaleRow" class="hidden">
+                        <div class="flex items-center justify-between mb-0.5">
+                            <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_scale">缩放起始值</label>
+                            <span id="streamTextAnimScaleVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">1.10</span>
+                        </div>
+                        <input type="range" id="streamTextAnimScale" min="1.02" max="1.40" step="0.01" value="1.10" class="w-full">
+                    </div>
+                    <div id="streamTextAnimStaggerRow" class="hidden">
+                        <div class="flex items-center justify-between mb-0.5">
+                            <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_stagger">字间延迟 (ms)</label>
+                            <span id="streamTextAnimStaggerVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">12</span>
+                        </div>
+                        <input type="range" id="streamTextAnimStagger" min="0" max="40" step="1" value="12" class="w-full">
+                    </div>
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_preview">预览</label>
+                            <button type="button" id="streamAnimPreviewBtn" class="px-2.5 py-1 text-[11px] rounded-lg bg-white/5 hover:bg-amber-500/20 text-amber-300 border border-white/10 transition-all font-medium" data-i18n="settings_stream_anim_preview_btn">播放预览</button>
+                        </div>
+                        <div id="streamAnimPreviewBox" class="px-3 py-2 text-sm glass rounded-xl text-zinc-200 border border-white/5" aria-live="polite"></div>
+                    </div>
+                </div>
             </div>
             </section>
 
@@ -4271,6 +4397,25 @@ var i18n = {
         settings_show_reply_avatar_hint: '启用后在助手消息气泡上方显示角色小头像（头像在左、名字在右，与导航栏相同图片）；无图片时显示名称首字母。默认关闭。',
         settings_show_msg_token_usage_label: '显示消息 Token 统计',
         settings_show_msg_token_usage_hint: '启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。',
+        settings_stream_anim_label: '流式文字动画',
+        settings_stream_anim_hint: '仅对「新出现的 token」播放进入动画（不重播已有文字）。效能模式或系统「减少动态效果」开启时自动关闭。含状态栏/选项卡等结构化内容时回退为普通渲染。',
+        settings_stream_anim_effect: '动画效果',
+        settings_stream_anim_effect_fade: '淡入',
+        settings_stream_anim_effect_rise: '上移淡入',
+        settings_stream_anim_effect_slide: '侧入淡入',
+        settings_stream_anim_effect_scale: '缩放淡入',
+        settings_stream_anim_effect_drop: '下落淡入',
+        settings_stream_anim_unit: '动画粒度',
+        settings_stream_anim_unit_token: '按 Token 批次',
+        settings_stream_anim_unit_char: '按字符（默认）',
+        settings_stream_anim_unit_hint: '字符：增量内逐字 stagger。Token 批次：每个流式增量整段动画一次。',
+        settings_stream_anim_duration: '时长 (ms)',
+        settings_stream_anim_distance: '位移幅度 (em)',
+        settings_stream_anim_scale: '缩放起始值',
+        settings_stream_anim_stagger: '字间延迟 (ms)',
+        settings_stream_anim_preview: '预览',
+        settings_stream_anim_preview_btn: '播放预览',
+        settings_stream_anim_preview_sample: '你好，这是流式文字动画预览。\nOnly new tokens animate.',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理后端',
@@ -4783,6 +4928,25 @@ var i18n = {
         settings_show_reply_avatar_hint: '啟用後在助手訊息氣泡上方顯示角色小頭像（頭像在左、名字在右，與導覽列相同圖片）；無圖片時顯示名稱首字母。預設關閉。',
         settings_show_msg_token_usage_label: '顯示訊息 Token 統計',
         settings_show_msg_token_usage_hint: '啟用後在助手氣泡下方顯示本輪輸入/輸出 Token 與生成速度。僅控制介面顯示；有 API 資料時仍會寫入訊息，舊訊息無資料則不顯示。預設關閉。',
+        settings_stream_anim_label: '串流文字動畫',
+        settings_stream_anim_hint: '僅對「新出現的 token」播放進入動畫（不重播既有文字）。效能模式或系統「減少動態效果」開啟時自動關閉。含狀態列/選項卡等結構化內容時回退為普通渲染。',
+        settings_stream_anim_effect: '動畫效果',
+        settings_stream_anim_effect_fade: '淡入',
+        settings_stream_anim_effect_rise: '上移淡入',
+        settings_stream_anim_effect_slide: '側入淡入',
+        settings_stream_anim_effect_scale: '縮放淡入',
+        settings_stream_anim_effect_drop: '下落淡入',
+        settings_stream_anim_unit: '動畫粒度',
+        settings_stream_anim_unit_token: '依 Token 批次',
+        settings_stream_anim_unit_char: '依字元（預設）',
+        settings_stream_anim_unit_hint: '字元：增量內逐字 stagger。Token 批次：每個串流增量整段動畫一次。',
+        settings_stream_anim_duration: '時長 (ms)',
+        settings_stream_anim_distance: '位移幅度 (em)',
+        settings_stream_anim_scale: '縮放起始值',
+        settings_stream_anim_stagger: '字間延遲 (ms)',
+        settings_stream_anim_preview: '預覽',
+        settings_stream_anim_preview_btn: '播放預覽',
+        settings_stream_anim_preview_sample: '你好，這是串流文字動畫預覽。\nOnly new tokens animate.',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理後端',
@@ -5247,6 +5411,25 @@ var i18n = {
         settings_show_reply_avatar_hint: 'When enabled, show a small character avatar above assistant bubbles (avatar left, name right; same image as the top bar). Falls back to the name initial if no image. Off by default.',
         settings_show_msg_token_usage_label: 'Show message token stats',
         settings_show_msg_token_usage_hint: 'When enabled, show prompt/completion tokens and generation speed under assistant bubbles. Display only — usage is still stored when the API provides it; older messages without data stay hidden. Off by default.',
+        settings_stream_anim_label: 'Streaming text animation',
+        settings_stream_anim_hint: 'Animate only newly arrived tokens (never replay existing text). Automatically disabled in Performance Mode or when the OS prefers reduced motion. Falls back to plain rendering for status bars / option cards.',
+        settings_stream_anim_effect: 'Effect',
+        settings_stream_anim_effect_fade: 'Fade in',
+        settings_stream_anim_effect_rise: 'Rise + fade',
+        settings_stream_anim_effect_slide: 'Slide + fade',
+        settings_stream_anim_effect_scale: 'Scale + fade',
+        settings_stream_anim_effect_drop: 'Drop + fade',
+        settings_stream_anim_unit: 'Animation unit',
+        settings_stream_anim_unit_token: 'Per token batch',
+        settings_stream_anim_unit_char: 'Per character (default)',
+        settings_stream_anim_unit_hint: 'Character: stagger each code point inside the delta. Token batch: one animation per stream delta.',
+        settings_stream_anim_duration: 'Duration (ms)',
+        settings_stream_anim_distance: 'Travel (em)',
+        settings_stream_anim_scale: 'Start scale',
+        settings_stream_anim_stagger: 'Letter stagger (ms)',
+        settings_stream_anim_preview: 'Preview',
+        settings_stream_anim_preview_btn: 'Play preview',
+        settings_stream_anim_preview_sample: 'Hello — streaming text animation preview.\nOnly new tokens animate.',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: 'Inference Backend',
@@ -7441,6 +7624,15 @@ function defaultSettings() {
         // 助手气泡下方显示本轮 token 统计（仅控制显示层；usage 有则始终写入消息，默认关闭）
         showMsgTokenUsage: false,
 
+        // 流式文字动画：仅对新出现的 token 做进入动画（默认关闭）
+        streamTextAnimEnabled: false,
+        streamTextAnimEffect: 'rise',   // fade | rise | slide | scale | drop
+        streamTextAnimUnit: 'char',     // token | char
+        streamTextAnimDuration: 120,    // ms
+        streamTextAnimDistance: 0.8,    // em — rise / slide / drop
+        streamTextAnimScale: 1.10,      // scale start
+        streamTextAnimStagger: 12,      // ms — char unit only
+
         // Summarization API (separate from main chat API)
         summarizeUseMainAPI: true,
         summarizeApiEndpoint: '',
@@ -7462,6 +7654,37 @@ function defaultSettings() {
         comfyNegativePrompt: 'low quality, blurry, bad anatomy, bad hands',
         comfyPromptTemplate: 'masterpiece, best quality, anime style, {{char}}, {{scene}}'
     };
+}
+
+// Streaming text animation helpers (must exist before storage load migration)
+var STREAM_TEXT_ANIM_EFFECTS = { fade: 1, rise: 1, slide: 1, scale: 1, drop: 1 };
+var streamTextAnimState = { raw: '', mode: 'plain', el: null };
+
+function isValidStreamTextAnimEffect(effect) {
+    return !!(STREAM_TEXT_ANIM_EFFECTS && STREAM_TEXT_ANIM_EFFECTS[effect]);
+}
+
+function clampNumber(value, min, max, fallback) {
+    var n = Number(value);
+    if (!Number.isFinite(n)) n = fallback;
+    return Math.min(max, Math.max(min, n));
+}
+
+function ensureStreamTextAnimSettings() {
+    if (!state || !state.settings) return null;
+    var defs = defaultSettings();
+    var s = state.settings;
+    if (typeof s.streamTextAnimEnabled !== 'boolean') s.streamTextAnimEnabled = defs.streamTextAnimEnabled;
+    var effect = String(s.streamTextAnimEffect || defs.streamTextAnimEffect);
+    s.streamTextAnimEffect = isValidStreamTextAnimEffect(effect) ? effect : defs.streamTextAnimEffect;
+    s.streamTextAnimUnit = (s.streamTextAnimUnit === 'token' || s.streamTextAnimUnit === 'char')
+        ? s.streamTextAnimUnit
+        : defs.streamTextAnimUnit;
+    s.streamTextAnimDuration = clampNumber(s.streamTextAnimDuration, 50, 400, defs.streamTextAnimDuration);
+    s.streamTextAnimDistance = clampNumber(s.streamTextAnimDistance, 0.05, 0.8, defs.streamTextAnimDistance);
+    s.streamTextAnimScale = clampNumber(s.streamTextAnimScale, 1.02, 1.4, defs.streamTextAnimScale);
+    s.streamTextAnimStagger = clampNumber(s.streamTextAnimStagger, 0, 40, defs.streamTextAnimStagger);
+    return s;
 }
 
 // ==================== API Presets (常用接口地址) ====================
@@ -8879,6 +9102,7 @@ async function initState() {
     if (typeof state.settings.showMsgTokenUsage !== 'boolean') {
         state.settings.showMsgTokenUsage = false;
     }
+    ensureStreamTextAnimSettings();
     if (typeof state.settings.ollamaCompatMode !== 'boolean') {
         state.settings.ollamaCompatMode = false;
     }
@@ -12536,25 +12760,180 @@ function restoreMessagesScroll(container, snapshot, forceBottom) {
     container.scrollTop = Math.min(snapshot.scrollTop, maxScrollTop);
 }
 
-function updateStreamingBubble(fullContent, conv, label, fullCot) {
+// ==================== Streaming text animation (new tokens only) ====================
+// Note: STREAM_TEXT_ANIM_EFFECTS / ensureStreamTextAnimSettings / clampNumber are defined
+// near defaultSettings() so storage migration can use them during early init.
+
+function getStreamTextAnimConfig() {
+    var s = ensureStreamTextAnimSettings() || defaultSettings();
+    return {
+        enabled: !!s.streamTextAnimEnabled,
+        effect: s.streamTextAnimEffect || 'rise',
+        unit: s.streamTextAnimUnit === 'token' ? 'token' : 'char',
+        duration: clampNumber(s.streamTextAnimDuration, 50, 400, 120),
+        distance: clampNumber(s.streamTextAnimDistance, 0.05, 0.8, 0.8),
+        scale: clampNumber(s.streamTextAnimScale, 1.02, 1.4, 1.1),
+        stagger: clampNumber(s.streamTextAnimStagger, 0, 40, 12)
+    };
+}
+
+function prefersReducedMotion() {
+    try {
+        return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) {
+        return false;
+    }
+}
+
+function isStreamTextAnimActive() {
+    var cfg = getStreamTextAnimConfig();
+    if (!cfg.enabled) return false;
+    if (state && state.settings && state.settings.lowPowerMode) return false;
+    if (prefersReducedMotion()) return false;
+    return true;
+}
+
+function resetStreamTextAnimState() {
+    streamTextAnimState = { raw: '', mode: 'plain', el: null };
+}
+
+function clearStreamingMessageDom() {
+    resetStreamTextAnimState();
+    var streamingEl = document.getElementById('streamingMsg');
+    if (streamingEl) streamingEl.remove();
+}
+
+function contentNeedsStructuralHtml(text) {
+    if (!text) return false;
+    var raw = String(text);
+    if (/<options[\s>]/i.test(raw)) return true;
+    if (/<details\b/i.test(raw) && (raw.indexOf('状态栏') !== -1 || raw.indexOf('狀態欄') !== -1)) return true;
+    return false;
+}
+
+function applyStreamAnimCssVars(el, cfg) {
+    if (!el || !cfg) return;
+    el.style.setProperty('--stream-anim-duration', cfg.duration + 'ms');
+    el.style.setProperty('--stream-anim-distance', cfg.distance + 'em');
+    el.style.setProperty('--stream-anim-scale', String(cfg.scale));
+}
+
+function scheduleStreamAnimUnitCleanup(span, cfg) {
+    if (!span) return;
+    var finished = false;
+    function cleanup() {
+        if (finished || !span.parentNode) return;
+        finished = true;
+        var text = document.createTextNode(span.textContent || '');
+        span.parentNode.replaceChild(text, span);
+    }
+    span.addEventListener('animationend', cleanup, { once: true });
+    var timeoutMs = (cfg && cfg.duration ? cfg.duration : 120) + ((cfg && cfg.unit === 'char' && cfg.stagger) ? cfg.stagger * 32 : 0) + 80;
+    setTimeout(cleanup, Math.min(1200, Math.max(200, timeoutMs)));
+}
+
+function appendStreamAnimDelta(container, delta, cfg) {
+    if (!container || !delta) return;
+    applyStreamAnimCssVars(container, cfg);
+    var effect = STREAM_TEXT_ANIM_EFFECTS[cfg.effect] ? cfg.effect : 'fade';
+    var className = 'stream-anim-unit stream-anim-' + effect;
+
+    if (cfg.unit === 'char') {
+        var chars = Array.from(delta);
+        for (var i = 0; i < chars.length; i++) {
+            var ch = chars[i];
+            var span = document.createElement('span');
+            span.className = className;
+            span.textContent = ch;
+            if (cfg.stagger > 0) span.style.animationDelay = (i * cfg.stagger) + 'ms';
+            container.appendChild(span);
+            scheduleStreamAnimUnitCleanup(span, cfg);
+        }
+        return;
+    }
+
+    var batch = document.createElement('span');
+    batch.className = className;
+    batch.textContent = delta;
+    container.appendChild(batch);
+    scheduleStreamAnimUnitCleanup(batch, cfg);
+}
+
+function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
+    if (!streamingEl) return;
+    var text = fullContent == null ? '' : String(fullContent);
+    var structural = contentNeedsStructuralHtml(text);
+    var committedPrefix = options && options.committedPrefix != null ? String(options.committedPrefix) : '';
+
+    if (!useAnim || structural) {
+        streamingEl.innerHTML = renderAssistantContent(text);
+        streamTextAnimState = { raw: text, mode: structural ? 'structural' : 'plain', el: streamingEl };
+        return;
+    }
+
+    var cfg = getStreamTextAnimConfig();
+    var prevRaw = (streamTextAnimState.el === streamingEl && streamTextAnimState.mode === 'anim')
+        ? (streamTextAnimState.raw || '')
+        : '';
+
+    // Continue / seed path: show already-committed text without animating it again
+    if ((!prevRaw || streamTextAnimState.el !== streamingEl) && committedPrefix && text.indexOf(committedPrefix) === 0) {
+        streamingEl.textContent = '';
+        if (committedPrefix) streamingEl.appendChild(document.createTextNode(committedPrefix));
+        var seededDelta = text.slice(committedPrefix.length);
+        if (seededDelta) appendStreamAnimDelta(streamingEl, seededDelta, cfg);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        return;
+    }
+
+    // Element recreated (e.g. full re-render mid-stream): keep prior text static, animate only new tail
+    if (streamTextAnimState.mode === 'anim' && streamTextAnimState.raw && streamTextAnimState.el !== streamingEl && text.indexOf(streamTextAnimState.raw) === 0) {
+        var keep = streamTextAnimState.raw;
+        streamingEl.textContent = '';
+        if (keep) streamingEl.appendChild(document.createTextNode(keep));
+        var tail = text.slice(keep.length);
+        if (tail) appendStreamAnimDelta(streamingEl, tail, cfg);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        return;
+    }
+
+    if (!prevRaw || text.indexOf(prevRaw) !== 0 || streamTextAnimState.el !== streamingEl) {
+        streamingEl.innerHTML = '';
+        if (text) appendStreamAnimDelta(streamingEl, text, cfg);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        return;
+    }
+
+    var delta = text.slice(prevRaw.length);
+    if (delta) appendStreamAnimDelta(streamingEl, delta, cfg);
+    streamTextAnimState.raw = text;
+    streamTextAnimState.mode = 'anim';
+    streamTextAnimState.el = streamingEl;
+}
+
+function updateStreamingBubble(fullContent, conv, label, fullCot, options) {
     var container = dom.messagesContainer;
     if (!container) return;
     var scrollSnapshot = captureMessagesScroll(container);
     var streamingEl = document.getElementById('streamingContent');
+    var useAnim = isStreamTextAnimActive();
     if (streamingEl) {
-        streamingEl.innerHTML = renderAssistantContent(fullContent);
+        renderStreamingContent(streamingEl, fullContent, useAnim, options);
         var cotEl = document.getElementById('streamingCot');
         if (cotEl) cotEl.innerHTML = renderCotBlock(fullCot, true);
     } else {
+        resetStreamTextAnimState();
         var div = document.createElement('div');
         div.id = 'streamingMsg';
         div.className = 'msg-assistant flex justify-start msg-enter';
         var streamLabel = label || getCurrentGeneratingSpeakerName(conv);
         div.innerHTML = '<div class="max-w-[80%]">' +
             renderAssistantNameAndAvatarHtml(streamLabel, getCurrentSpeakerCharacter(conv)) +
-            '<div id="streamingCot">' + renderCotBlock(fullCot, true) + '</div><div class="msg-bubble typing-cursor" id="streamingContent">' +
-            renderAssistantContent(fullContent) + '</div></div>';
+            '<div id="streamingCot">' + renderCotBlock(fullCot, true) + '</div>' +
+            '<div class="msg-bubble typing-cursor" id="streamingContent"></div></div>';
         container.appendChild(div);
+        streamingEl = document.getElementById('streamingContent');
+        if (streamingEl) renderStreamingContent(streamingEl, fullContent, useAnim, options);
     }
     restoreMessagesScroll(container, scrollSnapshot, false);
 }
@@ -12617,8 +12996,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                 updateStreamingBubble(fullContent, conv, t('two_stage_sender') || '第二阶段', fullCot);
             },
             function onComplete(fullContent, fullCot, usageMeta) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 var c = getActiveConv();
                 if (c && fullContent) {
                     var speaker = firstStageMessage.speaker || null;
@@ -12631,8 +13009,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                 if (onDone) onDone(null);
             },
             function onError(err) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 restoreFailedResponseRegeneration(getActiveConv());
@@ -12680,8 +13057,7 @@ function completeGenerationTurn(conv) {
 }
 
 function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
-    var streamingEl = document.getElementById('streamingMsg');
-    if (streamingEl) streamingEl.remove();
+    clearStreamingMessageDom();
     var conv = getActiveConv();
     if (!conv || !fullContent) {
         if (conv) restoreFailedResponseRegeneration(conv);
@@ -16851,6 +17227,12 @@ function cacheDom() {
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
         'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage',
+        'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
+        'streamTextAnimDuration','streamTextAnimDurationVal',
+        'streamTextAnimDistance','streamTextAnimDistanceVal','streamTextAnimDistanceRow',
+        'streamTextAnimScale','streamTextAnimScaleVal','streamTextAnimScaleRow',
+        'streamTextAnimStagger','streamTextAnimStaggerVal','streamTextAnimStaggerRow',
+        'streamAnimPreviewBtn','streamAnimPreviewBox','streamTextAnimDetails',
         'summarizeUseMainAPI','summarizeApiEndpoint','summarizeApiKey','summarizeModel',
         'summarizeCustomApiSection',
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
@@ -18979,11 +19361,10 @@ function continueMessage(actualIdx) {
         streamChatWithMessages(
             messages,
             function onToken(token, fullContent, fullCot) {
-                updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot);
+                updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot, { committedPrefix: prefix });
             },
             function onComplete(fullContent, fullCot, usageMeta) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
 
                 delete conv._continueHideMsgId;
 
@@ -19018,8 +19399,7 @@ function continueMessage(actualIdx) {
                 }
             },
             function onError(err) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 restoreAfterContinueFailure();
@@ -19086,8 +19466,7 @@ function regenerateMessage(actualIdx) {
             },
             handlePrimaryAssistantComplete,
             function onError(err) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 restoreFailedResponseRegeneration(conv);
@@ -19570,8 +19949,7 @@ function generateAfterUserEdit(conv) {
             },
             handlePrimaryAssistantComplete,
             function onError(err) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 restoreFailedResponseRegeneration(conv);
@@ -19784,8 +20162,7 @@ function sendMessage() {
             },
             handlePrimaryAssistantComplete,
             function onError(err) {
-                var streamingEl = document.getElementById('streamingMsg');
-                if (streamingEl) streamingEl.remove();
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 renderMessagesOnly();
@@ -20055,12 +20432,82 @@ function bindEvents() {
         var pairs = [
             [dom.ttsEnabled, document.getElementById('ttsSettingsDetails')],
             [dom.twoStageEnabled, document.getElementById('twoStageSettingsDetails')],
-            [dom.comfyEnabled, document.getElementById('comfySettingsDetails')]
+            [dom.comfyEnabled, document.getElementById('comfySettingsDetails')],
+            [dom.streamTextAnimEnabled, document.getElementById('streamTextAnimDetails')]
         ];
         pairs.forEach(function(pair) {
             if (!pair[0] || !pair[1]) return;
             pair[1].classList.toggle('hidden', !pair[0].checked);
         });
+        syncStreamTextAnimParamVisibility();
+    }
+
+    function syncStreamTextAnimParamVisibility() {
+        var effect = dom.streamTextAnimEffect ? dom.streamTextAnimEffect.value : 'rise';
+        var unit = dom.streamTextAnimUnit ? dom.streamTextAnimUnit.value : 'char';
+        var needsDistance = effect === 'rise' || effect === 'slide' || effect === 'drop';
+        var needsScale = effect === 'scale';
+        if (dom.streamTextAnimDistanceRow) dom.streamTextAnimDistanceRow.classList.toggle('hidden', !needsDistance);
+        if (dom.streamTextAnimScaleRow) dom.streamTextAnimScaleRow.classList.toggle('hidden', !needsScale);
+        if (dom.streamTextAnimStaggerRow) dom.streamTextAnimStaggerRow.classList.toggle('hidden', unit !== 'char');
+    }
+
+    function readStreamTextAnimFormConfig() {
+        return {
+            enabled: !!(dom.streamTextAnimEnabled && dom.streamTextAnimEnabled.checked),
+            effect: dom.streamTextAnimEffect ? dom.streamTextAnimEffect.value : 'rise',
+            unit: dom.streamTextAnimUnit && dom.streamTextAnimUnit.value === 'token' ? 'token' : 'char',
+            duration: clampNumber(dom.streamTextAnimDuration && dom.streamTextAnimDuration.value, 50, 400, 120),
+            distance: clampNumber(dom.streamTextAnimDistance && dom.streamTextAnimDistance.value, 0.05, 0.8, 0.8),
+            scale: clampNumber(dom.streamTextAnimScale && dom.streamTextAnimScale.value, 1.02, 1.4, 1.1),
+            stagger: clampNumber(dom.streamTextAnimStagger && dom.streamTextAnimStagger.value, 0, 40, 12)
+        };
+    }
+
+    function playStreamTextAnimPreview() {
+        var box = dom.streamAnimPreviewBox;
+        if (!box) return;
+        var cfg = readStreamTextAnimFormConfig();
+        if (!STREAM_TEXT_ANIM_EFFECTS[cfg.effect]) cfg.effect = 'rise';
+        var sample = (typeof t === 'function' && t('settings_stream_anim_preview_sample'))
+            || 'Hello — streaming text animation preview.';
+        box.innerHTML = '';
+        applyStreamAnimCssVars(box, cfg);
+        // Simulate token batches so preview matches live streaming feel
+        var chunks = sample.match(/(\s+|[^\s]+)/g) || [sample];
+        var delay = 0;
+        chunks.forEach(function(chunk) {
+            setTimeout(function() {
+                appendStreamAnimDelta(box, chunk, cfg);
+            }, delay);
+            delay += Math.max(40, Math.round(cfg.duration * 0.55));
+        });
+    }
+
+    function populateStreamTextAnimSettingsForm() {
+        ensureStreamTextAnimSettings();
+        var s = state.settings;
+        if (dom.streamTextAnimEnabled) dom.streamTextAnimEnabled.checked = !!s.streamTextAnimEnabled;
+        if (dom.streamTextAnimEffect) dom.streamTextAnimEffect.value = s.streamTextAnimEffect || 'rise';
+        if (dom.streamTextAnimUnit) dom.streamTextAnimUnit.value = s.streamTextAnimUnit === 'token' ? 'token' : 'char';
+        if (dom.streamTextAnimDuration) {
+            dom.streamTextAnimDuration.value = s.streamTextAnimDuration;
+            if (dom.streamTextAnimDurationVal) dom.streamTextAnimDurationVal.textContent = String(s.streamTextAnimDuration);
+        }
+        if (dom.streamTextAnimDistance) {
+            dom.streamTextAnimDistance.value = s.streamTextAnimDistance;
+            if (dom.streamTextAnimDistanceVal) dom.streamTextAnimDistanceVal.textContent = Number(s.streamTextAnimDistance).toFixed(2);
+        }
+        if (dom.streamTextAnimScale) {
+            dom.streamTextAnimScale.value = s.streamTextAnimScale;
+            if (dom.streamTextAnimScaleVal) dom.streamTextAnimScaleVal.textContent = Number(s.streamTextAnimScale).toFixed(2);
+        }
+        if (dom.streamTextAnimStagger) {
+            dom.streamTextAnimStagger.value = s.streamTextAnimStagger;
+            if (dom.streamTextAnimStaggerVal) dom.streamTextAnimStaggerVal.textContent = String(s.streamTextAnimStagger);
+        }
+        if (dom.streamAnimPreviewBox) dom.streamAnimPreviewBox.textContent = '';
+        syncStreamTextAnimParamVisibility();
     }
 
     document.querySelectorAll('[data-settings-tab]').forEach(function(button) {
@@ -20217,6 +20664,9 @@ function bindEvents() {
         if (dom.showMsgTokenUsage) {
             dom.showMsgTokenUsage.checked = !!state.settings.showMsgTokenUsage;
         }
+
+        // 流式文字动画
+        populateStreamTextAnimSettingsForm();
 
         // Summarization API
         dom.summarizeUseMainAPI.checked = state.settings.summarizeUseMainAPI !== false;
@@ -20557,6 +21007,17 @@ function bindEvents() {
         var prevShowMsgTokenUsage = !!state.settings.showMsgTokenUsage;
         state.settings.showMsgTokenUsage = dom.showMsgTokenUsage ? !!dom.showMsgTokenUsage.checked : false;
 
+        // 流式文字动画参数
+        var animForm = readStreamTextAnimFormConfig();
+        state.settings.streamTextAnimEnabled = !!animForm.enabled;
+        state.settings.streamTextAnimEffect = STREAM_TEXT_ANIM_EFFECTS[animForm.effect] ? animForm.effect : 'rise';
+        state.settings.streamTextAnimUnit = animForm.unit === 'token' ? 'token' : 'char';
+        state.settings.streamTextAnimDuration = animForm.duration;
+        state.settings.streamTextAnimDistance = animForm.distance;
+        state.settings.streamTextAnimScale = animForm.scale;
+        state.settings.streamTextAnimStagger = animForm.stagger;
+        ensureStreamTextAnimSettings();
+
         // Summarization API
         state.settings.summarizeUseMainAPI = dom.summarizeUseMainAPI.checked;
         state.settings.summarizeApiEndpoint = dom.summarizeApiEndpoint.value.trim();
@@ -20642,9 +21103,12 @@ function bindEvents() {
     });
     if (dom.settingsCloseBtn) dom.settingsCloseBtn.addEventListener('click', closeSettings);
     if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
-    [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled].forEach(function(toggle) {
+    [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled].forEach(function(toggle) {
         if (toggle) toggle.addEventListener('change', syncExpandableSettingDetails);
     });
+    if (dom.streamTextAnimEffect) dom.streamTextAnimEffect.addEventListener('change', syncStreamTextAnimParamVisibility);
+    if (dom.streamTextAnimUnit) dom.streamTextAnimUnit.addEventListener('change', syncStreamTextAnimParamVisibility);
+    if (dom.streamAnimPreviewBtn) dom.streamAnimPreviewBtn.addEventListener('click', playStreamTextAnimPreview);
     if (dom.downloadTtsWorkerBtn) dom.downloadTtsWorkerBtn.addEventListener('click', downloadTtsWorkerProxyCode);
     if (dom.stPresetImportBtn) dom.stPresetImportBtn.addEventListener('click', function() {
         if (dom.stPresetImportFile) dom.stPresetImportFile.click();
@@ -20678,6 +21142,22 @@ function bindEvents() {
     if (dom.twoStageTemperature && dom.twoStageTempVal) bindSlider(dom.twoStageTemperature, dom.twoStageTempVal);
     if (dom.twoStageTopP && dom.twoStageTopPVal) bindSlider(dom.twoStageTopP, dom.twoStageTopPVal);
     bindSlider(dom.worldInfoBudget, dom.worldInfoBudgetVal);
+    if (dom.streamTextAnimDuration && dom.streamTextAnimDurationVal) {
+        bindSlider(dom.streamTextAnimDuration, dom.streamTextAnimDurationVal);
+    }
+    if (dom.streamTextAnimDistance && dom.streamTextAnimDistanceVal) {
+        bindSlider(dom.streamTextAnimDistance, dom.streamTextAnimDistanceVal, function(v) {
+            return Number(v).toFixed(2);
+        });
+    }
+    if (dom.streamTextAnimScale && dom.streamTextAnimScaleVal) {
+        bindSlider(dom.streamTextAnimScale, dom.streamTextAnimScaleVal, function(v) {
+            return Number(v).toFixed(2);
+        });
+    }
+    if (dom.streamTextAnimStagger && dom.streamTextAnimStaggerVal) {
+        bindSlider(dom.streamTextAnimStagger, dom.streamTextAnimStaggerVal);
+    }
 
     // 实时更新“触发阈值高于上下文长度”的警告
     function updateSummaryThresholdWarning() {
