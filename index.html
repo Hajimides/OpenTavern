@@ -3081,6 +3081,27 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
     </div>
 </div>
 
+<!-- ===== Active Conversation Character Manager ===== -->
+<div id="conversationCharactersModal" class="modal-overlay fixed inset-0 z-[165] flex items-end sm:items-center justify-center hidden">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-md" id="conversationCharactersBackdrop"></div>
+    <div class="relative glass rounded-t-3xl sm:rounded-3xl w-full sm:w-[92%] sm:max-w-lg p-4 sm:p-6 shadow-2xl animate-fade-in max-h-[82vh] flex flex-col">
+        <div class="flex items-center justify-between mb-1 px-1">
+            <h2 class="text-base sm:text-lg font-bold text-zinc-100" data-i18n="conversation_characters_title">管理对话角色</h2>
+            <button id="conversationCharactersCloseBtn" class="w-8 h-8 rounded-full glass flex items-center justify-center text-xl leading-none text-zinc-400 hover:text-zinc-200 active:bg-white/10 transition-colors" aria-label="Close">&times;</button>
+        </div>
+        <p class="text-[11px] sm:text-xs text-zinc-500 px-1 mb-4" data-i18n="conversation_characters_hint">角色变更从下一次回复开始生效，不会修改已有消息。</p>
+        <div id="conversationCharactersList" class="grid grid-cols-2 sm:grid-cols-3 gap-3 flex-1 overflow-y-auto pr-1 custom-scroll"></div>
+        <p id="conversationCharactersError" class="hidden text-xs text-red-400 mt-3 px-1" data-i18n="conversation_characters_required">请至少保留一个角色。</p>
+        <div class="mt-4 pt-4 border-t border-white/10 flex items-center justify-between gap-3">
+            <span id="conversationCharactersCount" class="text-xs text-zinc-400"></span>
+            <div class="flex gap-2">
+                <button id="conversationCharactersCancelBtn" class="px-4 py-2 rounded-xl text-sm font-medium bg-white/5 hover:bg-white/10 transition-colors" data-i18n="conversation_characters_cancel">取消</button>
+                <button id="conversationCharactersSaveBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-black transition-colors" data-i18n="conversation_characters_save">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- (Old public card library modal removed; search and public cards now in main homepage library with tabs + filter) -->
 
 <!-- ===== 群组 @ 提及角色面板 (手机端友好) ===== -->
@@ -3167,15 +3188,14 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                 <!-- Empty hint -->
                 <p id="charCardEmptyHint" class="text-[10px] text-zinc-500"><span data-i18n="char_card_empty">No character loaded</span></p>
 
-                <!-- Always-visible action buttons -->
-                <div class="flex gap-1.5">
-                    <button id="charImportBtn" class="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-zinc-400 bg-white/5 hover:bg-white/10 transition-all">
-                        <span>&#128229;</span> <span data-i18n="char_btn_import">Import</span>
-                    </button>
-                    <button id="charCreateBtn" class="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-zinc-500 bg-white/5 hover:bg-white/10 transition-all">
-                        <span>+</span> <span data-i18n="char_btn_create">Create</span>
-                    </button>
-                </div>
+                <button id="charManageBtn" type="button" class="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium text-zinc-400 bg-white/5 hover:bg-amber-500/10 hover:text-amber-300 transition-all" data-i18n-title="conversation_characters_title">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                        <circle cx="9" cy="7" r="4"/>
+                        <path d="M19 8v6"/><path d="M22 11h-6"/>
+                    </svg>
+                    <span data-i18n="conversation_characters_title">管理对话角色</span>
+                </button>
             </div>
 
             <!-- World Book quick access (below Character Card) -->
@@ -4550,7 +4570,14 @@ var i18n = {
         group_mention_title: '选择要提及的角色',
         group_mention_hint: '选择后将在输入栏左侧显示指定角色（气泡），本轮回复将由该角色驱动',
         group_mention_no_group: '当前不是群组聊天',
-        group_mention_insert: '指定 @'
+        group_mention_insert: '指定 @',
+        conversation_characters_title: '管理对话角色',
+        conversation_characters_hint: '角色变更从下一次回复开始生效，不会修改已有消息。',
+        conversation_characters_required: '请至少保留一个角色。',
+        conversation_characters_selected: '已选择 {count} 个角色',
+        conversation_characters_empty: '角色库中暂无可用角色卡',
+        conversation_characters_cancel: '取消',
+        conversation_characters_save: '保存'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -5035,6 +5062,13 @@ var i18n = {
         filter_author: '作者篩選',
         public_series_back: '← 系列',
         public_series_folder: '系列',
+        conversation_characters_title: '管理對話角色',
+        conversation_characters_hint: '角色變更從下一次回覆開始生效，不會修改已有訊息。',
+        conversation_characters_required: '請至少保留一個角色。',
+        conversation_characters_selected: '已選擇 {count} 個角色',
+        conversation_characters_empty: '角色庫中暫無可用角色卡',
+        conversation_characters_cancel: '取消',
+        conversation_characters_save: '儲存',
     },
     'en': {
         app_subtitle: 'AI Character Chat',
@@ -5517,6 +5551,13 @@ var i18n = {
         group_mention_hint: 'After selection a pill will appear left of the input (non-editable). This turn will be driven by the selected character.',
         group_mention_no_group: 'Not currently in a group chat',
         group_mention_insert: 'Mention @',
+        conversation_characters_title: 'Manage Conversation Characters',
+        conversation_characters_hint: 'Changes apply from the next reply and do not alter existing messages.',
+        conversation_characters_required: 'Keep at least one character in the conversation.',
+        conversation_characters_selected: '{count} characters selected',
+        conversation_characters_empty: 'No character cards are available in the library',
+        conversation_characters_cancel: 'Cancel',
+        conversation_characters_save: 'Save',
 
         // Public Card Library
         card_library: 'Card Library',
@@ -6037,6 +6078,8 @@ async function clearCustomBackgroundImage(options) {
 
 var STORAGE_KEY = 'opentavern-data-v1';
 var MESSAGE_HISTORY_VERSION = 3;
+var STATE_SCHEMA_VERSION = 4;
+var CONVERSATION_SCHEMA_VERSION = 2;
 var STORAGE_CLEAR_KEY = 'opentavern-cleared-at';
 var STORAGE_BACKUP_PREFIX = 'opentavern-data-v1-backup-';
 var UI_THEME_CACHE_KEY = 'opentavern-ui-theme';
@@ -8012,6 +8055,7 @@ function normalizeMessagesForOllamaCompatibility(messages) {
 
 function defaultConversation() {
     return {
+        schemaVersion: CONVERSATION_SCHEMA_VERSION,
         id: makeId(),
         title: 'New Chat',
         character: null,          // 单角色模式（向后兼容）
@@ -8447,18 +8491,73 @@ function normalizeConversation(conv, options) {
     if (!Array.isArray(conv.messages)) conv.messages = [];
     if (options && options.recoverPendingRegeneration) restorePendingResponseRegeneration(conv);
 
-    // 确保群组字段存在（兼容旧数据）
-    if (typeof conv.group === 'undefined') {
-        conv.group = null;
+    // Schema v2 stores a single active card in `character` and multiple cards
+    // in `group.members`. Old exports had no schema version; some development
+    // builds used `characters` or `participants`, so accept those as well.
+    if (typeof conv.group === 'undefined') conv.group = null;
+
+    if (!conv.group || !Array.isArray(conv.group.members)) {
+        var legacyCharacters = Array.isArray(conv.participants)
+            ? conv.participants
+            : (Array.isArray(conv.characters) ? conv.characters : []);
+        var legacyItems = conv.character ? [{ character: conv.character }] : [];
+        legacyItems = legacyItems.concat(legacyCharacters);
+        var migratedKeys = new Set();
+        var migratedMembers = legacyItems.map(function(item, idx) {
+            var character = item && item.character ? item.character : item;
+            var key = getCharacterRegistryKey(character);
+            if (!key || migratedKeys.has(key)) return null;
+            migratedKeys.add(key);
+            return {
+                character: cloneJsonData(character),
+                muted: !!(item && item.muted),
+                order: item && typeof item.order === 'number' ? item.order : idx,
+                addedAt: item && item.addedAt ? item.addedAt : (conv.created || Date.now())
+            };
+        }).filter(Boolean);
+        if (migratedMembers.length === 1) {
+            conv.character = migratedMembers[0].character;
+        } else if (migratedMembers.length >= 2) {
+            conv.group = { members: migratedMembers };
+        }
     }
 
-    // 轻量保证 members 有 order
     if (conv.group && Array.isArray(conv.group.members)) {
-        conv.group.members.forEach((m, idx) => {
-            if (typeof m.order !== 'number') m.order = idx;
-            if (typeof m.muted !== 'boolean') m.muted = false;
-        });
+        var seenMemberKeys = new Set();
+        conv.group.members = conv.group.members.map(function(member, idx) {
+            var character = member && member.character ? member.character : member;
+            var key = getCharacterRegistryKey(character);
+            if (!key || seenMemberKeys.has(key)) return null;
+            seenMemberKeys.add(key);
+            var normalizedMember = member && member.character ? Object.assign({}, member) : {};
+            normalizedMember.character = character;
+            normalizedMember.muted = !!(member && member.muted);
+            normalizedMember.order = idx;
+            normalizedMember.addedAt = member && member.addedAt ? member.addedAt : (conv.created || Date.now());
+            return normalizedMember;
+        }).filter(Boolean);
+
+        if (conv.group.members.length === 1) {
+            conv.character = conv.group.members[0].character;
+            conv.group = null;
+        } else if (conv.group.members.length === 0) {
+            conv.group = null;
+        } else {
+            conv.character = null;
+            if (!conv.group.id) conv.group.id = makeId();
+            if (!conv.group.name) {
+                conv.group.name = conv.group.members.map(function(member) {
+                    return member.character.name;
+                }).join(' + ');
+            }
+            if (!conv.group.replyStrategy) conv.group.replyStrategy = 'list_order';
+            if (!conv.group.generationMode) conv.group.generationMode = 'switch';
+        }
     }
+
+    conv.schemaVersion = CONVERSATION_SCHEMA_VERSION;
+    delete conv.characters;
+    delete conv.participants;
 
     conv.messages.forEach(function(msg) {
         if (msg && msg.role === 'assistant') ensureResponseVersions(conv, msg);
@@ -8466,6 +8565,170 @@ function normalizeConversation(conv, options) {
     });
 
     return conv;
+}
+
+function getConversationCharacters(conv) {
+    if (!conv) return [];
+    if (isGroupChat(conv)) {
+        return getGroupMembers(conv).map(function(member) { return member.character; }).filter(Boolean);
+    }
+    return conv.character ? [conv.character] : [];
+}
+
+function setConversationCharacters(conv, characters) {
+    if (!conv) return false;
+    var unique = [];
+    var seen = new Set();
+    (characters || []).forEach(function(character) {
+        var key = getCharacterRegistryKey(character);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        unique.push(cloneJsonData(character));
+    });
+    if (unique.length === 0) return false;
+
+    var previousMembers = conv.group && Array.isArray(conv.group.members) ? conv.group.members : [];
+    var previousByKey = {};
+    previousMembers.forEach(function(member) {
+        var key = getCharacterRegistryKey(member && member.character);
+        if (key) previousByKey[key] = member;
+    });
+
+    if (unique.length === 1) {
+        conv.character = unique[0];
+        conv.group = null;
+        clearPendingGroupMention();
+    } else {
+        var oldGroup = conv.group || {};
+        conv.character = null;
+        conv.group = {
+            id: oldGroup.id || makeId(),
+            name: unique.map(function(character) { return character.name; }).join(' + '),
+            members: unique.map(function(character, idx) {
+                var oldMember = previousByKey[getCharacterRegistryKey(character)];
+                return {
+                    character: character,
+                    muted: oldMember ? !!oldMember.muted : false,
+                    order: idx,
+                    addedAt: oldMember && oldMember.addedAt ? oldMember.addedAt : Date.now()
+                };
+            }),
+            replyStrategy: oldGroup.replyStrategy || 'list_order',
+            generationMode: oldGroup.generationMode || 'switch',
+            mergeIncludeMuted: !!oldGroup.mergeIncludeMuted,
+            scenarioOverride: oldGroup.scenarioOverride || null,
+            allowSelfResponse: !!oldGroup.allowSelfResponse,
+            autoMode: !!oldGroup.autoMode
+        };
+    }
+
+    conv.schemaVersion = CONVERSATION_SCHEMA_VERSION;
+    conv.participantsUpdatedAt = Date.now();
+    conv.updated = Date.now();
+    normalizeConversation(conv);
+    currentCharacterName = unique[0].name;
+    return true;
+}
+
+function showConversationCharactersManager() {
+    var conv = getActiveConv();
+    var modal = dom.conversationCharactersModal;
+    var list = dom.conversationCharactersList;
+    if (!conv || !modal || !list || state.isGenerating) return;
+
+    normalizeConversation(conv);
+    var available = getAllAvailableCharacters();
+    var availableByKey = {};
+    available.forEach(function(character) {
+        availableByKey[getCharacterRegistryKey(character)] = character;
+    });
+
+    var selectedOrder = [];
+    getConversationCharacters(conv).forEach(function(character) {
+        var key = getCharacterRegistryKey(character);
+        if (!key) return;
+        if (!availableByKey[key]) {
+            availableByKey[key] = cloneJsonData(character);
+            available.push(availableByKey[key]);
+        }
+        if (selectedOrder.indexOf(key) === -1) selectedOrder.push(key);
+    });
+
+    function close() {
+        modal.classList.add('hidden');
+    }
+
+    function updateCount() {
+        if (dom.conversationCharactersCount) {
+            var label = t('conversation_characters_selected') || '{count} characters selected';
+            dom.conversationCharactersCount.textContent = label.replace('{count}', selectedOrder.length);
+        }
+        if (dom.conversationCharactersError) {
+            dom.conversationCharactersError.classList.toggle('hidden', selectedOrder.length > 0);
+        }
+        if (dom.conversationCharactersSaveBtn) {
+            dom.conversationCharactersSaveBtn.disabled = selectedOrder.length === 0;
+            dom.conversationCharactersSaveBtn.classList.toggle('opacity-50', selectedOrder.length === 0);
+        }
+    }
+
+    function render() {
+        list.innerHTML = '';
+        if (available.length === 0) {
+            list.innerHTML = '<p class="col-span-full text-sm text-zinc-500 text-center py-10">' +
+                escapeHtml(t('conversation_characters_empty') || 'No character cards are available') + '</p>';
+            updateCount();
+            return;
+        }
+
+        available.forEach(function(character) {
+            var key = getCharacterRegistryKey(character);
+            var selected = selectedOrder.indexOf(key) !== -1;
+            var card = document.createElement('button');
+            card.type = 'button';
+            card.className = 'glass rounded-xl p-3 flex flex-col items-center text-center gap-2 border transition-all relative ' +
+                (selected ? 'border-amber-400 bg-amber-500/10' : 'border-white/5 hover:border-white/15 hover:bg-white/5');
+            var name = character.name || t('char_empty_name');
+            var letter = name ? name.charAt(0).toUpperCase() : '?';
+            var src = getLatestCharacterPreviewImage(character);
+            var avatar = src
+                ? '<div class="w-12 h-12 rounded-xl overflow-hidden bg-zinc-900"><img src="' + escapeHtml(src) + '" class="w-full h-full object-cover" alt=""></div>'
+                : '<div class="w-12 h-12 rounded-xl ot-avatar-fill flex items-center justify-center text-white text-xl font-bold">' + escapeHtml(letter) + '</div>';
+            card.innerHTML = avatar +
+                '<span class="w-full text-sm font-medium text-zinc-100 truncate">' + escapeHtml(name) + '</span>' +
+                '<span class="absolute top-2 right-2 w-5 h-5 rounded-full border flex items-center justify-center text-[11px] ' +
+                (selected ? 'bg-amber-400 border-amber-300 text-black' : 'border-white/30 bg-black/20') + '">' +
+                (selected ? '&#10003;' : '') + '</span>';
+            card.setAttribute('aria-pressed', selected ? 'true' : 'false');
+            card.addEventListener('click', function() {
+                var idx = selectedOrder.indexOf(key);
+                if (idx === -1) selectedOrder.push(key);
+                else selectedOrder.splice(idx, 1);
+                render();
+            });
+            list.appendChild(card);
+        });
+        updateCount();
+    }
+
+    dom.conversationCharactersCloseBtn.onclick = close;
+    dom.conversationCharactersBackdrop.onclick = close;
+    dom.conversationCharactersCancelBtn.onclick = close;
+    dom.conversationCharactersSaveBtn.onclick = function() {
+        if (selectedOrder.length === 0) {
+            updateCount();
+            return;
+        }
+        var selectedCharacters = selectedOrder.map(function(key) { return availableByKey[key]; }).filter(Boolean);
+        if (!setConversationCharacters(conv, selectedCharacters)) return;
+        close();
+        persistState(true);
+        requestRender(['conversations', 'activeConvId']);
+        renderTokenBar();
+    };
+
+    render();
+    modal.classList.remove('hidden');
 }
 
 // ===== 群组聊天消息渲染辅助 =====
@@ -8534,6 +8797,9 @@ function getMessageSpeakerCharacter(msg, conv) {
                 if (!ch || !ch.name) continue;
                 if (ch.name === speakerName || String(ch.name).toLowerCase() === lower) return ch;
             }
+            // A removed participant can still own historical messages. Resolve
+            // its avatar from the library without putting it back in the prompt.
+            if (state.characters && state.characters[lower]) return state.characters[lower];
         }
         // Historical messages without speaker: first member is a stable fallback
         return (members[0] && members[0].character) || null;
@@ -9204,6 +9470,7 @@ var _persistTimeout = null;
 
 function persistState(immediate) {
     const dataToSave = {
+        stateSchemaVersion: STATE_SCHEMA_VERSION,
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         settings: getSafeSettingsForPersist(),
         conversations: state.conversations,
@@ -17246,7 +17513,7 @@ function cacheDom() {
         'exportAllBtn','importConvBtn','convImportFile',
         'charCardPreview','charCardActions','charCardAvatar','charCardName',
         'charCardTagCount','charCardEmptyHint',
-        'charImportBtn','charCreateBtn','charEditBtn','charExportBtn','charRemoveBtn',
+        'charManageBtn','charEditBtn','charExportBtn','charRemoveBtn',
         'charEditorModal','charEditorBackdrop','charEditorCloseBtn','charEditorCancelBtn','charEditorSaveBtn',
         'charEditName','charEditTags','charEditDescription','charEditPersonality','charEditScenario',
         'charEditFirstMes','charEditMesExample','charEditSystemPrompt','charEditPostHistory','charEditCreatorNotes',
@@ -17304,6 +17571,10 @@ function cacheDom() {
         'quickNewChatWithCurrentBtn','quickReturnToLibraryBtn','quickNewGroupChatBtn',
         // Group chat MVP
         'newChatPickerMultiBar','newChatPickerMultiHint','newChatPickerMultiCount',
+        // Active conversation character manager
+        'conversationCharactersModal','conversationCharactersBackdrop',
+        'conversationCharactersCloseBtn','conversationCharactersList','conversationCharactersError',
+        'conversationCharactersCount','conversationCharactersCancelBtn','conversationCharactersSaveBtn',
         // @ 提及面板
         'groupMentionModal','groupMentionBackdrop','groupMentionCloseBtn','groupMentionList',
         // (old public library modal entries removed)
@@ -17826,7 +18097,7 @@ function exportConversation(id) {
         payload = conv;
     }
     downloadJsonFile(
-        { version: 3, type: 'opentavern-export', messageHistoryVersion: MESSAGE_HISTORY_VERSION, exported_at: new Date().toISOString(), conversations: [payload] },
+        { version: 4, stateSchemaVersion: STATE_SCHEMA_VERSION, type: 'opentavern-export', messageHistoryVersion: MESSAGE_HISTORY_VERSION, exported_at: new Date().toISOString(), conversations: [payload] },
         (conv.title || 'conversation').replace(/[^a-zA-Z0-9一-鿿]/g, '_') + '.json'
     );
 }
@@ -17844,7 +18115,8 @@ function exportAllConversations() {
     // 【Export Fix】导出完整备份：包含全局角色卡库、WorldBook、对话等
     // 旧格式仍兼容（只导 conversations），新格式带完整数据
     var exportData = {
-        version: 3,
+        version: 4,
+        stateSchemaVersion: STATE_SCHEMA_VERSION,
         type: 'opentavern-full-export',
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         exported_at: new Date().toISOString(),
@@ -18010,6 +18282,16 @@ function importConversations(file) {
             var convsToImport = [];
             if (data && Array.isArray(data.conversations)) {
                 convsToImport = data.conversations;
+            } else if (data && data.conversations && typeof data.conversations === 'object') {
+                // Older storage snapshots used an id-keyed conversation map.
+                convsToImport = Object.keys(data.conversations).map(function(id) {
+                    var conv = data.conversations[id];
+                    if (conv && !conv.id) conv.id = id;
+                    return conv;
+                }).filter(Boolean);
+            } else if (data && data.id && Array.isArray(data.messages)) {
+                // Accept a bare conversation JSON from early single-chat exports.
+                convsToImport = [data];
             } else {
                 alert(t('import_conv_error'));
                 return;
@@ -18866,6 +19148,10 @@ function updateInputState() {
     var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating;
     dom.messageInput.disabled = !canSend || state.isGenerating;
     dom.sendBtn.disabled = !canSend || state.isGenerating;
+    if (dom.charManageBtn) {
+        dom.charManageBtn.disabled = state.isGenerating;
+        dom.charManageBtn.classList.toggle('opacity-40', state.isGenerating);
+    }
     if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.disabled = !canComfy;
     if (state.isGenerating) {
         dom.stopBtn.classList.remove('hidden');
@@ -20259,6 +20545,9 @@ function bindEvents() {
     }
 
     dom.sendBtn.addEventListener('click', sendMessage);
+    if (dom.charManageBtn) {
+        dom.charManageBtn.addEventListener('click', showConversationCharactersManager);
+    }
     if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.addEventListener('click', generateComfyImageForCurrentChat);
     dom.messageInput.addEventListener('keydown', function(e) {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
@@ -20419,16 +20708,6 @@ function bindEvents() {
         btn.addEventListener('click', function() {
             setLanguage(this.getAttribute('data-lang'));
         });
-    });
-
-    // Create new character from scratch
-    dom.charCreateBtn.addEventListener('click', openCharacterEditor);
-
-    // Import character — always-visible import button
-    dom.charImportBtn.addEventListener('click', function() {
-        dom.importModal.classList.remove('hidden');
-        dom.importStatus.classList.add('hidden');
-        dom.importFileInput.value = '';
     });
 
     // Character editor
