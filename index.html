@@ -353,7 +353,7 @@ body.theme-new-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.
 /* ===== Streaming token text animations (new tokens only) =====
    Inspired by Tobias Ahlin Moving Letters enter motions, adapted for incremental chat streams. */
 #streamingContent {
-    --stream-anim-duration: 120ms;
+    --stream-anim-duration: 350ms;
     --stream-anim-distance: 0.8em;
     --stream-anim-scale: 1.1;
 }
@@ -2330,9 +2330,9 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                     </div>
                     <div class="flex items-center justify-between mb-0.5">
                         <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_duration">时长 (ms)</label>
-                        <span id="streamTextAnimDurationVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">120</span>
+                        <span id="streamTextAnimDurationVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">350</span>
                     </div>
-                    <input type="range" id="streamTextAnimDuration" min="50" max="400" step="10" value="120" class="w-full">
+                    <input type="range" id="streamTextAnimDuration" min="50" max="1000" step="10" value="350" class="w-full">
                     <div id="streamTextAnimDistanceRow">
                         <div class="flex items-center justify-between mb-0.5">
                             <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_stream_anim_distance">位移幅度 (em)</label>
@@ -7628,7 +7628,7 @@ function defaultSettings() {
         streamTextAnimEnabled: true,
         streamTextAnimEffect: 'rise',   // fade | rise | slide | scale | drop
         streamTextAnimUnit: 'char',     // token | char
-        streamTextAnimDuration: 120,    // ms
+        streamTextAnimDuration: 350,    // ms
         streamTextAnimDistance: 0.8,    // em — rise / slide / drop
         streamTextAnimScale: 1.10,      // scale start
         streamTextAnimStagger: 12,      // ms — char unit only
@@ -7658,7 +7658,7 @@ function defaultSettings() {
 
 // Streaming text animation helpers (must exist before storage load migration)
 var STREAM_TEXT_ANIM_EFFECTS = { fade: 1, rise: 1, slide: 1, scale: 1, drop: 1 };
-var streamTextAnimState = { raw: '', mode: 'plain', el: null };
+var streamTextAnimState = { raw: '', mode: 'plain', el: null, dialogueStack: [] };
 
 function isValidStreamTextAnimEffect(effect) {
     return !!(STREAM_TEXT_ANIM_EFFECTS && STREAM_TEXT_ANIM_EFFECTS[effect]);
@@ -7680,7 +7680,7 @@ function ensureStreamTextAnimSettings() {
     s.streamTextAnimUnit = (s.streamTextAnimUnit === 'token' || s.streamTextAnimUnit === 'char')
         ? s.streamTextAnimUnit
         : defs.streamTextAnimUnit;
-    s.streamTextAnimDuration = clampNumber(s.streamTextAnimDuration, 50, 400, defs.streamTextAnimDuration);
+    s.streamTextAnimDuration = clampNumber(s.streamTextAnimDuration, 50, 1000, defs.streamTextAnimDuration);
     s.streamTextAnimDistance = clampNumber(s.streamTextAnimDistance, 0.05, 0.8, defs.streamTextAnimDistance);
     s.streamTextAnimScale = clampNumber(s.streamTextAnimScale, 1.02, 1.4, defs.streamTextAnimScale);
     s.streamTextAnimStagger = clampNumber(s.streamTextAnimStagger, 0, 40, defs.streamTextAnimStagger);
@@ -12770,7 +12770,7 @@ function getStreamTextAnimConfig() {
         enabled: !!s.streamTextAnimEnabled,
         effect: s.streamTextAnimEffect || 'rise',
         unit: s.streamTextAnimUnit === 'token' ? 'token' : 'char',
-        duration: clampNumber(s.streamTextAnimDuration, 50, 400, 120),
+        duration: clampNumber(s.streamTextAnimDuration, 50, 1000, 350),
         distance: clampNumber(s.streamTextAnimDistance, 0.05, 0.8, 0.8),
         scale: clampNumber(s.streamTextAnimScale, 1.02, 1.4, 1.1),
         stagger: clampNumber(s.streamTextAnimStagger, 0, 40, 12)
@@ -12794,7 +12794,7 @@ function isStreamTextAnimActive() {
 }
 
 function resetStreamTextAnimState() {
-    streamTextAnimState = { raw: '', mode: 'plain', el: null };
+    streamTextAnimState = { raw: '', mode: 'plain', el: null, dialogueStack: [] };
 }
 
 function clearStreamingMessageDom() {
@@ -12832,7 +12832,7 @@ function scheduleStreamAnimUnitCleanup(span, cfg) {
     setTimeout(cleanup, Math.min(1200, Math.max(200, timeoutMs)));
 }
 
-function appendStreamAnimDelta(container, delta, cfg) {
+function appendStreamAnimText(container, delta, cfg) {
     if (!container || !delta) return;
     applyStreamAnimCssVars(container, cfg);
     var effect = STREAM_TEXT_ANIM_EFFECTS[cfg.effect] ? cfg.effect : 'fade';
@@ -12859,6 +12859,60 @@ function appendStreamAnimDelta(container, delta, cfg) {
     scheduleStreamAnimUnitCleanup(batch, cfg);
 }
 
+function appendStreamingDialogueDelta(container, delta, cfg, dialogueStack, animate) {
+    if (!container || !delta) return;
+    var stack = Array.isArray(dialogueStack) ? dialogueStack : [];
+    var openToClose = { '\u201c': '\u201d', '\u300c': '\u300d' };
+    var buffer = '';
+    var bufferTarget = null;
+
+    function currentTarget() {
+        return stack.length ? stack[stack.length - 1].el : container;
+    }
+
+    function flush() {
+        if (!buffer || !bufferTarget) return;
+        if (animate) appendStreamAnimText(bufferTarget, buffer, cfg);
+        else bufferTarget.appendChild(document.createTextNode(buffer));
+        buffer = '';
+        bufferTarget = null;
+    }
+
+    Array.from(delta).forEach(function(ch) {
+        var target = currentTarget();
+        if (openToClose[ch]) {
+            flush();
+            var wrapper = document.createElement('span');
+            target.appendChild(wrapper);
+            stack.push({ close: openToClose[ch], el: wrapper });
+            bufferTarget = wrapper;
+            buffer = ch;
+            return;
+        }
+
+        var active = stack.length ? stack[stack.length - 1] : null;
+        if (active && ch === active.close) {
+            if (bufferTarget !== active.el) flush();
+            bufferTarget = active.el;
+            buffer += ch;
+            flush();
+            active.el.classList.add('dialogue-highlight');
+            stack.pop();
+            return;
+        }
+
+        if (bufferTarget !== target) flush();
+        bufferTarget = target;
+        buffer += ch;
+    });
+
+    flush();
+}
+
+function appendStreamAnimDelta(container, delta, cfg) {
+    appendStreamAnimText(container, delta, cfg);
+}
+
 function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
     if (!streamingEl) return;
     var text = fullContent == null ? '' : String(fullContent);
@@ -12867,7 +12921,7 @@ function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
 
     if (!useAnim || structural) {
         streamingEl.innerHTML = renderAssistantContent(text);
-        streamTextAnimState = { raw: text, mode: structural ? 'structural' : 'plain', el: streamingEl };
+        streamTextAnimState = { raw: text, mode: structural ? 'structural' : 'plain', el: streamingEl, dialogueStack: [] };
         return;
     }
 
@@ -12879,10 +12933,11 @@ function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
     // Continue / seed path: show already-committed text without animating it again
     if ((!prevRaw || streamTextAnimState.el !== streamingEl) && committedPrefix && text.indexOf(committedPrefix) === 0) {
         streamingEl.textContent = '';
-        if (committedPrefix) streamingEl.appendChild(document.createTextNode(committedPrefix));
+        var seededDialogueStack = [];
+        if (committedPrefix) appendStreamingDialogueDelta(streamingEl, committedPrefix, cfg, seededDialogueStack, false);
         var seededDelta = text.slice(committedPrefix.length);
-        if (seededDelta) appendStreamAnimDelta(streamingEl, seededDelta, cfg);
-        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        if (seededDelta) appendStreamingDialogueDelta(streamingEl, seededDelta, cfg, seededDialogueStack, true);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl, dialogueStack: seededDialogueStack };
         return;
     }
 
@@ -12890,22 +12945,24 @@ function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
     if (streamTextAnimState.mode === 'anim' && streamTextAnimState.raw && streamTextAnimState.el !== streamingEl && text.indexOf(streamTextAnimState.raw) === 0) {
         var keep = streamTextAnimState.raw;
         streamingEl.textContent = '';
-        if (keep) streamingEl.appendChild(document.createTextNode(keep));
+        var recreatedDialogueStack = [];
+        if (keep) appendStreamingDialogueDelta(streamingEl, keep, cfg, recreatedDialogueStack, false);
         var tail = text.slice(keep.length);
-        if (tail) appendStreamAnimDelta(streamingEl, tail, cfg);
-        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        if (tail) appendStreamingDialogueDelta(streamingEl, tail, cfg, recreatedDialogueStack, true);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl, dialogueStack: recreatedDialogueStack };
         return;
     }
 
     if (!prevRaw || text.indexOf(prevRaw) !== 0 || streamTextAnimState.el !== streamingEl) {
         streamingEl.innerHTML = '';
-        if (text) appendStreamAnimDelta(streamingEl, text, cfg);
-        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl };
+        var initialDialogueStack = [];
+        if (text) appendStreamingDialogueDelta(streamingEl, text, cfg, initialDialogueStack, true);
+        streamTextAnimState = { raw: text, mode: 'anim', el: streamingEl, dialogueStack: initialDialogueStack };
         return;
     }
 
     var delta = text.slice(prevRaw.length);
-    if (delta) appendStreamAnimDelta(streamingEl, delta, cfg);
+    if (delta) appendStreamingDialogueDelta(streamingEl, delta, cfg, streamTextAnimState.dialogueStack, true);
     streamTextAnimState.raw = text;
     streamTextAnimState.mode = 'anim';
     streamTextAnimState.el = streamingEl;
@@ -20457,7 +20514,7 @@ function bindEvents() {
             enabled: !!(dom.streamTextAnimEnabled && dom.streamTextAnimEnabled.checked),
             effect: dom.streamTextAnimEffect ? dom.streamTextAnimEffect.value : 'rise',
             unit: dom.streamTextAnimUnit && dom.streamTextAnimUnit.value === 'token' ? 'token' : 'char',
-            duration: clampNumber(dom.streamTextAnimDuration && dom.streamTextAnimDuration.value, 50, 400, 120),
+            duration: clampNumber(dom.streamTextAnimDuration && dom.streamTextAnimDuration.value, 50, 1000, 350),
             distance: clampNumber(dom.streamTextAnimDistance && dom.streamTextAnimDistance.value, 0.05, 0.8, 0.8),
             scale: clampNumber(dom.streamTextAnimScale && dom.streamTextAnimScale.value, 1.02, 1.4, 1.1),
             stagger: clampNumber(dom.streamTextAnimStagger && dom.streamTextAnimStagger.value, 0, 40, 12)
