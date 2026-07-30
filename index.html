@@ -8148,19 +8148,69 @@ function resolvePublicCardAssetUrl(url) {
     return s;
 }
 
+/**
+ * Prefer a dedicated square/profile avatar for nav bar + reply bubbles;
+ * fall back to full-body previewImage (library cover art).
+ * Also resolves PUBLIC_CARDS.avatar by character name so re-import is not required.
+ */
+function findPublicCardMetaByCharacter(character) {
+    if (!character || !Array.isArray(PUBLIC_CARDS) || !PUBLIC_CARDS.length) return null;
+    const n = String(character.name || '').trim().toLowerCase();
+    if (!n) return null;
+    let hit = PUBLIC_CARDS.find(c => c && c.name && String(c.name).trim().toLowerCase() === n);
+    if (hit) return hit;
+    hit = PUBLIC_CARDS.find(c => {
+        if (!c || !c.name) return false;
+        const cn = String(c.name).trim().toLowerCase();
+        return n.includes(cn) || cn.includes(n);
+    });
+    if (hit) return hit;
+    const engMatch = n.match(/\(([^)]+)\)/);
+    if (engMatch) {
+        const eng = engMatch[1].replace(/\s+/g, ' ').trim().toLowerCase();
+        if (eng) {
+            hit = PUBLIC_CARDS.find(c => c && c.name && String(c.name).toLowerCase().includes(eng));
+            if (hit) return hit;
+        }
+    }
+    // Match by shared cover basename, e.g. .../Sakuraba_Ema.png
+    const prev = String(character.previewImage || '').replace(/\\/g, '/');
+    const base = prev.split('/').pop() || '';
+    const stem = base.replace(/\.[^.]+$/, '').toLowerCase();
+    if (stem) {
+        hit = PUBLIC_CARDS.find(c => {
+            if (!c) return false;
+            const p = String(c.previewImage || c.avatar || c.jsonUrl || '').replace(/\\/g, '/');
+            const b = (p.split('/').pop() || '').replace(/\.[^.]+$/, '').toLowerCase();
+            return b && b === stem;
+        });
+        if (hit) return hit;
+    }
+    return null;
+}
+
 function getLatestCharacterPreviewImage(character) {
     const key = getCharacterRegistryKey(character);
     const registered = key && state.characters ? state.characters[key] : null;
-    const raw = (registered && (registered.previewImage || registered.avatar)) ||
-        (character && (character.previewImage || character.avatar)) || '';
+    const publicMeta = findPublicCardMetaByCharacter(character) ||
+        (registered ? findPublicCardMetaByCharacter(registered) : null);
+    // avatar (profile headshot) first, then full-body cover
+    const raw = (registered && (registered.avatar || registered.previewImage)) ||
+        (character && (character.avatar || character.previewImage)) ||
+        (publicMeta && (publicMeta.avatar || publicMeta.previewImage)) ||
+        '';
     return resolvePublicCardAssetUrl(raw);
 }
 
 function getRawCharacterPreviewImage(character) {
     const key = getCharacterRegistryKey(character);
     const registered = key && state.characters ? state.characters[key] : null;
-    return (registered && (registered.previewImage || registered.avatar)) ||
-        (character && (character.previewImage || character.avatar)) || '';
+    const publicMeta = findPublicCardMetaByCharacter(character) ||
+        (registered ? findPublicCardMetaByCharacter(registered) : null);
+    return (registered && (registered.avatar || registered.previewImage)) ||
+        (character && (character.avatar || character.previewImage)) ||
+        (publicMeta && (publicMeta.avatar || publicMeta.previewImage)) ||
+        '';
 }
 
 /**
@@ -14607,6 +14657,13 @@ const PUBLIC_SERIES = [
             { id: "Wild_Hunt", name: "狂猎" },
             { id: "Schale", name: "夏莱" }
         ]
+    },
+    {
+        id: 'manosaba',
+        name: '魔法少女的魔女审判',
+        nameEn: "Magical Girl's Witch Trial",
+        description: '牢屋敷中的魔女候选与大魔女角色卡合集',
+        coverImage: "/cards/Hajimides/Manosaba/Sakuraba_Ema.png"
     }
 ];
 
@@ -16314,6 +16371,162 @@ const PUBLIC_CARDS = [
         tags: ["AI助手", "蔚蓝档案", "什亭之匣", "虚拟亲密", "数字守护", "忠诚秘书", "异色瞳", "星象仪", "数据同步", "模拟触感", "悲剧背景", "红光环绕", "夏莱", "Blue Archive"],
         previewImage: "/cards/Hajimides/Blue_Archive/Schale/Plana.png",
         jsonUrl: "/cards/Hajimides/Blue_Archive/Schale/Plana.json"
+    },
+    // ==================== 魔法少女的魔女审判 (Manosaba) ====================
+    // previewImage = 3:4 全身封面；avatar = Profile 头像（导航栏 / 回复气泡）
+    {
+        id: "sakuraba_ema",
+        seriesId: "manosaba",
+        name: "樱羽艾玛（Sakuraba Ema）",
+        author: "Hajimides",
+        description: "预备魔女／囚人番号658。粉白渐变短发的ボクっ娘，怕寂寞也怕被讨厌，因体内魔女因子被强制收监至绝海孤岛的牢屋敷。原作忠实、轻小说风格描写。",
+        tags: ["魔法少女的魔女审判", "樱羽艾玛", "Sakuraba Ema", "ボクっ娘", "预备魔女", "牢屋敷", "原作忠实", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Sakuraba_Ema.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Sakuraba_Ema.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Sakuraba_Ema.json"
+    },
+    {
+        id: "nikaidou_hiro",
+        seriesId: "manosaba",
+        name: "二阶堂希罗（Nikaidou Hiro）",
+        author: "Hajimides",
+        description: "优等生／前学生会干部／囚犯编号659。「正义的执行者」——黑长直红瞳的大和抚子，背负创伤与死亡回溯的重担。百合向、原作还原。",
+        tags: ["魔法少女的魔女审判", "二阶堂希罗", "Nikaidou Hiro", "正义的执行者", "优等生", "黑长直", "百合", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Nikaidou_Hiro.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Nikaidou_Hiro.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Nikaidou_Hiro.json"
+    },
+    {
+        id: "natsume_an_an",
+        seriesId: "manosaba",
+        name: "夏目安安（Natsume An-An）",
+        author: "Hajimides",
+        description: "预备魔女／囚犯编号660／原罪「虚言的沉睡公主」。以「吾輩」自称的家里蹲小说家，哥特萝莉、闭口笔谈，病弱阴角气质。",
+        tags: ["魔法少女的魔女审判", "夏目安安", "Natsume An-An", "家里蹲", "吾輩", "哥特萝莉", "病弱", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Natsume_An_An.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Natsume_An_An.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Natsume_An_An.json"
+    },
+    {
+        id: "jogasaki_noah",
+        seriesId: "manosaba",
+        name: "城崎诺亚（Jogasaki Noah）",
+        author: "Hajimides",
+        description: "蒙面街头艺术家「Balloon」／囚犯编号661。银发七彩发尾与异色瞳，ふわふわ外表下藏着原罪「伪りの芸術家」与液体操作能力。",
+        tags: ["魔法少女的魔女审判", "城崎诺亚", "Jogasaki Noah", "Balloon", "异色瞳", "街头艺术家", "原罪", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Jogasaki_Noah.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Jogasaki_Noah.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Jogasaki_Noah.json"
+    },
+    {
+        id: "hasumi_reia",
+        seriesId: "manosaba",
+        name: "莲见蕾雅（Hasumi Reia）",
+        author: "Hajimides",
+        description: "知名少女舞台剧演员／囚犯编号662。王子系中性冷白皮美人，保护欲极强，视线诱导与舞台偶像气质并存，百合向努力家。",
+        tags: ["魔法少女的魔女审判", "莲见蕾雅", "Hasumi Reia", "王子系", "舞台偶像", "保护欲", "百合", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Hasumi_Reia.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Hasumi_Reia.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Hasumi_Reia.json"
+    },
+    {
+        id: "saeki_miria",
+        seriesId: "manosaba",
+        name: "佐伯米莉亚（Saeki Miria）",
+        author: "Hajimides",
+        description: "高中生／囚犯编号663。白辣妹外表、大叔灵魂的温柔少女，自我牺牲倾向与创伤并存，慢热细腻情感描写。",
+        tags: ["魔法少女的魔女审判", "佐伯米莉亚", "Saeki Miria", "白辣妹", "温柔", "自我牺牲", "慢热", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Saeki_Miria.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Saeki_Miria.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Saeki_Miria.json"
+    },
+    {
+        id: "houshou_margo",
+        seriesId: "manosaba",
+        name: "宝生玛格（Houshou Margo）",
+        author: "Hajimides",
+        description: "诈骗师／占卜师／囚犯编号664。以塔罗与话术为生，原罪「知晓爱之人」，不信任他人却又渴望被理解的魔女候选。",
+        tags: ["魔法少女的魔女审判", "宝生玛格", "Houshou Margo", "占卜师", "欺诈师", "塔罗", "牢屋敷", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Houshou_Margo.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Houshou_Margo.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Houshou_Margo.json"
+    },
+    {
+        id: "kurobe_nanoka",
+        seriesId: "manosaba",
+        name: "黑部奈叶香（Kurobe Nanoka）",
+        author: "Hajimides",
+        description: "囚犯编号665。冷静独狼型魔法少女，禁忌「被保护」，背负姐姐相关创伤与幻视，原作向轻小说风格。",
+        tags: ["魔法少女的魔女审判", "黑部奈叶香", "Kurobe Nanoka", "冷静", "独狼", "创伤", "原作向", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Kurobe_Nanoka.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Kurobe_Nanoka.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Kurobe_Nanoka.json"
+    },
+    {
+        id: "shito_arisa",
+        seriesId: "manosaba",
+        name: "紫藤亚里沙（Shito Arisa）",
+        author: "Hajimides",
+        description: "囚犯编号666／离家出走的不良少女。面罩、自罚中毒与自我厌恶交织，傲娇外壳下是沉重向慢热关系。",
+        tags: ["魔法少女的魔女审判", "紫藤亚里沙", "Shito Arisa", "不良少女", "面罩", "傲娇", "沉重向", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Shito_Arisa.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Shito_Arisa.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Shito_Arisa.json"
+    },
+    {
+        id: "tachibana_sherry",
+        seriesId: "manosaba",
+        name: "橘雪莉（Tachibana Sherry）",
+        author: "Hajimides",
+        description: "自称名侦探／囚犯编号667。甜甜圈发型与怪力加持，孤儿创伤与自我解离并存，与远野汉娜牵绊深厚的推理向角色。",
+        tags: ["魔法少女的魔女审判", "橘雪莉", "Tachibana Sherry", "侦探", "怪力", "推理", "百合", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Tachibana_Sherry.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Tachibana_Sherry.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Tachibana_Sherry.json"
+    },
+    {
+        id: "tono_hanna",
+        seriesId: "manosaba",
+        name: "远野汉娜（Tono Hanna）",
+        author: "Hajimides",
+        description: "囚人番号668。自称名门千金的「空想令嬢」，金发双马尾与瓷娃娃般易碎感，创伤与浮游并存的百合向细腻描写。",
+        tags: ["魔法少女的魔女审判", "远野汉娜", "Tono Hanna", "お嬢様", "空想令嬢", "百合", "牢屋敷", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Tono_Hanna.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Tono_Hanna.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Tono_Hanna.json"
+    },
+    {
+        id: "sawatari_coco",
+        seriesId: "manosaba",
+        name: "泽渡可可（Sawatari Coco）",
+        author: "Hajimides",
+        description: "网络直播主／囚犯编号669。猫耳耳机毒舌主播，原罪「孤独的直播主」，厌世攻击性与情绪不稳并存的OOC注意向角色。",
+        tags: ["魔法少女的魔女审判", "泽渡可可", "Sawatari Coco", "毒舌", "直播主", "猫耳耳机", "厌世", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Sawatari_Coco.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Sawatari_Coco.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Sawatari_Coco.json"
+    },
+    {
+        id: "hikami_meruru",
+        seriesId: "manosaba",
+        name: "冰上梅露露（Hikami Meruru）",
+        author: "Hajimides",
+        description: "囚犯编号670（伪装）／真实身份为牢屋敷运营方与大魔女月代雪的养女。治愈魔法与胆小哭包外表下，是原罪「胆怯的天使」。",
+        tags: ["魔法少女的魔女审判", "冰上梅露露", "Hikami Meruru", "魔女", "治愈魔法", "胆小", "主谋", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Hikami_Meruru.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Hikami_Meruru.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Hikami_Meruru.json"
+    },
+    {
+        id: "tsukishiro_yuki",
+        seriesId: "manosaba",
+        name: "月代雪（Tsukishiro Yuki）",
+        author: "Hajimides",
+        description: "大魔女——魔女岛最后的幸存者与最年轻的大魔女。银白长发、病弱敬语与后空翻反差，背负悲剧与复仇的原住魔女。",
+        tags: ["魔法少女的魔女审判", "月代雪", "Tsukishiro Yuki", "大魔女", "病弱", "白发", "复仇", "まのさば"],
+        previewImage: "/cards/Hajimides/Manosaba/Tsukishiro_Yuki.png",
+        avatar: "/cards/Hajimides/Manosaba/Profile/Tsukishiro_Yuki.webp",
+        jsonUrl: "/cards/Hajimides/Manosaba/Tsukishiro_Yuki.json"
     }
 ];
 
@@ -16633,10 +16846,14 @@ async function importPublicCard(cardMeta) {
             console.warn('[Card Library] 嵌入世界书导入失败（不影响角色导入）:', e);
         }
 
-        // 3. 从公共库元数据附加预览图（关键修复：让从公共库导入的角色卡在“我的卡片”里能显示图片）
+        // 3. 从公共库元数据附加预览图 / 头像
+        // previewImage：卡片库 3:4 封面；avatar：导航栏与回复小头像（优先）
         // Android 壳默认不打包图片：resolve 到线上站点，便于 APK 显示预览
         if (cardMeta && cardMeta.previewImage) {
             character.previewImage = resolvePublicCardAssetUrl(cardMeta.previewImage);
+        }
+        if (cardMeta && cardMeta.avatar) {
+            character.avatar = resolvePublicCardAssetUrl(cardMeta.avatar);
         }
         if (cardMeta && cardMeta.author && !character.author) {
             character.author = cardMeta.author;
