@@ -10310,53 +10310,20 @@ function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
     return parts.join('\n\n').trim();
 }
 
-function escapeRegExp(text) {
-    return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+function buildSillyTavernDialogueExamplesContent(conv, charName, userName) {
+    var characters = isGroupChat(conv)
+        ? getGroupMembers(conv).map(function(member) { return member.character; }).filter(Boolean)
+        : (conv.character ? [conv.character] : []);
+    var examples = characters.map(function(character) {
+        return replacePlaceholders(
+            character.mes_example || '',
+            character.name || charName,
+            userName
+        ).trim();
+    }).filter(Boolean);
 
-function parseSillyTavernDialogueExamples(text, charName, userName, newExampleChatPrompt) {
-    text = replacePlaceholders(text || '', charName, userName).trim();
-    if (!text) return [];
-
-    var blocks = text.split(/^\s*<START>\s*$/gim).map(function(block) { return block.trim(); }).filter(Boolean);
-    if (blocks.length === 0) blocks = [text];
-    var messages = [];
-    var userPattern = new RegExp('^\\s*(?:' + escapeRegExp(userName) + '|User)\\s*:\\s*(.*)$', 'i');
-    var charPattern = new RegExp('^\\s*(?:' + escapeRegExp(charName) + '|Assistant|Char)\\s*:\\s*(.*)$', 'i');
-
-    blocks.forEach(function(block) {
-        var parsed = [];
-        var current = null;
-        block.split(/\r?\n/).forEach(function(line) {
-            var userMatch = line.match(userPattern);
-            var charMatch = line.match(charPattern);
-            if (userMatch || charMatch) {
-                if (current && current.content.trim()) parsed.push(current);
-                current = { role: userMatch ? 'user' : 'assistant', content: (userMatch || charMatch)[1] || '' };
-            } else if (current) {
-                current.content += (current.content ? '\n' : '') + line;
-            }
-        });
-        if (current && current.content.trim()) parsed.push(current);
-
-        if (parsed.length > 0) {
-            if (String(newExampleChatPrompt || '').trim()) {
-                messages.push({
-                    role: 'system',
-                    content: replacePlaceholders(newExampleChatPrompt, charName, userName),
-                    _isDialogueExample: true
-                });
-            }
-            parsed.forEach(function(message) {
-                message.content = message.content.trim();
-                message._isDialogueExample = true;
-                messages.push(message);
-            });
-        } else {
-            messages.push({ role: 'system', content: block, _isDialogueExample: true });
-        }
-    });
-    return messages;
+    if (examples.length === 0) return '';
+    return '<mes_example>\n' + examples.join('\n\n') + '\n</mes_example>';
 }
 
 function buildSillyTavernOrderedPromptMessages(context) {
@@ -10433,17 +10400,11 @@ function buildSillyTavernOrderedPromptMessages(context) {
         }
         if (markerId === 'dialogueexamples') {
             addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BEFORE_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoBeforeExamples' });
-            var exampleCharacters = isGroupChat(context.conv)
-                ? getGroupMembers(context.conv).map(function(member) { return member.character; }).filter(Boolean)
-                : (context.conv.character ? [context.conv.character] : []);
-            exampleCharacters.forEach(function(character) {
-                parseSillyTavernDialogueExamples(
-                    character.mes_example || '',
-                    character.name || context.charName,
-                    context.userName,
-                    preset.newExampleChatPrompt
-                ).forEach(function(message) { messages.push(message); });
-            });
+            addMessage(
+                'system',
+                buildSillyTavernDialogueExamplesContent(context.conv, context.charName, context.userName),
+                { _stSource: 'dialogueExamples', _isDialogueExample: true }
+            );
             addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.AFTER_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoAfterExamples' });
             return;
         }
