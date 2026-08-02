@@ -2099,7 +2099,7 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                     <div class="min-w-0 flex-1 w-full">
                         <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider block" data-i18n="settings_st_preset_title">SillyTavern Preset Prompts</label>
-                        <p class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed break-words" data-i18n="settings_st_preset_hint">Only prompt text is imported and inserted after the system prompt.</p>
+                        <p class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed break-words" data-i18n="settings_st_preset_hint">Prompts and dynamic markers follow the selected SillyTavern prompt order.</p>
                     </div>
                     <div class="flex flex-wrap gap-1.5 flex-shrink-0">
                         <button id="stPresetImportBtn" type="button" class="px-2.5 py-1 text-[11px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-colors" data-i18n="settings_st_preset_import">Import</button>
@@ -2109,6 +2109,16 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                 </div>
                 <input id="stPresetImportFile" type="file" accept=".json,application/json" class="hidden">
                 <div id="stPresetStatus" class="mt-2 text-[10px] text-zinc-500 break-words"></div>
+                <div class="mt-2 flex items-start justify-between gap-3 border-t border-white/5 pt-2">
+                    <div class="min-w-0 flex-1">
+                        <label class="text-[11px] font-medium text-zinc-400 block" data-i18n="settings_st_preset_squash_label">Merge system messages</label>
+                        <p class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed break-words" data-i18n="settings_st_preset_squash_hint">Merge consecutive system messages, excluding dialogue examples.</p>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                        <input type="checkbox" id="stPresetSquashSystemMessages" class="sr-only peer">
+                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                    </label>
+                </div>
                 <div id="stPresetList" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1 min-w-0"></div>
             </div>
             </section>
@@ -4190,7 +4200,9 @@ var i18n = {
         prompt_stage_second: '第二阶段',
         two_stage_sender: '第二阶段',
         settings_st_preset_title: 'SillyTavern 预设提示词',
-        settings_st_preset_hint: '仅导入提示词文本，并插入到系统提示词之后。',
+        settings_st_preset_hint: '提示词与动态标记会严格按照选中的 SillyTavern prompt_order 组装。',
+        settings_st_preset_squash_label: '合并系统消息',
+        settings_st_preset_squash_hint: '将连续的系统消息合并为一条；对话范例不会参与合并。',
         settings_st_preset_import: '导入 JSON',
         settings_st_preset_export: '导出 JSON',
         settings_st_preset_delete: '删除',
@@ -4730,7 +4742,9 @@ var i18n = {
         prompt_stage_second: '第二階段',
         two_stage_sender: '第二階段',
         settings_st_preset_title: 'SillyTavern 預設提示詞',
-        settings_st_preset_hint: '僅匯入提示詞文字，並插入到系統提示詞之後。',
+        settings_st_preset_hint: '提示詞與動態標記會嚴格按照選中的 SillyTavern prompt_order 組裝。',
+        settings_st_preset_squash_label: '合併系統訊息',
+        settings_st_preset_squash_hint: '將連續的系統訊息合併為一條；對話範例不會參與合併。',
         settings_st_preset_import: '匯入 JSON',
         settings_st_preset_export: '匯出 JSON',
         settings_st_preset_delete: '刪除',
@@ -5223,7 +5237,9 @@ var i18n = {
         prompt_stage_second: 'Stage Two',
         two_stage_sender: 'Stage Two',
         settings_st_preset_title: 'SillyTavern Preset Prompts',
-        settings_st_preset_hint: 'Only prompt text is imported and inserted after the system prompt.',
+        settings_st_preset_hint: 'Prompts and dynamic markers follow the selected SillyTavern prompt_order.',
+        settings_st_preset_squash_label: 'Merge system messages',
+        settings_st_preset_squash_hint: 'Merge consecutive system messages into one, excluding dialogue examples.',
         settings_st_preset_import: 'Import JSON',
         settings_st_preset_export: 'Export JSON',
         settings_st_preset_delete: 'Delete',
@@ -8051,6 +8067,12 @@ function normalizeMessagesForOllamaCompatibility(messages) {
         var content = msg.content == null ? '' : String(msg.content);
         if (!content.trim()) return;
 
+        if (role === 'system' && msg._isDialogueExample) {
+            normalized.push({ role: role, content: content, _isDialogueExample: true });
+            seenNonSystem = true;
+            return;
+        }
+
         if (role === 'system') {
             if (!seenNonSystem) {
                 systemParts.push(content);
@@ -8075,13 +8097,48 @@ function normalizeMessagesForOllamaCompatibility(messages) {
 
     return result.reduce(function(acc, msg) {
         var last = acc[acc.length - 1];
-        if (last && last.role === msg.role) {
+        if (last && last.role === msg.role && !last._isDialogueExample && !msg._isDialogueExample) {
             last.content += '\n\n' + msg.content;
         } else {
-            acc.push({ role: msg.role, content: msg.content });
+            acc.push({
+                role: msg.role,
+                content: msg.content,
+                _isDialogueExample: !!msg._isDialogueExample
+            });
         }
         return acc;
     }, []);
+}
+
+function squashConsecutiveSystemMessages(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return messages || [];
+    return messages.reduce(function(result, rawMessage) {
+        if (!rawMessage) return result;
+        var message = Object.assign({}, rawMessage, {
+            role: normalizePromptRole(rawMessage.role || 'user'),
+            content: rawMessage.content == null ? '' : String(rawMessage.content)
+        });
+        if (!message.content.trim()) return result;
+
+        var previous = result[result.length - 1];
+        var canMerge = message.role === 'system'
+            && !message._isDialogueExample
+            && previous
+            && previous.role === 'system'
+            && !previous._isDialogueExample;
+        if (canMerge) previous.content += '\n\n' + message.content;
+        else result.push(message);
+        return result;
+    }, []);
+}
+
+function stripInternalMessageMetadata(messages) {
+    return (messages || []).map(function(message) {
+        return {
+            role: normalizePromptRole(message && message.role || 'user'),
+            content: message && message.content != null ? String(message.content) : ''
+        };
+    }).filter(function(message) { return message.content.trim(); });
 }
 
 function defaultConversation() {
@@ -10180,6 +10237,241 @@ function buildSecondStageContextPrompt(conv, worldInfoByPos, focusSpeakerName) {
     return parts.join('\n\n').trim();
 }
 
+function joinSillyTavernWorldInfoEntries(entries, charName, userName) {
+    if (!Array.isArray(entries) || entries.length === 0) return '';
+    return entries.map(function(entry) {
+        return replacePlaceholders(entry && entry.content || '', charName, userName);
+    }).filter(function(content) { return String(content || '').trim(); }).join('\n\n');
+}
+
+function applySillyTavernPromptFormat(format, placeholder, content) {
+    content = String(content || '').trim();
+    if (!content) return '';
+    format = String(format == null ? '' : format);
+    if (!format.trim()) return content;
+    var result = format.replace(/\{0\}/g, content);
+    var token = new RegExp('\\{\\{' + placeholder + '\\}\\}', 'gi');
+    result = result.replace(token, content);
+    if (result === format) result = format.trim() + '\n' + content;
+    return result.trim();
+}
+
+function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
+    var group = isGroupChat(conv);
+    var characters = group
+        ? getGroupMembers(conv).map(function(member) { return member.character; }).filter(Boolean)
+        : (conv.character ? [conv.character] : []);
+
+    if (slot === 'personadescription') {
+        var persona = String(state.settings.userDescription || '').trim();
+        return applySillyTavernPromptFormat(preset.personaDescriptionFormat, 'persona', replacePlaceholders(persona, charName, userName));
+    }
+
+    if (slot === 'scenario' && group && conv.group && String(conv.group.scenarioOverride || '').trim()) {
+        return applySillyTavernPromptFormat(
+            preset.scenarioFormat,
+            'scenario',
+            replacePlaceholders(conv.group.scenarioOverride, charName, userName)
+        );
+    }
+
+    var parts = [];
+    characters.forEach(function(character) {
+        var name = character.name || charName;
+        var value = '';
+        if (slot === 'chardescription') value = character.description || '';
+        if (slot === 'charpersonality') value = character.personality || '';
+        if (slot === 'scenario') value = character.scenario || '';
+        value = replacePlaceholders(value, name, userName).trim();
+        if (!value) return;
+
+        if (slot === 'charpersonality') value = applySillyTavernPromptFormat(preset.personalityFormat, 'personality', value);
+        if (slot === 'scenario') value = applySillyTavernPromptFormat(preset.scenarioFormat, 'scenario', value);
+        if (group) value = '=== ' + name + ' ===\n' + value;
+        parts.push(value);
+    });
+
+    if (slot === 'chardescription' && group) {
+        var lang = state.settings.lang || 'zh-CN';
+        var instruction = lang === 'en'
+            ? 'This is a multi-character group chat. Keep every character\'s identity, knowledge, personality, and speech distinct.'
+            : (lang === 'zh-TW'
+                ? '這是多角色群組對話。請嚴格區分每個角色的身份、知識、性格與說話方式。'
+                : '这是多角色群组对话。请严格区分每个角色的身份、知识、性格与说话方式。');
+        parts.unshift(instruction);
+        var forcedSpeaker = conv._forcedSpeaker || getCurrentSpeakerCharacter(conv);
+        if (forcedSpeaker && forcedSpeaker.name) {
+            parts.push(lang === 'en'
+                ? 'Primary speaker for this turn: ' + forcedSpeaker.name
+                : (lang === 'zh-TW' ? '本輪主要發言者：' : '本轮主要发言者：') + forcedSpeaker.name);
+        }
+    }
+
+    return parts.join('\n\n').trim();
+}
+
+function escapeRegExp(text) {
+    return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseSillyTavernDialogueExamples(text, charName, userName, newExampleChatPrompt) {
+    text = replacePlaceholders(text || '', charName, userName).trim();
+    if (!text) return [];
+
+    var blocks = text.split(/^\s*<START>\s*$/gim).map(function(block) { return block.trim(); }).filter(Boolean);
+    if (blocks.length === 0) blocks = [text];
+    var messages = [];
+    var userPattern = new RegExp('^\\s*(?:' + escapeRegExp(userName) + '|User)\\s*:\\s*(.*)$', 'i');
+    var charPattern = new RegExp('^\\s*(?:' + escapeRegExp(charName) + '|Assistant|Char)\\s*:\\s*(.*)$', 'i');
+
+    blocks.forEach(function(block) {
+        var parsed = [];
+        var current = null;
+        block.split(/\r?\n/).forEach(function(line) {
+            var userMatch = line.match(userPattern);
+            var charMatch = line.match(charPattern);
+            if (userMatch || charMatch) {
+                if (current && current.content.trim()) parsed.push(current);
+                current = { role: userMatch ? 'user' : 'assistant', content: (userMatch || charMatch)[1] || '' };
+            } else if (current) {
+                current.content += (current.content ? '\n' : '') + line;
+            }
+        });
+        if (current && current.content.trim()) parsed.push(current);
+
+        if (parsed.length > 0) {
+            if (String(newExampleChatPrompt || '').trim()) {
+                messages.push({
+                    role: 'system',
+                    content: replacePlaceholders(newExampleChatPrompt, charName, userName),
+                    _isDialogueExample: true
+                });
+            }
+            parsed.forEach(function(message) {
+                message.content = message.content.trim();
+                message._isDialogueExample = true;
+                messages.push(message);
+            });
+        } else {
+            messages.push({ role: 'system', content: block, _isDialogueExample: true });
+        }
+    });
+    return messages;
+}
+
+function buildSillyTavernOrderedPromptMessages(context) {
+    var preset = ensureSillyTavernPresetSettings();
+    var ordered = preset.promptOrder.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+    var byId = {};
+    preset.prompts.forEach(function(prompt) {
+        [prompt.id, prompt.identifier, prompt.name].forEach(function(id) {
+            if (id) byId[String(id).toLowerCase()] = prompt;
+        });
+    });
+
+    var messages = [];
+    var inChat = [];
+    var hasJailbreakSlot = ordered.some(function(item) {
+        return item.enabled !== false && normalizeSillyTavernMarkerId(item.identifier) === 'jailbreak';
+    });
+
+    function addMessage(role, content, metadata) {
+        content = replacePlaceholders(content || '', context.charName, context.userName).trim();
+        if (!content) return;
+        var message = { role: normalizePromptRole(role || 'system'), content: content };
+        if (metadata) Object.assign(message, metadata);
+        messages.push(message);
+    }
+
+    ordered.forEach(function(item) {
+        if (!item || item.enabled === false) return;
+        var id = String(item.identifier || '').toLowerCase();
+        var markerId = normalizeSillyTavernMarkerId(id);
+        var prompt = byId[id];
+        if (prompt && prompt.enabled === false) return;
+
+        var merged = Object.assign({}, prompt || {}, item);
+        var placement = getSillyTavernPresetPlacement(merged, 'before_history');
+        if (placement === 'in_chat') {
+            if (prompt && String(prompt.content || '').trim()) {
+                inChat.push({
+                    role: normalizePromptRole(merged.role || prompt.role || 'system'),
+                    content: prompt.content,
+                    _depth: parseSillyTavernDepth(merged),
+                    _order: typeof item.order === 'number' ? item.order : 0
+                });
+            }
+            return;
+        }
+
+        if (markerId === 'main') {
+            var mainParts = [];
+            if (String(state.settings.systemPrompt || '').trim()) mainParts.push(state.settings.systemPrompt);
+            if (prompt && String(prompt.content || '').trim()) mainParts.push(prompt.content);
+            addMessage(prompt && prompt.role || 'system', mainParts.join('\n\n'), { _stSource: 'main' });
+            return;
+        }
+        if (markerId === 'worldinfobefore') {
+            addMessage('system', applySillyTavernPromptFormat(
+                preset.wiFormat,
+                'worldInfo',
+                joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BEFORE_CHAR] || [], context.charName, context.userName)
+            ), { _stSource: 'worldInfoBefore' });
+            return;
+        }
+        if (markerId === 'personadescription' || markerId === 'chardescription' || markerId === 'charpersonality' || markerId === 'scenario') {
+            addMessage('system', buildSillyTavernCharacterSlot(context.conv, markerId, context.charName, context.userName, preset), { _stSource: item.identifier });
+            return;
+        }
+        if (markerId === 'worldinfoafter') {
+            addMessage('system', applySillyTavernPromptFormat(
+                preset.wiFormat,
+                'worldInfo',
+                joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.AFTER_CHAR] || [], context.charName, context.userName)
+            ), { _stSource: 'worldInfoAfter' });
+            return;
+        }
+        if (markerId === 'dialogueexamples') {
+            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BEFORE_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoBeforeExamples' });
+            var exampleCharacters = isGroupChat(context.conv)
+                ? getGroupMembers(context.conv).map(function(member) { return member.character; }).filter(Boolean)
+                : (context.conv.character ? [context.conv.character] : []);
+            exampleCharacters.forEach(function(character) {
+                parseSillyTavernDialogueExamples(
+                    character.mes_example || '',
+                    character.name || context.charName,
+                    context.userName,
+                    preset.newExampleChatPrompt
+                ).forEach(function(message) { messages.push(message); });
+            });
+            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.AFTER_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoAfterExamples' });
+            return;
+        }
+        if (markerId === 'chathistory') {
+            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.TOP_AN] || [], context.charName, context.userName), { _stSource: 'authorNoteTop' });
+            context.summaryMessages.forEach(function(message) { messages.push(Object.assign({}, message)); });
+            context.historyMessages.forEach(function(message) { messages.push(Object.assign({}, message)); });
+            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BOTTOM_AN] || [], context.charName, context.userName), { _stSource: 'authorNoteBottom' });
+            if (!hasJailbreakSlot && context.postHistoryMessage) messages.push(Object.assign({}, context.postHistoryMessage));
+            return;
+        }
+        if (markerId === 'jailbreak') {
+            var postHistoryParts = [];
+            if (prompt && String(prompt.content || '').trim()) postHistoryParts.push(prompt.content);
+            if (context.postHistoryMessage && String(context.postHistoryMessage.content || '').trim()) postHistoryParts.push(context.postHistoryMessage.content);
+            addMessage(prompt && prompt.role || 'system', postHistoryParts.join('\n\n'), { _stSource: 'jailbreak' });
+            return;
+        }
+
+        if (prompt && String(prompt.content || '').trim()) {
+            addMessage(merged.role || prompt.role || 'system', prompt.content, { _stSource: prompt.identifier || prompt.id });
+        }
+    });
+
+    inChat.sort(function(a, b) { return (a._order || 0) - (b._order || 0); });
+    return { messages: messages, inChat: inChat };
+}
+
 function insertMessagesAtDepth(apiMessages, entries, charName, userName) {
     if (!entries || entries.length === 0) return apiMessages;
     entries.forEach(function(e) {
@@ -10222,29 +10514,7 @@ function buildMessagesForAPI() {
     // Activate World Info for this conversation
     var wiResult = getActivatedWorldInfo(conv);
     var wiByPos = wiResult.byPosition || {};
-
-    // 群组模式使用新构建逻辑，单角色保持原有行为
-    var systemContent = isGroup 
-        ? buildGroupSystemPrompt(conv, wiByPos)
-        : buildSystemPrompt(conv.character, wiByPos);
-
-    var apiMessages = [];
-    var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName);
-
-    // 不再自动注入内置角色扮演提示词；仅当用户在设置中手动填写/点击按钮填入后才作为自定义系统提示词发送。
-    let finalSystemContent = systemContent || '';
-
-    if (finalSystemContent) {
-        apiMessages.push({ role: 'system', content: finalSystemContent });
-    }
-
-    if (presetBuckets.beforeHistory.length > 0) {
-        apiMessages = apiMessages.concat(presetBuckets.beforeHistory.map(function(m) {
-            return { role: m.role, content: m.content };
-        }));
-    }
-
-    // Inject summaries as a second system message if any exist
+    var summaryMessages = [];
     if (conv.summaries && conv.summaries.length > 0) {
         var summaryText = conv.summaries.map(function(s) { return s.text; }).join('\n---\n');
         var lang = state.settings.lang || 'zh-CN';
@@ -10253,7 +10523,7 @@ function buildMessagesForAPI() {
             : lang === 'en'
             ? '[Automatic summary of previous conversation for context]\n'
             : '[以下是先前对话的自动摘要，供上下文参考]\n';
-        apiMessages.push({ role: 'system', content: header + summaryText });
+        summaryMessages.push({ role: 'system', content: header + summaryText });
     }
 
     // 【核心修复1 兼容增强】基于最后一个 summary 的 coveredEnd 向前裁剪
@@ -10284,21 +10554,44 @@ function buildMessagesForAPI() {
     }
 
     // 关键修复：必须深拷贝消息对象，防止后续 Outlet 替换污染原始 conv.messages
-    var clonedRegularMsgs = regularMsgs.map(function(m) {
+    var historyMessages = regularMsgs.map(function(m) {
         return { role: m.role, content: m.content };
     });
-    apiMessages = apiMessages.concat(clonedRegularMsgs);
-
-    // post_history_instructions：紧跟 chat history 之后（ST 压尾语义），再接 afterHistory presets
     var postHistoryMsg = buildPostHistoryInstructionsMessage(conv);
-    if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) {
-        apiMessages.push(postHistoryMsg);
-    }
+    var preset = ensureSillyTavernPresetSettings();
+    var apiMessages = [];
+    var presetInChat = [];
 
-    if (presetBuckets.afterHistory.length > 0) {
-        apiMessages = apiMessages.concat(presetBuckets.afterHistory.map(function(m) {
-            return { role: m.role, content: m.content };
+    if (preset.prompts.length > 0 && preset.promptOrder.length > 0) {
+        var assembledPreset = buildSillyTavernOrderedPromptMessages({
+            conv: conv,
+            charName: charName,
+            userName: userName,
+            wiByPos: wiByPos,
+            summaryMessages: summaryMessages,
+            historyMessages: historyMessages,
+            postHistoryMessage: postHistoryMsg
+        });
+        apiMessages = assembledPreset.messages;
+        presetInChat = assembledPreset.inChat;
+    } else {
+        // No imported Prompt Manager order: preserve OpenTavern's native assembly.
+        var systemContent = isGroup
+            ? buildGroupSystemPrompt(conv, wiByPos)
+            : buildSystemPrompt(conv.character, wiByPos);
+        var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName);
+
+        if (systemContent) apiMessages.push({ role: 'system', content: systemContent });
+        apiMessages = apiMessages.concat(presetBuckets.beforeHistory.map(function(message) {
+            return { role: message.role, content: message.content };
         }));
+        apiMessages = apiMessages.concat(summaryMessages);
+        apiMessages = apiMessages.concat(historyMessages);
+        if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) apiMessages.push(postHistoryMsg);
+        apiMessages = apiMessages.concat(presetBuckets.afterHistory.map(function(message) {
+            return { role: message.role, content: message.content };
+        }));
+        presetInChat = presetBuckets.inChat;
     }
 
     // 群组模式下，消息里的 speaker 信息由渲染层处理，这里不需要额外改动 prompt 里的 role 名称
@@ -10307,7 +10600,7 @@ function buildMessagesForAPI() {
     // @D (Depth) insertions: support positive and negative depth + correct roles
     var depthEntries = wiByPos[WI_POS.AT_DEPTH] || [];
     insertMessagesAtDepth(apiMessages, depthEntries, charName, userName);
-    insertMessagesAtDepth(apiMessages, presetBuckets.inChat, charName, userName);
+    insertMessagesAtDepth(apiMessages, presetInChat, charName, userName);
 
     // === Outlet Support ===
     // Resolve {{outlet::Name}} in all messages（在克隆对象上操作，不会污染原始存储）
@@ -10329,7 +10622,9 @@ function buildMessagesForAPI() {
     }
 
     return apiMessages.map(function(m) {
-        return { role: m.role, content: replacePlaceholders(m.content, charName, userName) };
+        var message = { role: m.role, content: replacePlaceholders(m.content, charName, userName) };
+        if (m._isDialogueExample) message._isDialogueExample = true;
+        return message;
     });
 }
 
@@ -12487,8 +12782,12 @@ function renderMsgTokenMeta(msg) {
 
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
+    var preset = ensureSillyTavernPresetSettings();
+    if (preset.squashSystemMessages) {
+        messages = squashConsecutiveSystemMessages(messages);
+    }
     if (isWebLLMBackend()) {
-        streamChatWebLLMWithMessages(messages, onToken, onComplete, onError, requestOptions);
+        streamChatWebLLMWithMessages(stripInternalMessageMetadata(messages), onToken, onComplete, onError, requestOptions);
         return;
     }
     if (!settings.apiEndpoint || !settings.apiKey) {
@@ -12505,6 +12804,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     if (shouldUseOllamaCompat(settings.apiEndpoint)) {
         messages = normalizeMessagesForOllamaCompatibility(messages);
     }
+    messages = stripInternalMessageMetadata(messages);
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
     var payload = {
@@ -17794,7 +18094,7 @@ function cacheDom() {
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
         'userName','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','userDescription',
-        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetImportFile','stPresetStatus','stPresetList',
+        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetImportFile','stPresetStatus','stPresetSquashSystemMessages','stPresetList',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
@@ -17872,7 +18172,19 @@ function cacheDom() {
 }
 
 function defaultSillyTavernPreset() {
-    return { name: '', importedAt: '', prompts: [], promptOrder: [] };
+    return {
+        name: '',
+        importedAt: '',
+        promptOrderCharacterId: null,
+        squashSystemMessages: false,
+        wiFormat: '{0}',
+        scenarioFormat: '{{scenario}}',
+        personalityFormat: '{{personality}}',
+        personaDescriptionFormat: '{{persona}}',
+        newExampleChatPrompt: '',
+        prompts: [],
+        promptOrder: []
+    };
 }
 
 function ensureTtsSettings() {
@@ -17946,6 +18258,13 @@ function ensureSillyTavernPresetSettings() {
     if (!Array.isArray(preset.promptOrder)) preset.promptOrder = [];
     preset.name = String(preset.name || '');
     preset.importedAt = String(preset.importedAt || '');
+    preset.promptOrderCharacterId = preset.promptOrderCharacterId == null ? null : preset.promptOrderCharacterId;
+    preset.squashSystemMessages = !!preset.squashSystemMessages;
+    preset.wiFormat = String(preset.wiFormat || '{0}');
+    preset.scenarioFormat = String(preset.scenarioFormat || '{{scenario}}');
+    preset.personalityFormat = String(preset.personalityFormat || '{{personality}}');
+    preset.personaDescriptionFormat = String(preset.personaDescriptionFormat || '{{persona}}');
+    preset.newExampleChatPrompt = String(preset.newExampleChatPrompt || '');
     preset.promptOrder = preset.promptOrder.map(function(item, idx) {
         item = item || {};
         return {
@@ -17954,7 +18273,9 @@ function ensureSillyTavernPresetSettings() {
             order: typeof item.order === 'number' ? item.order : idx,
             role: item.role != null ? String(item.role) : '',
             position: item.position != null ? item.position : item.injection_position,
-            depth: item.depth != null ? item.depth : item.injection_depth
+            depth: item.depth != null ? item.depth : item.injection_depth,
+            injection_position: item.injection_position != null ? item.injection_position : item.position,
+            injection_depth: item.injection_depth != null ? item.injection_depth : item.depth
         };
     }).filter(function(item) { return item.identifier; });
     preset.prompts = preset.prompts.map(function(p, idx) {
@@ -17966,6 +18287,7 @@ function ensureSillyTavernPresetSettings() {
             name: String(p.name || p.identifier || id),
             role: normalizePromptRole(p.role || 'system'),
             content: String(p.content || ''),
+            marker: !!p.marker || isSillyTavernDynamicMarker(p.identifier || id),
             enabled: p.enabled !== false,
             order: typeof p.order === 'number' ? p.order : idx,
             position: p.position != null ? p.position : p.injection_position,
@@ -17973,7 +18295,7 @@ function ensureSillyTavernPresetSettings() {
             injection_position: p.injection_position != null ? p.injection_position : p.position,
             injection_depth: p.injection_depth != null ? p.injection_depth : p.depth
         };
-    }).filter(function(p) { return p.content.trim(); });
+    });
     return preset;
 }
 
@@ -17986,7 +18308,19 @@ function normalizePromptRole(role) {
     return 'system';
 }
 
-function getSillyTavernPromptOrderItems(promptOrder) {
+function normalizeSillyTavernMarkerId(identifier) {
+    return String(identifier || '').toLowerCase().replace(/[\s_-]/g, '');
+}
+
+function isSillyTavernDynamicMarker(identifier) {
+    return [
+        'main', 'worldinfobefore', 'personadescription', 'chardescription',
+        'charpersonality', 'scenario', 'worldinfoafter', 'dialogueexamples',
+        'chathistory', 'jailbreak'
+    ].indexOf(normalizeSillyTavernMarkerId(identifier)) !== -1;
+}
+
+function selectSillyTavernPromptOrder(promptOrder) {
     var items = [];
     function addOrderArray(arr) {
         if (!Array.isArray(arr)) return;
@@ -18000,17 +18334,24 @@ function getSillyTavernPromptOrderItems(promptOrder) {
                     order: typeof item.order === 'number' ? item.order : idx,
                     role: item.role != null ? item.role : '',
                     position: item.position != null ? item.position : item.injection_position,
-                    depth: item.depth != null ? item.depth : item.injection_depth
+                    depth: item.depth != null ? item.depth : item.injection_depth,
+                    injection_position: item.injection_position != null ? item.injection_position : item.position,
+                    injection_depth: item.injection_depth != null ? item.injection_depth : item.depth
                 });
             }
         });
     }
 
+    var characterId = null;
     if (Array.isArray(promptOrder)) {
-        promptOrder.forEach(function(group) {
-            if (group && Array.isArray(group.order)) addOrderArray(group.order);
-            else addOrderArray([group]);
-        });
+        var groups = promptOrder.filter(function(group) { return group && Array.isArray(group.order); });
+        if (groups.length > 0) {
+            var selected = groups.find(function(group) { return Number(group.character_id) === 100001; }) || groups[groups.length - 1];
+            characterId = selected.character_id != null ? selected.character_id : null;
+            addOrderArray(selected.order);
+        } else {
+            addOrderArray(promptOrder);
+        }
     } else if (promptOrder && typeof promptOrder === 'object') {
         if (Array.isArray(promptOrder.order)) addOrderArray(promptOrder.order);
         Object.keys(promptOrder).forEach(function(key, idx) {
@@ -18030,7 +18371,11 @@ function getSillyTavernPromptOrderItems(promptOrder) {
             }
         });
     }
-    return items;
+    return { characterId: characterId, items: items };
+}
+
+function getSillyTavernPromptOrderItems(promptOrder) {
+    return selectSillyTavernPromptOrder(promptOrder).items;
 }
 
 function normalizeSillyTavernPreset(raw) {
@@ -18046,7 +18391,8 @@ function normalizeSillyTavernPreset(raw) {
         });
     }
 
-    var orderItems = getSillyTavernPromptOrderItems(src.prompt_order);
+    var selectedOrder = selectSillyTavernPromptOrder(src.prompt_order);
+    var orderItems = selectedOrder.items;
     var orderMap = {};
     orderItems.forEach(function(item, idx) {
         var id = String(item.identifier || '');
@@ -18059,6 +18405,18 @@ function normalizeSillyTavernPreset(raw) {
             depth: item.depth
         };
         orderMap[id.toLowerCase()] = orderMap[id];
+    });
+
+    var promptRowIds = {};
+    promptRows.forEach(function(p) {
+        var id = String(p && (p.identifier || p.id || p.name) || '').toLowerCase();
+        if (id) promptRowIds[id] = true;
+    });
+    orderItems.forEach(function(item) {
+        var id = String(item.identifier || '');
+        if (!id || promptRowIds[id.toLowerCase()] || !isSillyTavernDynamicMarker(id)) return;
+        promptRows.push({ identifier: id, name: id, role: 'system', content: '', marker: true });
+        promptRowIds[id.toLowerCase()] = true;
     });
 
     var usedIds = {};
@@ -18077,6 +18435,7 @@ function normalizeSillyTavernPreset(raw) {
             name: String(p.name || p.identifier || id),
             role: normalizePromptRole(p.role || (ordered && ordered.role) || 'system'),
             content: content,
+            marker: !!p.marker || isSillyTavernDynamicMarker(p.identifier || id),
             enabled: ordered ? ordered.enabled : p.enabled !== false,
             order: ordered ? ordered.order : idx,
             position: p.position != null ? p.position : (p.injection_position != null ? p.injection_position : (ordered ? ordered.position : undefined)),
@@ -18084,7 +18443,7 @@ function normalizeSillyTavernPreset(raw) {
             injection_position: p.injection_position != null ? p.injection_position : (ordered ? ordered.position : undefined),
             injection_depth: p.injection_depth != null ? p.injection_depth : (ordered ? ordered.depth : undefined)
         };
-    }).filter(function(p) { return p.content.trim(); });
+    });
 
     prompts.sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     if (prompts.length === 0) throw new Error(t('settings_st_preset_import_error'));
@@ -18092,6 +18451,13 @@ function normalizeSillyTavernPreset(raw) {
     return {
         name: String(src.name || src.preset_name || raw.name || 'SillyTavern Preset'),
         importedAt: new Date().toISOString(),
+        promptOrderCharacterId: selectedOrder.characterId,
+        squashSystemMessages: src.squash_system_messages === true,
+        wiFormat: String(src.wi_format || '{0}'),
+        scenarioFormat: String(src.scenario_format || '{{scenario}}'),
+        personalityFormat: String(src.personality_format || '{{personality}}'),
+        personaDescriptionFormat: String(src.persona_description_format || '{{persona}}'),
+        newExampleChatPrompt: String(src.new_example_chat_prompt || ''),
         promptOrder: orderItems.map(function(item, idx) {
             return {
                 identifier: String(item.identifier || ''),
@@ -18099,7 +18465,9 @@ function normalizeSillyTavernPreset(raw) {
                 order: typeof item.order === 'number' ? item.order : idx,
                 role: item.role != null ? String(item.role) : '',
                 position: item.position,
-                depth: item.depth
+                depth: item.depth,
+                injection_position: item.injection_position,
+                injection_depth: item.injection_depth
             };
         }).filter(function(item) { return item.identifier; }),
         prompts: prompts.map(function(p, idx) {
@@ -18112,6 +18480,10 @@ function normalizeSillyTavernPreset(raw) {
 function renderSillyTavernPresetSettings() {
     if (!dom.stPresetList || !dom.stPresetStatus) return;
     var preset = ensureSillyTavernPresetSettings();
+    if (dom.stPresetSquashSystemMessages) {
+        dom.stPresetSquashSystemMessages.checked = !!preset.squashSystemMessages;
+        dom.stPresetSquashSystemMessages.disabled = preset.prompts.length === 0;
+    }
     var rows = preset.prompts.map(function(p, index) { return { prompt: p, index: index }; })
         .sort(function(a, b) { return (a.prompt.order || 0) - (b.prompt.order || 0); });
     var enabledCount = rows.filter(function(row) { return row.prompt.enabled !== false; }).length;
@@ -18130,7 +18502,8 @@ function renderSillyTavernPresetSettings() {
         return;
     }
 
-    dom.stPresetStatus.textContent = (preset.name || 'SillyTavern Preset') + ' - ' + enabledCount + ' / ' + rows.length + ' enabled';
+    var orderLabel = preset.promptOrderCharacterId == null ? '' : ' · order ' + preset.promptOrderCharacterId;
+    dom.stPresetStatus.textContent = (preset.name || 'SillyTavern Preset') + orderLabel + ' · ' + enabledCount + ' / ' + rows.length + ' enabled';
     if (dom.stPresetExportBtn) {
         dom.stPresetExportBtn.disabled = false;
         dom.stPresetExportBtn.classList.remove('opacity-50', 'cursor-not-allowed');
@@ -18142,8 +18515,16 @@ function renderSillyTavernPresetSettings() {
 
     dom.stPresetList.innerHTML = rows.map(function(row) {
         var p = row.prompt;
-        var preview = p.content.length > 220 ? p.content.slice(0, 220) + '...' : p.content;
-        var placement = describeSillyTavernPresetPlacement(p);
+        var preview = p.marker && !p.content.trim()
+            ? '[' + (p.identifier || p.id) + ']'
+            : (p.content.length > 220 ? p.content.slice(0, 220) + '...' : p.content);
+        var orderItem = preset.promptOrder.find(function(item) {
+            return String(item.identifier || '').toLowerCase() === String(p.identifier || p.id || '').toLowerCase();
+        });
+        var placementPrompt = orderItem ? Object.assign({}, p, orderItem) : p;
+        var placement = p.marker && !p.content.trim()
+            ? 'marker'
+            : describeSillyTavernPresetPlacement(placementPrompt);
         return '<div class="rounded-xl bg-black/15 border border-white/5 p-2 min-w-0">' +
             '<label class="flex items-start gap-2 cursor-pointer select-none min-w-0">' +
                 '<input type="checkbox" class="st-preset-toggle accent-amber-500 mt-0.5 flex-shrink-0" data-index="' + row.index + '" ' + (p.enabled !== false ? 'checked' : '') + '>' +
@@ -18167,6 +18548,10 @@ function renderSillyTavernPresetSettings() {
             var idx = parseInt(this.getAttribute('data-index'), 10);
             if (!isNaN(idx) && preset.prompts[idx]) {
                 preset.prompts[idx].enabled = this.checked;
+                var promptId = String(preset.prompts[idx].identifier || preset.prompts[idx].id || '').toLowerCase();
+                preset.promptOrder.forEach(function(item) {
+                    if (String(item.identifier || '').toLowerCase() === promptId) item.enabled = input.checked;
+                });
                 persistState(true);
                 renderSillyTavernPresetSettings();
                 renderTokenBar();
@@ -18182,7 +18567,11 @@ function importSillyTavernPresetFile(file) {
     reader.onload = function(ev) {
         try {
             var raw = JSON.parse(ev.target.result);
-            state.settings.sillyTavernPreset = normalizeSillyTavernPreset(raw);
+            var imported = normalizeSillyTavernPreset(raw);
+            if ((!raw.name || !String(raw.name).trim()) && (!raw.data || !raw.data.name) && file.name) {
+                imported.name = file.name.replace(/\.json$/i, '');
+            }
+            state.settings.sillyTavernPreset = imported;
             renderSillyTavernPresetSettings();
             persistState(true);
             renderTokenBar();
@@ -18207,6 +18596,12 @@ function exportSillyTavernPreset() {
     }
     var data = {
         name: preset.name || 'OpenTavern SillyTavern Preset Prompts',
+        squash_system_messages: !!preset.squashSystemMessages,
+        wi_format: preset.wiFormat,
+        scenario_format: preset.scenarioFormat,
+        personality_format: preset.personalityFormat,
+        persona_description_format: preset.personaDescriptionFormat,
+        new_example_chat_prompt: preset.newExampleChatPrompt,
         prompts: prompts.map(function(p) {
             return {
                 identifier: p.identifier || p.id,
@@ -18217,12 +18612,12 @@ function exportSillyTavernPreset() {
                 injection_position: p.injection_position,
                 depth: p.depth,
                 injection_depth: p.injection_depth,
-                system_prompt: true,
-                marker: false
+                system_prompt: !p.marker,
+                marker: !!p.marker
             };
         }),
         prompt_order: [{
-            character_id: 100001,
+            character_id: preset.promptOrderCharacterId == null ? 100001 : preset.promptOrderCharacterId,
             order: (preset.promptOrder && preset.promptOrder.length ? preset.promptOrder : prompts).map(function(item) {
                 var id = item.identifier || item.id;
                 return {
@@ -21741,6 +22136,12 @@ function bindEvents() {
     if (dom.stPresetImportFile) dom.stPresetImportFile.addEventListener('change', function(e) {
         var file = e.target.files && e.target.files[0];
         if (file) importSillyTavernPresetFile(file);
+    });
+    if (dom.stPresetSquashSystemMessages) dom.stPresetSquashSystemMessages.addEventListener('change', function() {
+        var preset = ensureSillyTavernPresetSettings();
+        preset.squashSystemMessages = !!this.checked;
+        persistState(true);
+        appStore.notify('settings');
     });
     if (dom.stPresetExportBtn) dom.stPresetExportBtn.addEventListener('click', exportSillyTavernPreset);
     if (dom.stPresetDeleteBtn) dom.stPresetDeleteBtn.addEventListener('click', deleteSillyTavernPreset);
