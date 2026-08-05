@@ -53,6 +53,7 @@ const context = {
     getConversationCharacters: conv => conv && conv.character ? [conv.character] : [],
     state: { worldBooks: {} },
     MVU_STATE_VERSION: 1,
+    MVU_CHECKPOINT_INTERVAL: 100,
     MVU_MAX_DATA_BYTES: 1024 * 1024,
     window: {
         JSON5: { parse: text => {
@@ -106,6 +107,11 @@ vm.createContext(context);
     'emitMvuUpdateEvents',
     'buildMvuInitialData',
     'conversationHasMvuMarkers',
+    'getMvuRuntimeState',
+    'invalidateMvuRuntime',
+    'getActiveMvuMessageContent',
+    'calculateMvuSnapshotAt',
+    'updateMvuForAppendedMessage',
     'initializeMvuConversation',
     'rebuildMvuSnapshots',
     'ensureMvuConversation',
@@ -140,10 +146,9 @@ assert.equal(mvu.initial.stat_data.mood, 'calm');
 assert.equal(mvu.initial.stat_data.level, 2);
 assert.equal(mvu.current.stat_data.stats.score, 9);
 assert.equal(mvu.current.display_data.stats.score, '7->9(quest)');
-assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 9);
-assert.equal(conversation.messages[0].mvuSwipeSnapshots.length, 2);
-assert.equal(conversation.messages[0].mvuSwipeSnapshots[0].stat_data.stats.score, 7);
-assert.equal(conversation.messages[0].mvuSwipeSnapshots[1].stat_data.stats.score, 8);
+assert.equal(context.getMvuDataForMessage(conversation, 'reply-1').stat_data.stats.score, 9);
+assert.equal(Object.hasOwn(conversation.messages[2], 'mvuSnapshot'), false);
+assert.equal(Object.hasOwn(conversation.messages[0], 'mvuSwipeSnapshots'), false);
 
 assert.equal(context.parseMvuPath('stats.__proto__.polluted').length, 0);
 assert.equal(context.parseMvuPath('stats.constructor.value').length, 0);
@@ -159,16 +164,17 @@ assert.equal(context.replaceMvuPromptMacros('<%= getvar("stat_data.mood") %>', c
 
 const replacement = { stat_data: { stats: { score: 12 } }, display_data: {}, schema: {}, initialized_lorebooks: {} };
 assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', replacement), true);
-assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 12);
+assert.equal(context.getMvuDataForMessage(conversation, 'reply-1').stat_data.stats.score, 12);
 context.rebuildMvuSnapshots(conversation);
-assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 12);
+assert.equal(context.getMvuDataForMessage(conversation, 'reply-1').stat_data.stats.score, 12);
 assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', { __proto__: { polluted: true } }), true);
 assert.equal(Object.prototype.polluted, undefined);
 
 assert.match(context.stripMvuControlBlocks('<initvar>x</initvar>shown<UpdateVariable>y</UpdateVariable>'), /^shown$/);
 assert.match(source, /function emitMvuUpdateEvents\(/);
 assert.match(source, /mag_variable_update_started/);
-assert.match(source, /data: cloneJsonData\(msg\.mvuSnapshot/);
+assert.match(source, /data: cloneJsonData\(getMvuDataForMessage/);
+assert.doesNotMatch(source, /msg\.mvuSnapshot\s*=/);
 assert.match(source, /window\.Mvu=\{getMvuData/);
 
 console.log('phase4-mvu-adapter: all assertions passed');
