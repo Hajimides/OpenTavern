@@ -34,7 +34,9 @@ const context = {
 };
 vm.createContext(context);
 const placementStart = source.indexOf('var REGEX_SOURCE_PLACEMENTS =');
-const placementEnd = source.indexOf('\n\nfunction normalizeRegexSourcePlacement', placementStart);
+const placementEnd = source.indexOf('function normalizeRegexSourcePlacement', placementStart);
+assert.notEqual(placementStart, -1, 'Missing REGEX_SOURCE_PLACEMENTS');
+assert.notEqual(placementEnd, -1, 'Missing normalizeRegexSourcePlacement');
 vm.runInContext(source.slice(placementStart, placementEnd), context);
 [
     'isPlainObject',
@@ -44,11 +46,15 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'getRegexScriptPlacements',
     'regexScriptHasPlacement',
     'regexScriptMatchesProcessingPhase',
+    'getRegexScriptFindSource',
+    'getRegexScriptReplacement',
+    'getRegexScriptDisplayName',
     'buildRegexScriptPattern',
     'regexScriptMatchesDepth',
     'expandRegexReplacement',
     'replacePlaceholders',
     'applyRegexScripts',
+    'extractFrontendSource',
     'getMessageDomId',
     'sanitizeCardCss',
     'scopeCssText',
@@ -102,6 +108,39 @@ const disabled = structuredClone(character);
 disabled.regexScriptsEnabled = false;
 assert.equal(context.formatMessage('HP: 42', { character: disabled }), 'HP: 42');
 
+// RP Hub / CN exporter field aliases: name/regex/flags/replacement
+const hubCharacter = {
+    name: 'RP Hub Card',
+    regexScriptsEnabled: true,
+    regexScriptsPromptEnabled: true,
+    extensions: {
+        regex_scripts: [{
+            name: '信纸正文面板',
+            regex: '^([\\s\\S]+)$',
+            flags: 'g',
+            replacement: '<div class="letter">$1</div>',
+            placement: [2],
+            markdownOnly: true,
+            promptOnly: false,
+            disabled: false
+        }]
+    }
+};
+assert.equal(context.getRegexScriptFindSource(hubCharacter.extensions.regex_scripts[0]), '^([\\s\\S]+)$');
+assert.match(context.getRegexScriptReplacement(hubCharacter.extensions.regex_scripts[0]), /letter/);
+assert.equal(
+    context.formatMessage('霸凌正文', { character: hubCharacter, depth: 0, sourcePlacement: 'AI_OUTPUT', processingPhase: 'display' }),
+    '<div class="letter">霸凌正文</div>'
+);
+
+// Narrative + embedded HTML app document extraction
+const mixedGreeting = '开场旁白。\n\n<!DOCTYPE html><html><head><title>APP</title></head><body><div id="app">常识修改</div><script>window.__APP_OK=true</script></body></html>';
+const extracted = context.extractFrontendSource(mixedGreeting);
+assert.ok(extracted);
+assert.match(extracted, /^<!DOCTYPE html>/i);
+assert.doesNotMatch(extracted, /开场旁白/);
+assert.match(extracted, /常识修改/);
+
 const scoped = context.extractAndScopeStyles(
     '<style>@import url(https://example.invalid/x.css); .status, body { background: url(https://example.invalid/a.png); position: fixed; z-index: 99999; color: red; }</style>ok',
     { msg: { id: 'message-1' }, actualIdx: 4 }
@@ -121,5 +160,7 @@ assert.match(source, /charEditRegexEnabled/);
 assert.match(source, /requestCharacterRegexConsent/);
 assert.match(source, /FORBID_TAGS: \['script', 'iframe'/);
 assert.match(source, /forPrompt: true/);
+assert.match(source, /html = highlightDialogueInRenderedHtml\(html\)/);
+assert.match(source, /html = normalizeRenderedMessageLayout\(html\)/);
 
 console.log('phase1-formatting: all assertions passed');

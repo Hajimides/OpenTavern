@@ -56,7 +56,7 @@ const context = {
 vm.createContext(context);
 
 const capabilityStart = source.indexOf('var frontendRpcCapabilityMap =');
-const capabilityEnd = source.indexOf('\n\nfunction createFrontendCapabilitySet', capabilityStart);
+const capabilityEnd = source.indexOf('function createFrontendCapabilitySet', capabilityStart);
 assert.notEqual(capabilityStart, -1, 'Missing frontend RPC capability map');
 assert.notEqual(capabilityEnd, -1, 'Missing frontend capability declaration boundary');
 vm.runInContext(source.slice(capabilityStart, capabilityEnd), context);

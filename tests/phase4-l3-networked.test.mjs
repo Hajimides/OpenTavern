@@ -71,7 +71,9 @@ const authContext = {
     FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@1',
     FRONTEND_L3_ABI_VERSION: 'opentavern-l3-networked@1',
     FRONTEND_L1_DEPENDENCIES: [],
-    loadFrontendBundledCompatSources: async () => ({ scripts: [] })
+    FRONTEND_L2_HOST_GLOBALS: [],
+    loadFrontendBundledCompatSources: async () => ({ scripts: [] }),
+    loadFrontendL2HostGlobalSources: async () => ({ scripts: [] })
 };
 vm.createContext(authContext);
 ['canonicalizeFrontendAuthorizationValue', 'sha256FrontendBytes', 'sha256FrontendText', 'createFrontendAuthorization']

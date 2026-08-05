@@ -1686,6 +1686,209 @@ body.theme-new-dark .settings-tab-btn.active { color: #D56C4E !important; }
 body.theme-new-light .settings-tab-btn.active::after,
 body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !important; }
 
+/* SillyTavern-style prompt manager */
+.st-preset-manager {
+    --st-preset-accent: #fbbf24;
+    --st-preset-accent-soft: rgba(245,158,11,0.12);
+    --st-preset-accent-border: rgba(245,158,11,0.3);
+    --st-preset-accent-contrast: #1f1e1b;
+    --st-preset-focus-shadow: rgba(245,158,11,0.1);
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px;
+    background: rgba(7,7,10,0.32);
+}
+.st-preset-manager__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 16px 10px;
+}
+.st-preset-manager__toolbar {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) repeat(6,34px);
+    gap: 6px;
+    padding: 0 12px 12px;
+}
+.st-preset-manager__select {
+    width: 100%;
+    min-width: 0;
+    height: 34px;
+    padding: 0 30px 0 10px;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 7px;
+    background: rgba(0,0,0,0.28);
+    color: #e4e4e7;
+    font-size: 12px;
+}
+.st-preset-manager__tool,
+.st-preset-row__action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(255,255,255,0.035);
+    color: #a1a1aa;
+    transition: border-color .16s ease, background .16s ease, color .16s ease;
+}
+.st-preset-manager__tool {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+}
+.st-preset-manager__tool:hover,
+.st-preset-row__action:hover {
+    border-color: var(--st-preset-accent-border);
+    background: var(--st-preset-accent-soft);
+    color: var(--st-preset-accent);
+}
+.st-preset-manager__tool.is-active {
+    border-color: var(--st-preset-accent-border);
+    background: var(--st-preset-accent-soft);
+    color: var(--st-preset-accent);
+}
+.st-preset-manager__tool:focus-visible,
+.st-preset-row__action:focus-visible,
+.st-preset-toggle:focus-visible,
+.st-prompt-editor__save:focus-visible {
+    outline: 2px solid var(--st-preset-accent);
+    outline-offset: 2px;
+}
+.st-preset-manager__tool.is-danger:hover { border-color: rgba(239,68,68,0.3); background: rgba(239,68,68,0.1); color: #f87171; }
+.st-preset-manager__tool:disabled,
+.st-preset-row__action:disabled { cursor: not-allowed; opacity: .3; }
+.st-preset-manager__tool svg,
+.st-preset-row__action svg,
+.st-preset-row__kind svg { width: 15px; height: 15px; }
+.st-preset-manager__status {
+    min-height: 24px;
+    padding: 6px 14px;
+    border-top: 1px solid rgba(255,255,255,0.05);
+    color: #71717a;
+    font-size: 10px;
+}
+.st-preset-manager__columns {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) 58px;
+    gap: 10px;
+    padding: 9px 14px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    color: #a1a1aa;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+.st-preset-manager__list { max-height: 390px; overflow-y: auto; }
+.st-preset-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0,1fr) auto auto 34px;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+    padding: 7px 10px 7px 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+    background: rgba(0,0,0,0.08);
+}
+.st-preset-row:last-child { border-bottom: 0; }
+.st-preset-row:hover { background: rgba(255,255,255,0.025); }
+.st-preset-row.is-disabled { opacity: .48; }
+.st-preset-row__kind { display: inline-flex; align-items: center; justify-content: center; color: #a1a1aa; }
+.st-preset-row__body { min-width: 0; }
+.st-preset-row__name { overflow: hidden; color: #e4e4e7; font-size: 12px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.st-preset-row__meta { margin-top: 2px; overflow: hidden; color: #71717a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.st-preset-row__tokens { min-width: 34px; color: #71717a; font-size: 10px; text-align: right; }
+.st-preset-row__actions { display: flex; align-items: center; gap: 2px; }
+.st-preset-row__action { width: 26px; height: 26px; border-color: transparent; border-radius: 6px; background: transparent; }
+.st-preset-toggle {
+    position: relative;
+    width: 30px;
+    height: 18px;
+    border: 0;
+    border-radius: 999px;
+    background: rgba(113,113,122,0.38);
+    cursor: pointer;
+    transition: background .16s ease;
+}
+.st-preset-toggle::after {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #d4d4d8;
+    content: '';
+    transition: transform .16s ease, background .16s ease;
+}
+.st-preset-toggle[aria-checked="true"] { background: var(--st-preset-accent); }
+.st-preset-toggle[aria-checked="true"]::after { transform: translateX(12px); background: var(--st-preset-accent-contrast); }
+.st-preset-toggle:disabled { cursor: not-allowed; opacity: .45; }
+.st-prompt-editor {
+    padding: 14px;
+    border-top: 1px solid var(--st-preset-accent-border);
+    background: rgba(0,0,0,0.18);
+}
+.st-prompt-editor__grid { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(90px,.6fr); gap: 10px; }
+.st-prompt-editor label { display: block; color: #a1a1aa; font-size: 10px; font-weight: 600; }
+.st-prompt-editor input,
+.st-prompt-editor select,
+.st-prompt-editor textarea {
+    width: 100%;
+    margin-top: 5px;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 7px;
+    background: rgba(0,0,0,0.25);
+    color: #e4e4e7;
+    font-size: 11px;
+    outline: none;
+}
+.st-prompt-editor input,
+.st-prompt-editor select { height: 34px; padding: 0 9px; }
+.st-prompt-editor textarea { min-height: 118px; padding: 9px; line-height: 1.55; resize: vertical; }
+.st-prompt-editor input:focus,
+.st-prompt-editor select:focus,
+.st-prompt-editor textarea:focus { border-color: var(--st-preset-accent); box-shadow: 0 0 0 2px var(--st-preset-focus-shadow); }
+.st-prompt-editor__dynamic { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--st-preset-accent-border); border-radius: 7px; background: var(--st-preset-accent-soft); color: #d6d3d1; font-size: 10px; line-height: 1.55; }
+.st-prompt-editor__actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.st-prompt-editor__save {
+    border: 1px solid var(--st-preset-accent-border);
+    background: var(--st-preset-accent-soft);
+    color: var(--st-preset-accent);
+}
+.st-prompt-editor__save:hover { border-color: var(--st-preset-accent); background: var(--st-preset-accent-soft); }
+
+body.theme-new-light .st-preset-manager {
+    --st-preset-accent: var(--ot-accent);
+    --st-preset-accent-soft: var(--ot-accent-soft);
+    --st-preset-accent-border: var(--ot-border-strong);
+    --st-preset-accent-contrast: var(--ot-panel);
+    --st-preset-focus-shadow: rgba(95,87,80,0.16);
+    background: rgba(255,255,255,0.46);
+    border-color: rgba(89,61,50,0.12);
+}
+body.theme-new-dark .st-preset-manager {
+    --st-preset-accent: var(--ot-accent);
+    --st-preset-accent-soft: var(--ot-accent-soft);
+    --st-preset-accent-border: var(--ot-border-strong);
+    --st-preset-accent-contrast: var(--ot-bg);
+    --st-preset-focus-shadow: rgba(216,208,194,0.14);
+}
+body.theme-new-light .st-preset-manager__select,
+body.theme-new-light .st-prompt-editor input,
+body.theme-new-light .st-prompt-editor select,
+body.theme-new-light .st-prompt-editor textarea { background: rgba(255,255,255,0.58); border-color: rgba(89,61,50,0.13); color: var(--ot-ink); }
+body.theme-new-light .st-preset-row { background: rgba(255,255,255,0.18); border-color: rgba(89,61,50,0.08); }
+body.theme-new-light .st-preset-row:hover { background: rgba(255,255,255,0.46); }
+body.theme-new-light .st-preset-row__name { color: var(--ot-ink); }
+body.theme-new-light .st-preset-row__meta,
+body.theme-new-light .st-preset-row__tokens,
+body.theme-new-light .st-preset-manager__status { color: var(--ot-ink-muted); }
+body.theme-new-light .st-prompt-editor__dynamic,
+body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
+
 @media (max-width: 767px) {
     #settingsDialog {
         width: 96%;
@@ -1760,6 +1963,15 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
         overflow-wrap: break-word;
         word-break: normal;
     }
+    .st-preset-manager__head { align-items: flex-start; padding: 12px 12px 9px; }
+    .st-preset-manager__toolbar { grid-template-columns: repeat(6,34px); }
+    .st-preset-manager__select { grid-column: 1 / -1; }
+    .st-preset-manager__list { max-height: 340px; }
+    .st-preset-row { grid-template-columns: 18px minmax(0,1fr) auto 30px 26px; gap: 6px; padding-left: 10px; }
+    .st-preset-row__actions [data-st-action="up"],
+    .st-preset-row__actions [data-st-action="down"] { display: none; }
+    .st-preset-row__tokens { min-width: 28px; }
+    .st-prompt-editor__grid { grid-template-columns: 1fr; }
 
     body.theme-new-light #main-layout,
     body.theme-new-dark #main-layout { background: var(--ot-bg) !important; }
@@ -2126,32 +2338,65 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                     </label>
                 </div>
             </div>
-            <div class="glass rounded-2xl p-3 border border-white/5">
-                <!-- Stack on narrow viewports: side-by-side + min-w-0 was collapsing CJK labels to 1ch (APK). -->
-                <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                    <div class="min-w-0 flex-1 w-full">
-                        <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider block" data-i18n="settings_st_preset_title">SillyTavern Preset Prompts</label>
+            <div class="st-preset-manager" aria-labelledby="stPresetManagerTitle">
+                <div class="st-preset-manager__head">
+                    <div class="min-w-0">
+                        <label id="stPresetManagerTitle" class="text-xs font-semibold text-zinc-300 uppercase tracking-wider block" data-i18n="settings_st_preset_title">SillyTavern Preset Prompts</label>
                         <p class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed break-words" data-i18n="settings_st_preset_hint">Prompts and dynamic markers follow the selected SillyTavern prompt order.</p>
                     </div>
-                    <div class="flex flex-wrap gap-1.5 flex-shrink-0">
-                        <button id="stPresetImportBtn" type="button" class="px-2.5 py-1 text-[11px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-colors" data-i18n="settings_st_preset_import">Import</button>
-                        <button id="stPresetExportBtn" type="button" class="px-2.5 py-1 text-[11px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-colors" data-i18n="settings_st_preset_export">Export</button>
-                        <button id="stPresetDeleteBtn" type="button" class="px-2.5 py-1 text-[11px] rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/20 transition-colors" data-i18n="settings_st_preset_delete">Delete</button>
+                    <div class="flex-shrink-0 text-right">
+                        <div class="text-[9px] uppercase tracking-wider text-zinc-600" data-i18n="settings_st_preset_token_total">Total tokens</div>
+                        <div id="stPresetTokenCount" class="text-sm font-semibold text-zinc-300 tabular-nums">0</div>
                     </div>
+                </div>
+                <div class="st-preset-manager__toolbar">
+                    <select id="stPresetSelect" class="st-preset-manager__select" aria-label="Preset">
+                        <option data-i18n="settings_st_preset_default_name">OpenTavern prompt order</option>
+                    </select>
+                    <button id="stPresetSquashBtn" type="button" class="st-preset-manager__tool" aria-pressed="false" data-i18n-title="settings_st_preset_squash_label">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"/></svg>
+                    </button>
+                    <input type="checkbox" id="stPresetSquashSystemMessages" class="hidden">
+                    <button id="stPresetImportBtn" type="button" class="st-preset-manager__tool" data-i18n-title="settings_st_preset_import">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                    </button>
+                    <button id="stPresetExportBtn" type="button" class="st-preset-manager__tool" data-i18n-title="settings_st_preset_export">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21V9"/><path d="m17 14-5-5-5 5"/><path d="M5 3h14"/></svg>
+                    </button>
+                    <button id="stPresetDeleteBtn" type="button" class="st-preset-manager__tool is-danger" data-i18n-title="settings_st_preset_delete">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 15H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+                    </button>
+                    <button id="stPresetRefreshBtn" type="button" class="st-preset-manager__tool" data-i18n-title="settings_st_preset_refresh">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8.1 8.1 0 1 0 2 5"/><path d="M20 4v7h-7"/></svg>
+                    </button>
+                    <button id="stPresetAddBtn" type="button" class="st-preset-manager__tool" data-i18n-title="settings_st_preset_add">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                    </button>
                 </div>
                 <input id="stPresetImportFile" type="file" accept=".json,application/json" class="hidden">
-                <div id="stPresetStatus" class="mt-2 text-[10px] text-zinc-500 break-words"></div>
-                <div class="mt-2 flex items-start justify-between gap-3 border-t border-white/5 pt-2">
-                    <div class="min-w-0 flex-1">
-                        <label class="text-[11px] font-medium text-zinc-400 block" data-i18n="settings_st_preset_squash_label">Merge system messages</label>
-                        <p class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed break-words" data-i18n="settings_st_preset_squash_hint">Merge consecutive system messages, excluding dialogue examples.</p>
-                    </div>
-                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
-                        <input type="checkbox" id="stPresetSquashSystemMessages" class="sr-only peer">
-                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-                    </label>
+                <div id="stPresetStatus" class="st-preset-manager__status" role="status" aria-live="polite"></div>
+                <div class="st-preset-manager__columns">
+                    <span data-i18n="settings_st_preset_name_column">Name</span>
+                    <span class="text-right" data-i18n="settings_st_preset_tokens_column">Tokens</span>
                 </div>
-                <div id="stPresetList" class="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1 min-w-0"></div>
+                <div id="stPresetList" class="st-preset-manager__list"></div>
+                <div id="stPromptEditor" class="st-prompt-editor hidden">
+                    <div class="st-prompt-editor__grid">
+                        <label><span data-i18n="settings_st_preset_editor_name">Name</span><input id="stPromptEditorName" type="text" autocomplete="off"></label>
+                        <label><span data-i18n="settings_st_preset_editor_role">Role</span><select id="stPromptEditorRole"><option value="system">system</option><option value="user">user</option><option value="assistant">assistant</option></select></label>
+                        <label><span data-i18n="settings_st_preset_editor_placement">Position</span><select id="stPromptEditorPlacement"><option value="before_history" data-i18n="settings_st_preset_before_history">Before history</option><option value="in_chat" data-i18n="settings_st_preset_in_chat">In chat</option><option value="after_history" data-i18n="settings_st_preset_after_history">After history</option></select></label>
+                        <label><span data-i18n="settings_st_preset_editor_depth">Depth</span><input id="stPromptEditorDepth" type="number" step="1" value="0"></label>
+                    </div>
+                    <label class="mt-2"><span data-i18n="settings_st_preset_editor_content">Prompt</span><textarea id="stPromptEditorContent"></textarea></label>
+                    <div id="stPromptEditorDynamicHint" class="st-prompt-editor__dynamic hidden" data-i18n="settings_st_preset_dynamic_hint">This dynamic slot is generated from the active conversation and is not stored as ordinary prompt text.</div>
+                    <div class="st-prompt-editor__actions">
+                        <button id="stPromptEditorDeleteBtn" type="button" class="px-3 py-1.5 text-[10px] rounded-md border border-red-500/20 text-red-400 hover:bg-red-500/10 transition-colors" data-i18n="settings_st_preset_remove_prompt">Remove</button>
+                        <div class="flex gap-2">
+                            <button id="stPromptEditorCancelBtn" type="button" class="px-3 py-1.5 text-[10px] rounded-md border border-white/10 text-zinc-400 hover:bg-white/5 transition-colors" data-i18n="settings_st_preset_cancel">Cancel</button>
+                            <button id="stPromptEditorSaveBtn" type="button" class="st-prompt-editor__save px-3 py-1.5 text-[10px] rounded-md transition-colors" data-i18n="settings_st_preset_save">Save</button>
+                        </div>
+                    </div>
+                </div>
             </div>
             </section>
 
@@ -2361,6 +2606,17 @@ body.theme-new-dark .settings-tab-btn.active::after { background: #D56C4E !impor
                 </div>
                 <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
                     <input type="checkbox" id="showMsgTokenUsage" class="sr-only peer">
+                    <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                </label>
+            </div>
+            <hr class="border-white/5">
+            <div class="flex items-center justify-between">
+                <div>
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_submit_cmd_enter_label">需要 Cmd+Enter 来提交</label>
+                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_submit_cmd_enter_hint">启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。</p>
+                </div>
+                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                    <input type="checkbox" id="submitWithCmdEnter" class="sr-only peer">
                     <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
                 </label>
             </div>
@@ -4315,6 +4571,41 @@ var i18n = {
         settings_st_preset_empty: '尚未导入预设提示词。',
         settings_st_preset_import_success: 'SillyTavern 预设提示词已导入。',
         settings_st_preset_import_error: '无效的 SillyTavern 预设文件',
+        settings_st_preset_token_total: '代币总数',
+        settings_st_preset_default_name: 'OpenTavern 提示顺序',
+        settings_st_preset_refresh: '刷新列表',
+        settings_st_preset_add: '新增提示词',
+        settings_st_preset_name_column: '名称',
+        settings_st_preset_tokens_column: '代币',
+        settings_st_preset_native_structure: '内置提示结构',
+        settings_st_preset_enabled: '已启用',
+        settings_st_preset_dynamic_slot: '动态内容',
+        settings_st_preset_edit: '编辑提示词',
+        settings_st_preset_move_up: '上移',
+        settings_st_preset_move_down: '下移',
+        settings_st_preset_editor_name: '名称',
+        settings_st_preset_editor_role: '角色',
+        settings_st_preset_editor_placement: '注入位置',
+        settings_st_preset_editor_depth: '深度',
+        settings_st_preset_editor_content: '提示词',
+        settings_st_preset_before_history: '聊天记录之前',
+        settings_st_preset_in_chat: '按深度注入聊天',
+        settings_st_preset_after_history: '聊天记录之后',
+        settings_st_preset_dynamic_hint: '这是从当前会话动态生成的槽位，不会保存为普通提示词文本。Chat Examples 会汇总所有角色卡的 mes_example，并只生成一条 system 消息。',
+        settings_st_preset_remove_prompt: '移除',
+        settings_st_preset_remove_confirm: '移除这个自定义提示词？',
+        settings_st_preset_cancel: '取消',
+        settings_st_preset_save: '保存',
+        settings_st_preset_new_prompt: '新提示词',
+        settings_st_preset_row_main: '主提示词',
+        settings_st_preset_row_world_before: '世界信息（前）',
+        settings_st_preset_row_persona: '用户设定',
+        settings_st_preset_row_char_description: '角色描述',
+        settings_st_preset_row_personality: '角色性格',
+        settings_st_preset_row_world_after: '世界信息（后）',
+        settings_st_preset_row_chat_examples: 'Chat Examples',
+        settings_st_preset_row_scenario: '场景',
+        settings_st_preset_row_chat_history: '聊天记录',
         settings_user_description: '用户设定描述（你的角色/背景设定）',
         settings_user_description_hint: '会作为你的角色信息注入到提示词中（类似角色卡的 Description）。支持 {{char}} / {{user}} 占位符。',
         settings_user_description_placeholder: '例如：你是一个来自现代都市的年轻侦探，擅长逻辑推理与观察...（此内容将注入提示词）',
@@ -4559,6 +4850,8 @@ var i18n = {
         settings_show_reply_avatar_hint: '启用后在助手消息气泡上方显示角色小头像（头像在左、名字在右，与导航栏相同图片）；无图片时显示名称首字母。默认关闭。',
         settings_show_msg_token_usage_label: '显示消息 Token 统计',
         settings_show_msg_token_usage_hint: '启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。',
+        settings_submit_cmd_enter_label: '需要 Cmd+Enter 来提交',
+        settings_submit_cmd_enter_hint: '启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。',
         settings_stream_anim_label: '流式文字动画',
         settings_stream_anim_hint: '仅对「新出现的 token」播放进入动画（不重播已有文字）。效能模式或系统「减少动态效果」开启时自动关闭。含状态栏/选项卡等结构化内容时回退为普通渲染。',
         settings_stream_anim_effect: '动画效果',
@@ -4857,6 +5150,41 @@ var i18n = {
         settings_st_preset_empty: '尚未匯入預設提示詞。',
         settings_st_preset_import_success: 'SillyTavern 預設提示詞已匯入。',
         settings_st_preset_import_error: '無效的 SillyTavern 預設檔案',
+        settings_st_preset_token_total: '代幣總數',
+        settings_st_preset_default_name: 'OpenTavern 提示順序',
+        settings_st_preset_refresh: '重新整理列表',
+        settings_st_preset_add: '新增提示詞',
+        settings_st_preset_name_column: '名稱',
+        settings_st_preset_tokens_column: '代幣',
+        settings_st_preset_native_structure: '內建提示結構',
+        settings_st_preset_enabled: '已啟用',
+        settings_st_preset_dynamic_slot: '動態內容',
+        settings_st_preset_edit: '編輯提示詞',
+        settings_st_preset_move_up: '上移',
+        settings_st_preset_move_down: '下移',
+        settings_st_preset_editor_name: '名稱',
+        settings_st_preset_editor_role: '角色',
+        settings_st_preset_editor_placement: '注入位置',
+        settings_st_preset_editor_depth: '深度',
+        settings_st_preset_editor_content: '提示詞',
+        settings_st_preset_before_history: '聊天記錄之前',
+        settings_st_preset_in_chat: '按深度注入聊天',
+        settings_st_preset_after_history: '聊天記錄之後',
+        settings_st_preset_dynamic_hint: '這是從目前會話動態產生的槽位，不會儲存為普通提示詞文字。Chat Examples 會彙總所有角色卡的 mes_example，並只產生一則 system 訊息。',
+        settings_st_preset_remove_prompt: '移除',
+        settings_st_preset_remove_confirm: '移除這個自訂提示詞？',
+        settings_st_preset_cancel: '取消',
+        settings_st_preset_save: '儲存',
+        settings_st_preset_new_prompt: '新提示詞',
+        settings_st_preset_row_main: '主提示詞',
+        settings_st_preset_row_world_before: '世界資訊（前）',
+        settings_st_preset_row_persona: '用戶設定',
+        settings_st_preset_row_char_description: '角色描述',
+        settings_st_preset_row_personality: '角色性格',
+        settings_st_preset_row_world_after: '世界資訊（後）',
+        settings_st_preset_row_chat_examples: 'Chat Examples',
+        settings_st_preset_row_scenario: '場景',
+        settings_st_preset_row_chat_history: '聊天記錄',
         settings_user_description: '用戶設定描述（你的角色/背景設定）',
         settings_user_description_hint: '會作為你的角色資訊注入到提示詞中（類似角色卡的 Description）。支援 {{char}} / {{user}} 佔位符。',
         settings_user_description_placeholder: '例如：你是一個來自現代都市的年輕偵探，擅長邏輯推理與觀察...（此內容將注入提示詞）',
@@ -5101,6 +5429,8 @@ var i18n = {
         settings_show_reply_avatar_hint: '啟用後在助手訊息氣泡上方顯示角色小頭像（頭像在左、名字在右，與導覽列相同圖片）；無圖片時顯示名稱首字母。預設關閉。',
         settings_show_msg_token_usage_label: '顯示訊息 Token 統計',
         settings_show_msg_token_usage_hint: '啟用後在助手氣泡下方顯示本輪輸入/輸出 Token 與生成速度。僅控制介面顯示；有 API 資料時仍會寫入訊息，舊訊息無資料則不顯示。預設關閉。',
+        settings_submit_cmd_enter_label: '需要 Cmd+Enter 來提交',
+        settings_submit_cmd_enter_hint: '啟用後，按 Cmd+Enter（或 Ctrl+Enter）提交訊息；單獨按 Enter 會換行。預設開啟。',
         settings_stream_anim_label: '串流文字動畫',
         settings_stream_anim_hint: '僅對「新出現的 token」播放進入動畫（不重播既有文字）。效能模式或系統「減少動態效果」開啟時自動關閉。含狀態列/選項卡等結構化內容時回退為普通渲染。',
         settings_stream_anim_effect: '動畫效果',
@@ -5352,6 +5682,41 @@ var i18n = {
         settings_st_preset_empty: 'No preset prompts imported.',
         settings_st_preset_import_success: 'SillyTavern preset prompts imported.',
         settings_st_preset_import_error: 'Invalid SillyTavern preset file',
+        settings_st_preset_token_total: 'Total tokens',
+        settings_st_preset_default_name: 'OpenTavern prompt order',
+        settings_st_preset_refresh: 'Refresh list',
+        settings_st_preset_add: 'Add prompt',
+        settings_st_preset_name_column: 'Name',
+        settings_st_preset_tokens_column: 'Tokens',
+        settings_st_preset_native_structure: 'Built-in prompt structure',
+        settings_st_preset_enabled: 'enabled',
+        settings_st_preset_dynamic_slot: 'Dynamic content',
+        settings_st_preset_edit: 'Edit prompt',
+        settings_st_preset_move_up: 'Move up',
+        settings_st_preset_move_down: 'Move down',
+        settings_st_preset_editor_name: 'Name',
+        settings_st_preset_editor_role: 'Role',
+        settings_st_preset_editor_placement: 'Position',
+        settings_st_preset_editor_depth: 'Depth',
+        settings_st_preset_editor_content: 'Prompt',
+        settings_st_preset_before_history: 'Before history',
+        settings_st_preset_in_chat: 'In chat at depth',
+        settings_st_preset_after_history: 'After history',
+        settings_st_preset_dynamic_hint: 'This slot is generated from the active conversation and is not stored as ordinary prompt text. Chat Examples aggregates every character card mes_example and creates one system message.',
+        settings_st_preset_remove_prompt: 'Remove',
+        settings_st_preset_remove_confirm: 'Remove this custom prompt?',
+        settings_st_preset_cancel: 'Cancel',
+        settings_st_preset_save: 'Save',
+        settings_st_preset_new_prompt: 'New prompt',
+        settings_st_preset_row_main: 'Main Prompt',
+        settings_st_preset_row_world_before: 'World Info (before)',
+        settings_st_preset_row_persona: 'Persona Description',
+        settings_st_preset_row_char_description: 'Char Description',
+        settings_st_preset_row_personality: 'Char Personality',
+        settings_st_preset_row_world_after: 'World Info (after)',
+        settings_st_preset_row_chat_examples: 'Chat Examples',
+        settings_st_preset_row_scenario: 'Scenario',
+        settings_st_preset_row_chat_history: 'Chat History',
         settings_user_description: 'User Description / Persona',
         settings_user_description_hint: 'This describes your character/background and will be injected into the system prompt (similar to a character\'s Description). Supports {{char}} / {{user}} placeholders.',
         settings_user_description_placeholder: 'e.g. You are a young detective from the modern city, skilled at deduction and observation... (this will be injected into the prompt)',
@@ -5595,6 +5960,8 @@ var i18n = {
         settings_show_reply_avatar_hint: 'When enabled, show a small character avatar above assistant bubbles (avatar left, name right; same image as the top bar). Falls back to the name initial if no image. Off by default.',
         settings_show_msg_token_usage_label: 'Show message token stats',
         settings_show_msg_token_usage_hint: 'When enabled, show prompt/completion tokens and generation speed under assistant bubbles. Display only — usage is still stored when the API provides it; older messages without data stay hidden. Off by default.',
+        settings_submit_cmd_enter_label: 'Require Cmd+Enter to send',
+        settings_submit_cmd_enter_hint: 'When enabled, press Cmd+Enter (or Ctrl+Enter) to send; Enter inserts a new line. On by default.',
         settings_stream_anim_label: 'Streaming text animation',
         settings_stream_anim_hint: 'Animate only newly arrived tokens (never replay existing text). Automatically disabled in Performance Mode or when the OS prefers reduced motion. Falls back to plain rendering for status bars / option cards.',
         settings_stream_anim_effect: 'Effect',
@@ -7818,6 +8185,9 @@ function defaultSettings() {
         // 助手气泡下方显示本轮 token 统计（仅控制显示层；usage 有则始终写入消息，默认关闭）
         showMsgTokenUsage: false,
 
+        // 需要 Cmd/Ctrl+Enter 提交消息；Enter 仅换行（默认开启）
+        submitWithCmdEnter: true,
+
         // 流式文字动画：仅对新出现的 token 做进入动画（默认开启）
         streamTextAnimEnabled: true,
         streamTextAnimEffect: 'rise',   // fade | rise | slide | scale | drop
@@ -9725,6 +10095,10 @@ async function initState() {
     if (typeof state.settings.showMsgTokenUsage !== 'boolean') {
         state.settings.showMsgTokenUsage = false;
     }
+    // 旧存档无此字段时默认开启：Cmd/Ctrl+Enter 提交，Enter 换行
+    if (typeof state.settings.submitWithCmdEnter !== 'boolean') {
+        state.settings.submitWithCmdEnter = true;
+    }
     ensureStreamTextAnimSettings();
     if (typeof state.settings.ollamaCompatMode !== 'boolean') {
         state.settings.ollamaCompatMode = false;
@@ -10173,7 +10547,30 @@ function regexScriptMatchesProcessingPhase(script, processingPhase) {
     return phase === 'display' ? markdownOnly : promptOnly;
 }
 
-function buildRegexScriptPattern(findRegex) {
+function getRegexScriptFindSource(script) {
+    if (!script || typeof script !== 'object') return '';
+    // SillyTavern classic: findRegex; RP Hub / some CN exporters: regex
+    if (script.findRegex != null && String(script.findRegex) !== '') return String(script.findRegex);
+    if (script.regex != null && String(script.regex) !== '') return String(script.regex);
+    if (script.find != null && String(script.find) !== '') return String(script.find);
+    return '';
+}
+
+function getRegexScriptReplacement(script) {
+    if (!script || typeof script !== 'object') return '';
+    // SillyTavern classic: replaceString; RP Hub / some CN exporters: replacement
+    if (script.replaceString != null) return String(script.replaceString);
+    if (script.replacement != null) return String(script.replacement);
+    if (script.replace != null) return String(script.replace);
+    return '';
+}
+
+function getRegexScriptDisplayName(script) {
+    if (!script || typeof script !== 'object') return '';
+    return String(script.scriptName || script.name || script.id || 'regex');
+}
+
+function buildRegexScriptPattern(findRegex, flagsHint) {
     var source = String(findRegex || '');
     if (!source) return null;
     var flags = 'g';
@@ -10181,8 +10578,11 @@ function buildRegexScriptPattern(findRegex) {
     if (slashMatch) {
         source = slashMatch[1];
         flags = slashMatch[2] || 'g';
-        if (flags.indexOf('g') < 0) flags += 'g';
+    } else if (flagsHint != null && String(flagsHint).trim() !== '') {
+        // RP Hub style stores flags separately from the pattern string.
+        flags = String(flagsHint).replace(/[^dgimsuvy]/gi, '') || 'g';
     }
+    if (flags.indexOf('g') < 0) flags += 'g';
     if (source.length > 10000) return null;
     try {
         return new RegExp(source, flags);
@@ -10232,9 +10632,9 @@ function applyRegexScripts(text, character, context) {
         if (context.isEdit === true && script.runOnEdit !== true) return result;
         if (!regexScriptMatchesDepth(script, context.depth)) return result;
 
-        var pattern = buildRegexScriptPattern(script.findRegex || script.regex);
+        var pattern = buildRegexScriptPattern(getRegexScriptFindSource(script), script.flags);
         if (!pattern) return result;
-        var replacement = String(script.replaceString == null ? '' : script.replaceString);
+        var replacement = getRegexScriptReplacement(script);
         replacement = replacePlaceholders(replacement, charName, userName);
         try {
             return result.replace(pattern, function() {
@@ -19388,7 +19788,8 @@ function cacheDom() {
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
         'userName','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','userDescription',
-        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetImportFile','stPresetStatus','stPresetSquashSystemMessages','stPresetList',
+        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
+        'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
@@ -19434,7 +19835,7 @@ function cacheDom() {
         'wiImportFile',
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
-        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage',
+        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
         'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
         'streamTextAnimDuration','streamTextAnimDurationVal',
         'streamTextAnimDistance','streamTextAnimDistanceVal','streamTextAnimDistanceRow',
@@ -19772,88 +20173,223 @@ function normalizeSillyTavernPreset(raw) {
     };
 }
 
+var stPresetEditingIndex = null;
+
+function getSillyTavernNativePromptRows() {
+    return [
+        ['main', 'settings_st_preset_row_main'],
+        ['worldInfoBefore', 'settings_st_preset_row_world_before'],
+        ['personaDescription', 'settings_st_preset_row_persona'],
+        ['charDescription', 'settings_st_preset_row_char_description'],
+        ['charPersonality', 'settings_st_preset_row_personality'],
+        ['worldInfoAfter', 'settings_st_preset_row_world_after'],
+        ['dialogueExamples', 'settings_st_preset_row_chat_examples'],
+        ['scenario', 'settings_st_preset_row_scenario'],
+        ['chatHistory', 'settings_st_preset_row_chat_history']
+    ].map(function(item, index) {
+        return { prompt: { id: item[0], identifier: item[0], name: t(item[1]), role: 'system', content: '', marker: true, enabled: true, order: index }, index: -1, virtual: true };
+    });
+}
+
+function getSillyTavernPromptRowsForManager(preset) {
+    var rows = preset.prompts.map(function(p, index) { return { prompt: p, index: index, virtual: false }; });
+    rows.sort(function(a, b) { return (a.prompt.order || 0) - (b.prompt.order || 0); });
+    if (preset.promptOrder.length > 0) return rows;
+    return getSillyTavernNativePromptRows().concat(rows);
+}
+
+function getSillyTavernNativePromptPreview(identifier) {
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var character = conv && conv.character;
+    var charName = character && character.name || 'Assistant';
+    var userName = state.settings.userName || 'User';
+    var id = normalizeSillyTavernMarkerId(identifier);
+    if (id === 'main') return String(state.settings.systemPrompt || '').trim();
+    if (id === 'personadescription') return String(state.settings.userDescription || '').trim();
+    if (id === 'chardescription') return character ? String(character.description || '').trim() : '';
+    if (id === 'charpersonality') return character ? String(character.personality || '').trim() : '';
+    if (id === 'scenario') return character ? String(character.scenario || '').trim() : '';
+    if (id === 'dialogueexamples') return conv ? buildSillyTavernDialogueExamplesContent(conv, charName, userName) : '';
+    return '';
+}
+
+function getSillyTavernPromptTokenCount(prompt, isVirtual) {
+    var markerId = normalizeSillyTavernMarkerId(prompt.identifier || prompt.id);
+    var content = (isVirtual || markerId === 'dialogueexamples')
+        ? getSillyTavernNativePromptPreview(prompt.identifier)
+        : prompt.content;
+    return typeof estimateTokens === 'function' ? estimateTokens(String(content || '')) : Math.ceil(String(content || '').length / 4);
+}
+
+function syncSillyTavernPromptOrder(preset) {
+    var sorted = preset.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+    sorted.forEach(function(prompt, index) { prompt.order = index; });
+    if (preset.promptOrder.length > 0) {
+        preset.promptOrder.forEach(function(item) {
+            var id = String(item.identifier || '').toLowerCase();
+            var prompt = sorted.find(function(p) { return String(p.identifier || p.id || '').toLowerCase() === id; });
+            if (prompt) item.order = prompt.order;
+        });
+        preset.promptOrder.sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+    }
+}
+
+function persistSillyTavernPresetChange() {
+    persistState(true);
+    renderSillyTavernPresetSettings();
+    renderTokenBar();
+    appStore.notify('settings');
+}
+
+function closeSillyTavernPromptEditor() {
+    stPresetEditingIndex = null;
+    if (dom.stPromptEditor) dom.stPromptEditor.classList.add('hidden');
+}
+
+function openSillyTavernPromptEditor(index) {
+    var preset = ensureSillyTavernPresetSettings();
+    var prompt = preset.prompts[index];
+    if (!prompt || !dom.stPromptEditor) return;
+    stPresetEditingIndex = index;
+    var markerId = normalizeSillyTavernMarkerId(prompt.identifier || prompt.id);
+    var dynamic = ['dialogueexamples', 'chathistory'].indexOf(markerId) !== -1;
+    dom.stPromptEditorName.value = prompt.name || prompt.identifier || prompt.id;
+    dom.stPromptEditorRole.value = normalizePromptRole(prompt.role || 'system');
+    dom.stPromptEditorPlacement.value = getSillyTavernPresetPlacement(prompt, 'before_history');
+    dom.stPromptEditorDepth.value = parseSillyTavernDepth(prompt);
+    dom.stPromptEditorContent.value = prompt.content || '';
+    dom.stPromptEditorName.disabled = !!prompt.marker;
+    dom.stPromptEditorRole.disabled = !!prompt.marker;
+    dom.stPromptEditorPlacement.disabled = !!prompt.marker;
+    dom.stPromptEditorDepth.disabled = !!prompt.marker;
+    dom.stPromptEditorContent.disabled = dynamic;
+    dom.stPromptEditorDeleteBtn.disabled = !!prompt.marker;
+    dom.stPromptEditorDynamicHint.classList.toggle('hidden', !dynamic);
+    dom.stPromptEditor.classList.remove('hidden');
+    dom.stPromptEditorName.focus();
+}
+
+function saveSillyTavernPromptEditor() {
+    var preset = ensureSillyTavernPresetSettings();
+    var index = stPresetEditingIndex;
+    var prompt = index == null ? null : preset.prompts[index];
+    if (!prompt) return;
+    var markerId = normalizeSillyTavernMarkerId(prompt.identifier || prompt.id);
+    var dynamic = ['dialogueexamples', 'chathistory'].indexOf(markerId) !== -1;
+    if (!prompt.marker) {
+        prompt.name = dom.stPromptEditorName.value.trim() || prompt.identifier || prompt.id;
+        prompt.role = normalizePromptRole(dom.stPromptEditorRole.value);
+        prompt.position = dom.stPromptEditorPlacement.value;
+        prompt.injection_position = prompt.position;
+        prompt.depth = parseInt(dom.stPromptEditorDepth.value, 10) || 0;
+        prompt.injection_depth = prompt.depth;
+        prompt.content = dom.stPromptEditorContent.value;
+    } else if (!dynamic) {
+        prompt.content = dom.stPromptEditorContent.value;
+    }
+    closeSillyTavernPromptEditor();
+    persistSillyTavernPresetChange();
+}
+
+function removeSillyTavernPromptEditor() {
+    var preset = ensureSillyTavernPresetSettings();
+    var index = stPresetEditingIndex;
+    var prompt = index == null ? null : preset.prompts[index];
+    if (!prompt || prompt.marker) return;
+    if (!confirm(t('settings_st_preset_remove_confirm'))) return;
+    var id = String(prompt.identifier || prompt.id || '').toLowerCase();
+    preset.prompts.splice(index, 1);
+    preset.promptOrder = preset.promptOrder.filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+    syncSillyTavernPromptOrder(preset);
+    closeSillyTavernPromptEditor();
+    persistSillyTavernPresetChange();
+}
+
+function addSillyTavernPrompt() {
+    var preset = ensureSillyTavernPresetSettings();
+    var id = 'custom_prompt_' + Date.now();
+    var order = preset.prompts.reduce(function(max, p) { return Math.max(max, Number(p.order) || 0); }, -1) + 1;
+    preset.prompts.push({ id: id, identifier: id, name: t('settings_st_preset_new_prompt'), role: 'system', content: '', marker: false, enabled: true, order: order, position: 'before_history', injection_position: 'before_history', depth: 0, injection_depth: 0 });
+    if (preset.promptOrder.length > 0) preset.promptOrder.push({ identifier: id, enabled: true, order: order, position: 'before_history', injection_position: 'before_history', depth: 0, injection_depth: 0 });
+    openSillyTavernPromptEditor(preset.prompts.length - 1);
+    renderSillyTavernPresetSettings();
+    openSillyTavernPromptEditor(preset.prompts.length - 1);
+}
+
+function moveSillyTavernPrompt(index, delta) {
+    var preset = ensureSillyTavernPresetSettings();
+    var sorted = preset.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+    var prompt = preset.prompts[index];
+    var at = sorted.indexOf(prompt);
+    var target = at + delta;
+    if (!prompt || target < 0 || target >= sorted.length) return;
+    var other = sorted[target];
+    var currentOrder = prompt.order;
+    prompt.order = other.order;
+    other.order = currentOrder;
+    syncSillyTavernPromptOrder(preset);
+    closeSillyTavernPromptEditor();
+    persistSillyTavernPresetChange();
+}
+
 function renderSillyTavernPresetSettings() {
     if (!dom.stPresetList || !dom.stPresetStatus) return;
     var preset = ensureSillyTavernPresetSettings();
-    if (dom.stPresetSquashSystemMessages) {
-        dom.stPresetSquashSystemMessages.checked = !!preset.squashSystemMessages;
-        dom.stPresetSquashSystemMessages.disabled = preset.prompts.length === 0;
-    }
-    var rows = preset.prompts.map(function(p, index) { return { prompt: p, index: index }; })
-        .sort(function(a, b) { return (a.prompt.order || 0) - (b.prompt.order || 0); });
+    var rows = getSillyTavernPromptRowsForManager(preset);
     var enabledCount = rows.filter(function(row) { return row.prompt.enabled !== false; }).length;
-
-    if (rows.length === 0) {
-        dom.stPresetStatus.textContent = t('settings_st_preset_empty');
-        dom.stPresetList.innerHTML = '<div class="text-[11px] text-zinc-600 px-1 py-1">' + escapeHtml(t('settings_st_preset_empty')) + '</div>';
-        if (dom.stPresetExportBtn) {
-            dom.stPresetExportBtn.disabled = true;
-            dom.stPresetExportBtn.classList.add('opacity-50', 'cursor-not-allowed');
-        }
-        if (dom.stPresetDeleteBtn) {
-            dom.stPresetDeleteBtn.disabled = true;
-            dom.stPresetDeleteBtn.classList.add('opacity-50', 'cursor-not-allowed');
-        }
-        return;
+    var tokenTotal = rows.filter(function(row) { return row.prompt.enabled !== false; }).reduce(function(sum, row) { return sum + getSillyTavernPromptTokenCount(row.prompt, row.virtual); }, 0);
+    if (dom.stPresetTokenCount) dom.stPresetTokenCount.textContent = String(tokenTotal);
+    if (dom.stPresetSquashSystemMessages) dom.stPresetSquashSystemMessages.checked = !!preset.squashSystemMessages;
+    if (dom.stPresetSquashBtn) {
+        dom.stPresetSquashBtn.classList.toggle('is-active', !!preset.squashSystemMessages);
+        dom.stPresetSquashBtn.setAttribute('aria-pressed', preset.squashSystemMessages ? 'true' : 'false');
     }
-
-    var orderLabel = preset.promptOrderCharacterId == null ? '' : ' · order ' + preset.promptOrderCharacterId;
-    dom.stPresetStatus.textContent = (preset.name || 'SillyTavern Preset') + orderLabel + ' · ' + enabledCount + ' / ' + rows.length + ' enabled';
-    if (dom.stPresetExportBtn) {
-        dom.stPresetExportBtn.disabled = false;
-        dom.stPresetExportBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+    if (dom.stPresetSelect) {
+        dom.stPresetSelect.innerHTML = '<option value="current">' + escapeHtml(preset.name || t('settings_st_preset_default_name')) + '</option>';
+        dom.stPresetSelect.value = 'current';
     }
-    if (dom.stPresetDeleteBtn) {
-        dom.stPresetDeleteBtn.disabled = false;
-        dom.stPresetDeleteBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-    }
+    var sourceLabel = preset.promptOrder.length > 0 ? (preset.name || t('settings_st_preset_default_name')) : t('settings_st_preset_native_structure');
+    dom.stPresetStatus.textContent = sourceLabel + ' · ' + enabledCount + ' / ' + rows.length + ' ' + t('settings_st_preset_enabled');
+    if (dom.stPresetExportBtn) dom.stPresetExportBtn.disabled = preset.prompts.length === 0;
+    if (dom.stPresetDeleteBtn) dom.stPresetDeleteBtn.disabled = preset.prompts.length === 0;
 
-    dom.stPresetList.innerHTML = rows.map(function(row) {
+    dom.stPresetList.innerHTML = rows.map(function(row, rowIndex) {
         var p = row.prompt;
-        var preview = p.marker && !p.content.trim()
-            ? '[' + (p.identifier || p.id) + ']'
-            : (p.content.length > 220 ? p.content.slice(0, 220) + '...' : p.content);
-        var orderItem = preset.promptOrder.find(function(item) {
-            return String(item.identifier || '').toLowerCase() === String(p.identifier || p.id || '').toLowerCase();
-        });
-        var placementPrompt = orderItem ? Object.assign({}, p, orderItem) : p;
-        var placement = p.marker && !p.content.trim()
-            ? 'marker'
-            : describeSillyTavernPresetPlacement(placementPrompt);
-        return '<div class="rounded-xl bg-black/15 border border-white/5 p-2 min-w-0">' +
-            '<label class="flex items-start gap-2 cursor-pointer select-none min-w-0">' +
-                '<input type="checkbox" class="st-preset-toggle accent-amber-500 mt-0.5 flex-shrink-0" data-index="' + row.index + '" ' + (p.enabled !== false ? 'checked' : '') + '>' +
-                '<div class="min-w-0 flex-1 overflow-hidden">' +
-                    '<div class="flex flex-wrap items-center gap-1.5 min-w-0">' +
-                        '<span class="text-xs font-medium text-zinc-200 break-words min-w-0 max-w-full">' + escapeHtml(p.name || p.identifier || p.id) + '</span>' +
-                        '<span class="text-[9px] uppercase text-zinc-500 bg-white/5 rounded px-1 py-0.5 flex-shrink-0">' + escapeHtml(p.role || 'system') + '</span>' +
-                        '<span class="text-[9px] uppercase text-zinc-500 bg-white/5 rounded px-1 py-0.5 flex-shrink-0">' + escapeHtml(placement) + '</span>' +
-                    '</div>' +
-                    '<details class="mt-1 min-w-0">' +
-                        '<summary class="text-[10px] text-zinc-500 hover:text-zinc-300 transition-colors break-words whitespace-normal">' + escapeHtml(preview) + '</summary>' +
-                        '<pre class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-relaxed text-zinc-400 bg-black/20 rounded-lg p-2 max-h-40 overflow-y-auto">' + escapeHtml(p.content) + '</pre>' +
-                    '</details>' +
-                '</div>' +
-            '</label>' +
-        '</div>';
+        var markerId = normalizeSillyTavernMarkerId(p.identifier || p.id);
+        var isDynamic = p.marker && ['dialogueexamples', 'chathistory'].indexOf(markerId) !== -1;
+        var preview = p.virtual ? t('settings_st_preset_dynamic_slot') : (p.marker && !p.content.trim() ? t('settings_st_preset_dynamic_slot') : String(p.content || '').replace(/\s+/g, ' ').trim());
+        var orderItem = preset.promptOrder.find(function(item) { return String(item.identifier || '').toLowerCase() === String(p.identifier || p.id || '').toLowerCase(); });
+        var placement = p.virtual ? (markerId === 'chathistory' ? t('settings_st_preset_after_history') : t('settings_st_preset_before_history')) : (p.marker && !p.content.trim() ? t('settings_st_preset_dynamic_slot') : describeSillyTavernPresetPlacement(orderItem ? Object.assign({}, p, orderItem) : p));
+        var canEdit = !row.virtual && !isDynamic;
+        var pinIcon = p.marker ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M14 3h-4l-.8 5.1-3.2 2.2v1.2h5v5.7l1 1 1-1v-5.7h5v-1.2l-3.2-2.2L14 3z"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h6M8 16h4"/></svg>';
+        var actionButtons = '<div class="st-preset-row__actions">' +
+            (canEdit ? '<button type="button" class="st-preset-row__action" data-st-action="edit" data-index="' + row.index + '" data-i18n-title="settings_st_preset_edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button>' : '') +
+            (row.virtual ? '' : '<button type="button" class="st-preset-row__action" data-st-action="up" data-index="' + row.index + '" data-i18n-title="settings_st_preset_move_up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" class="st-preset-row__action" data-st-action="down" data-index="' + row.index + '" data-i18n-title="settings_st_preset_move_down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>') +
+            '</div>';
+        return '<div class="st-preset-row ' + (p.enabled === false ? 'is-disabled' : '') + '" data-row-index="' + rowIndex + '">' +
+            '<span class="st-preset-row__kind" aria-hidden="true">' + pinIcon + '</span>' +
+            '<div class="st-preset-row__body"><div class="st-preset-row__name">' + escapeHtml(p.name || p.identifier || p.id) + '</div><div class="st-preset-row__meta">' + escapeHtml(placement) + (preview ? ' · ' + escapeHtml(preview.slice(0, 110)) : '') + '</div></div>' +
+            '<span class="st-preset-row__tokens">' + getSillyTavernPromptTokenCount(p, row.virtual) + '</span>' +
+            '<button type="button" class="st-preset-toggle" data-st-action="toggle" data-index="' + row.index + '" aria-checked="' + (p.enabled !== false ? 'true' : 'false') + '" aria-label="Toggle ' + escapeHtml(p.name || p.identifier || p.id) + '" ' + (row.virtual ? 'disabled' : '') + '></button>' +
+            actionButtons +
+            '</div>';
     }).join('');
 
-    dom.stPresetList.querySelectorAll('.st-preset-toggle').forEach(function(input) {
-        input.addEventListener('change', function() {
-            var idx = parseInt(this.getAttribute('data-index'), 10);
-            if (!isNaN(idx) && preset.prompts[idx]) {
-                preset.prompts[idx].enabled = this.checked;
-                var promptId = String(preset.prompts[idx].identifier || preset.prompts[idx].id || '').toLowerCase();
-                preset.promptOrder.forEach(function(item) {
-                    if (String(item.identifier || '').toLowerCase() === promptId) item.enabled = input.checked;
-                });
-                persistState(true);
-                renderSillyTavernPresetSettings();
-                renderTokenBar();
-                appStore.notify('settings');
-            }
+    dom.stPresetList.querySelectorAll('[data-st-action]').forEach(function(button) {
+        button.addEventListener('click', function() {
+            var action = this.getAttribute('data-st-action');
+            var index = parseInt(this.getAttribute('data-index'), 10);
+            if (action === 'toggle' && !isNaN(index) && preset.prompts[index]) {
+                preset.prompts[index].enabled = preset.prompts[index].enabled === false;
+                var promptId = String(preset.prompts[index].identifier || preset.prompts[index].id || '').toLowerCase();
+                preset.promptOrder.forEach(function(item) { if (String(item.identifier || '').toLowerCase() === promptId) item.enabled = preset.prompts[index].enabled; });
+                persistSillyTavernPresetChange();
+            } else if (action === 'edit' && !isNaN(index)) openSillyTavernPromptEditor(index);
+            else if (action === 'up' && !isNaN(index)) moveSillyTavernPrompt(index, -1);
+            else if (action === 'down' && !isNaN(index)) moveSillyTavernPrompt(index, 1);
         });
     });
+    applyTranslations();
 }
 
 function importSillyTavernPresetFile(file) {
@@ -19867,6 +20403,7 @@ function importSillyTavernPresetFile(file) {
                 imported.name = file.name.replace(/\.json$/i, '');
             }
             state.settings.sillyTavernPreset = imported;
+            closeSillyTavernPromptEditor();
             renderSillyTavernPresetSettings();
             persistState(true);
             renderTokenBar();
@@ -19941,6 +20478,7 @@ function deleteSillyTavernPreset() {
     }
     if (!confirm(t('settings_st_preset_delete_confirm'))) return;
     state.settings.sillyTavernPreset = defaultSillyTavernPreset();
+    closeSillyTavernPromptEditor();
     renderSillyTavernPresetSettings();
     persistState(true);
     renderTokenBar();
@@ -21321,6 +21859,100 @@ function highlightDialogue(text) {
     return escaped;
 }
 
+// Marked returns HTML, so applying highlightDialogue() to that output would
+// escape the markup. Highlight only text nodes and leave code/content markup
+// untouched instead.
+function highlightDialogueInRenderedHtml(html) {
+    if (!html || typeof document === 'undefined' || !document.createElement) return html || '';
+
+    var template = document.createElement('template');
+    template.innerHTML = String(html);
+    var walker = document.createTreeWalker(template.content, 4);
+    var groups = [];
+    var node;
+    while ((node = walker.nextNode())) {
+        var parent = node.parentElement;
+        if (parent && parent.closest && parent.closest('code, pre, script, style, .dialogue-highlight')) continue;
+
+        // Keep matches inside one rendered block. This permits Markdown inline
+        // elements and <br> inside dialogue without spanning separate paragraphs.
+        var scope = template.content;
+        var ancestor = parent;
+        while (ancestor) {
+            if (/^(P|LI|DIV|BLOCKQUOTE|TD|TH|H[1-6])$/.test(ancestor.tagName)) {
+                scope = ancestor;
+                break;
+            }
+            ancestor = ancestor.parentElement;
+        }
+
+        var group = groups.find(function(entry) { return entry.scope === scope; });
+        if (!group) {
+            group = { scope: scope, nodes: [] };
+            groups.push(group);
+        }
+        group.nodes.push(node);
+    }
+
+    groups.forEach(function(group) {
+        var entries = [];
+        var text = '';
+        group.nodes.forEach(function(textNode) {
+            var start = text.length;
+            text += textNode.nodeValue || '';
+            entries.push({ node: textNode, start: start, end: text.length });
+        });
+
+        var matches = [];
+        var matcher = /「[\s\S]*?」|“[\s\S]*?”/g;
+        var match;
+        while ((match = matcher.exec(text))) matches.push({ start: match.index, end: match.index + match[0].length });
+
+        matches.reverse().forEach(function(bounds) {
+            var startEntry = entries.find(function(entry) { return bounds.start < entry.end; });
+            var endEntry = entries.find(function(entry) { return bounds.end <= entry.end; });
+            if (!startEntry || !endEntry || !startEntry.node.parentNode || !endEntry.node.parentNode) return;
+
+            var range = document.createRange();
+            range.setStart(startEntry.node, bounds.start - startEntry.start);
+            range.setEnd(endEntry.node, bounds.end - endEntry.start);
+            var preview = range.cloneContents();
+            if (preview.querySelector && preview.querySelector('code, pre, script, style, .dialogue-highlight')) return;
+
+            var span = document.createElement('span');
+            span.className = 'dialogue-highlight';
+            span.appendChild(range.extractContents());
+            range.insertNode(span);
+        });
+    });
+
+    return template.innerHTML;
+}
+
+// Before Markdown support, narrative messages were rendered as escaped text in
+// a pre-wrap bubble. Restore that layout for top-level paragraphs while keeping
+// inline Markdown elements such as <strong> and <em> intact.
+function normalizeRenderedMessageLayout(html) {
+    if (!html || typeof document === 'undefined' || !document.createElement) return html || '';
+
+    var template = document.createElement('template');
+    template.innerHTML = String(html);
+    Array.from(template.content.childNodes).forEach(function(node) {
+        if (node.nodeType === 3 && !/\S/.test(node.nodeValue || '')) node.remove();
+    });
+
+    var topLevelNodes = Array.from(template.content.childNodes);
+    topLevelNodes.forEach(function(node, index) {
+        if (node.nodeType !== 1 || node.tagName !== 'P') return;
+        var fragment = document.createDocumentFragment();
+        while (node.firstChild) fragment.appendChild(node.firstChild);
+        if (index < topLevelNodes.length - 1) fragment.appendChild(document.createTextNode('\n\n'));
+        node.parentNode.replaceChild(fragment, node);
+    });
+
+    return template.innerHTML;
+}
+
 function sanitizeStatusBarHtml(html) {
     if (!window.DOMPurify) return highlightDialogue(html);
 
@@ -21400,7 +22032,30 @@ var FRONTEND_L1_DEPENDENCIES = Object.freeze([
         sha256: 'fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a'
     })
 ]);
+// MagVarUpdate (and similar ST ecosystem L2 roots) expect host globals that ST
+// provides natively. Injected only for L2/L3 pinned runtimes — not L1-only cards.
+var FRONTEND_L2_HOST_GLOBALS = Object.freeze([
+    Object.freeze({
+        id: 'vue',
+        file: 'vue.global.prod.js',
+        version: '3.5.13',
+        license: 'MIT',
+        bytes: 157924,
+        gzipBytes: 57695,
+        sha256: 'c459ba7cc8db65c982589fa5d64c7ff478877e8e5b0fd75683207cec6a4e89e8'
+    }),
+    Object.freeze({
+        id: 'js-yaml',
+        file: 'js-yaml.min.js',
+        version: '4.1.0',
+        license: 'MIT',
+        bytes: 39430,
+        gzipBytes: 0,
+        sha256: '45dc3dd03dc07a06705a2c2989b8c7f709013f04bd5386e3279d4e447f07ebd7'
+    })
+]);
 var frontendBundledCompatPromise = null;
+var frontendL2HostGlobalsPromise = null;
 var frontendPinnedCacheDbPromise = null;
 var frontendModuleLexerPromise = null;
 var frontendNetworkAuditLog = null;
@@ -21677,6 +22332,28 @@ function rewriteFrontendModuleSpecifiers(source, references, baseUrl) {
     return { source: output, references: rows.slice().reverse() };
 }
 
+function getFrontendL2HostBootstrapScripts() {
+    // MagVarUpdate / mvu_zod expect ST-style free globals (z from Zod v4 namespace).
+    // Pin zod/v4 as a real module root so import maps cover it offline.
+    return [{
+        id: '__ot_l2_host_globals__',
+        name: 'OpenTavern L2 host globals',
+        source: [
+            "import * as ZodNS from 'https://testingcf.jsdelivr.net/npm/zod/v4/+esm';",
+            'globalThis.z = ZodNS;',
+            "if (typeof globalThis.toastr === 'undefined') {",
+            "  globalThis.toastr = { info: function(){}, success: function(){}, warning: function(){}, error: function(){}, clear: function(){} };",
+            '}',
+            "if (typeof globalThis.YAML === 'undefined' && typeof globalThis.jsyaml !== 'undefined') {",
+            '  globalThis.YAML = { parse: function(text) { return globalThis.jsyaml.load(text); }, stringify: function(value) { return globalThis.jsyaml.dump(value); } };',
+            '}',
+            "if (typeof globalThis.registerVariableSchema !== 'function') {",
+            '  globalThis.registerVariableSchema = function(){ return null; };',
+            '}'
+        ].join('\n')
+    }];
+}
+
 function getFrontendPinnedCardScripts(character) {
     var extensions = character && isPlainObject(character.extensions) ? character.extensions : {};
     var helper = isPlainObject(extensions.tavern_helper) ? extensions.tavern_helper : {};
@@ -21797,15 +22474,17 @@ async function fetchFrontendPinnedModule(url) {
 
 async function downloadFrontendPinnedClosure(entry) {
     var cardScripts = Array.isArray(entry.pinnedCardScripts) ? entry.pinnedCardScripts : [];
+    var hostBootstrapScripts = getFrontendL2HostBootstrapScripts();
+    var runnableCardScripts = hostBootstrapScripts.concat(cardScripts);
     var inlineModules = collectFrontendInlineModuleSources(entry.source);
     var remoteScripts = collectFrontendRemoteScriptDeclarations(entry.source);
     var roots = [], rewrittenCardScripts = [];
-    var executableScripts = cardScripts.concat(inlineModules);
+    var executableScripts = runnableCardScripts.concat(inlineModules);
     for (var scriptIndex = 0; scriptIndex < executableScripts.length; scriptIndex++) {
         var script = executableScripts[scriptIndex];
         var rewritten = rewriteFrontendModuleSpecifiers(script.source, await scanFrontendModuleSpecifiers(script.source), null);
         rewritten.references.forEach(function(reference) { roots.push({ url: reference.resolvedUrl, mode: 'module', execute: false }); });
-        if (cardScripts.indexOf(script) >= 0) rewrittenCardScripts.push({ id: script.id, name: script.name, source: rewritten.source });
+        if (runnableCardScripts.indexOf(script) >= 0) rewrittenCardScripts.push({ id: script.id, name: script.name, source: rewritten.source });
     }
     remoteScripts.forEach(function(script) { roots.push({ url: script.url, mode: script.mode, execute: true }); });
     if (!roots.length) throw new Error('未发现可钉死的第三方脚本 URL');
@@ -21843,28 +22522,35 @@ async function downloadFrontendPinnedClosure(entry) {
     };
 }
 
+async function loadFrontendPinnedHostScripts(dependencies, label) {
+    var baseUrl = getFrontendBundledCompatBaseUrl();
+    var scripts = [];
+    for (var i = 0; i < dependencies.length; i++) {
+        var dependency = dependencies[i];
+        var url = new URL(dependency.file, baseUrl);
+        if (url.origin !== location.origin) throw new Error(label + ' 依赖不得跨源加载');
+        var response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
+        if (!response.ok) throw new Error('无法读取内置 ' + label + ' 依赖：' + dependency.file);
+        var bytes = await response.arrayBuffer();
+        if (bytes.byteLength !== dependency.bytes) throw new Error(label + ' 依赖体积校验失败：' + dependency.file);
+        var digest = await sha256FrontendBytes(bytes);
+        if (digest !== dependency.sha256) throw new Error(label + ' 依赖 SHA-256 校验失败：' + dependency.file);
+        scripts.push({
+            id: dependency.id,
+            source: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+            sha256: digest
+        });
+    }
+    return scripts;
+}
+
 async function loadFrontendBundledCompatSources() {
     if (frontendBundledCompatPromise) return frontendBundledCompatPromise;
     frontendBundledCompatPromise = (async function() {
-        var baseUrl = getFrontendBundledCompatBaseUrl();
-        var scripts = [];
-        for (var i = 0; i < FRONTEND_L1_DEPENDENCIES.length; i++) {
-            var dependency = FRONTEND_L1_DEPENDENCIES[i];
-            var url = new URL(dependency.file, baseUrl);
-            if (url.origin !== location.origin) throw new Error('L1 依赖不得跨源加载');
-            var response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
-            if (!response.ok) throw new Error('无法读取内置 L1 依赖：' + dependency.file);
-            var bytes = await response.arrayBuffer();
-            if (bytes.byteLength !== dependency.bytes) throw new Error('L1 依赖体积校验失败：' + dependency.file);
-            var digest = await sha256FrontendBytes(bytes);
-            if (digest !== dependency.sha256) throw new Error('L1 依赖 SHA-256 校验失败：' + dependency.file);
-            scripts.push({
-                id: dependency.id,
-                source: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-                sha256: digest
-            });
-        }
-        return { abiVersion: FRONTEND_L1_ABI_VERSION, scripts: scripts };
+        return {
+            abiVersion: FRONTEND_L1_ABI_VERSION,
+            scripts: await loadFrontendPinnedHostScripts(FRONTEND_L1_DEPENDENCIES, 'L1')
+        };
     })().catch(function(error) {
         frontendBundledCompatPromise = null;
         throw error;
@@ -21872,9 +22558,35 @@ async function loadFrontendBundledCompatSources() {
     return frontendBundledCompatPromise;
 }
 
+async function loadFrontendL2HostGlobalSources() {
+    if (frontendL2HostGlobalsPromise) return frontendL2HostGlobalsPromise;
+    frontendL2HostGlobalsPromise = (async function() {
+        return {
+            abiVersion: FRONTEND_L2_ABI_VERSION,
+            scripts: await loadFrontendPinnedHostScripts(FRONTEND_L2_HOST_GLOBALS, 'L2 host')
+        };
+    })().catch(function(error) {
+        frontendL2HostGlobalsPromise = null;
+        throw error;
+    });
+    return frontendL2HostGlobalsPromise;
+}
+
 async function createFrontendAuthorization(entry, capabilities, includeBundledCompat, pinnedClosure, networkPolicy) {
     var cardDigest = await sha256FrontendText(entry.source);
     var bundledCompat = includeBundledCompat ? await loadFrontendBundledCompatSources() : null;
+    // L2/L3 need host globals such as Vue for MagVarUpdate-style roots.
+    if (pinnedClosure || networkPolicy) {
+        var hostGlobals = await loadFrontendL2HostGlobalSources();
+        if (bundledCompat) {
+            bundledCompat = {
+                abiVersion: bundledCompat.abiVersion,
+                scripts: (bundledCompat.scripts || []).concat(hostGlobals.scripts || [])
+            };
+        } else {
+            bundledCompat = { abiVersion: FRONTEND_L1_ABI_VERSION, scripts: hostGlobals.scripts || [] };
+        }
+    }
     var runtimeLevel = networkPolicy ? 'L3' : (pinnedClosure ? 'L2' : (includeBundledCompat ? 'L1' : 'L0'));
     var cardArtifacts = [{ type: 'frontend.html', sha256: cardDigest }];
     if (pinnedClosure) {
@@ -21889,6 +22601,11 @@ async function createFrontendAuthorization(entry, capabilities, includeBundledCo
     var dependencyManifest = includeBundledCompat ? FRONTEND_L1_DEPENDENCIES.map(function(dependency) {
         return { id: dependency.id, version: dependency.version, sha256: dependency.sha256 };
     }) : [];
+    if (pinnedClosure || networkPolicy) {
+        dependencyManifest = dependencyManifest.concat(FRONTEND_L2_HOST_GLOBALS.map(function(dependency) {
+            return { id: dependency.id, version: dependency.version, sha256: dependency.sha256, role: 'l2-host-global' };
+        }));
+    }
     if (pinnedClosure) {
         dependencyManifest = dependencyManifest.concat(pinnedClosure.modules.map(function(module) {
             return { url: module.url, bytes: module.bytes, sha256: module.sha256 };
@@ -21925,8 +22642,13 @@ function extractFrontendSource(text) {
     var raw = String(text || '').trim();
     var fence = raw.match(/^```(?:html?|xml)?\s*\n?([\s\S]*?)\n?```$/i);
     if (fence) raw = fence[1].trim();
-    if (!raw || !/(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(raw)) return null;
-    return raw;
+    if (!raw) return null;
+    // Cards like RP Hub often put narrative text before a full HTML app document.
+    // Prefer the embedded document so srcdoc does not treat prose as markup.
+    var documentMatch = raw.match(/(?:<!doctype\s+html[\s\S]*?<\/html\s*>|<html\b[\s\S]*?<\/html\s*>)/i);
+    if (documentMatch) return documentMatch[0].trim();
+    if (/(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(raw)) return raw;
+    return null;
 }
 
 function extractFrontendNetworkDomains(source) {
@@ -22070,8 +22792,16 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
         'window.waitGlobalInitialized=function(name){return window[String(name||"")]?Promise.resolve(window[String(name||"")]):new Promise(function(resolve,reject){var elapsed=0,timer=setInterval(function(){var value=window[String(name||"")];if(value){clearInterval(timer);resolve(value);return;}elapsed+=25;if(elapsed>=6000){clearInterval(timer);reject(new Error("Global initialization timeout: "+name));}},25);});};' +
         'window.errorCatched=function(fn){return function(){try{return Promise.resolve(typeof fn==="function"?fn.apply(this,arguments):fn).catch(function(error){console.error(error);});}catch(error){console.error(error);}};};' +
         'window.tavern_events={APP_READY:"APP_READY",CHAT_CHANGED:"CHAT_CHANGED",MESSAGE_SENT:"MESSAGE_SENT",MESSAGE_RECEIVED:"MESSAGE_RECEIVED",MESSAGE_UPDATED:"MESSAGE_UPDATED",MESSAGE_DELETED:"MESSAGE_DELETED",MESSAGE_SWIPED:"MESSAGE_SWIPED",GENERATION_STARTED:"GENERATION_STARTED",GENERATION_ENDED:"GENERATION_ENDED"};' +
-        'window.SillyTavern={getContext:function(){return call("getContext");},eventOn:window.OpenTavernFrontend.eventOn,eventOnce:window.OpenTavernFrontend.eventOnce,eventEmit:window.OpenTavernFrontend.eventEmit,substituteMacros:window.OpenTavernFrontend.substituteMacros,substitudeMacros:window.OpenTavernFrontend.substitudeMacros};' +
-        'function reportFailure(error){if((runtimeLevel!=="L2"&&runtimeLevel!=="L3")||failureReported)return;failureReported=true;sendHost({type:"ot-frontend-runtime-failure",token:token,error:String(error&&error.message||error||"Card runtime failed")});}' +
+        'window.getScriptId=function(){return token;};' +
+        'window.getTavernHelperVersion=function(){return "0.0.0-opentavern";};' +
+        'window.getIframeName=function(){return "opentavern-card-"+token;};' +
+        'window.insertOrAssignVariables=function(value){return call("replaceVariables",[value||{}]);};' +
+        'window.updateVariablesWith=function(value){return call("updateVariablesWith",[value||{}]);};' +
+        'if(typeof window.jsyaml!=="undefined"&&typeof window.YAML==="undefined"){window.YAML={parse:function(text){return window.jsyaml.load(text);},stringify:function(value){return window.jsyaml.dump(value);}};}' +
+        'if(typeof window.toastr==="undefined"){window.toastr={info:function(){},success:function(){},warning:function(){},error:function(){},clear:function(){}}};' +
+        'window.SillyTavern={getContext:function(){return call("getContext");},saveChat:function(){return Promise.resolve();},chat:[],eventOn:window.OpenTavernFrontend.eventOn,eventOnce:window.OpenTavernFrontend.eventOnce,eventEmit:window.OpenTavernFrontend.eventEmit,substituteMacros:window.OpenTavernFrontend.substituteMacros,substitudeMacros:window.OpenTavernFrontend.substitudeMacros};' +
+        'function isNonFatalCardEcosystemError(error){var msg=String(error&&error.message||error||"");return /cross-origin frame|Blocked a frame with origin|insertOrAssignVariables is not defined|getTavernHelperVersion is not defined|getScriptId is not defined|extensions_settings2|\\$\\(.*#extensions_settings/i.test(msg);}' +
+        'function reportFailure(error){if((runtimeLevel!=="L2"&&runtimeLevel!=="L3")||failureReported)return;if(isNonFatalCardEcosystemError(error)){console.warn("[OpenTavern L2] non-fatal ecosystem mismatch",error);return;}failureReported=true;sendHost({type:"ot-frontend-runtime-failure",token:token,error:String(error&&error.message||error||"Card runtime failed")});}' +
         'addEventListener("error",function(event){reportFailure(event.error||event.message);});addEventListener("unhandledrejection",function(event){reportFailure(event.reason);});' +
         'addEventListener("load",function(){resize();dispatchEventToCard(window.Mvu.events.VARIABLE_INITIALIZED,{messageId:currentMessageId,variables:variables});});addEventListener("resize",resize);' +
         'if(window.ResizeObserver)new ResizeObserver(resize).observe(document.documentElement);' +
@@ -22125,8 +22855,17 @@ function frontendPinnedRuntimeScripts(pinnedRuntime) {
         var module = pinnedRuntime.modules.find(function(row) { return row.url === url; });
         return module ? '<script data-ot-l2-classic="' + escapeHtml(url) + '">' + escapeFrontendInlineScript(module.source) + '<' + '/script>' : '';
     }).join('');
+    // Load modules sequentially. Host bootstrap failure is fatal; third-party roots
+    // (e.g. MagVarUpdate calling missing ST helpers) must not abort later card scripts.
     var launcher = moduleRoots.length
-        ? '<script type="module" data-ot-l2-launcher>(async function(){for(const url of window.__OT_PINNED_MODULE_ROOTS__){try{await import(url);}catch(error){setTimeout(function(){throw error;},0);break;}}})();<' + '/script>'
+        ? '<script type="module" data-ot-l2-launcher>(async function(){' +
+            'var roots=window.__OT_PINNED_MODULE_ROOTS__||[],errors=[];' +
+            'for(const url of roots){try{await import(url);}catch(error){errors.push({url:String(url||""),error:String(error&&error.message||error)});console.error("[OpenTavern L2] module failed",url,error);}}' +
+            'if(!errors.length)return;' +
+            'var fatal=errors.some(function(row){return row.url.indexOf("__ot_l2_host_globals__")>=0;});' +
+            'if(fatal||errors.length>=roots.length){var first=errors[0];setTimeout(function(){throw new Error(first&&first.error||"L2 module failed");},0);return;}' +
+            'console.warn("[OpenTavern L2] partial load; continuing with remaining modules",errors);' +
+          '})();<' + '/script>'
         : '';
     return setup + classic + launcher;
 }
@@ -22156,9 +22895,17 @@ function buildFrontendFrameDocument(source, token, messageId, variables, bundled
         frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) +
         (networkPolicy ? frontendL3NetworkBootstrap(token) : '') +
         pinnedScripts;
+    // Use a function replacer — MagVarUpdate and other pinned modules contain `$';` /
+    // `$&` / `` $` `` sequences. If those appear in a string replacement pattern,
+    // String.prototype.replace treats them as special tokens and corrupts the
+    // injected head (L2 runtime then fails with "Unexpected identifier …").
     if (/<html\b/i.test(body)) {
-        if (/<head\b[^>]*>/i.test(body)) return body.replace(/(<head\b[^>]*>)/i, '$1' + head);
-        return body.replace(/(<html\b[^>]*>)/i, '$1<head>' + head + '</head>');
+        if (/<head\b[^>]*>/i.test(body)) {
+            return body.replace(/(<head\b[^>]*>)/i, function(match) { return match + head; });
+        }
+        return body.replace(/(<html\b[^>]*>)/i, function(match) {
+            return match + '<head>' + head + '</head>';
+        });
     }
     return '<!doctype html><html><head>' + head + '</head><body>' + body + '</body></html>';
 }
@@ -22776,6 +23523,8 @@ function renderAssistantContent(text, context) {
     } catch (e) {
         html = highlightDialogue(raw).replace(/\n/g, '<br>');
     }
+    html = highlightDialogueInRenderedHtml(html);
+    html = normalizeRenderedMessageLayout(html);
     return extracted.styles + sanitizeRenderedMessageHtml(html);
 }
 
@@ -23992,7 +24741,21 @@ function bindEvents() {
     }
     if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.addEventListener('click', generateComfyImageForCurrentChat);
     dom.messageInput.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+        var requireMod = !(state && state.settings && state.settings.submitWithCmdEnter === false);
+        if (requireMod) {
+            // 默认：Cmd/Ctrl+Enter 提交；单独 Enter 换行
+            if (e.metaKey || e.ctrlKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+            return;
+        }
+        // 关闭后：Enter 提交，Shift+Enter 换行
+        if (!e.shiftKey) {
+            e.preventDefault();
+            sendMessage();
+        }
     });
     dom.messageInput.addEventListener('input', function() {
         this.style.height = 'auto';
@@ -24468,6 +25231,11 @@ function bindEvents() {
             dom.showMsgTokenUsage.checked = !!state.settings.showMsgTokenUsage;
         }
 
+        // Cmd/Ctrl+Enter 提交（默认开启）
+        if (dom.submitWithCmdEnter) {
+            dom.submitWithCmdEnter.checked = state.settings.submitWithCmdEnter !== false;
+        }
+
         // 流式文字动画
         populateStreamTextAnimSettingsForm();
 
@@ -24810,6 +25578,11 @@ function bindEvents() {
         var prevShowMsgTokenUsage = !!state.settings.showMsgTokenUsage;
         state.settings.showMsgTokenUsage = dom.showMsgTokenUsage ? !!dom.showMsgTokenUsage.checked : false;
 
+        // Cmd/Ctrl+Enter 提交；Enter 换行（默认开启）
+        state.settings.submitWithCmdEnter = dom.submitWithCmdEnter
+            ? !!dom.submitWithCmdEnter.checked
+            : true;
+
         // 流式文字动画参数
         var animForm = readStreamTextAnimFormConfig();
         state.settings.streamTextAnimEnabled = !!animForm.enabled;
@@ -24924,10 +25697,28 @@ function bindEvents() {
         var preset = ensureSillyTavernPresetSettings();
         preset.squashSystemMessages = !!this.checked;
         persistState(true);
+        if (dom.stPresetSquashBtn) {
+            dom.stPresetSquashBtn.classList.toggle('is-active', preset.squashSystemMessages);
+            dom.stPresetSquashBtn.setAttribute('aria-pressed', preset.squashSystemMessages ? 'true' : 'false');
+        }
         appStore.notify('settings');
+    });
+    if (dom.stPresetSquashBtn) dom.stPresetSquashBtn.addEventListener('click', function() {
+        if (dom.stPresetSquashSystemMessages) {
+            dom.stPresetSquashSystemMessages.checked = !dom.stPresetSquashSystemMessages.checked;
+            dom.stPresetSquashSystemMessages.dispatchEvent(new Event('change'));
+        }
     });
     if (dom.stPresetExportBtn) dom.stPresetExportBtn.addEventListener('click', exportSillyTavernPreset);
     if (dom.stPresetDeleteBtn) dom.stPresetDeleteBtn.addEventListener('click', deleteSillyTavernPreset);
+    if (dom.stPresetRefreshBtn) dom.stPresetRefreshBtn.addEventListener('click', function() {
+        closeSillyTavernPromptEditor();
+        renderSillyTavernPresetSettings();
+    });
+    if (dom.stPresetAddBtn) dom.stPresetAddBtn.addEventListener('click', addSillyTavernPrompt);
+    if (dom.stPromptEditorCancelBtn) dom.stPromptEditorCancelBtn.addEventListener('click', closeSillyTavernPromptEditor);
+    if (dom.stPromptEditorSaveBtn) dom.stPromptEditorSaveBtn.addEventListener('click', saveSillyTavernPromptEditor);
+    if (dom.stPromptEditorDeleteBtn) dom.stPromptEditorDeleteBtn.addEventListener('click', removeSillyTavernPromptEditor);
     if (dom.comfyImportWorkflowBtn) dom.comfyImportWorkflowBtn.addEventListener('click', function() {
         if (dom.comfyWorkflowFile) dom.comfyWorkflowFile.click();
     });

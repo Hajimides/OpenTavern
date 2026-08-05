@@ -96,6 +96,14 @@ const BUNDLED_COMPAT_SCRIPTS = [
     license: 'MIT',
     sha256: 'fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a',
   },
+  // L2 host global for MagVarUpdate / ST-ecosystem roots (not used by L1-only cards).
+  {
+    file: 'vue.global.prod.js',
+    package: 'vue',
+    version: '3.5.13',
+    license: 'MIT',
+    sha256: 'c459ba7cc8db65c982589fa5d64c7ff478877e8e5b0fd75683207cec6a4e89e8',
+  },
 ];
 const BUNDLED_HOST_TOOLS = [
   {
@@ -113,6 +121,7 @@ const VENDOR_LICENSE_FILES = [
   'LICENSE.lodash.txt',
   'LICENSE.jquery.txt',
   'LICENSE.es-module-lexer.txt',
+  'LICENSE.vue.txt',
 ];
 
 function copyTreeFiltered(srcDir, dstDir, { includeImages }) {

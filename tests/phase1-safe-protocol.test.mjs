@@ -40,7 +40,9 @@ vm.createContext(context);
 vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
 
 const placementStart = source.indexOf('var REGEX_SOURCE_PLACEMENTS =');
-const placementEnd = source.indexOf('\n\nfunction normalizeRegexSourcePlacement', placementStart);
+const placementEnd = source.indexOf('function normalizeRegexSourcePlacement', placementStart);
+assert.notEqual(placementStart, -1, 'Missing REGEX_SOURCE_PLACEMENTS');
+assert.notEqual(placementEnd, -1, 'Missing normalizeRegexSourcePlacement');
 vm.runInContext(source.slice(placementStart, placementEnd), context);
 
 [

@@ -47,11 +47,14 @@ const moduleContext = {
 };
 vm.createContext(moduleContext);
 [
+    'getFrontendL2HostBootstrapScripts',
     'scanFrontendModuleSpecifiers',
     'normalizeFrontendPinnedUrl',
     'rewriteFrontendModuleSpecifiers',
     'downloadFrontendPinnedClosure'
 ].forEach(name => vm.runInContext(extractFunction(name), moduleContext));
+// Unit test pins synthetic modules only; skip MagVarUpdate/zod host bootstrap roots.
+moduleContext.getFrontendL2HostBootstrapScripts = () => [];
 
 const scanSource = `
 // import('https://ignored.example/comment.js')
@@ -152,6 +155,32 @@ assert.ok(frameHtml.indexOf('globalThis.lodashLoaded=true') < frameHtml.indexOf(
 assert.ok(frameHtml.indexOf('window.OpenTavernFrontend=') < frameHtml.indexOf('data-ot-l2-loader'));
 assert.ok(frameHtml.indexOf('data-ot-l2-launcher') < frameHtml.indexOf('globalThis.frontendLoaded=true'));
 
+// MagVarUpdate embeds `$__META_EXTENSIBLE__$';` — `$';` is a special String.replace token.
+// Building the frame document must not expand those sequences when injecting the head.
+const dollarRuntime = {
+    modules: [{
+        url: 'https://cdn.example/meta.js',
+        source: "var v='$__META_EXTENSIBLE__$';function b(e,t){if('没有用别管这个'===t)return{type:'any'};export default true;}"
+    }],
+    roots: [],
+    cardScripts: [{
+        id: 'meta-card',
+        source: "import 'https://cdn.example/meta.js';"
+    }]
+};
+const dollarHtml = frameContext.buildFrontendFrameDocument(
+    '<!doctype html><html><body>CARD_BODY</body></html>',
+    'l2-dollar',
+    'message-1',
+    {},
+    null,
+    dollarRuntime
+);
+assert.match(dollarHtml, /\$__META_EXTENSIBLE__\$';function b/);
+assert.match(dollarHtml, /'没有用别管这个'===t/);
+assert.doesNotMatch(dollarHtml, /\$__META_EXTENSIBLE__<body>/);
+assert.equal((dollarHtml.match(/<\/html>/gi) || []).length, 1);
+
 const authContext = {
     window: { crypto: crypto.webcrypto },
     TextEncoder,
@@ -163,7 +192,9 @@ const authContext = {
     FRONTEND_L1_ABI_VERSION: 'opentavern-l1-bundled-compat@1',
     FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@1',
     FRONTEND_L1_DEPENDENCIES: [{ id: 'lodash', version: '4.17.21', sha256: 'a'.repeat(64) }],
-    loadFrontendBundledCompatSources: async () => ({ abiVersion: 'opentavern-l1-bundled-compat@1', scripts: [] })
+    FRONTEND_L2_HOST_GLOBALS: [{ id: 'vue', version: '3.5.13', sha256: 'b'.repeat(64) }],
+    loadFrontendBundledCompatSources: async () => ({ abiVersion: 'opentavern-l1-bundled-compat@1', scripts: [] }),
+    loadFrontendL2HostGlobalSources: async () => ({ scripts: [] })
 };
 vm.createContext(authContext);
 ['canonicalizeFrontendAuthorizationValue', 'sha256FrontendBytes', 'sha256FrontendText', 'createFrontendAuthorization']
@@ -176,7 +207,8 @@ const authA = await authContext.createFrontendAuthorization(authEntry, { 'chat.r
 assert.equal(authA.manifest.runtime.level, 'L2');
 assert.equal(authA.manifest.runtime.abiVersion, 'opentavern-l2-pinned-thirdparty@1');
 assert.equal(authA.manifest.executableCardArtifacts.length, 2);
-assert.equal(authA.manifest.dependencies.length, 5);
+// L1 lodash + L2 host vue + 4 pinned modules
+assert.equal(authA.manifest.dependencies.length, 6);
 assert.match(authA.authKey, /^[a-f0-9]{64}$/);
 const modifiedClosure = { ...closure, modules: closure.modules.map((row, index) => index ? row : { ...row, sha256: 'f'.repeat(64) }) };
 const authB = await authContext.createFrontendAuthorization(authEntry, { 'chat.read': true, 'runtime.pinned.thirdparty': true }, true, modifiedClosure);
