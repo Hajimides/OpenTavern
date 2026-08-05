@@ -1,11 +1,22 @@
 package com.hajimides.opentavern;
 
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
 
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Collections;
 
 /**
  * Starts the local reverse proxy on 127.0.0.1:8787 and injects its base URL
@@ -14,14 +25,37 @@ import com.getcapacitor.BridgeActivity;
  */
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "OpenTavernMain";
+    private static final String APP_ORIGIN = "https://localhost";
     private LocalProxyServer proxyServer;
+    private OtAndroidBridge nativeBridge;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        hardenInheritedJavascriptInterfaces();
         registerNativeBridge();
         startProxy();
         injectProxyBaseWhenReady();
+        reloadAfterBridgeHardening();
+    }
+
+    private void hardenInheritedJavascriptInterfaces() {
+        Bridge bridge = getBridge();
+        WebView webView = bridge == null ? null : bridge.getWebView();
+        if (webView == null) {
+            return;
+        }
+
+        // These disabled-by-default Capacitor helpers use a legacy JS interface
+        // that is visible in every frame. OpenTavern does not use them.
+        webView.removeJavascriptInterface("CapacitorCookiesAndroidInterface");
+        webView.removeJavascriptInterface("CapacitorHttpAndroidInterface");
+
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            // Never retain Capacitor's all-frame legacy fallback on old WebViews.
+            webView.removeJavascriptInterface("androidBridge");
+            Log.w(TAG, "Legacy all-frame Capacitor bridge removed; native plugins disabled");
+        }
     }
 
     private void registerNativeBridge() {
@@ -34,10 +68,107 @@ public class MainActivity extends BridgeActivity {
             if (webView == null) {
                 return;
             }
-            webView.addJavascriptInterface(new OtAndroidBridge(this), "OpenTavernNative");
-            Log.i(TAG, "OpenTavernNative bridge registered");
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                Log.w(TAG, "Origin-scoped native bridge unavailable; native export disabled");
+                return;
+            }
+            nativeBridge = new OtAndroidBridge(this);
+            WebViewCompat.addWebMessageListener(
+                    webView,
+                    "OpenTavernNativeTransport",
+                    Collections.singleton(APP_ORIGIN),
+                    this::handleNativeBridgeMessage
+            );
+            Log.i(TAG, "Origin-scoped OpenTavernNative bridge registered for " + APP_ORIGIN);
         } catch (Exception e) {
             Log.e(TAG, "Failed to register OpenTavernNative: " + e.getMessage(), e);
+        }
+    }
+
+    private void reloadAfterBridgeHardening() {
+        Bridge bridge = getBridge();
+        WebView webView = bridge == null ? null : bridge.getWebView();
+        if (webView == null) {
+            return;
+        }
+        // BridgeActivity starts navigation inside super.onCreate(). Reload once
+        // so the first interactive document is created after interface hardening.
+        webView.post(webView::reload);
+    }
+
+    private void handleNativeBridgeMessage(
+            WebView view,
+            WebMessageCompat message,
+            Uri sourceOrigin,
+            boolean isMainFrame,
+            JavaScriptReplyProxy replyProxy
+    ) {
+        if (!isMainFrame || !isTrustedAppOrigin(sourceOrigin)) {
+            Log.w(TAG, "Rejected native bridge call outside the trusted main frame");
+            return;
+        }
+
+        String requestId = "";
+        try {
+            JSONObject request = new JSONObject(message.getData());
+            requestId = request.optString("id", "");
+            String action = request.optString("action", "");
+            JSONArray args = request.optJSONArray("args");
+            if (args == null) {
+                args = new JSONArray();
+            }
+
+            Object result;
+            switch (action) {
+                case "beginExport":
+                    result = nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""));
+                    break;
+                case "appendExportChunk":
+                    result = nativeBridge.appendExportChunk(args.optString(0, ""), args.optString(1, ""));
+                    break;
+                case "finishExport":
+                    result = nativeBridge.finishExport(args.optString(0, ""));
+                    break;
+                case "cancelExport":
+                    nativeBridge.cancelExport(args.optString(0, ""));
+                    result = true;
+                    break;
+                default:
+                    throw new IllegalArgumentException("Unsupported native bridge action");
+            }
+            postNativeBridgeResponse(replyProxy, requestId, true, result, null);
+        } catch (Exception e) {
+            Log.e(TAG, "Native bridge request failed", e);
+            postNativeBridgeResponse(replyProxy, requestId, false, null, "Native bridge request failed");
+        }
+    }
+
+    private boolean isTrustedAppOrigin(Uri sourceOrigin) {
+        return sourceOrigin != null
+                && "https".equalsIgnoreCase(sourceOrigin.getScheme())
+                && "localhost".equalsIgnoreCase(sourceOrigin.getHost())
+                && sourceOrigin.getPort() == -1;
+    }
+
+    private void postNativeBridgeResponse(
+            JavaScriptReplyProxy replyProxy,
+            String requestId,
+            boolean ok,
+            Object result,
+            String error
+    ) {
+        try {
+            JSONObject response = new JSONObject();
+            response.put("id", requestId == null ? "" : requestId);
+            response.put("ok", ok);
+            if (ok) {
+                response.put("result", result == null ? JSONObject.NULL : result);
+            } else {
+                response.put("error", error == null ? "Native bridge request failed" : error);
+            }
+            replyProxy.postMessage(response.toString());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to send native bridge response", e);
         }
     }
 

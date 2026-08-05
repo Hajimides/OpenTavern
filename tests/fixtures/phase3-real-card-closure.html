@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Phase 3 real card closure</title>
+</head>
+<body>
+    <main>
+        <h1>Phase 3 real card closure</h1>
+        <pre id="result" data-status="running">running</pre>
+    </main>
+    <iframe id="host" src="/index.html" hidden></iframe>
+    <script>
+    (function() {
+        var host = document.getElementById('host');
+        var result = document.getElementById('result');
+        var stage = 'waiting-host';
+        function finish(status, value) {
+            result.dataset.status = status;
+            result.textContent = JSON.stringify(value, null, 2);
+        }
+        host.addEventListener('load', async function() {
+            try {
+                stage = 'loading-card';
+                var card = await fetch('/tmp/card-32832.json').then(function(response) { return response.json(); });
+                var scripts = card.data.extensions.tavern_helper.scripts.filter(function(script) {
+                    return script.enabled !== false && script.type === 'script';
+                }).map(function(script) {
+                    return { id: script.id, name: script.name, source: script.content };
+                });
+                stage = 'downloading-closure';
+                var closure = await host.contentWindow.OpenTavernRuntimeDiagnostics.downloadPinnedClosure({
+                    source: '<!doctype html><html><head></head><body></body></html>',
+                    pinnedCardScripts: scripts
+                });
+                var rootUrls = [
+                    'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
+                    'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/util/mvu_zod.js'
+                ];
+                var urls = closure.modules.map(function(module) { return module.url; });
+                var passed = closure.modules.length >= 6 && closure.modules.length <= 48 &&
+                    closure.totalBytes > 800000 && closure.totalBytes <= 4 * 1024 * 1024 &&
+                    rootUrls.every(function(url) { return urls.includes(url); }) &&
+                    closure.modules.every(function(module) { return /^[a-f0-9]{64}$/.test(module.sha256); });
+                finish(passed ? 'passed' : 'failed', {
+                    modules: closure.modules.length,
+                    totalBytes: closure.totalBytes,
+                    rootsPresent: rootUrls.every(function(url) { return urls.includes(url); }),
+                    allDigestsValid: closure.modules.every(function(module) { return /^[a-f0-9]{64}$/.test(module.sha256); })
+                });
+            } catch (error) {
+                finish('failed', { error: error && error.message || String(error), stage: stage });
+            }
+        });
+        setTimeout(function() {
+            if (result.dataset.status === 'running') finish('failed', { error: 'timeout', stage: stage });
+        }, 30000);
+    })();
+    </script>
+</body>
+</html>

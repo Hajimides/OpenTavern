@@ -1,7 +1,7 @@
 # OpenTavern
 
 **A lightweight, powerful, single-file AI character chat app**  
-with full SillyTavern compatibility, advanced memory, and **Group Chat support**.
+with SillyTavern-compatible V2/V3 character card import/export, partial World Info support, advanced memory, and **Group Chat support**.
 
 > Open one HTML file and enjoy professional role-playing with multiple characters. No backend, no installation required.
 
@@ -19,14 +19,16 @@ with full SillyTavern compatibility, advanced memory, and **Group Chat support**
 
 ## 简体中文
 
-**OpenTavern** 是一个轻量、强大、单文件 AI 角色扮演聊天应用，完全兼容 SillyTavern，支持高级记忆系统和群聊功能。
+**OpenTavern** 是一个轻量、强大、单文件 AI 角色扮演聊天应用，兼容 SillyTavern V2/V3 角色卡与部分 World Info 能力，支持高级记忆系统和群聊功能。
 
 > 直接打开一个 HTML 文件即可享受专业的多角色扮演。无需后端，无需安装。
 
 ### 核心特性（含最新更新）
 
 - **零配置**：单个 HTML 文件，打开网页即可运行。首次加载后可离线使用。
-- **完整 SillyTavern 兼容**：支持导入/导出 `chara_card_v3` 角色卡，完整实现 World Info（世界书）。
+- **SillyTavern 基础兼容**：支持 V2/V3 角色卡导入/导出与部分 World Info（世界书）能力。
+- **无脚本美化卡**：经单卡确认后支持 `extensions.regex_scripts`、Markdown/安全 HTML 状态栏及消息级作用域 CSS；不执行 TavernHelper/MVU 脚本。
+- **分级卡片运行时（L0–L3）**：默认使用无网 opaque-origin iframe；L1 注入固定版本兼容库，L2 对第三方 ESM 依赖闭包做 SHA-256 钉死后离线执行。Web/desktop 可选 L3 需单独部署独立 runtime origin，并逐项授权数据能力、出站站点与固定配额；Android/WebView 最高只允许 L2。
 - **高级记忆系统**：自动 + 手动总结，支持历史记录、编辑、删除、自定义范围。
 - **独立总结 API**：可为长期记忆压缩使用完全不同的（更便宜/无限制）模型。
 - **浏览器本地推理（WebLLM，新功能）**：
@@ -103,6 +105,7 @@ OpenTavern continues to evolve with cutting-edge browser storage technology. The
 ### Core Strengths
 - **Zero Setup** — Single HTML file. Double-click to run. Works offline after first load.
 - **Full SillyTavern Compatibility** — Import/export `chara_card_v3` character cards. Complete World Info (Lorebook) implementation.
+- **Tiered Card Runtime (L0-L3)** — Opaque-origin card frames are network-disabled by default; L1 adds fixed bundled shims and L2 executes SHA-256-pinned dependencies offline. Optional web/desktop L3 requires a separately deployed runtime origin, explicit data/target consent, quotas, and local audit. Android/WebView remains capped at L2.
 - **Advanced Memory System** — Automatic + manual summarization with history, edit, delete, and custom range support.
 - **Separate Summarization API** — Use a different (cheaper / uncensored) model for long-term memory compression.
 - **Modern Glassmorphism UI** — Beautiful dark theme with animated WebGL background, smooth animations, and mobile-first design.
@@ -185,7 +188,7 @@ If you send a message without @ anyone, the **last character who spoke** will au
 - **New Character Picker** when creating fresh conversations
 
 ### 2. World Book / World Info (Lorebook)
-Complete SillyTavern implementation with modern UI:
+SillyTavern-inspired World Info implementation with modern UI:
 - Searchable entry list
 - Rich editor: Memo, Primary Keys (supports regex `/pattern/i`), Secondary Keys, Selective Logic (AND ANY / AND ALL / NOT ANY / NOT ALL)
 - Strategy: Constant (always active) or Keyword-triggered
@@ -205,6 +208,7 @@ Complete SillyTavern implementation with modern UI:
 
 ### 4. Chat Experience
 - Real-time streaming responses
+- Opt-in character regex formatting with Markdown, sanitized HTML, and message-scoped CSS (no card script execution)
 - Stop generation button
 - Message actions: Copy, Regenerate (AI messages), Delete
 - Visual token/context usage bar with color warnings

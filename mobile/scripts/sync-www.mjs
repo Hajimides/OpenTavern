@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +50,69 @@ const VENDOR_SCRIPTS = [
       /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/dompurify@[^"']+["']\s*><\/script>/i,
     localTag: '<script src="./vendor/purify.min.js"></script>',
   },
+  {
+    file: 'marked.min.js',
+    package: 'marked',
+    version: '15.0.7',
+    license: 'MIT',
+    pattern:
+      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/marked@15\.0\.7\/marked\.min\.js["']\s*><\/script>/i,
+    localTag: '<script src="./vendor/marked.min.js"></script>',
+  },
+  {
+    file: 'json5.min.js',
+    package: 'json5',
+    version: '2.2.3',
+    license: 'MIT',
+    pattern:
+      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/json5@2\.2\.3\/dist\/index\.min\.js["']\s*><\/script>/i,
+    localTag: '<script src="./vendor/json5.min.js"></script>',
+  },
+  {
+    file: 'js-yaml.min.js',
+    package: 'js-yaml',
+    version: '4.1.0',
+    license: 'MIT',
+    pattern:
+      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/js-yaml@4\.1\.0\/dist\/js-yaml\.min\.js["']\s*><\/script>/i,
+    localTag: '<script src="./vendor/js-yaml.min.js"></script>',
+  },
+];
+// L1 compat libraries are copied into the app but never loaded by the host
+// page. The trusted loader verifies these exact bytes before inlining them in
+// an opaque-origin, network-disabled card iframe.
+const BUNDLED_COMPAT_SCRIPTS = [
+  {
+    file: 'lodash.min.js',
+    package: 'lodash',
+    version: '4.17.21',
+    license: 'MIT',
+    sha256: 'a9705dfc47c0763380d851ab1801be6f76019f6b67e40e9b873f8b4a0603f7a9',
+  },
+  {
+    file: 'jquery.min.js',
+    package: 'jquery',
+    version: '3.7.1',
+    license: 'MIT',
+    sha256: 'fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a',
+  },
+];
+const BUNDLED_HOST_TOOLS = [
+  {
+    file: 'es-module-lexer.js',
+    package: 'es-module-lexer',
+    version: '1.7.0',
+    license: 'MIT',
+    sha256: '11c73b8379b531f2b77ffd89c75ca720ecf7059ab15bdc71da66ee22f3fc9ae7',
+  },
+];
+const VENDOR_LICENSE_FILES = [
+  'LICENSE.marked.txt',
+  'LICENSE.json5.txt',
+  'LICENSE.js-yaml.txt',
+  'LICENSE.lodash.txt',
+  'LICENSE.jquery.txt',
+  'LICENSE.es-module-lexer.txt',
 ];
 
 function copyTreeFiltered(srcDir, dstDir, { includeImages }) {
@@ -105,7 +169,7 @@ function installVendorAssets() {
   const outVendor = join(webDir, 'vendor');
   mkdirSync(outVendor, { recursive: true });
   const installed = [];
-  for (const { file } of VENDOR_SCRIPTS) {
+  for (const { file, package: packageName, version, license, sha256: expectedSha256 } of VENDOR_SCRIPTS.concat(BUNDLED_COMPAT_SCRIPTS, BUNDLED_HOST_TOOLS)) {
     const src = join(vendorDir, file);
     if (!existsSync(src)) {
       throw new Error(`Missing vendor script: ${src}`);
@@ -115,7 +179,20 @@ function installVendorAssets() {
       throw new Error(`Vendor script looks empty/corrupt: ${src} (${st.size} bytes)`);
     }
     cpSync(src, join(outVendor, file));
-    installed.push(`${file} (${st.size} bytes)`);
+    const sha256 = createHash('sha256').update(readFileSync(src)).digest('hex');
+    if (expectedSha256 && sha256 !== expectedSha256) {
+      throw new Error(`Vendor digest mismatch for ${file}: expected ${expectedSha256}, got ${sha256}`);
+    }
+    installed.push(
+      `${file} (${st.size} bytes; SHA-256 ${sha256}` +
+        (packageName ? `; ${packageName}@${version}; ${license}` : '') +
+        ')',
+    );
+  }
+  for (const file of VENDOR_LICENSE_FILES) {
+    const src = join(vendorDir, file);
+    if (!existsSync(src)) throw new Error(`Missing vendor license: ${src}`);
+    cpSync(src, join(outVendor, file));
   }
   console.log(`[sync:www] Bundled offline vendor scripts: ${installed.join(', ')}`);
   return installed;
@@ -178,7 +255,7 @@ if (includeCards) {
   console.log('[sync:www] Skipping cards (INCLUDE_HAJIMIDES_CARDS=0)');
 }
 
-// Offline CSS/JS critical for layout (Tailwind Play CDN + DOMPurify)
+// Offline CSS/JS required by the Android shell.
 const vendorInstalled = installVendorAssets();
 
 // Android shell bootstrap: transparent reverse proxy for all cross-origin HTTP(S).
@@ -212,7 +289,8 @@ writeFileSync(
     'OpenTavern Android web assets',
     'Copyright (c) Hajimides - see LICENSE.txt',
     'Included: index.html, icon.png, cards/Hajimides/**/*.json (when enabled)',
-    'Included: vendor/tailwindcss.js + vendor/purify.min.js (offline; no CDN for layout)',
+    'Included: mobile/vendor JavaScript copied below (offline; fixed bytes)',
+    `Included third-party licenses: ${VENDOR_LICENSE_FILES.join(', ')}`,
     includeCardImages
       ? 'Card images: included (INCLUDE_CARD_IMAGES=1)'
       : 'Card images: excluded by default; Android loads them from https://opentavern.pages.dev via __OT_CARD_ASSET_BASE__ (set INCLUDE_CARD_IMAGES=1 to pack png/jpg)',

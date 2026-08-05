@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(testDir, '..');
+const source = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+
+function extractFunction(name) {
+    const marker = 'function ' + name + '(';
+    const start = source.indexOf(marker);
+    assert.notEqual(start, -1, 'Missing function ' + name);
+    const next = source.indexOf('\nfunction ', start + marker.length);
+    assert.notEqual(next, -1, 'Missing boundary after function ' + name);
+    return source.slice(start, next).trim();
+}
+
+const yamlLoad = text => {
+    const result = {};
+    let section = null;
+    String(text).split(/\r?\n/).forEach(line => {
+        if (!line.trim()) return;
+        const match = line.match(/^(\s*)([A-Za-z_][\w-]*):\s*(.*)$/);
+        if (!match) return;
+        const indent = match[1].length;
+        const value = match[3];
+        if (!indent) {
+            if (value) result[match[2]] = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
+            else { result[match[2]] = {}; section = match[2]; }
+        } else if (section) {
+            result[section][match[2]] = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
+        }
+    });
+    return result;
+};
+
+const context = {
+    console,
+    Date,
+    JSON,
+    Number,
+    String,
+    Math,
+    Object,
+    Array,
+    RegExp,
+    Set,
+    isPlainObject: value => !!value && typeof value === 'object' && !Array.isArray(value),
+    cloneJsonData: value => JSON.parse(JSON.stringify(value)),
+    hashFrontendText: text => String(text).split('').reduce((sum, char) => (sum + char.charCodeAt(0)) >>> 0, 0).toString(16),
+    getConversationCharacters: conv => conv && conv.character ? [conv.character] : [],
+    state: { worldBooks: {} },
+    MVU_STATE_VERSION: 1,
+    MVU_MAX_DATA_BYTES: 1024 * 1024,
+    window: {
+        JSON5: { parse: text => {
+            if (/^\s*\{\s*stat_data\s*:/.test(text)) {
+                const normalized = text.replace(/([{,]\s*)([A-Za-z_][\w]*)(\s*:)/g, '$1"$2"$3');
+                return JSON.parse(normalized.replace(/'/g, '"'));
+            }
+            return JSON.parse(text);
+        } },
+        jsyaml: { load: yamlLoad }
+    },
+    persistState: () => {},
+    document: { dispatchEvent: () => {} },
+    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init.detail; }
+};
+vm.createContext(context);
+
+[
+    'createEmptyMvuData',
+    'normalizeMvuData',
+    'deepMergeMvuObject',
+    'parseMvuStructuredText',
+    'getMvuEntryLabel',
+    'collectMvuWorldBookEntries',
+    'collectMvuInitVarEntries',
+    'extractMvuTaggedBlocks',
+    'stripMvuControlBlocks',
+    'parseDeclarativeTemplateSubset',
+    'evaluateDeclarativeTemplateCondition',
+    'renderDeclarativeTemplateSubset',
+    'replaceMvuPromptMacros',
+    'replaceMvuPromptMacrosInData',
+    'splitMvuArguments',
+    'parseMvuLiteral',
+    'parseMvuSetCommands',
+    'extractFirstJsonArrayText',
+    'parseMvuJsonPatchOperations',
+    'parseJsonPointer',
+    'getJsonPointerValue',
+    'getJsonPointerParent',
+    'removeJsonPointerValue',
+    'addJsonPointerValue',
+    'applyMvuJsonPatchOperations',
+    'collectMvuUpdateBlocks',
+    'collectMvuUpdateCommands',
+    'parseMvuPath',
+    'getMvuPathValue',
+    'setMvuPathValue',
+    'isMvuTypeCompatible',
+    'applyMvuContent',
+    'emitMvuUpdateEvents',
+    'buildMvuInitialData',
+    'conversationHasMvuMarkers',
+    'initializeMvuConversation',
+    'rebuildMvuSnapshots',
+    'ensureMvuConversation',
+    'getMvuDataForMessage',
+    'replaceMvuDataForMessage'
+].forEach(name => vm.runInContext(extractFunction(name), context));
+
+const conversation = {
+    id: 'mvu-test',
+    messages: [
+        { role: 'assistant', id: 'greeting', swipes: ['hello', 'hello <UpdateVariable>_.set(\'stats.score\', 0, 8);</UpdateVariable>'], swipe_id: 0, content: 'hello' },
+        { role: 'user', id: 'user-1', content: 'go' },
+        { role: 'assistant', id: 'reply-1', content: '<UpdateVariable>_.set(\'stats.score\', 7, 9);//quest\n</UpdateVariable>Answer' }
+    ],
+    worldBookIds: ['book-1']
+};
+context.state.worldBooks['book-1'] = {
+    name: 'MVU book',
+    entries: {
+        disabled: { comment: '[InitVar] disabled is still scanned', disable: true, content: "{stat_data: {stats: {score: 7, hp: 10}}}" },
+        yaml: { comment: '[InitVar] yaml', enabled: false, content: 'stat_data:\n  mood: calm\n  level: 2' }
+    }
+};
+
+assert.equal(context.conversationHasMvuMarkers(conversation), true);
+assert.equal(context.conversationHasMvuMarkers({
+    messages: [{ role: 'assistant', content: '<JSONPatch>[]</JSONPatch>' }]
+}), true);
+const mvu = context.initializeMvuConversation(conversation, false);
+assert.equal(mvu.initial.stat_data.stats.score, 7);
+assert.equal(mvu.initial.stat_data.mood, 'calm');
+assert.equal(mvu.initial.stat_data.level, 2);
+assert.equal(mvu.current.stat_data.stats.score, 9);
+assert.equal(mvu.current.display_data.stats.score, '7->9(quest)');
+assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 9);
+assert.equal(conversation.messages[0].mvuSwipeSnapshots.length, 2);
+assert.equal(conversation.messages[0].mvuSwipeSnapshots[0].stat_data.stats.score, 7);
+assert.equal(conversation.messages[0].mvuSwipeSnapshots[1].stat_data.stats.score, 8);
+
+assert.equal(context.parseMvuPath('stats.__proto__.polluted').length, 0);
+assert.equal(context.parseMvuPath('stats.constructor.value').length, 0);
+const protectedTarget = {};
+assert.equal(context.setMvuPathValue(protectedTarget, '__proto__.polluted', true), false);
+assert.equal(Object.prototype.polluted, undefined);
+
+assert.equal(
+    context.replaceMvuPromptMacros('{{get_message_variable::stat_data.stats.score}}', conversation),
+    '9'
+);
+assert.equal(context.replaceMvuPromptMacros('<%= getvar("stat_data.mood") %>', conversation), 'calm');
+
+const replacement = { stat_data: { stats: { score: 12 } }, display_data: {}, schema: {}, initialized_lorebooks: {} };
+assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', replacement), true);
+assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 12);
+context.rebuildMvuSnapshots(conversation);
+assert.equal(conversation.messages[2].mvuSnapshot.stat_data.stats.score, 12);
+assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', { __proto__: { polluted: true } }), true);
+assert.equal(Object.prototype.polluted, undefined);
+
+assert.match(context.stripMvuControlBlocks('<initvar>x</initvar>shown<UpdateVariable>y</UpdateVariable>'), /^shown$/);
+assert.match(source, /function emitMvuUpdateEvents\(/);
+assert.match(source, /mag_variable_update_started/);
+assert.match(source, /data: cloneJsonData\(msg\.mvuSnapshot/);
+assert.match(source, /window\.Mvu=\{getMvuData/);
+
+console.log('phase4-mvu-adapter: all assertions passed');

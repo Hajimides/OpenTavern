@@ -8,7 +8,6 @@ import android.os.Build;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
-import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 
 import androidx.core.content.FileProvider;
@@ -54,7 +53,6 @@ public final class OtAndroidBridge {
         this.activity = activity;
     }
 
-    @JavascriptInterface
     public String beginExport(String filename, String mimeType) {
         try {
             String safe = sanitizeFilename(filename);
@@ -80,7 +78,6 @@ public final class OtAndroidBridge {
         }
     }
 
-    @JavascriptInterface
     public boolean appendExportChunk(String exportId, String base64Chunk) {
         PendingExport pe = pending.get(exportId);
         if (pe == null || base64Chunk == null || base64Chunk.isEmpty()) {
@@ -106,7 +103,6 @@ public final class OtAndroidBridge {
         }
     }
 
-    @JavascriptInterface
     public boolean finishExport(String exportId) {
         PendingExport pe = pending.remove(exportId);
         if (pe == null) {
@@ -157,7 +153,6 @@ public final class OtAndroidBridge {
         return true;
     }
 
-    @JavascriptInterface
     public void cancelExport(String exportId) {
         PendingExport pe = pending.remove(exportId);
         if (pe != null) {

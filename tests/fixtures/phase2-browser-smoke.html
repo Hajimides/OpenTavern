@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Phase 2 browser smoke</title>
+</head>
+<body>
+    <main>
+        <h1>Phase 2 browser smoke</h1>
+        <pre id="result" data-status="running">running</pre>
+    </main>
+    <iframe id="host" src="/index.html" hidden></iframe>
+    <script>
+    (function() {
+        var host = document.getElementById('host');
+        var result = document.getElementById('result');
+        function finish(status, value) {
+            result.dataset.status = status;
+            result.textContent = JSON.stringify(value, null, 2);
+        }
+        host.addEventListener('load', async function() {
+            try {
+                var app = host.contentWindow;
+                var runtime = app.OpenTavernRuntimeDiagnostics;
+                if (!runtime) throw new Error('runtime diagnostics unavailable');
+                var bundle = await runtime.loadBundledCompatSources();
+                app.addEventListener('message', function(event) {
+                    if (!event.data || event.data.type !== 'phase2-smoke-result') return;
+                    var checks = event.data.checks || {};
+                    var passed = Object.keys(checks).length > 0 && Object.keys(checks).every(function(key) { return checks[key] === true; });
+                    finish(passed ? 'passed' : 'failed', checks);
+                });
+                var cardSource = '<!doctype html><html><head><script>' +
+                    'var initialized=false;' +
+                    'eventOn(Mvu.events.VARIABLE_INITIALIZED,function(detail){initialized=!!(detail&&detail.variables);});' +
+                    'addEventListener("load",async function(){await waitGlobalInitialized("Mvu");setTimeout(function(){parent.postMessage({type:"phase2-smoke-result",checks:{lodash:typeof _==="function"&&_.get({a:{b:3}},"a.b")===3,jquery:typeof $==="function"&&$("body").length===1,aliases:TH===TavernHelper&&MVU===Mvu,variables:getAllVariables().stat_data.score===7,events:Mvu.events.VARIABLE_UPDATE_ENDED==="mag_variable_update_ended",initialized:initialized}},"*");},0);});' +
+                    '<' + '/script></head><body>smoke</body></html>';
+                var frame = app.document.createElement('iframe');
+                frame.setAttribute('sandbox', 'allow-scripts');
+                frame.srcdoc = runtime.buildFrontendFrameDocument(
+                    cardSource,
+                    'phase2-browser-smoke',
+                    'message-1',
+                    { stat_data: { score: 7 }, display_data: {}, schema: {}, initialized_lorebooks: {} },
+                    bundle,
+                    null,
+                    { 'variables.read': true, 'events.subscribe': true }
+                );
+                app.document.body.appendChild(frame);
+            } catch (error) {
+                finish('failed', { error: error && error.message || String(error) });
+            }
+        });
+        setTimeout(function() {
+            if (result.dataset.status === 'running') finish('failed', { error: 'timeout' });
+        }, 10000);
+    })();
+    </script>
+</body>
+</html>

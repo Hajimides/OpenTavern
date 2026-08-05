@@ -17,6 +17,59 @@
   window.__OT_IS_ANDROID_SHELL__ = true;
   window.__OT_PROXY_AUTO__ = true;
   window.__OT_CARD_ASSET_BASE__ = CARD_ASSET_BASE;
+  window.__OT_L1_VENDOR_BASE__ = './vendor/';
+  window.__OT_L2_LEXER_URL__ = './vendor/es-module-lexer.js';
+
+  function installNativeBridge() {
+    var transport = window.OpenTavernNativeTransport;
+    if (!transport || typeof transport.postMessage !== 'function') return;
+
+    var sequence = 0;
+    var pending = Object.create(null);
+    var timeoutMs = 30000;
+
+    transport.onmessage = function (event) {
+      var response;
+      try {
+        response = JSON.parse(String(event && event.data || ''));
+      } catch (e) {
+        return;
+      }
+      var request = response && pending[response.id];
+      if (!request) return;
+      delete pending[response.id];
+      clearTimeout(request.timer);
+      if (response.ok === false) request.reject(new Error(response.error || 'Native bridge request failed'));
+      else request.resolve(response.result);
+    };
+
+    function call(action, args) {
+      return new Promise(function (resolve, reject) {
+        var id = 'ot-native-' + (++sequence);
+        var timer = setTimeout(function () {
+          delete pending[id];
+          reject(new Error('Native bridge timeout'));
+        }, timeoutMs);
+        pending[id] = { resolve: resolve, reject: reject, timer: timer };
+        try {
+          transport.postMessage(JSON.stringify({ id: id, action: action, args: args || [] }));
+        } catch (e) {
+          clearTimeout(timer);
+          delete pending[id];
+          reject(e);
+        }
+      });
+    }
+
+    window.OpenTavernNative = Object.freeze({
+      beginExport: function (filename, mimeType) { return call('beginExport', [filename, mimeType]); },
+      appendExportChunk: function (exportId, chunk) { return call('appendExportChunk', [exportId, chunk]); },
+      finishExport: function (exportId) { return call('finishExport', [exportId]); },
+      cancelExport: function (exportId) { return call('cancelExport', [exportId]); }
+    });
+  }
+
+  installNativeBridge();
 
   try {
     localStorage.setItem('ot_proxy_base', PROXY_BASE);

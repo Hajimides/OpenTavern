@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Phase 3 browser smoke</title>
+</head>
+<body>
+    <main>
+        <h1>Phase 3 browser smoke</h1>
+        <pre id="result" data-status="running">running</pre>
+    </main>
+    <iframe id="host" src="/index.html" hidden></iframe>
+    <script>
+    (function() {
+        var host = document.getElementById('host');
+        var result = document.getElementById('result');
+        var stage = 'waiting-host';
+        function progress(value) {
+            stage = value;
+            result.textContent = value;
+        }
+        function finish(status, value) {
+            result.dataset.status = status;
+            result.textContent = JSON.stringify(value, null, 2);
+        }
+        host.addEventListener('load', async function() {
+            try {
+                progress('host-loaded');
+                var app = host.contentWindow;
+                var runtime = app.OpenTavernRuntimeDiagnostics;
+                if (!runtime) throw new Error('runtime diagnostics unavailable');
+                var dependencyUrl = 'https://testingcf.jsdelivr.net/npm/compare-versions@6.1.1/+esm';
+                var cardScript = [
+                    'import * as pinned from "' + dependencyUrl + '";',
+                    '(async function(){',
+                    'var networkBlocked=false;try{await fetch("https://example.com/");}catch(error){networkBlocked=true;}',
+                    'var parentBlocked=false;try{void parent.document.body;}catch(error){parentBlocked=true;}',
+                    'var variablesDenied=false;try{getAllVariables();}catch(error){variablesDenied=true;}',
+                    'parent.postMessage({type:"phase3-smoke-result",checks:{module:Object.keys(pinned).length>0,networkBlocked:networkBlocked,parentBlocked:parentBlocked,opaqueOrigin:location.origin==="null",noNative:typeof OpenTavernNative==="undefined"&&typeof OpenTavernNativeTransport==="undefined",variablesDenied:variablesDenied}},"*");',
+                    '})();'
+                ].join('');
+                var entry = {
+                    source: '<!doctype html><html><head></head><body>L2 smoke</body></html>',
+                    pinnedCardScripts: [{ id: 'phase3-card-script', name: 'Phase 3 smoke', source: cardScript }]
+                };
+                progress('downloading-closure');
+                var closure = await runtime.downloadPinnedClosure(entry);
+                progress('caching-closure');
+                await runtime.cachePinnedClosure(closure);
+                progress('loading-l1');
+                var bundled = await runtime.loadBundledCompatSources();
+                app.addEventListener('message', function(event) {
+                    if (!event.data || event.data.type !== 'phase3-smoke-result') return;
+                    var checks = event.data.checks || {};
+                    checks.closure = closure.modules.length === 1 && closure.modules[0].sha256.length === 64;
+                    var passed = Object.keys(checks).length > 0 && Object.keys(checks).every(function(key) { return checks[key] === true; });
+                    finish(passed ? 'passed' : 'failed', checks);
+                });
+                var frame = app.document.createElement('iframe');
+                frame.setAttribute('sandbox', 'allow-scripts');
+                frame.srcdoc = runtime.buildFrontendFrameDocument(
+                    entry.source,
+                    'phase3-browser-smoke',
+                    'message-1',
+                    { stat_data: {}, display_data: {}, schema: {}, initialized_lorebooks: {} },
+                    bundled,
+                    closure,
+                    { 'runtime.pinned.thirdparty': true }
+                );
+                app.document.body.appendChild(frame);
+                progress('frame-mounted');
+            } catch (error) {
+                finish('failed', { error: error && error.message || String(error) });
+            }
+        });
+        setTimeout(function() {
+            if (result.dataset.status === 'running') finish('failed', { error: 'timeout', stage: stage });
+        }, 15000);
+    })();
+    </script>
+</body>
+</html>
