@@ -2048,14 +2048,6 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                         <button type="button" onclick="applyMainApiPreset('deepseek')" class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 transition-all border border-white/10 font-medium">DeepSeek</button>
                     </div>
                 </div>
-                <!-- 测试 API 连接 按钮 -->
-                <div class="mt-2">
-                    <button type="button" onclick="testMainApiConnection()" 
-                            class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-amber-300 hover:text-amber-200 transition-all border border-white/10 font-medium"
-                            data-i18n="api_test_button">测试 API 连接</button>
-                    <span class="ml-2 text-[10px] text-zinc-500" data-i18n="api_test_hint">测试前请填写 Endpoint 与 Key</span>
-                </div>
-                <div id="apiTestResult" class="mt-1.5 text-xs rounded-lg p-2 hidden border"></div>
             </div>
             <div>
                 <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_api_key">API Key</label>
@@ -2070,6 +2062,37 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                     </div>
                 </div>
             </div>
+            <!-- 连接并获取模型列表 -->
+            <div>
+                <div class="flex flex-col gap-2">
+                    <div class="flex flex-col sm:flex-row sm:items-stretch gap-2">
+                        <button type="button" id="apiConnectBtn" onclick="testMainApiConnection()"
+                                class="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 text-sm rounded-xl bg-amber-500/15 hover:bg-amber-500/25 active:bg-amber-500/35 text-amber-300 hover:text-amber-200 transition-all border border-amber-500/30 font-medium disabled:opacity-50 disabled:pointer-events-none"
+                                data-i18n="api_connect_button">连接并获取模型</button>
+                        <button type="button" id="apiRefreshModelsBtn" onclick="testMainApiConnection()"
+                                class="w-full sm:w-auto min-h-[44px] px-4 py-2.5 text-sm rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/15 text-zinc-300 hover:text-zinc-100 transition-all border border-white/10 font-medium disabled:opacity-50 disabled:pointer-events-none"
+                                data-i18n="api_connect_refresh" data-i18n-title="api_connect_refresh_hint" title="重新拉取模型列表">刷新列表</button>
+                    </div>
+                    <div id="apiConnectStatusBar" class="flex items-start gap-2 min-h-[1.25rem]">
+                        <span id="apiConnectStatusDot" class="mt-1.5 w-1.5 h-1.5 rounded-full bg-zinc-500 flex-shrink-0" aria-hidden="true"></span>
+                        <span id="apiConnectStatus" class="text-[11px] text-zinc-500 leading-snug">未连接</span>
+                    </div>
+                </div>
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="api_connect_hint">填写 Endpoint 与 Key 后点击连接，可从列表选择模型，也可手动输入 Model ID</p>
+                <div id="apiTestResult" class="mt-1.5 text-xs rounded-lg p-2 hidden border max-h-40 overflow-y-auto"></div>
+            </div>
+            <div>
+                <div class="flex items-center justify-between gap-2">
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_model_from_list">从列表选择</label>
+                    <span id="apiModelListMeta" class="text-[10px] text-zinc-500 truncate max-w-[55%] text-right"></span>
+                </div>
+                <select id="modelSelect" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all">
+                    <option value="" data-i18n="settings_model_custom_option">— 自定义 / 手填 —</option>
+                </select>
+                <label class="mt-2.5 block text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_model_manual">Model ID（可手填）</label>
+                <input id="modelName" type="text" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" placeholder="gpt-4o" autocomplete="off">
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_model_dual_hint">列表选择会写入 Model ID；也可只手填任意模型名</p>
+            </div>
             <div class="glass rounded-2xl p-3 border border-white/5">
                 <div class="flex items-center justify-between gap-3">
                     <div>
@@ -2081,10 +2104,6 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                         <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
                     </label>
                 </div>
-            </div>
-            <div>
-                <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_model">Model</label>
-                <input id="modelName" type="text" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" placeholder="gpt-4o">
             </div>
             </section>
 
@@ -4452,6 +4471,10 @@ var i18n = {
         settings_ollama_compat_label: 'Ollama 兼容模式',
         settings_ollama_compat_hint: '开启后会在发送前合并/降级多条 system 消息，避免部分本地模型的 Jinja 模板报错。',
         settings_model: '模型',
+        settings_model_from_list: '从列表选择',
+        settings_model_manual: 'Model ID（可手填）',
+        settings_model_custom_option: '— 自定义 / 手填 —',
+        settings_model_dual_hint: '列表选择会写入 Model ID；也可只手填任意模型名',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 兼容的 /audio/speech API。浏览器内置朗读默认关闭，可在下方手动启用后备。',
         settings_tts_cors_hint: '纯前端直连可能被 CORS 跨域拦截。Fish Audio 通常需要代理或后端中转。',
@@ -4497,6 +4520,19 @@ var i18n = {
         comfy_error_fetch_hint: '无法连接 ComfyUI。请确认地址/端口正确，并用 --enable-cors-header "*" 启动 ComfyUI；如果网页是 127.0.0.1:5500，ComfyUI 不能拒绝该 Origin。',
         api_test_button: '测试 API 连接',
         api_test_hint: '测试前请填写 Endpoint 与 Key',
+        api_connect_button: '连接并获取模型',
+        api_connect_hint: '填写 Endpoint 与 Key 后点击连接，可从列表选择模型，也可手动输入 Model ID',
+        api_connect_idle: '未连接',
+        api_connect_loading: '连接中…',
+        api_connect_connected: '已连接（{n} 个模型）',
+        api_connect_connected_empty: '已连接（无模型列表，请手填 Model ID）',
+        api_connect_stale: 'Endpoint 或 Key 已更改，请重新连接以刷新模型列表',
+        api_connect_refresh: '刷新列表',
+        api_connect_refresh_hint: '使用当前 Endpoint 与 Key 重新拉取模型列表',
+        api_connect_list_meta: '{n} 个可选',
+        api_connect_list_meta_truncated: '{n} 个可选（已截断）',
+        api_connect_models_ready: '模型列表已就绪，可在下方选择或手填。',
+        api_connect_models_truncated: '模型较多，列表已截断为前 {n} 个；其余请手填。',
         api_test_testing: '正在测试连接...',
         api_test_need_endpoint: '请先填写 API Endpoint。',
         api_test_success_title: '连接成功',
@@ -5031,6 +5067,10 @@ var i18n = {
         settings_ollama_compat_label: 'Ollama 相容模式',
         settings_ollama_compat_hint: '開啟後會在送出前合併/降級多條 system 訊息，避免部分本地模型的 Jinja 模板報錯。',
         settings_model: '模型',
+        settings_model_from_list: '從列表選擇',
+        settings_model_manual: 'Model ID（可手填）',
+        settings_model_custom_option: '— 自訂 / 手填 —',
+        settings_model_dual_hint: '列表選擇會寫入 Model ID；也可只手填任意模型名',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 相容的 /audio/speech API。瀏覽器內建朗讀預設關閉，可在下方手動啟用備援。',
         settings_tts_cors_hint: '純前端直連可能被 CORS 跨域攔截。Fish Audio 通常需要代理或後端中轉。',
@@ -5076,6 +5116,19 @@ var i18n = {
         comfy_error_fetch_hint: '無法連接 ComfyUI。請確認地址/連接埠正確，並用 --enable-cors-header "*" 啟動 ComfyUI；如果網頁是 127.0.0.1:5500，ComfyUI 不能拒絕該 Origin。',
         api_test_button: '測試 API 連接',
         api_test_hint: '測試前請填寫 Endpoint 與 Key',
+        api_connect_button: '連接並獲取模型',
+        api_connect_hint: '填寫 Endpoint 與 Key 後點擊連接，可從列表選擇模型，也可手動輸入 Model ID',
+        api_connect_idle: '未連接',
+        api_connect_loading: '連接中…',
+        api_connect_connected: '已連接（{n} 個模型）',
+        api_connect_connected_empty: '已連接（無模型列表，請手填 Model ID）',
+        api_connect_stale: 'Endpoint 或 Key 已更改，請重新連接以刷新模型列表',
+        api_connect_refresh: '刷新列表',
+        api_connect_refresh_hint: '使用目前 Endpoint 與 Key 重新拉取模型列表',
+        api_connect_list_meta: '{n} 個可選',
+        api_connect_list_meta_truncated: '{n} 個可選（已截斷）',
+        api_connect_models_ready: '模型列表已就緒，可在下方選擇或手填。',
+        api_connect_models_truncated: '模型較多，列表已截斷為前 {n} 個；其餘請手填。',
         api_test_testing: '正在測試連接...',
         api_test_need_endpoint: '請先填寫 API Endpoint。',
         api_test_success_title: '連接成功',
@@ -5563,6 +5616,10 @@ var i18n = {
         settings_ollama_compat_label: 'Ollama Compatibility Mode',
         settings_ollama_compat_hint: 'Merges or downgrades multiple system messages before sending to avoid Jinja template errors in some local models.',
         settings_model: 'Model',
+        settings_model_from_list: 'Select from list',
+        settings_model_manual: 'Model ID (manual entry OK)',
+        settings_model_custom_option: '— Custom / type manually —',
+        settings_model_dual_hint: 'Picking from the list fills Model ID; you can also type any model name by hand',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: 'Use an OpenAI-compatible /audio/speech API. Browser speech fallback is off by default and can be enabled below.',
         settings_tts_cors_hint: 'Pure frontend calls may be blocked by CORS. Fish Audio usually needs a proxy or backend relay.',
@@ -5608,6 +5665,19 @@ var i18n = {
         comfy_error_fetch_hint: 'Cannot reach ComfyUI. Check the server URL/port and start ComfyUI with --enable-cors-header "*"; if the page is 127.0.0.1:5500, ComfyUI must allow that Origin.',
         api_test_button: 'Test API Connection',
         api_test_hint: 'Fill Endpoint and Key before testing',
+        api_connect_button: 'Connect & fetch models',
+        api_connect_hint: 'Fill Endpoint and Key, then connect. Pick a model from the list or type a Model ID manually.',
+        api_connect_idle: 'Not connected',
+        api_connect_loading: 'Connecting…',
+        api_connect_connected: 'Connected ({n} models)',
+        api_connect_connected_empty: 'Connected (no model list — type Model ID manually)',
+        api_connect_stale: 'Endpoint or Key changed — reconnect to refresh the model list',
+        api_connect_refresh: 'Refresh list',
+        api_connect_refresh_hint: 'Re-fetch models with the current Endpoint and Key',
+        api_connect_list_meta: '{n} available',
+        api_connect_list_meta_truncated: '{n} available (truncated)',
+        api_connect_models_ready: 'Model list ready — select below or type manually.',
+        api_connect_models_truncated: 'Many models returned; list truncated to first {n}. Type others manually.',
         api_test_testing: 'Testing API connection...',
         api_test_need_endpoint: 'Please fill in the API Endpoint first.',
         api_test_success_title: 'Connection successful',
@@ -8358,7 +8428,10 @@ function ensureStreamTextAnimSettings() {
             if (!md.value || md.value === 'gpt-4o' || md.value === 'gpt-4o-mini') {
                 md.value = p.model;
             }
+            if (typeof syncModelSelectToCurrentName === 'function') syncModelSelectToCurrentName();
         }
+        // 预设会改 Endpoint，触发 stale / 状态刷新
+        if (typeof refreshApiConnectStatusFromState === 'function') refreshApiConnectStatusFromState();
     };
 
     window.applySummarizeApiPreset = function(key) {
@@ -8373,8 +8446,268 @@ function ensureStreamTextAnimSettings() {
     };
 })();
 
-// ==================== API 连接测试（新增） ====================
+// ==================== API 连接测试 + 模型列表 ====================
+var MODEL_SELECT_MAX = 500;
+// 会话内缓存最近一次成功拉取的模型列表（不写 localStorage）
+var __lastFetchedModels = { ids: [], endpoint: '', apiKey: '', at: 0, truncated: false, shown: 0 };
+var __apiConnectBusy = false;
+var __apiConnectGen = 0;
+
+function deriveModelsEndpoint(raw) {
+    var u = String(raw || '').trim().replace(/\/+$/, '');
+    u = u.replace(/\/chat\/completions$/i, '');
+    // 如果已经是版本化路径（/v1 /v0 /openai/v1 等），直接加 /models
+    if (/\/(v[0-9]+|openai\/v1|paas\/v[0-9]+)$/.test(u)) {
+        return u + '/models';
+    }
+    // 否则补 /v1 再加 /models（DeepSeek 等无版本输入）
+    if (!/\/v[0-9]/.test(u) && !u.includes('/paas/')) {
+        u += '/v1';
+    }
+    return u + '/models';
+}
+
+function parseOpenAIModelsPayload(data) {
+    var modelsList = [];
+    if (data && Array.isArray(data.data)) {
+        modelsList = data.data.map(function(m) { return m && (m.id || m.name) || String(m); }).filter(Boolean);
+    } else if (Array.isArray(data)) {
+        modelsList = data.map(function(m) { return m && (m.id || m.name) || String(m); }).filter(Boolean);
+    }
+    // 去重 + 排序，便于在手机 select 里浏览
+    var seen = {};
+    var unique = [];
+    modelsList.forEach(function(id) {
+        var s = String(id).trim();
+        if (!s || seen[s]) return;
+        seen[s] = true;
+        unique.push(s);
+    });
+    unique.sort(function(a, b) {
+        return a.localeCompare(b, undefined, { sensitivity: 'base' });
+    });
+    return unique;
+}
+
+function getApiConnectFingerprint() {
+    var epEl = document.getElementById('apiEndpoint');
+    var keyEl = document.getElementById('apiKey');
+    return {
+        endpoint: epEl ? epEl.value.trim() : '',
+        apiKey: keyEl ? keyEl.value.trim() : ''
+    };
+}
+
+function hasSuccessfulModelFetch() {
+    return !!(__lastFetchedModels && __lastFetchedModels.at && __lastFetchedModels.endpoint);
+}
+
+function isApiConnectStale() {
+    if (!hasSuccessfulModelFetch()) return false;
+    var cur = getApiConnectFingerprint();
+    return cur.endpoint !== __lastFetchedModels.endpoint ||
+        cur.apiKey !== (__lastFetchedModels.apiKey || '');
+}
+
+function setApiConnectStatus(text, tone) {
+    var statusEl = document.getElementById('apiConnectStatus');
+    var dotEl = document.getElementById('apiConnectStatusDot');
+    if (statusEl) {
+        statusEl.textContent = text || '';
+        statusEl.classList.remove('text-zinc-500', 'text-amber-400', 'text-emerald-400', 'text-red-400');
+        if (tone === 'loading' || tone === 'stale') statusEl.classList.add('text-amber-400');
+        else if (tone === 'ok') statusEl.classList.add('text-emerald-400');
+        else if (tone === 'err') statusEl.classList.add('text-red-400');
+        else statusEl.classList.add('text-zinc-500');
+    }
+    if (dotEl) {
+        dotEl.classList.remove('bg-zinc-500', 'bg-amber-400', 'bg-emerald-400', 'bg-red-400', 'animate-pulse');
+        if (tone === 'loading') {
+            dotEl.classList.add('bg-amber-400', 'animate-pulse');
+        } else if (tone === 'stale') {
+            dotEl.classList.add('bg-amber-400');
+        } else if (tone === 'ok') {
+            dotEl.classList.add('bg-emerald-400');
+        } else if (tone === 'err') {
+            dotEl.classList.add('bg-red-400');
+        } else {
+            dotEl.classList.add('bg-zinc-500');
+        }
+    }
+}
+
+function updateModelListMeta(meta) {
+    var el = document.getElementById('apiModelListMeta');
+    if (!el) return;
+    var shown = meta && typeof meta.shown === 'number' ? meta.shown : 0;
+    var truncated = !!(meta && meta.truncated);
+    var total = meta && typeof meta.total === 'number' ? meta.total : shown;
+    if (!shown && !total) {
+        el.textContent = '';
+        return;
+    }
+    if (truncated) {
+        el.textContent = t('api_connect_list_meta_truncated').replace('{n}', String(shown));
+    } else {
+        el.textContent = t('api_connect_list_meta').replace('{n}', String(total || shown));
+    }
+}
+
+function setApiConnectButtonsBusy(busy) {
+    var btnEl = document.getElementById('apiConnectBtn');
+    var refreshEl = document.getElementById('apiRefreshModelsBtn');
+    if (btnEl) {
+        btnEl.disabled = !!busy;
+        if (busy) {
+            if (!btnEl.dataset.prevLabel) btnEl.dataset.prevLabel = btnEl.textContent;
+            btnEl.textContent = t('api_connect_loading');
+        } else {
+            btnEl.textContent = t('api_connect_button');
+            delete btnEl.dataset.prevLabel;
+        }
+    }
+    if (refreshEl) {
+        refreshEl.disabled = !!busy;
+    }
+}
+
+function refreshApiConnectStatusFromState() {
+    if (__apiConnectBusy) {
+        setApiConnectStatus(t('api_connect_loading'), 'loading');
+        return;
+    }
+    if (isApiConnectStale()) {
+        setApiConnectStatus(t('api_connect_stale'), 'stale');
+        // 列表仍可浏览，但 meta 提示可能过期
+        if (hasSuccessfulModelFetch()) {
+            updateModelListMeta({
+                shown: __lastFetchedModels.shown || (__lastFetchedModels.ids ? __lastFetchedModels.ids.length : 0),
+                truncated: !!__lastFetchedModels.truncated,
+                total: __lastFetchedModels.ids ? __lastFetchedModels.ids.length : 0
+            });
+        }
+        return;
+    }
+    if (hasSuccessfulModelFetch()) {
+        var n = __lastFetchedModels.ids ? __lastFetchedModels.ids.length : 0;
+        if (n > 0) {
+            setApiConnectStatus(t('api_connect_connected').replace('{n}', String(n)), 'ok');
+        } else {
+            setApiConnectStatus(t('api_connect_connected_empty'), 'ok');
+        }
+        updateModelListMeta({
+            shown: __lastFetchedModels.shown || n,
+            truncated: !!__lastFetchedModels.truncated,
+            total: n
+        });
+        return;
+    }
+    setApiConnectStatus(t('api_connect_idle'), 'idle');
+    updateModelListMeta(null);
+}
+
+function populateModelSelect(modelIds, preferredId) {
+    var selectEl = document.getElementById('modelSelect');
+    if (!selectEl) return { shown: 0, truncated: false, total: 0 };
+
+    var ids = Array.isArray(modelIds) ? modelIds.slice() : [];
+    var total = ids.length;
+    var truncated = ids.length > MODEL_SELECT_MAX;
+    if (truncated) ids = ids.slice(0, MODEL_SELECT_MAX);
+
+    var customLabel = t('settings_model_custom_option') || '— Custom —';
+    selectEl.innerHTML = '';
+    var customOpt = document.createElement('option');
+    customOpt.value = '';
+    customOpt.setAttribute('data-i18n', 'settings_model_custom_option');
+    customOpt.textContent = customLabel;
+    selectEl.appendChild(customOpt);
+
+    ids.forEach(function(id) {
+        var opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = id;
+        selectEl.appendChild(opt);
+    });
+
+    var want = preferredId != null ? String(preferredId).trim() : '';
+    if (!want) {
+        var modelEl = document.getElementById('modelName');
+        want = modelEl ? modelEl.value.trim() : '';
+    }
+    if (want && ids.indexOf(want) !== -1) {
+        selectEl.value = want;
+    } else {
+        selectEl.value = '';
+    }
+    var meta = { shown: ids.length, truncated: truncated, total: total };
+    updateModelListMeta(meta);
+    return meta;
+}
+
+function syncModelSelectToCurrentName() {
+    var selectEl = document.getElementById('modelSelect');
+    var modelEl = document.getElementById('modelName');
+    if (!selectEl || !modelEl) return;
+    var name = modelEl.value.trim();
+    if (!name) {
+        selectEl.value = '';
+        return;
+    }
+    var match = false;
+    for (var i = 0; i < selectEl.options.length; i++) {
+        if (selectEl.options[i].value === name) {
+            match = true;
+            break;
+        }
+    }
+    selectEl.value = match ? name : '';
+}
+
+function wireModelSelectSync() {
+    var selectEl = document.getElementById('modelSelect');
+    var modelEl = document.getElementById('modelName');
+    var epEl = document.getElementById('apiEndpoint');
+    var keyEl = document.getElementById('apiKey');
+
+    if (selectEl && !selectEl._otModelSyncWired) {
+        selectEl._otModelSyncWired = true;
+        selectEl.addEventListener('change', function() {
+            var modelInput = document.getElementById('modelName');
+            if (!modelInput) return;
+            if (selectEl.value) {
+                modelInput.value = selectEl.value;
+            }
+            // 选「自定义」时不改动当前手填内容
+        });
+    }
+    if (modelEl && !modelEl._otModelSyncWired) {
+        modelEl._otModelSyncWired = true;
+        modelEl.addEventListener('input', function() {
+            syncModelSelectToCurrentName();
+        });
+    }
+    // Endpoint / Key 变更 → stale 检测
+    function onCredChange() {
+        if (__apiConnectBusy) return;
+        refreshApiConnectStatusFromState();
+    }
+    if (epEl && !epEl._otStaleWired) {
+        epEl._otStaleWired = true;
+        epEl.addEventListener('input', onCredChange);
+        epEl.addEventListener('change', onCredChange);
+    }
+    if (keyEl && !keyEl._otStaleWired) {
+        keyEl._otStaleWired = true;
+        keyEl.addEventListener('input', onCredChange);
+        keyEl.addEventListener('change', onCredChange);
+    }
+}
+
 window.testMainApiConnection = function() {
+    // 防连点：进行中直接忽略
+    if (__apiConnectBusy) return;
+
     var epEl = document.getElementById('apiEndpoint');
     var keyEl = document.getElementById('apiKey');
     var modelEl = document.getElementById('modelName');
@@ -8386,27 +8719,25 @@ window.testMainApiConnection = function() {
 
     if (!resultEl) return;
 
+    var gen = ++__apiConnectGen;
+    __apiConnectBusy = true;
+
+    function finishBusy() {
+        if (gen !== __apiConnectGen) return;
+        __apiConnectBusy = false;
+        setApiConnectButtonsBusy(false);
+    }
+
     resultEl.classList.remove('hidden');
-    resultEl.innerHTML = '<span class="text-amber-400">' + t('api_test_testing') + '</span>';
+    resultEl.innerHTML = '<span class="text-amber-400">' + t('api_connect_loading') + '</span>';
+    setApiConnectStatus(t('api_connect_loading'), 'loading');
+    setApiConnectButtonsBusy(true);
 
     if (!rawEndpoint) {
         resultEl.innerHTML = '<div class="text-red-400">' + t('api_test_need_endpoint') + '</div>';
+        setApiConnectStatus(t('api_connect_idle'), 'err');
+        finishBusy();
         return;
-    }
-
-    // 派生 models 测试地址（首选）
-    function deriveModelsEndpoint(raw) {
-        var u = String(raw || '').trim().replace(/\/+$/, '');
-        u = u.replace(/\/chat\/completions$/i, '');
-        // 如果已经是版本化路径（/v1 /v0 /openai/v1 等），直接加 /models
-        if (/\/(v[0-9]+|openai\/v1|paas\/v[0-9]+)$/.test(u)) {
-            return u + '/models';
-        }
-        // 否则补 /v1 再加 /models（DeepSeek 等无版本输入）
-        if (!/\/v[0-9]/.test(u) && !u.includes('/paas/')) {
-            u += '/v1';
-        }
-        return u + '/models';
     }
 
     var modelsUrl = deriveModelsEndpoint(rawEndpoint);
@@ -8417,9 +8748,9 @@ window.testMainApiConnection = function() {
     function buildErrorHtml(title, details, suggestions, testedUrls) {
         var html = '<div class="bg-red-500/10 border border-red-500/30 rounded-lg p-2 text-red-300">';
         html += '<div class="font-semibold mb-1">' + title + '</div>';
-        if (details) html += '<div class="text-red-200/90 mb-1 whitespace-pre-wrap">' + details + '</div>';
+        if (details) html += '<div class="text-red-200/90 mb-1 whitespace-pre-wrap break-words">' + details + '</div>';
         if (testedUrls && testedUrls.length) {
-            html += '<div class="text-[10px] text-red-300/70 mb-1">' + t('api_test_tested_urls_label') + '<br>' + testedUrls.map(function(x){return '• ' + x;}).join('<br>') + '</div>';
+            html += '<div class="text-[10px] text-red-300/70 mb-1 break-all">' + t('api_test_tested_urls_label') + '<br>' + testedUrls.map(function(x){return '• ' + x;}).join('<br>') + '</div>';
         }
         if (suggestions && suggestions.length) {
             html += '<div class="mt-1 text-amber-300/90"><div class="font-medium text-[10px] mb-0.5">' + t('api_test_suggest_title') + '</div><ul class="list-disc ml-4 text-[10px] leading-snug">';
@@ -8430,23 +8761,16 @@ window.testMainApiConnection = function() {
         return html;
     }
 
-    function buildSuccessHtml(models) {
+    function buildSuccessHtml(models, meta) {
         var html = '<div class="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2 text-emerald-300">';
         html += '<div class="font-semibold">' + t('api_test_success_title') + '</div>';
         if (models && models.length > 0) {
-            var shown = models.slice(0, 12);
-            var total = models.length;
-            var shownCount = shown.length;
-            var listLabel;
-            if (total > shownCount) {
-                // e.g. "返回的模型列表（前 5 个 / 共 30 个）： " or English "Returned model list (first 5 of 30):"
-                listLabel = t('api_test_models_prefix') + shownCount + t('api_test_models_total') + total + t('api_test_models_mid');
-            } else {
-                listLabel = t('api_test_models_prefix') + shownCount + t('api_test_models_mid');
+            html += '<div class="mt-1 text-emerald-200/90 text-xs">' + t('api_connect_models_ready') + '</div>';
+            if (meta && meta.truncated) {
+                html += '<div class="mt-0.5 text-[10px] text-emerald-300/70">' + t('api_connect_models_truncated').replace('{n}', String(meta.shown || MODEL_SELECT_MAX)) + '</div>';
             }
-            html += '<div class="mt-1 text-emerald-200/90">' + listLabel + '</div>';
-            html += '<div class="mt-0.5 text-xs text-emerald-100/80 font-mono break-all">' + shown.join(', ') + '</div>';
-            if (total > 12) html += '<div class="text-[10px] text-emerald-300/60 mt-0.5">' + t('api_test_more_omitted') + '</div>';
+            var preview = models.slice(0, 8);
+            html += '<div class="mt-0.5 text-[10px] text-emerald-100/70 font-mono break-all">' + preview.join(', ') + (models.length > 8 ? '…' : '') + '</div>';
         } else {
             html += '<div class="text-emerald-200/80 text-xs mt-1">' + t('api_test_models_empty_note') + '</div>';
         }
@@ -8480,13 +8804,29 @@ window.testMainApiConnection = function() {
             var resp = await doFetchWithTimeout(modelsUrl, { method: 'GET', headers: headers });
 
             if (resp.ok) {
+                if (gen !== __apiConnectGen) return;
                 var data = await resp.json().catch(function(){ return {}; });
-                if (data && Array.isArray(data.data)) {
-                    modelsList = data.data.map(function(m){ return m && (m.id || m.name) || String(m); }).filter(Boolean);
-                } else if (Array.isArray(data)) {
-                    modelsList = data.map(function(m){ return m && (m.id || m.name) || String(m); }).filter(Boolean);
+                modelsList = parseOpenAIModelsPayload(data);
+                var meta = populateModelSelect(modelsList, modelEl ? modelEl.value.trim() : '');
+                __lastFetchedModels = {
+                    ids: modelsList.slice(),
+                    endpoint: rawEndpoint,
+                    apiKey: apiKey,
+                    at: Date.now(),
+                    truncated: !!(meta && meta.truncated),
+                    shown: meta && meta.shown != null ? meta.shown : modelsList.length
+                };
+                // 若当前手填为空且列表非空，默认选第一个方便开聊
+                if (modelEl && !modelEl.value.trim() && modelsList.length > 0) {
+                    modelEl.value = modelsList[0];
+                    var sel = document.getElementById('modelSelect');
+                    if (sel) sel.value = modelsList[0];
+                } else {
+                    syncModelSelectToCurrentName();
                 }
-                resultEl.innerHTML = buildSuccessHtml(modelsList);
+                resultEl.innerHTML = buildSuccessHtml(modelsList, meta);
+                finishBusy();
+                refreshApiConnectStatusFromState();
                 return; // 成功就结束，不再跑备选
             } else {
                 // HTTP 错误
@@ -8511,6 +8851,8 @@ window.testMainApiConnection = function() {
                 modelsErrInfo = (e.message || String(e));
             }
         }
+
+        if (gen !== __apiConnectGen) return;
 
         // ===== 失败时做备选/进阶测试：极简非流式 chat =====
         var chatResult = '';
@@ -8554,7 +8896,9 @@ window.testMainApiConnection = function() {
             chatResult = t('api_test_fallback_failed_prefix') + c2;
         }
 
-        // 构建失败报告
+        if (gen !== __apiConnectGen) return;
+
+        // 构建失败报告（不覆盖已有 Model ID / 上次列表）
         var suggestions = [];
         var rawEpLower = rawEndpoint.toLowerCase();
         if (rawEpLower.includes('localhost') || rawEpLower.includes('127.0.0.1')) {
@@ -8570,6 +8914,15 @@ window.testMainApiConnection = function() {
         if (chatResult) detail += '\n' + chatResult;
 
         resultEl.innerHTML = buildErrorHtml(t('api_test_failed_title'), detail, suggestions, tested);
+        finishBusy();
+        // 失败：若仍有旧列表且配置未变，保持已连接；否则 idle/err
+        if (hasSuccessfulModelFetch() && !isApiConnectStale()) {
+            refreshApiConnectStatusFromState();
+        } else if (hasSuccessfulModelFetch() && isApiConnectStale()) {
+            setApiConnectStatus(t('api_connect_stale'), 'stale');
+        } else {
+            setApiConnectStatus(t('api_connect_idle'), 'err');
+        }
     })();
 };
 
@@ -10362,6 +10715,27 @@ function applyTranslations() {
         var trans = t(key);
         if (trans) el.setAttribute('aria-label', trans);
     });
+    // 连接状态 / 模型列表 meta 由 JS 维护，翻译后按当前状态重绘
+    if (typeof refreshApiConnectStatusFromState === 'function') {
+        try { refreshApiConnectStatusFromState(); } catch (_) {}
+    }
+    // 连接按钮若未在 loading，确保文案跟语言同步（data-i18n 已处理；loading 时勿打断）
+    if (typeof __apiConnectBusy !== 'undefined' && !__apiConnectBusy) {
+        var connectBtn = document.getElementById('apiConnectBtn');
+        if (connectBtn && !connectBtn.disabled) {
+            var cLabel = t('api_connect_button');
+            if (cLabel) connectBtn.textContent = cLabel;
+        }
+    }
+    // 自定义 option 文案：若列表已填充，同步首项翻译
+    var modelSelect = document.getElementById('modelSelect');
+    if (modelSelect && modelSelect.options && modelSelect.options.length) {
+        var first = modelSelect.options[0];
+        if (first && first.value === '') {
+            var customLabel = t('settings_model_custom_option');
+            if (customLabel) first.textContent = customLabel;
+        }
+    }
 }
 
 function setLanguage(lang) {
@@ -19933,7 +20307,7 @@ function cacheDom() {
         'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','mentionBtn','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
-        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName',
+        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
@@ -25223,11 +25597,36 @@ function bindEvents() {
 
     function openSettings() {
         applyTranslations(); // 确保设置弹窗内的 data-i18n 标签（包括新增的预设标签）被正确翻译
+        wireModelSelectSync();
         dom.apiEndpoint.value = state.settings.apiEndpoint;
         dom.apiKey.value = state.settings.apiKey;
         if (dom.saveApiKey) dom.saveApiKey.checked = !!state.settings.saveApiKey;
         if (dom.ollamaCompatMode) dom.ollamaCompatMode.checked = !!state.settings.ollamaCompatMode;
         dom.modelName.value = state.settings.model;
+        // 若本会话已拉过同 Endpoint+Key 的模型列表，恢复 select；否则只保留自定义占位
+        try {
+            var epNow = (state.settings.apiEndpoint || '').trim();
+            var keyNow = (state.settings.apiKey || '').trim();
+            var cacheOk = hasSuccessfulModelFetch() &&
+                __lastFetchedModels.endpoint === epNow &&
+                (__lastFetchedModels.apiKey || '') === keyNow;
+            if (cacheOk && __lastFetchedModels.ids && __lastFetchedModels.ids.length) {
+                populateModelSelect(__lastFetchedModels.ids, state.settings.model);
+            } else if (cacheOk) {
+                // 曾成功连接但列表为空
+                populateModelSelect([], state.settings.model);
+            } else if (hasSuccessfulModelFetch() && __lastFetchedModels.ids && __lastFetchedModels.ids.length) {
+                // 配置已变：仍展示旧列表便于对照，但状态标 stale
+                populateModelSelect(__lastFetchedModels.ids, state.settings.model);
+            } else {
+                populateModelSelect([], state.settings.model);
+            }
+            syncModelSelectToCurrentName();
+            refreshApiConnectStatusFromState();
+        } catch (_) {
+            try { syncModelSelectToCurrentName(); } catch (e2) {}
+            try { refreshApiConnectStatusFromState(); } catch (e3) {}
+        }
         ensureTtsSettings();
         if (dom.ttsEnabled) dom.ttsEnabled.checked = !!state.settings.ttsEnabled;
         if (dom.ttsProvider) dom.ttsProvider.value = state.settings.ttsProvider || 'openai';
@@ -26246,6 +26645,7 @@ function bindEvents() {
 // ==================== Initialize ====================
 async function init() {
     cacheDom();
+    if (typeof wireModelSelectSync === 'function') wireModelSelectSync();
     // 【Storage Fix】主动初始化 OPFS（最高优先）。任何存储错误都不应导致整个应用崩溃
     if (StorageService && typeof StorageService.init === 'function') {
         try { await StorageService.init(); } catch (e) { console.warn('[init] Storage init error (non-fatal)', e); }
