@@ -2705,6 +2705,16 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                     </div>
                 </div>
             </div>
+            <div class="glass rounded-2xl p-3 border border-white/5">
+                <div class="flex items-center justify-between mb-0.5">
+                    <div>
+                        <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_stream_idle_timeout_label">流式空闲超时</label>
+                        <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_idle_timeout_hint">生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。设为 0 可关闭超时。默认 45 秒。</p>
+                    </div>
+                    <span id="streamIdleTimeoutVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full flex-shrink-0 ml-3">45s</span>
+                </div>
+                <input type="range" id="streamIdleTimeoutSec" min="0" max="300" step="5" value="45" class="w-full">
+            </div>
             </section>
 
             <section class="settings-panel" data-settings-panel="extensions" role="tabpanel">
@@ -4767,6 +4777,7 @@ var i18n = {
         input_placeholder: '输入消息...',
         input_placeholder_no_api: '请先配置 API 设置...',
         input_placeholder_waiting: '等待回复中...',
+        stream_idle_timeout: '生成中断：超过 {s} 秒未收到新内容。已尽量保存已生成部分，可点「继续」或重新发送。请检查 API/网络后重试。',
         no_api_error: '请先在设置中配置 API 端点和密钥。',
         generation_abort_confirm: '正在生成回复，是否中止并切换？',
         delete_confirm: '确定删除此对话？此操作不可撤销。',
@@ -4907,6 +4918,9 @@ var i18n = {
         settings_stream_anim_preview: '预览',
         settings_stream_anim_preview_btn: '播放预览',
         settings_stream_anim_preview_sample: '你好，这是流式文字动画预览。\nOnly new tokens animate.',
+        settings_stream_idle_timeout_label: '流式空闲超时',
+        settings_stream_idle_timeout_hint: '生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。设为 0 可关闭超时。默认 45 秒。',
+        settings_stream_idle_timeout_off: '关闭',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理后端',
@@ -5363,6 +5377,7 @@ var i18n = {
         input_placeholder: '輸入訊息...',
         input_placeholder_no_api: '請先設定 API...',
         input_placeholder_waiting: '等待回覆中...',
+        stream_idle_timeout: '生成中斷：超過 {s} 秒未收到新內容。已盡量保存已生成部分，可點「繼續」或重新傳送。請檢查 API/網路後重試。',
         no_api_error: '請先在設定中設定 API 端點和金鑰。',
         generation_abort_confirm: '正在生成回覆，是否中止並切換？',
         delete_confirm: '確定刪除此對話？此操作無法復原。',
@@ -5503,6 +5518,9 @@ var i18n = {
         settings_stream_anim_preview: '預覽',
         settings_stream_anim_preview_btn: '播放預覽',
         settings_stream_anim_preview_sample: '你好，這是串流文字動畫預覽。\nOnly new tokens animate.',
+        settings_stream_idle_timeout_label: '串流空閒逾時',
+        settings_stream_idle_timeout_hint: '生成過程中若超過該時間未收到新內容，將自動中斷並盡量保存已生成部分。設為 0 可關閉逾時。預設 45 秒。',
+        settings_stream_idle_timeout_off: '關閉',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: '推理後端',
@@ -5912,6 +5930,7 @@ var i18n = {
         input_placeholder: 'Type a message...',
         input_placeholder_no_api: 'Configure API settings first...',
         input_placeholder_waiting: 'Waiting for response...',
+        stream_idle_timeout: 'Generation stalled: no new tokens for {s}s. Partial reply was kept when possible — use Continue or resend. Check API/network and retry.',
         no_api_error: 'Please configure API Endpoint and API Key in Settings.',
         generation_abort_confirm: 'A response is being generated. Abort and switch?',
         delete_confirm: 'Delete this conversation? This cannot be undone.',
@@ -6051,6 +6070,9 @@ var i18n = {
         settings_stream_anim_preview: 'Preview',
         settings_stream_anim_preview_btn: 'Play preview',
         settings_stream_anim_preview_sample: 'Hello — streaming text animation preview.\nOnly new tokens animate.',
+        settings_stream_idle_timeout_label: 'Stream idle timeout',
+        settings_stream_idle_timeout_hint: 'If no new tokens arrive for this long during generation, auto-stop and keep the partial reply when possible. Set to 0 to disable. Default 45s.',
+        settings_stream_idle_timeout_off: 'Off',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
         settings_inference_backend: 'Inference Backend',
@@ -8353,6 +8375,9 @@ function defaultSettings() {
         streamTextAnimScale: 1.10,      // scale start
         streamTextAnimStagger: 12,      // ms — char unit only
 
+        // 流式空闲超时（秒）：无新 token 超过该时间则中断；0 = 关闭。默认 45。
+        streamIdleTimeoutSec: 45,
+
         // Summarization API (separate from main chat API)
         summarizeUseMainAPI: true,
         summarizeApiEndpoint: '',
@@ -8405,6 +8430,36 @@ function ensureStreamTextAnimSettings() {
     s.streamTextAnimScale = clampNumber(s.streamTextAnimScale, 1.02, 1.4, defs.streamTextAnimScale);
     s.streamTextAnimStagger = clampNumber(s.streamTextAnimStagger, 0, 40, defs.streamTextAnimStagger);
     return s;
+}
+
+/** Stream idle timeout in seconds. 0 = disabled; otherwise clamped to 15–300 (default 45). */
+function ensureStreamIdleTimeoutSettings() {
+    if (!state || !state.settings) return null;
+    var defs = defaultSettings();
+    var s = state.settings;
+    var raw = Number(s.streamIdleTimeoutSec);
+    if (!Number.isFinite(raw)) {
+        s.streamIdleTimeoutSec = defs.streamIdleTimeoutSec;
+    } else if (raw <= 0) {
+        s.streamIdleTimeoutSec = 0;
+    } else {
+        // Values 1–14 snap up to 15 so the slider/step grid stays coherent.
+        s.streamIdleTimeoutSec = clampNumber(Math.round(raw), 15, 300, defs.streamIdleTimeoutSec);
+    }
+    return s;
+}
+
+function getStreamIdleTimeoutMs() {
+    ensureStreamIdleTimeoutSettings();
+    var sec = state && state.settings ? Number(state.settings.streamIdleTimeoutSec) : 45;
+    if (!Number.isFinite(sec) || sec <= 0) return 0;
+    return Math.round(sec * 1000);
+}
+
+function formatStreamIdleTimeoutLabel(sec) {
+    var n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return t('settings_stream_idle_timeout_off') || 'Off';
+    return Math.round(n) + 's';
 }
 
 // ==================== API Presets (常用接口地址) ====================
@@ -10499,6 +10554,16 @@ async function initState() {
         : null;
     if (startupConversation) normalizeConversation(startupConversation, { recoverPendingRegeneration: true });
 
+    // Promote any in-flight stream drafts left by a crash/refresh mid-generation.
+    try {
+        if (typeof recoverAllStreamingDrafts === 'function' && recoverAllStreamingDrafts()) {
+            if (typeof persistState === 'function') persistState(true);
+            console.log('[Storage] Recovered incomplete streaming draft(s) into messages');
+        }
+    } catch (draftErr) {
+        console.warn('[Storage] streaming draft recovery failed:', draftErr);
+    }
+
     // 调试辅助：记录最终加载结果
     console.log('[Storage] Final load state after init:', {
         conversationsCount: Object.keys(state.conversations || {}).length,
@@ -10539,6 +10604,7 @@ async function initState() {
         state.settings.submitWithCmdEnter = true;
     }
     ensureStreamTextAnimSettings();
+    if (typeof ensureStreamIdleTimeoutSettings === 'function') ensureStreamIdleTimeoutSettings();
     if (typeof state.settings.ollamaCompatMode !== 'boolean') {
         state.settings.ollamaCompatMode = false;
     }
@@ -14978,6 +15044,304 @@ function renderMsgTokenMeta(msg) {
     return '<div class="msg-token-meta">' + parts.join('') + '</div>';
 }
 
+// ==================== Stream resilience (idle timeout + draft + UI rehydrate) ====================
+// P0: prevent infinite "waiting for reply", persist partial replies, refill stream bubble after full re-render.
+// Idle timeout seconds come from settings.streamIdleTimeoutSec (default 45; 0 = off).
+var STREAM_IDLE_TIMEOUT_DEFAULT_SEC = 45;
+var STREAM_IDLE_FORCE_SETTLE_MS = 1200;
+var STREAM_DRAFT_PERSIST_INTERVAL_MS = 2000;
+var STREAM_DRAFT_PERSIST_MIN_CHARS = 120;
+var activeStreamUiState = null;
+var _streamDraftPersistTimer = null;
+var _streamDraftLastPersistAt = 0;
+var _streamDraftLastPersistLen = 0;
+
+function getStreamIdleTimeoutSeconds() {
+    var ms = typeof getStreamIdleTimeoutMs === 'function' ? getStreamIdleTimeoutMs() : (STREAM_IDLE_TIMEOUT_DEFAULT_SEC * 1000);
+    if (!ms || ms <= 0) return 0;
+    return Math.max(1, Math.round(ms / 1000));
+}
+
+function clearActiveStreamUiState() {
+    activeStreamUiState = null;
+}
+
+function getStreamUiSnapshotForConv(conv) {
+    if (activeStreamUiState && (!conv || activeStreamUiState.convId === conv.id)) {
+        return activeStreamUiState;
+    }
+    if (conv && conv.streamingDraft && typeof conv.streamingDraft === 'object') {
+        var d = conv.streamingDraft;
+        return {
+            convId: conv.id,
+            content: d.content || '',
+            cot: d.cot || '',
+            label: d.label || '',
+            options: {
+                committedPrefix: d.committedPrefix || '',
+                continueMsgId: d.continueMsgId || null
+            },
+            updatedAt: d.updatedAt || 0
+        };
+    }
+    return null;
+}
+
+function noteActiveStreamUiState(conv, fullContent, label, fullCot, options) {
+    activeStreamUiState = {
+        convId: conv && conv.id ? conv.id : null,
+        content: fullContent == null ? '' : String(fullContent),
+        cot: fullCot == null ? '' : String(fullCot),
+        label: label || '',
+        options: options ? {
+            committedPrefix: options.committedPrefix || '',
+            continueMsgId: options.continueMsgId || null
+        } : null,
+        updatedAt: Date.now()
+    };
+    return activeStreamUiState;
+}
+
+function clearStreamingDraft(conv, shouldPersist) {
+    if (_streamDraftPersistTimer) {
+        clearTimeout(_streamDraftPersistTimer);
+        _streamDraftPersistTimer = null;
+    }
+    _streamDraftLastPersistAt = 0;
+    _streamDraftLastPersistLen = 0;
+    var hadDraft = !!(conv && Object.prototype.hasOwnProperty.call(conv, 'streamingDraft'));
+    if (hadDraft) delete conv.streamingDraft;
+    if (!conv || (activeStreamUiState && activeStreamUiState.convId === conv.id)) {
+        clearActiveStreamUiState();
+    }
+    // Default: schedule a debounced persist so emptied draft does not come back after refresh.
+    if (hadDraft && shouldPersist !== false) {
+        try { persistState(shouldPersist === true); } catch (e) {}
+    }
+}
+
+function scheduleStreamingDraftPersist(conv, uiState) {
+    if (!conv || !uiState) return;
+    var content = uiState.content || '';
+    var cot = uiState.cot || '';
+    if (!content && !cot) return;
+
+    var opts = uiState.options || {};
+    conv.streamingDraft = {
+        content: content,
+        cot: cot,
+        label: uiState.label || '',
+        speaker: isGroupChat(conv)
+            ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv))
+            : null,
+        committedPrefix: opts.committedPrefix || '',
+        continueMsgId: opts.continueMsgId || null,
+        updatedAt: Date.now()
+    };
+
+    var len = content.length + cot.length;
+    var now = Date.now();
+    var dueByTime = !_streamDraftLastPersistAt || (now - _streamDraftLastPersistAt) >= STREAM_DRAFT_PERSIST_INTERVAL_MS;
+    var dueByChars = (len - _streamDraftLastPersistLen) >= STREAM_DRAFT_PERSIST_MIN_CHARS;
+
+    function flushDraft() {
+        _streamDraftPersistTimer = null;
+        _streamDraftLastPersistAt = Date.now();
+        _streamDraftLastPersistLen = len;
+        try { persistState(); } catch (e) {}
+    }
+
+    if (dueByTime || dueByChars) {
+        if (_streamDraftPersistTimer) {
+            clearTimeout(_streamDraftPersistTimer);
+            _streamDraftPersistTimer = null;
+        }
+        flushDraft();
+        return;
+    }
+
+    if (!_streamDraftPersistTimer) {
+        _streamDraftPersistTimer = setTimeout(flushDraft, STREAM_DRAFT_PERSIST_INTERVAL_MS);
+    }
+}
+
+function recoverStreamingDraft(conv) {
+    if (!conv || !conv.streamingDraft || typeof conv.streamingDraft !== 'object') return false;
+    var draft = conv.streamingDraft;
+    delete conv.streamingDraft;
+
+    var content = draft.content == null ? '' : String(draft.content);
+    var cot = draft.cot == null ? '' : String(draft.cot);
+    if (!content && !cot) return false;
+
+    // Continue-mode draft: merge back into the original assistant bubble when possible.
+    if (draft.continueMsgId) {
+        var contMsg = null;
+        for (var i = 0; i < conv.messages.length; i++) {
+            if (conv.messages[i] && conv.messages[i].id === draft.continueMsgId) {
+                contMsg = conv.messages[i];
+                break;
+            }
+        }
+        if (contMsg) {
+            var prev = String(contMsg.content || '');
+            if (content.length >= prev.length) {
+                contMsg.content = content;
+                if (cot) contMsg.cot = cot;
+                else if (contMsg.cot && !cot) { /* keep existing cot if draft empty */ }
+                contMsg.incomplete = true;
+                ensureMessageIdentity(contMsg, contMsg.stage || 'main');
+                try { ensureResponseVersions(conv, contMsg); } catch (e) {}
+                conv.updated = Date.now();
+                conv._lastRenderedVisibleCount = 0;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    var last = conv.messages.length ? conv.messages[conv.messages.length - 1] : null;
+    if (last && last.role === 'assistant' && String(last.content || '') === content && String(last.cot || '') === cot) {
+        return false;
+    }
+
+    var pushObj = {
+        role: 'assistant',
+        content: content,
+        id: makeId(),
+        createdAt: draft.updatedAt || Date.now(),
+        incomplete: true
+    };
+    if (cot) pushObj.cot = cot;
+    if (draft.speaker) pushObj.speaker = draft.speaker;
+    conv.messages.push(pushObj);
+    try { ensureResponseVersions(conv, pushObj); } catch (e) {}
+    conv.updated = Date.now();
+    conv._lastRenderedVisibleCount = 0;
+    return true;
+}
+
+function recoverAllStreamingDrafts() {
+    var changed = false;
+    Object.keys(state.conversations || {}).forEach(function(id) {
+        if (recoverStreamingDraft(state.conversations[id])) changed = true;
+    });
+    return changed;
+}
+
+function rehydrateStreamingBubbleFromState(conv) {
+    if (!state.isGenerating || !conv) return;
+    var snap = getStreamUiSnapshotForConv(conv);
+    if (!snap) return;
+    if (!snap.content && !snap.cot) return;
+    // Avoid recursive draft thrash: update DOM + active UI state, keep draft object in sync.
+    updateStreamingBubble(snap.content, conv, snap.label, snap.cot, snap.options || null, { skipDraft: false, fromRehydrate: true });
+}
+
+function notifyStreamIdleTimeout() {
+    try {
+        var secs = getStreamIdleTimeoutSeconds() || STREAM_IDLE_TIMEOUT_DEFAULT_SEC;
+        var msg = t('stream_idle_timeout');
+        if (msg && msg.indexOf('{s}') >= 0) {
+            msg = msg.replace('{s}', String(secs));
+        }
+        alert(msg || ('Stream stalled for ' + secs + 's. Partial reply kept when possible.'));
+    } catch (e) {}
+}
+
+function createStreamLifecycle(onToken, onComplete, onError) {
+    var settled = false;
+    var idleTimer = null;
+    var forceTimer = null;
+    var idleTimedOut = false;
+    var fullContent = '';
+    var fullCot = '';
+
+    function clearIdleTimers() {
+        if (idleTimer) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+        }
+        if (forceTimer) {
+            clearTimeout(forceTimer);
+            forceTimer = null;
+        }
+    }
+
+    function settle(kind, a, b, c) {
+        if (settled) return;
+        settled = true;
+        clearIdleTimers();
+        try {
+            if (kind === 'complete') onComplete(a, b, c);
+            else onError(a);
+        } finally {
+            if (idleTimedOut && kind === 'complete') {
+                // Defer so UI can unlock first.
+                setTimeout(notifyStreamIdleTimeout, 0);
+            }
+        }
+    }
+
+    function armIdle(abortFn) {
+        if (settled) return;
+        if (idleTimer) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+        }
+        var timeoutMs = typeof getStreamIdleTimeoutMs === 'function'
+            ? getStreamIdleTimeoutMs()
+            : (STREAM_IDLE_TIMEOUT_DEFAULT_SEC * 1000);
+        // 0 = timeout disabled (user setting)
+        if (!timeoutMs || timeoutMs <= 0) return;
+        idleTimer = setTimeout(function() {
+            if (settled) return;
+            idleTimedOut = true;
+            try {
+                if (typeof abortFn === 'function') abortFn();
+            } catch (e) {}
+            // If abort never settles the stream (hung reader / WebLLM), force-complete with partial.
+            if (forceTimer) clearTimeout(forceTimer);
+            forceTimer = setTimeout(function() {
+                if (settled) return;
+                try {
+                    state.isGenerating = false;
+                    appStore.notify('isGenerating');
+                    state.abortController = null;
+                    state._webllmAbort = null;
+                } catch (e2) {}
+                settle('complete', fullContent || '', fullCot || '', null);
+            }, STREAM_IDLE_FORCE_SETTLE_MS);
+        }, timeoutMs);
+    }
+
+    return {
+        isSettled: function() { return settled; },
+        wasIdleTimedOut: function() { return idleTimedOut; },
+        clearIdleTimers: clearIdleTimers,
+        armIdle: armIdle,
+        noteText: function(content, cot) {
+            fullContent = content == null ? '' : String(content);
+            fullCot = cot == null ? '' : String(cot);
+        },
+        getContent: function() { return fullContent; },
+        getCot: function() { return fullCot; },
+        token: function(token, content, cot) {
+            fullContent = content == null ? fullContent : String(content);
+            fullCot = cot == null ? fullCot : String(cot);
+            onToken(token, fullContent, fullCot);
+        },
+        complete: function(content, cot, usage) {
+            if (content != null) fullContent = String(content);
+            if (cot != null) fullCot = String(cot);
+            settle('complete', fullContent, fullCot, usage);
+        },
+        error: function(err) {
+            settle('error', err);
+        }
+    };
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
     var preset = ensureSillyTavernPresetSettings();
@@ -14997,6 +15361,12 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     state.abortController = controller;
     state.isGenerating = true;
     appStore.notify('isGenerating');
+
+    var life = createStreamLifecycle(onToken, onComplete, onError);
+    function abortStream() {
+        try { controller.abort(); } catch (e) {}
+    }
+    life.armIdle(abortStream);
 
     var endpoint = normalizeApiEndpoint(settings.apiEndpoint);
     if (shouldUseOllamaCompat(settings.apiEndpoint)) {
@@ -15029,6 +15399,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         body: JSON.stringify(payload),
         signal: controller.signal
     }).then(function(response) {
+        if (life.isSettled()) return;
         if (!response.ok) {
             return response.text().then(function(text) {
                 var errMsg = 'API Error ' + response.status;
@@ -15038,7 +15409,10 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 } catch(e) {
                     if (text) errMsg += ': ' + text.slice(0, 200);
                 }
-                onError(new Error(errMsg));
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                state.abortController = null;
+                life.error(new Error(errMsg));
             });
         }
 
@@ -15056,12 +15430,14 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         }
 
         function completeStream() {
+            if (life.isSettled()) return;
             state.isGenerating = false;
             appStore.notify('isGenerating');
             state.abortController = null;
             var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
             var usageMeta = finalizeUsageMeta(lastUsage, streamElapsedMs());
-            onComplete(finalParts.content, finalParts.cot, usageMeta);
+            life.noteText(finalParts.content, finalParts.cot);
+            life.complete(finalParts.content, finalParts.cot, usageMeta);
         }
 
         function processLine(rawLine) {
@@ -15080,20 +15456,27 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 if (contentDelta) fullContent += contentDelta;
                 if (contentDelta || cotDelta) {
                     var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                    onToken(contentDelta, parts.content, parts.cot);
+                    life.noteText(parts.content, parts.cot);
+                    life.armIdle(abortStream);
+                    life.token(contentDelta, parts.content, parts.cot);
                 }
             } catch(e) { /* skip malformed */ }
             return false;
         }
 
         function pump() {
+            if (life.isSettled()) return;
+            life.armIdle(abortStream);
             reader.read().then(function(result) {
+                if (life.isSettled()) return;
                 if (result.done) {
                     buffer += decoder.decode();
                     if (buffer) processLine(buffer);
                     completeStream();
                     return;
                 }
+                // Any network chunk resets idle (including keepalive / empty SSE comments).
+                life.armIdle(abortStream);
                 buffer += decoder.decode(result.value, { stream: true });
                 var lines = buffer.split('\n');
                 buffer = lines.pop() || '';
@@ -15105,24 +15488,29 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 }
                 pump();
             }).catch(function(e) {
+                if (life.isSettled()) return;
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 state.abortController = null;
                 if (e.name === 'AbortError') {
                     var abortParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
                     var abortUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
-                    onComplete(abortParts.content, abortParts.cot, abortUsage);
+                    life.noteText(abortParts.content, abortParts.cot);
+                    life.complete(abortParts.content, abortParts.cot, abortUsage);
+                } else {
+                    life.noteText(fullContent, fullCot);
+                    life.error(e);
                 }
-                else onError(e);
             });
         }
         pump();
     }).catch(function(e) {
+        if (life.isSettled()) return;
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state.abortController = null;
-        if (e.name === 'AbortError') onComplete('', '', null);
-        else onError(e);
+        if (e.name === 'AbortError') life.complete('', '', null);
+        else life.error(e);
     });
 }
 
@@ -15449,9 +15837,15 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         stream: true
     };
 
+    var life = createStreamLifecycle(onToken, onComplete, onError);
     // 用于停止
     var aborted = false;
     state._webllmAbort = function() { aborted = true; };
+    life.armIdle(function() {
+        aborted = true;
+        try { if (state._webllmAbort) state._webllmAbort(); } catch (e) {}
+    });
+
     var lastUsage = null;
     var streamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     var fullContent = '';
@@ -15472,9 +15866,12 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     try {
         // stream: true 返回 async iterable
         const stream = await webllmEngine.chat.completions.create(req);
+        if (life.isSettled()) return;
 
         for await (const chunk of stream) {
+            if (life.isSettled()) break;
             if (aborted) break;
+            life.armIdle(function() { aborted = true; });
             var parsedUsage = parseApiUsage(chunk);
             if (parsedUsage) lastUsage = parsedUsage;
             var delta = chunk && chunk.choices && chunk.choices[0] && chunk.choices[0].delta;
@@ -15484,24 +15881,30 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
             if (contentDelta) fullContent += contentDelta;
             if (contentDelta || cotDelta) {
                 var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                onToken(contentDelta, parts.content, parts.cot);
+                life.noteText(parts.content, parts.cot);
+                life.token(contentDelta, parts.content, parts.cot);
             }
         }
 
+        if (life.isSettled()) return;
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state._webllmAbort = null;
         var finalParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
-        onComplete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
+        life.noteText(finalParts.content, finalParts.cot);
+        life.complete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
     } catch (e) {
+        if (life.isSettled()) return;
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state._webllmAbort = null;
         if (aborted || (e && e.name === 'AbortError')) {
             var abortParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
-            onComplete(abortParts.content, abortParts.cot, buildWebLLMUsage(abortParts.content, abortParts.cot));
+            life.noteText(abortParts.content, abortParts.cot);
+            life.complete(abortParts.content, abortParts.cot, buildWebLLMUsage(abortParts.content, abortParts.cot));
         } else {
-            onError(e);
+            life.noteText(fullContent, fullCot);
+            life.error(e);
         }
     }
 }
@@ -15521,6 +15924,14 @@ async function streamChatWebLLM(onToken, onComplete, onError) {
 }
 
 function stopGeneration() {
+    // Flush in-progress draft immediately so refresh mid-stop still keeps partial text.
+    try {
+        var conv = getActiveConv();
+        if (conv && activeStreamUiState && activeStreamUiState.convId === conv.id) {
+            scheduleStreamingDraftPersist(conv, activeStreamUiState);
+            persistState(true);
+        }
+    } catch (e) {}
     if (state.abortController) {
         state.abortController.abort();
         state.abortController = null;
@@ -15531,6 +15942,9 @@ function stopGeneration() {
     if (state._webllmAbort) {
         try { state._webllmAbort(); } catch (e) {}
         state._webllmAbort = null;
+        // Ensure UI unlocks even if the engine is blocked between chunks.
+        state.isGenerating = false;
+        appStore.notify('isGenerating');
     }
 }
 
@@ -15865,21 +16279,28 @@ function renderStreamingContent(streamingEl, fullContent, useAnim, options) {
     streamTextAnimState.el = streamingEl;
 }
 
-function updateStreamingBubble(fullContent, conv, label, fullCot, options) {
+function updateStreamingBubble(fullContent, conv, label, fullCot, options, meta) {
     var container = dom.messagesContainer;
     if (!container) return;
+    meta = meta || {};
+    var ui = noteActiveStreamUiState(conv, fullContent, label, fullCot, options);
+    if (!meta.skipDraft) {
+        scheduleStreamingDraftPersist(conv, ui);
+    }
     var scrollSnapshot = captureMessagesScroll(container);
     var streamingEl = document.getElementById('streamingContent');
     var useAnim = isStreamTextAnimActive();
+    var renderOpts = Object.assign({}, options || {}, { conv: conv });
     if (streamingEl) {
-        renderStreamingContent(streamingEl, fullContent, useAnim, Object.assign({}, options || {}, { conv: conv }));
+        renderStreamingContent(streamingEl, fullContent, useAnim, renderOpts);
         var cotEl = document.getElementById('streamingCot');
         if (cotEl) cotEl.innerHTML = renderCotBlock(fullCot, true, {
             conv: conv,
             character: isGroupChat(conv) ? getCurrentSpeakerCharacter(conv) : conv.character
         });
     } else {
-        resetStreamTextAnimState();
+        // Mid-stream full re-render may wipe the bubble; recreate and refill from fullContent.
+        if (!meta.fromRehydrate) resetStreamTextAnimState();
         var div = document.createElement('div');
         div.id = 'streamingMsg';
         div.className = 'msg-assistant flex justify-start msg-enter';
@@ -15893,7 +16314,7 @@ function updateStreamingBubble(fullContent, conv, label, fullCot, options) {
             '<div class="msg-bubble typing-cursor" id="streamingContent"></div></div>';
         container.appendChild(div);
         streamingEl = document.getElementById('streamingContent');
-        if (streamingEl) renderStreamingContent(streamingEl, fullContent, useAnim, options);
+        if (streamingEl) renderStreamingContent(streamingEl, fullContent, useAnim, renderOpts);
     }
     restoreMessagesScroll(container, scrollSnapshot, false);
 }
@@ -15910,6 +16331,8 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     // Always store when present (display gated separately). Legacy messages simply omit this field.
     var normalizedUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
     if (normalizedUsage) pushObj.usage = normalizedUsage;
+    // Completed message replaces any in-progress draft.
+    if (pushObj.incomplete) delete pushObj.incomplete;
     conv.messages.push(pushObj);
     if (conv.mvu || /<(?:UpdateVariable|JSONPatch|initvar)\b/i.test(fullContent)) {
         const alreadyInitialized = !!conv.mvu;
@@ -15929,12 +16352,57 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
         var parent = conv.messages.find(function(msg) { return msg && msg.id === parentId; });
         if (parent) syncActiveResponseVersion(conv, parent);
     }
+    if (conv.streamingDraft) delete conv.streamingDraft;
+    clearActiveStreamUiState();
     conv.updated = Date.now();
     persistState();
     emitTavernEvent(frontendEventNames.MESSAGE_RECEIVED, { chatId: conv.id, messageId: pushObj.id, message: cloneJsonData(pushObj) });
     appendFinalAssistantMessage(conv, fullContent, fullCot);
     renderTokenBar();
     return pushObj;
+}
+
+/** Save whatever was streamed so far when the request errors (not only on abort/complete). */
+function salvagePartialAssistantOnError(conv) {
+    if (!conv) return null;
+    var snap = getStreamUiSnapshotForConv(conv);
+    if (!snap) return null;
+    var content = snap.content || '';
+    var cot = snap.cot || '';
+    if (!content && !cot) return null;
+
+    var opts = snap.options || {};
+    if (opts.continueMsgId) {
+        var msg = null;
+        for (var i = 0; i < conv.messages.length; i++) {
+            if (conv.messages[i] && conv.messages[i].id === opts.continueMsgId) {
+                msg = conv.messages[i];
+                break;
+            }
+        }
+        if (msg && content.length >= String(msg.content || '').length) {
+            msg.content = content;
+            if (cot) msg.cot = cot;
+            msg.incomplete = true;
+            if (conv.streamingDraft) delete conv.streamingDraft;
+            clearActiveStreamUiState();
+            conv.updated = Date.now();
+            conv._lastRenderedVisibleCount = 0;
+            persistState();
+            return msg;
+        }
+    }
+
+    var speakerForMsg = isGroupChat(conv)
+        ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv))
+        : (snap.label || null);
+    // finishAssistantMessage clears draft + active UI state
+    var saved = finishAssistantMessage(conv, content, speakerForMsg, 'main', null, cot, null);
+    if (saved) {
+        saved.incomplete = true;
+        try { persistState(); } catch (e) {}
+    }
+    return saved;
 }
 
 function runSecondStageGeneration(firstStageMessage, onDone) {
@@ -15969,6 +16437,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                     var speaker = firstStageMessage.speaker || null;
                     finishAssistantMessage(c, fullContent, speaker, 'second', firstStageMessage.id, fullCot, usageMeta);
                 } else if (c) {
+                    clearStreamingDraft(c, true);
                     restoreFailedResponseRegeneration(c);
                 }
                 state.isGenerating = false;
@@ -15979,7 +16448,23 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                 clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
-                restoreFailedResponseRegeneration(getActiveConv());
+                var c = getActiveConv();
+                var snap = getStreamUiSnapshotForConv(c);
+                if (c && snap && (snap.content || snap.cot)) {
+                    finishAssistantMessage(
+                        c,
+                        snap.content || '',
+                        firstStageMessage.speaker || null,
+                        'second',
+                        firstStageMessage.id,
+                        snap.cot || '',
+                        null
+                    );
+                } else if (c) {
+                    restoreFailedResponseRegeneration(c);
+                    if (c.streamingDraft) delete c.streamingDraft;
+                    clearActiveStreamUiState();
+                }
                 renderMessagesOnly();
                 alert('第二阶段生成失败：' + (err.message || err));
                 if (onDone) onDone(err);
@@ -16028,7 +16513,13 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
     clearStreamingMessageDom();
     var conv = getActiveConv();
     if (!conv || !fullContent) {
-        if (conv) restoreFailedResponseRegeneration(conv);
+        if (conv) {
+            // Idle/abort with zero tokens: drop draft and restore any regen snapshot.
+            clearStreamingDraft(conv, true);
+            restoreFailedResponseRegeneration(conv);
+        } else {
+            clearActiveStreamUiState();
+        }
         state.isGenerating = false;
         appStore.notify('isGenerating');
         return;
@@ -20366,6 +20857,7 @@ function cacheDom() {
         'streamTextAnimScale','streamTextAnimScaleVal','streamTextAnimScaleRow',
         'streamTextAnimStagger','streamTextAnimStaggerVal','streamTextAnimStaggerRow',
         'streamAnimPreviewBtn','streamAnimPreviewBox','streamTextAnimDetails',
+        'streamIdleTimeoutSec','streamIdleTimeoutVal',
         'summarizeUseMainAPI','summarizeApiEndpoint','summarizeApiKey','summarizeModel',
         'summarizeCustomApiSection',
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
@@ -21789,6 +22281,11 @@ function renderMessages() {
 
     // 确保滚动加载处理器已附加
     ensureHistoryLoadUI(container, conv, allMessages, startIdx);
+
+    // Full re-render during generation recreates an empty #streamingContent — refill from live/draft state.
+    if (state.isGenerating) {
+        rehydrateStreamingBubbleFromState(conv);
+    }
 }
 
 // Fallback: render all messages (used when user explicitly wants older history)
@@ -24383,7 +24880,10 @@ function continueMessage(actualIdx) {
         streamChatWithMessages(
             messages,
             function onToken(token, fullContent, fullCot) {
-                updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot, { committedPrefix: prefix });
+                updateStreamingBubble(prefix + fullContent, conv, streamLabel, fullCot, {
+                    committedPrefix: prefix,
+                    continueMsgId: msg.id
+                });
             },
             function onComplete(fullContent, fullCot, usageMeta) {
                 clearStreamingMessageDom();
@@ -24394,12 +24894,15 @@ function continueMessage(actualIdx) {
                 var continued = fullContent ? (prefix + fullContent) : prefix;
                 msg.content = continued;
                 if (fullCot) msg.cot = fullCot;
+                if (msg.incomplete) delete msg.incomplete;
                 // Store this continuation segment's usage when available (display gated by setting)
                 var contUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
                 if (contUsage) msg.usage = contUsage;
                 if (conv.mvu) rebuildMvuSnapshots(conv);
                 emitMvuEventsForContent(conv, msg, continued);
                 syncActiveResponseVersion(conv, msg);
+                if (conv.streamingDraft) delete conv.streamingDraft;
+                clearActiveStreamUiState();
                 conv.updated = Date.now();
                 conv._lastRenderedVisibleCount = 0;
                 persistState();
@@ -24426,7 +24929,14 @@ function continueMessage(actualIdx) {
                 clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
-                restoreAfterContinueFailure();
+                // Keep partial continuation if any tokens arrived before the error.
+                var salvaged = salvagePartialAssistantOnError(conv);
+                if (!salvaged) restoreAfterContinueFailure();
+                else {
+                    delete conv._continueHideMsgId;
+                    renderMessagesOnly();
+                    renderConversationListOnly();
+                }
                 alert('Error: ' + (err.message || err));
             }
         );
@@ -24493,7 +25003,9 @@ function regenerateMessage(actualIdx) {
                 clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
-                restoreFailedResponseRegeneration(conv);
+                if (!salvagePartialAssistantOnError(conv)) {
+                    restoreFailedResponseRegeneration(conv);
+                }
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }
@@ -24978,7 +25490,9 @@ function generateAfterUserEdit(conv) {
                 clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
-                restoreFailedResponseRegeneration(conv);
+                if (!salvagePartialAssistantOnError(conv)) {
+                    restoreFailedResponseRegeneration(conv);
+                }
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }
@@ -25197,6 +25711,9 @@ function sendMessage() {
                 clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
+                if (!salvagePartialAssistantOnError(conv)) {
+                    restoreFailedResponseRegeneration(conv);
+                }
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }
@@ -25574,6 +26091,13 @@ function bindEvents() {
         syncStreamTextAnimParamVisibility();
     }
 
+    function populateStreamIdleTimeoutSettingsForm() {
+        ensureStreamIdleTimeoutSettings();
+        var sec = state.settings.streamIdleTimeoutSec;
+        if (dom.streamIdleTimeoutSec) dom.streamIdleTimeoutSec.value = sec;
+        if (dom.streamIdleTimeoutVal) dom.streamIdleTimeoutVal.textContent = formatStreamIdleTimeoutLabel(sec);
+    }
+
     document.querySelectorAll('[data-settings-tab]').forEach(function(button) {
         button.addEventListener('click', function() {
             activateSettingsTab(this.getAttribute('data-settings-tab'), false);
@@ -25761,6 +26285,8 @@ function bindEvents() {
 
         // 流式文字动画
         populateStreamTextAnimSettingsForm();
+        // 流式空闲超时
+        populateStreamIdleTimeoutSettingsForm();
 
         // Summarization API
         dom.summarizeUseMainAPI.checked = state.settings.summarizeUseMainAPI !== false;
@@ -26117,6 +26643,22 @@ function bindEvents() {
         state.settings.streamTextAnimStagger = animForm.stagger;
         ensureStreamTextAnimSettings();
 
+        // 流式空闲超时（秒；0 = 关闭）
+        if (dom.streamIdleTimeoutSec) {
+            var idleSec = parseInt(dom.streamIdleTimeoutSec.value, 10);
+            if (!Number.isFinite(idleSec) || idleSec <= 0) {
+                state.settings.streamIdleTimeoutSec = 0;
+            } else if (idleSec < 15) {
+                state.settings.streamIdleTimeoutSec = 15;
+            } else {
+                state.settings.streamIdleTimeoutSec = clampNumber(idleSec, 15, 300, 45);
+            }
+            ensureStreamIdleTimeoutSettings();
+            if (dom.streamIdleTimeoutVal) {
+                dom.streamIdleTimeoutVal.textContent = formatStreamIdleTimeoutLabel(state.settings.streamIdleTimeoutSec);
+            }
+        }
+
         // Summarization API
         state.settings.summarizeUseMainAPI = dom.summarizeUseMainAPI.checked;
         state.settings.summarizeApiEndpoint = dom.summarizeApiEndpoint.value.trim();
@@ -26267,6 +26809,19 @@ function bindEvents() {
     bindSlider(dom.worldInfoBudget, dom.worldInfoBudgetVal);
     if (dom.streamTextAnimDuration && dom.streamTextAnimDurationVal) {
         bindSlider(dom.streamTextAnimDuration, dom.streamTextAnimDurationVal);
+    }
+    if (dom.streamIdleTimeoutSec && dom.streamIdleTimeoutVal) {
+        bindSlider(dom.streamIdleTimeoutSec, dom.streamIdleTimeoutVal, function(v) {
+            return formatStreamIdleTimeoutLabel(v);
+        });
+        // Snap intermediate values (5, 10) up to the minimum enabled timeout (15s).
+        dom.streamIdleTimeoutSec.addEventListener('change', function() {
+            var n = parseInt(this.value, 10);
+            if (Number.isFinite(n) && n > 0 && n < 15) {
+                this.value = '15';
+                dom.streamIdleTimeoutVal.textContent = formatStreamIdleTimeoutLabel(15);
+            }
+        });
     }
     if (dom.streamTextAnimDistance && dom.streamTextAnimDistanceVal) {
         bindSlider(dom.streamTextAnimDistance, dom.streamTextAnimDistanceVal, function(v) {
