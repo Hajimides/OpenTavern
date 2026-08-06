@@ -2709,11 +2709,11 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 <div class="flex items-center justify-between mb-0.5">
                     <div>
                         <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_stream_idle_timeout_label">流式空闲超时</label>
-                        <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_idle_timeout_hint">生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。设为 0 可关闭超时。默认 45 秒。</p>
+                        <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_idle_timeout_hint">生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。默认关闭，可按需开启。</p>
                     </div>
-                    <span id="streamIdleTimeoutVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full flex-shrink-0 ml-3">45s</span>
+                    <span id="streamIdleTimeoutVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full flex-shrink-0 ml-3">关闭</span>
                 </div>
-                <input type="range" id="streamIdleTimeoutSec" min="0" max="300" step="5" value="45" class="w-full">
+                <input type="range" id="streamIdleTimeoutSec" min="0" max="300" step="5" value="0" class="w-full">
             </div>
             </section>
 
@@ -4919,7 +4919,7 @@ var i18n = {
         settings_stream_anim_preview_btn: '播放预览',
         settings_stream_anim_preview_sample: '你好，这是流式文字动画预览。\nOnly new tokens animate.',
         settings_stream_idle_timeout_label: '流式空闲超时',
-        settings_stream_idle_timeout_hint: '生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。设为 0 可关闭超时。默认 45 秒。',
+        settings_stream_idle_timeout_hint: '生成过程中若超过该时间未收到新内容，将自动中断并尽量保存已生成部分。默认关闭，可按需开启。',
         settings_stream_idle_timeout_off: '关闭',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
@@ -5519,7 +5519,7 @@ var i18n = {
         settings_stream_anim_preview_btn: '播放預覽',
         settings_stream_anim_preview_sample: '你好，這是串流文字動畫預覽。\nOnly new tokens animate.',
         settings_stream_idle_timeout_label: '串流空閒逾時',
-        settings_stream_idle_timeout_hint: '生成過程中若超過該時間未收到新內容，將自動中斷並盡量保存已生成部分。設為 0 可關閉逾時。預設 45 秒。',
+        settings_stream_idle_timeout_hint: '生成過程中若超過該時間未收到新內容，將自動中斷並盡量保存已生成部分。預設關閉，可按需開啟。',
         settings_stream_idle_timeout_off: '關閉',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
@@ -6071,7 +6071,7 @@ var i18n = {
         settings_stream_anim_preview_btn: 'Play preview',
         settings_stream_anim_preview_sample: 'Hello — streaming text animation preview.\nOnly new tokens animate.',
         settings_stream_idle_timeout_label: 'Stream idle timeout',
-        settings_stream_idle_timeout_hint: 'If no new tokens arrive for this long during generation, auto-stop and keep the partial reply when possible. Set to 0 to disable. Default 45s.',
+        settings_stream_idle_timeout_hint: 'If no new tokens arrive for this long during generation, auto-stop and keep the partial reply when possible. Disabled by default; enable it when needed.',
         settings_stream_idle_timeout_off: 'Off',
         msg_token_usage_cached: 'cached',
         msg_token_usage_tok_s: 'tok/s',
@@ -6696,7 +6696,7 @@ var OPFS_AUTO_MIRROR_MAX_BYTES = 8 * 1024 * 1024;
 var OPFS_AUTO_MIRROR_INTERVAL_MS = 30 * 60 * 1000;
 
 function isDerivedPersistenceKey(key) {
-    return key === 'mvuSnapshot' || key === 'mvuSwipeSnapshots' || key === '_mvuRuntime';
+    return key === 'mvuSnapshot' || key === 'mvuSwipeSnapshots' || key === '_mvuRuntime' || key === 'streamingDraft';
 }
 
 function cloneForPersistence(value, stats, seen) {
@@ -7231,11 +7231,13 @@ var StorageService = {
         this._pageHideInstalled = true;
 
         window.addEventListener('pagehide', () => {
+            try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
             try { if (typeof persistState === 'function') persistState(true); } catch (_) {}
         });
 
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
+                try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
                 try { if (typeof persistState === 'function') persistState(true); } catch (_) {}
             }
         });
@@ -7602,6 +7604,13 @@ var StorageService = {
                 cleared.idb = true;
             }
         } catch (e) { console.warn('[Storage] IDB clear/reset error:', e); }
+
+        try {
+            if (typeof StreamDraftStorage !== 'undefined' && typeof StreamDraftStorage.clear === 'function') {
+                await StreamDraftStorage.clear();
+                cleared.streamDrafts = true;
+            }
+        } catch (e) { console.warn('[Storage] stream draft clear/reset error:', e); }
 
         try {
             localStorage.removeItem(STORAGE_KEY);
@@ -8375,8 +8384,8 @@ function defaultSettings() {
         streamTextAnimScale: 1.10,      // scale start
         streamTextAnimStagger: 12,      // ms — char unit only
 
-        // 流式空闲超时（秒）：无新 token 超过该时间则中断；0 = 关闭。默认 45。
-        streamIdleTimeoutSec: 45,
+        // 流式空闲超时（秒）：无新 token 超过该时间则中断；0 = 关闭。默认关闭。
+        streamIdleTimeoutSec: 0,
 
         // Summarization API (separate from main chat API)
         summarizeUseMainAPI: true,
@@ -8432,12 +8441,18 @@ function ensureStreamTextAnimSettings() {
     return s;
 }
 
-/** Stream idle timeout in seconds. 0 = disabled; otherwise clamped to 15–300 (default 45). */
+/** Stream idle timeout in seconds. 0 = disabled; otherwise clamped to 15–300. */
 function ensureStreamIdleTimeoutSettings() {
     if (!state || !state.settings) return null;
     var defs = defaultSettings();
     var s = state.settings;
     var raw = Number(s.streamIdleTimeoutSec);
+    // One-time safety migration: the regression shipped with 45s as the implicit default.
+    // Preserve values explicitly changed by users, but disable that old default.
+    if (s.streamIdleTimeoutSafeDefaultApplied !== true) {
+        if (!Number.isFinite(raw) || raw === 45) raw = 0;
+        s.streamIdleTimeoutSafeDefaultApplied = true;
+    }
     if (!Number.isFinite(raw)) {
         s.streamIdleTimeoutSec = defs.streamIdleTimeoutSec;
     } else if (raw <= 0) {
@@ -8451,7 +8466,7 @@ function ensureStreamIdleTimeoutSettings() {
 
 function getStreamIdleTimeoutMs() {
     ensureStreamIdleTimeoutSettings();
-    var sec = state && state.settings ? Number(state.settings.streamIdleTimeoutSec) : 45;
+    var sec = state && state.settings ? Number(state.settings.streamIdleTimeoutSec) : 0;
     if (!Number.isFinite(sec) || sec <= 0) return 0;
     return Math.round(sec * 1000);
 }
@@ -10556,9 +10571,17 @@ async function initState() {
 
     // Promote any in-flight stream drafts left by a crash/refresh mid-generation.
     try {
-        if (typeof recoverAllStreamingDrafts === 'function' && recoverAllStreamingDrafts()) {
-            if (typeof persistState === 'function') persistState(true);
+        var persistedStreamDrafts = typeof loadPersistedStreamDraftsIntoState === 'function'
+            ? await loadPersistedStreamDraftsIntoState()
+            : [];
+        var recoveredStreamDrafts = typeof recoverAllStreamingDrafts === 'function' && recoverAllStreamingDrafts();
+        var recoveredDraftsPersisted = !recoveredStreamDrafts;
+        if (recoveredStreamDrafts) {
+            recoveredDraftsPersisted = typeof persistState === 'function' && await persistState(true) === true;
             console.log('[Storage] Recovered incomplete streaming draft(s) into messages');
+        }
+        if (recoveredDraftsPersisted && persistedStreamDrafts.length && typeof removePersistedStreamDraftRecords === 'function') {
+            await removePersistedStreamDraftRecords(persistedStreamDrafts);
         }
     } catch (draftErr) {
         console.warn('[Storage] streaming draft recovery failed:', draftErr);
@@ -10721,11 +10744,13 @@ function persistState(immediate) {
     const doPersist = async () => {
         try {
             await StorageService.saveAll(dataToSave);
+            return true;
         } catch (e) {
             // Quota 错误已在 StorageService._handleQuotaExceeded 中处理并导出备份
             if (!StorageService._isQuotaError || !StorageService._isQuotaError(e)) {
                 console.error('[persistState] Save error:', e);
             }
+            return false;
         } finally {
             // 【Storage Fix】每次持久化后立即刷新存储用量显示
             if (typeof updateStorageInfo === 'function') {
@@ -15046,15 +15071,166 @@ function renderMsgTokenMeta(msg) {
 
 // ==================== Stream resilience (idle timeout + draft + UI rehydrate) ====================
 // P0: prevent infinite "waiting for reply", persist partial replies, refill stream bubble after full re-render.
-// Idle timeout seconds come from settings.streamIdleTimeoutSec (default 45; 0 = off).
+// Idle timeout seconds come from settings.streamIdleTimeoutSec (default 0 = off).
 var STREAM_IDLE_TIMEOUT_DEFAULT_SEC = 45;
 var STREAM_IDLE_FORCE_SETTLE_MS = 1200;
-var STREAM_DRAFT_PERSIST_INTERVAL_MS = 2000;
-var STREAM_DRAFT_PERSIST_MIN_CHARS = 120;
+var STREAM_DRAFT_WRITE_INTERVAL_MS = 2000;
 var activeStreamUiState = null;
-var _streamDraftPersistTimer = null;
-var _streamDraftLastPersistAt = 0;
-var _streamDraftLastPersistLen = 0;
+var _pendingStreamDraftWrites = Object.create(null);
+var _streamDraftFlushTimer = null;
+var _streamDraftFlushPromise = Promise.resolve();
+
+// Stream drafts live in a separate database so token updates never clone or
+// write the complete OpenTavern application snapshot.
+var StreamDraftStorage = {
+    dbName: 'OpenTavernStreamDraftDB',
+    storeName: 'drafts',
+    _dbPromise: null,
+    _warned: false,
+
+    _open: function() {
+        if (this._dbPromise) return this._dbPromise;
+        if (typeof indexedDB === 'undefined') return Promise.reject(new Error('IndexedDB not supported'));
+        var self = this;
+        this._dbPromise = new Promise(function(resolve, reject) {
+            var req = indexedDB.open(self.dbName, 1);
+            req.onupgradeneeded = function() {
+                var db = req.result;
+                if (!db.objectStoreNames.contains(self.storeName)) {
+                    db.createObjectStore(self.storeName, { keyPath: 'conversationId' });
+                }
+            };
+            req.onsuccess = function() {
+                var db = req.result;
+                db.onversionchange = function() {
+                    try { db.close(); } catch (_) {}
+                    self._dbPromise = null;
+                };
+                resolve(db);
+            };
+            req.onerror = function() {
+                self._dbPromise = null;
+                reject(req.error || new Error('Stream draft database open failed'));
+            };
+            req.onblocked = function() {
+                self._dbPromise = null;
+                reject(new Error('Stream draft database open blocked'));
+            };
+        });
+        return this._dbPromise;
+    },
+
+    save: async function(record) {
+        if (!record || !record.conversationId || !record.generationId) return;
+        var db = await this._open();
+        return new Promise(function(resolve, reject) {
+            var tx = db.transaction('drafts', 'readwrite');
+            tx.oncomplete = function() { resolve(); };
+            tx.onerror = function() { reject(tx.error || new Error('Stream draft save failed')); };
+            tx.onabort = function() { reject(tx.error || new Error('Stream draft save aborted')); };
+            tx.objectStore('drafts').put(record);
+        });
+    },
+
+    remove: async function(conversationId, generationId) {
+        if (!conversationId) return;
+        var db = await this._open();
+        return new Promise(function(resolve, reject) {
+            var tx = db.transaction('drafts', 'readwrite');
+            var store = tx.objectStore('drafts');
+            tx.oncomplete = function() { resolve(); };
+            tx.onerror = function() { reject(tx.error || new Error('Stream draft delete failed')); };
+            tx.onabort = function() { reject(tx.error || new Error('Stream draft delete aborted')); };
+            if (!generationId) {
+                store.delete(conversationId);
+                return;
+            }
+            var getReq = store.get(conversationId);
+            getReq.onsuccess = function() {
+                var stored = getReq.result;
+                if (!stored || stored.generationId === generationId) store.delete(conversationId);
+            };
+            getReq.onerror = function() { try { tx.abort(); } catch (_) {} };
+        });
+    },
+
+    loadAll: async function() {
+        var db = await this._open();
+        return new Promise(function(resolve, reject) {
+            var tx = db.transaction('drafts', 'readonly');
+            var req = tx.objectStore('drafts').getAll();
+            req.onsuccess = function() { resolve(Array.isArray(req.result) ? req.result : []); };
+            req.onerror = function() { reject(req.error || tx.error || new Error('Stream draft load failed')); };
+            tx.onabort = function() { reject(tx.error || new Error('Stream draft load aborted')); };
+        });
+    },
+
+    clear: async function() {
+        if (_streamDraftFlushTimer) {
+            clearTimeout(_streamDraftFlushTimer);
+            _streamDraftFlushTimer = null;
+        }
+        _pendingStreamDraftWrites = Object.create(null);
+        try { await _streamDraftFlushPromise; } catch (_) {}
+        _pendingStreamDraftWrites = Object.create(null);
+        var db = await this._open();
+        return new Promise(function(resolve, reject) {
+            var tx = db.transaction('drafts', 'readwrite');
+            tx.oncomplete = function() { resolve(); };
+            tx.onerror = function() { reject(tx.error || new Error('Stream draft clear failed')); };
+            tx.onabort = function() { reject(tx.error || new Error('Stream draft clear aborted')); };
+            tx.objectStore('drafts').clear();
+        });
+    },
+
+    warn: function(error) {
+        if (this._warned) return;
+        this._warned = true;
+        console.warn('[StreamDraft] Dedicated draft storage unavailable; using memory-only fallback:', error && error.message);
+    }
+};
+
+function queueStreamDraftWrite(record) {
+    if (!record || !record.conversationId || !record.generationId) return;
+    _pendingStreamDraftWrites[record.conversationId] = record;
+    if (_streamDraftFlushTimer) return;
+    _streamDraftFlushTimer = setTimeout(function() {
+        flushPendingStreamDraftWrites();
+    }, STREAM_DRAFT_WRITE_INTERVAL_MS);
+}
+
+function discardPendingStreamDraftWrite(conversationId, generationId) {
+    var pending = _pendingStreamDraftWrites[conversationId];
+    if (pending && (!generationId || pending.generationId === generationId)) {
+        delete _pendingStreamDraftWrites[conversationId];
+    }
+}
+
+function flushPendingStreamDraftWrites() {
+    if (_streamDraftFlushTimer) {
+        clearTimeout(_streamDraftFlushTimer);
+        _streamDraftFlushTimer = null;
+    }
+    var batch = Object.keys(_pendingStreamDraftWrites).map(function(id) {
+        var record = _pendingStreamDraftWrites[id];
+        delete _pendingStreamDraftWrites[id];
+        return record;
+    });
+    if (!batch.length) return _streamDraftFlushPromise;
+    var writeBatch = function() {
+        return Promise.all(batch.map(function(record) {
+            return StreamDraftStorage.save(record).catch(function(error) {
+                var newer = _pendingStreamDraftWrites[record.conversationId];
+                if (!newer || Number(newer.updatedAt || 0) < Number(record.updatedAt || 0)) {
+                    _pendingStreamDraftWrites[record.conversationId] = record;
+                }
+                StreamDraftStorage.warn(error);
+            });
+        }));
+    };
+    _streamDraftFlushPromise = _streamDraftFlushPromise.then(writeBatch, writeBatch);
+    return _streamDraftFlushPromise;
+}
 
 function getStreamIdleTimeoutSeconds() {
     var ms = typeof getStreamIdleTimeoutMs === 'function' ? getStreamIdleTimeoutMs() : (STREAM_IDLE_TIMEOUT_DEFAULT_SEC * 1000);
@@ -15074,6 +15250,7 @@ function getStreamUiSnapshotForConv(conv) {
         var d = conv.streamingDraft;
         return {
             convId: conv.id,
+            generationId: d.generationId || null,
             content: d.content || '',
             cot: d.cot || '',
             label: d.label || '',
@@ -15088,8 +15265,12 @@ function getStreamUiSnapshotForConv(conv) {
 }
 
 function noteActiveStreamUiState(conv, fullContent, label, fullCot, options) {
+    var generationId = activeStreamUiState && conv && activeStreamUiState.convId === conv.id
+        ? activeStreamUiState.generationId
+        : makeId();
     activeStreamUiState = {
         convId: conv && conv.id ? conv.id : null,
+        generationId: generationId,
         content: fullContent == null ? '' : String(fullContent),
         cot: fullCot == null ? '' : String(fullCot),
         label: label || '',
@@ -15102,25 +15283,46 @@ function noteActiveStreamUiState(conv, fullContent, label, fullCot, options) {
     return activeStreamUiState;
 }
 
-function clearStreamingDraft(conv, shouldPersist) {
-    if (_streamDraftPersistTimer) {
-        clearTimeout(_streamDraftPersistTimer);
-        _streamDraftPersistTimer = null;
-    }
-    _streamDraftLastPersistAt = 0;
-    _streamDraftLastPersistLen = 0;
+function clearStreamingDraft(conv, shouldPersist, generationId) {
+    var draft = conv && conv.streamingDraft && typeof conv.streamingDraft === 'object' ? conv.streamingDraft : null;
+    var resolvedGenerationId = generationId || (draft && draft.generationId) ||
+        (activeStreamUiState && conv && activeStreamUiState.convId === conv.id ? activeStreamUiState.generationId : null);
     var hadDraft = !!(conv && Object.prototype.hasOwnProperty.call(conv, 'streamingDraft'));
+    // Start writing the latest queued draft before removing it from memory. If
+    // the formal message save fails, this small record remains crash-recoverable.
+    var draftFlushPromise = flushPendingStreamDraftWrites();
     if (hadDraft) delete conv.streamingDraft;
-    if (!conv || (activeStreamUiState && activeStreamUiState.convId === conv.id)) {
+    if (!conv || (activeStreamUiState && activeStreamUiState.convId === conv.id &&
+        (!resolvedGenerationId || activeStreamUiState.generationId === resolvedGenerationId))) {
         clearActiveStreamUiState();
     }
-    // Default: schedule a debounced persist so emptied draft does not come back after refresh.
-    if (hadDraft && shouldPersist !== false) {
-        try { persistState(shouldPersist === true); } catch (e) {}
+    var persistenceRequired = shouldPersist === true || (hadDraft && shouldPersist !== false);
+    var persistPromise = Promise.resolve(true);
+    if (persistenceRequired) {
+        try { persistPromise = Promise.resolve(persistState(true)); } catch (e) { persistPromise = Promise.resolve(false); }
     }
+    if (!conv || !conv.id) {
+        return Promise.all([persistPromise, draftFlushPromise]).then(function(results) {
+            return !persistenceRequired || results[0] === true;
+        });
+    }
+    return Promise.all([persistPromise, draftFlushPromise]).then(function(results) {
+        if (persistenceRequired && results[0] !== true) {
+            // A failed draft write was re-queued by the flush path. Retry once
+            // so a simultaneous main-snapshot failure still has recovery data.
+            return flushPendingStreamDraftWrites().then(function() { return false; });
+        }
+        discardPendingStreamDraftWrite(conv.id, resolvedGenerationId);
+        return StreamDraftStorage.remove(conv.id, resolvedGenerationId);
+    }).then(function(result) {
+        return result === false ? false : true;
+    }).catch(function(error) {
+        StreamDraftStorage.warn(error);
+        return false;
+    });
 }
 
-function scheduleStreamingDraftPersist(conv, uiState) {
+function updateStreamingDraftInMemory(conv, uiState) {
     if (!conv || !uiState) return;
     var content = uiState.content || '';
     var cot = uiState.cot || '';
@@ -15128,6 +15330,7 @@ function scheduleStreamingDraftPersist(conv, uiState) {
 
     var opts = uiState.options || {};
     conv.streamingDraft = {
+        generationId: uiState.generationId,
         content: content,
         cot: cot,
         label: uiState.label || '',
@@ -15138,37 +15341,88 @@ function scheduleStreamingDraftPersist(conv, uiState) {
         continueMsgId: opts.continueMsgId || null,
         updatedAt: Date.now()
     };
+    queueStreamDraftWrite({
+        conversationId: conv.id,
+        generationId: conv.streamingDraft.generationId,
+        content: conv.streamingDraft.content,
+        cot: conv.streamingDraft.cot,
+        label: conv.streamingDraft.label,
+        speaker: conv.streamingDraft.speaker,
+        committedPrefix: conv.streamingDraft.committedPrefix,
+        continueMsgId: conv.streamingDraft.continueMsgId,
+        updatedAt: conv.streamingDraft.updatedAt
+    });
+}
 
-    var len = content.length + cot.length;
-    var now = Date.now();
-    var dueByTime = !_streamDraftLastPersistAt || (now - _streamDraftLastPersistAt) >= STREAM_DRAFT_PERSIST_INTERVAL_MS;
-    var dueByChars = (len - _streamDraftLastPersistLen) >= STREAM_DRAFT_PERSIST_MIN_CHARS;
+function messageHasStreamGeneration(msg, generationId) {
+    if (!msg || !generationId) return false;
+    if (msg._streamGenerationId === generationId) return true;
+    return Array.isArray(msg._streamGenerationIds) && msg._streamGenerationIds.indexOf(generationId) >= 0;
+}
 
-    function flushDraft() {
-        _streamDraftPersistTimer = null;
-        _streamDraftLastPersistAt = Date.now();
-        _streamDraftLastPersistLen = len;
-        try { persistState(); } catch (e) {}
-    }
-
-    if (dueByTime || dueByChars) {
-        if (_streamDraftPersistTimer) {
-            clearTimeout(_streamDraftPersistTimer);
-            _streamDraftPersistTimer = null;
-        }
-        flushDraft();
+function attachStreamGeneration(msg, generationId) {
+    if (!msg || !generationId || messageHasStreamGeneration(msg, generationId)) return;
+    if (!msg._streamGenerationId && !Array.isArray(msg._streamGenerationIds)) {
+        msg._streamGenerationId = generationId;
         return;
     }
+    var ids = Array.isArray(msg._streamGenerationIds) ? msg._streamGenerationIds.slice() : [];
+    if (msg._streamGenerationId && ids.indexOf(msg._streamGenerationId) < 0) ids.push(msg._streamGenerationId);
+    if (ids.indexOf(generationId) < 0) ids.push(generationId);
+    msg._streamGenerationIds = ids;
+}
 
-    if (!_streamDraftPersistTimer) {
-        _streamDraftPersistTimer = setTimeout(flushDraft, STREAM_DRAFT_PERSIST_INTERVAL_MS);
+function conversationHasStreamGeneration(conv, generationId) {
+    if (!conv || !generationId) return false;
+    return (conv.messages || []).some(function(msg) {
+        return messageHasStreamGeneration(msg, generationId);
+    });
+}
+
+async function loadPersistedStreamDraftsIntoState() {
+    var drafts;
+    try {
+        drafts = await StreamDraftStorage.loadAll();
+    } catch (error) {
+        StreamDraftStorage.warn(error);
+        return [];
     }
+    drafts.forEach(function(draft) {
+        if (!draft || !draft.conversationId || !draft.generationId) return;
+        var conv = state.conversations && state.conversations[draft.conversationId];
+        if (!conv) return;
+        var current = conv.streamingDraft;
+        if (!current || Number(draft.updatedAt || 0) >= Number(current.updatedAt || 0)) {
+            conv.streamingDraft = {
+                generationId: draft.generationId,
+                content: draft.content || '',
+                cot: draft.cot || '',
+                label: draft.label || '',
+                speaker: draft.speaker || null,
+                committedPrefix: draft.committedPrefix || '',
+                continueMsgId: draft.continueMsgId || null,
+                updatedAt: draft.updatedAt || Date.now()
+            };
+        }
+    });
+    return drafts;
+}
+
+function removePersistedStreamDraftRecords(records) {
+    return Promise.all((records || []).map(function(record) {
+        if (!record || !record.conversationId) return Promise.resolve();
+        return StreamDraftStorage.remove(record.conversationId, record.generationId).catch(function(error) {
+            StreamDraftStorage.warn(error);
+        });
+    }));
 }
 
 function recoverStreamingDraft(conv) {
     if (!conv || !conv.streamingDraft || typeof conv.streamingDraft !== 'object') return false;
     var draft = conv.streamingDraft;
     delete conv.streamingDraft;
+
+    if (draft.generationId && conversationHasStreamGeneration(conv, draft.generationId)) return false;
 
     var content = draft.content == null ? '' : String(draft.content);
     var cot = draft.cot == null ? '' : String(draft.cot);
@@ -15190,6 +15444,7 @@ function recoverStreamingDraft(conv) {
                 if (cot) contMsg.cot = cot;
                 else if (contMsg.cot && !cot) { /* keep existing cot if draft empty */ }
                 contMsg.incomplete = true;
+                attachStreamGeneration(contMsg, draft.generationId);
                 ensureMessageIdentity(contMsg, contMsg.stage || 'main');
                 try { ensureResponseVersions(conv, contMsg); } catch (e) {}
                 conv.updated = Date.now();
@@ -15212,6 +15467,7 @@ function recoverStreamingDraft(conv) {
         createdAt: draft.updatedAt || Date.now(),
         incomplete: true
     };
+    attachStreamGeneration(pushObj, draft.generationId);
     if (cot) pushObj.cot = cot;
     if (draft.speaker) pushObj.speaker = draft.speaker;
     conv.messages.push(pushObj);
@@ -15238,15 +15494,13 @@ function rehydrateStreamingBubbleFromState(conv) {
     updateStreamingBubble(snap.content, conv, snap.label, snap.cot, snap.options || null, { skipDraft: false, fromRehydrate: true });
 }
 
-function notifyStreamIdleTimeout() {
-    try {
-        var secs = getStreamIdleTimeoutSeconds() || STREAM_IDLE_TIMEOUT_DEFAULT_SEC;
-        var msg = t('stream_idle_timeout');
-        if (msg && msg.indexOf('{s}') >= 0) {
-            msg = msg.replace('{s}', String(secs));
-        }
-        alert(msg || ('Stream stalled for ' + secs + 's. Partial reply kept when possible.'));
-    } catch (e) {}
+function createStreamIdleTimeoutError() {
+    var secs = getStreamIdleTimeoutSeconds() || STREAM_IDLE_TIMEOUT_DEFAULT_SEC;
+    var msg = t('stream_idle_timeout');
+    if (msg && msg.indexOf('{s}') >= 0) msg = msg.replace('{s}', String(secs));
+    var err = new Error(msg || ('Stream stalled for ' + secs + 's. Partial reply kept when possible.'));
+    err.name = 'StreamIdleTimeoutError';
+    return err;
 }
 
 function createStreamLifecycle(onToken, onComplete, onError) {
@@ -15272,15 +15526,8 @@ function createStreamLifecycle(onToken, onComplete, onError) {
         if (settled) return;
         settled = true;
         clearIdleTimers();
-        try {
-            if (kind === 'complete') onComplete(a, b, c);
-            else onError(a);
-        } finally {
-            if (idleTimedOut && kind === 'complete') {
-                // Defer so UI can unlock first.
-                setTimeout(notifyStreamIdleTimeout, 0);
-            }
-        }
+        if (kind === 'complete') onComplete(a, b, c);
+        else onError(a);
     }
 
     function armIdle(abortFn) {
@@ -15300,7 +15547,8 @@ function createStreamLifecycle(onToken, onComplete, onError) {
             try {
                 if (typeof abortFn === 'function') abortFn();
             } catch (e) {}
-            // If abort never settles the stream (hung reader / WebLLM), force-complete with partial.
+            // If abort never settles the stream (hung reader / WebLLM), fail through
+            // the partial-reply salvage path instead of pretending it completed.
             if (forceTimer) clearTimeout(forceTimer);
             forceTimer = setTimeout(function() {
                 if (settled) return;
@@ -15310,7 +15558,7 @@ function createStreamLifecycle(onToken, onComplete, onError) {
                     state.abortController = null;
                     state._webllmAbort = null;
                 } catch (e2) {}
-                settle('complete', fullContent || '', fullCot || '', null);
+                settle('error', createStreamIdleTimeoutError());
             }, STREAM_IDLE_FORCE_SETTLE_MS);
         }, timeoutMs);
     }
@@ -15496,7 +15744,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                     var abortParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
                     var abortUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
                     life.noteText(abortParts.content, abortParts.cot);
-                    life.complete(abortParts.content, abortParts.cot, abortUsage);
+                    if (life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
+                    else life.complete(abortParts.content, abortParts.cot, abortUsage);
                 } else {
                     life.noteText(fullContent, fullCot);
                     life.error(e);
@@ -15509,7 +15758,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         state.isGenerating = false;
         appStore.notify('isGenerating');
         state.abortController = null;
-        if (e.name === 'AbortError') life.complete('', '', null);
+        if (e.name === 'AbortError' && life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
+        else if (e.name === 'AbortError') life.complete('', '', null);
         else life.error(e);
     });
 }
@@ -15892,7 +16142,8 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         state._webllmAbort = null;
         var finalParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
         life.noteText(finalParts.content, finalParts.cot);
-        life.complete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
+        if (life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
+        else life.complete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
     } catch (e) {
         if (life.isSettled()) return;
         state.isGenerating = false;
@@ -15901,7 +16152,8 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         if (aborted || (e && e.name === 'AbortError')) {
             var abortParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
             life.noteText(abortParts.content, abortParts.cot);
-            life.complete(abortParts.content, abortParts.cot, buildWebLLMUsage(abortParts.content, abortParts.cot));
+            if (life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
+            else life.complete(abortParts.content, abortParts.cot, buildWebLLMUsage(abortParts.content, abortParts.cot));
         } else {
             life.noteText(fullContent, fullCot);
             life.error(e);
@@ -15924,12 +16176,13 @@ async function streamChatWebLLM(onToken, onComplete, onError) {
 }
 
 function stopGeneration() {
-    // Flush in-progress draft immediately so refresh mid-stop still keeps partial text.
+    // Flush only the small dedicated draft before aborting. The completion/error
+    // path persists the finalized application state once the request settles.
     try {
         var conv = getActiveConv();
         if (conv && activeStreamUiState && activeStreamUiState.convId === conv.id) {
-            scheduleStreamingDraftPersist(conv, activeStreamUiState);
-            persistState(true);
+            updateStreamingDraftInMemory(conv, activeStreamUiState);
+            flushPendingStreamDraftWrites();
         }
     } catch (e) {}
     if (state.abortController) {
@@ -16285,7 +16538,7 @@ function updateStreamingBubble(fullContent, conv, label, fullCot, options, meta)
     meta = meta || {};
     var ui = noteActiveStreamUiState(conv, fullContent, label, fullCot, options);
     if (!meta.skipDraft) {
-        scheduleStreamingDraftPersist(conv, ui);
+        updateStreamingDraftInMemory(conv, ui);
     }
     var scrollSnapshot = captureMessagesScroll(container);
     var streamingEl = document.getElementById('streamingContent');
@@ -16320,6 +16573,8 @@ function updateStreamingBubble(fullContent, conv, label, fullCot, options, meta)
 }
 function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentId, fullCot, usageMeta) {
     if (!conv || !fullContent) return null;
+    var streamSnap = getStreamUiSnapshotForConv(conv);
+    var streamGenerationId = streamSnap && streamSnap.generationId;
     var pending = conv._pendingResponseRegeneration;
     var expectedStage = stage === 'second' ? 'second' : 'main';
     if (pending && pending.stage !== expectedStage) pending = null;
@@ -16328,6 +16583,7 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     if (speakerForMsg) pushObj.speaker = speakerForMsg;
     if (stage) pushObj.stage = stage;
     if (parentId) pushObj.parentId = parentId;
+    attachStreamGeneration(pushObj, streamGenerationId);
     // Always store when present (display gated separately). Legacy messages simply omit this field.
     var normalizedUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
     if (normalizedUsage) pushObj.usage = normalizedUsage;
@@ -16352,10 +16608,8 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
         var parent = conv.messages.find(function(msg) { return msg && msg.id === parentId; });
         if (parent) syncActiveResponseVersion(conv, parent);
     }
-    if (conv.streamingDraft) delete conv.streamingDraft;
-    clearActiveStreamUiState();
     conv.updated = Date.now();
-    persistState();
+    clearStreamingDraft(conv, true, streamGenerationId);
     emitTavernEvent(frontendEventNames.MESSAGE_RECEIVED, { chatId: conv.id, messageId: pushObj.id, message: cloneJsonData(pushObj) });
     appendFinalAssistantMessage(conv, fullContent, fullCot);
     renderTokenBar();
@@ -16384,11 +16638,10 @@ function salvagePartialAssistantOnError(conv) {
             msg.content = content;
             if (cot) msg.cot = cot;
             msg.incomplete = true;
-            if (conv.streamingDraft) delete conv.streamingDraft;
-            clearActiveStreamUiState();
+            attachStreamGeneration(msg, snap.generationId);
             conv.updated = Date.now();
             conv._lastRenderedVisibleCount = 0;
-            persistState();
+            clearStreamingDraft(conv, true, snap.generationId);
             return msg;
         }
     }
@@ -16431,8 +16684,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                 updateStreamingBubble(fullContent, conv, t('two_stage_sender') || '第二阶段', fullCot);
             },
             function onComplete(fullContent, fullCot, usageMeta) {
-                clearStreamingMessageDom();
-                var c = getActiveConv();
+                var c = state.conversations && state.conversations[conv.id];
                 if (c && fullContent) {
                     var speaker = firstStageMessage.speaker || null;
                     finishAssistantMessage(c, fullContent, speaker, 'second', firstStageMessage.id, fullCot, usageMeta);
@@ -16440,15 +16692,15 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                     clearStreamingDraft(c, true);
                     restoreFailedResponseRegeneration(c);
                 }
+                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 if (onDone) onDone(null);
             },
             function onError(err) {
-                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
-                var c = getActiveConv();
+                var c = state.conversations && state.conversations[conv.id];
                 var snap = getStreamUiSnapshotForConv(c);
                 if (c && snap && (snap.content || snap.cot)) {
                     finishAssistantMessage(
@@ -16462,9 +16714,9 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                     );
                 } else if (c) {
                     restoreFailedResponseRegeneration(c);
-                    if (c.streamingDraft) delete c.streamingDraft;
-                    clearActiveStreamUiState();
+                    clearStreamingDraft(c, true);
                 }
+                clearStreamingMessageDom();
                 renderMessagesOnly();
                 alert('第二阶段生成失败：' + (err.message || err));
                 if (onDone) onDone(err);
@@ -16509,9 +16761,10 @@ function completeGenerationTurn(conv) {
     }
 }
 
-function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
-    clearStreamingMessageDom();
-    var conv = getActiveConv();
+function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expectedConv) {
+    var conv = expectedConv && state.conversations
+        ? state.conversations[expectedConv.id]
+        : getActiveConv();
     if (!conv || !fullContent) {
         if (conv) {
             // Idle/abort with zero tokens: drop draft and restore any regen snapshot.
@@ -16522,6 +16775,7 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
         }
         state.isGenerating = false;
         appStore.notify('isGenerating');
+        clearStreamingMessageDom();
         return;
     }
 
@@ -16529,6 +16783,7 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta) {
         ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv))
         : null;
     var firstStageMsg = finishAssistantMessage(conv, fullContent, speakerForMsg, 'main', null, fullCot, usageMeta);
+    clearStreamingMessageDom();
 
     if (state.settings.twoStageEnabled && firstStageMsg) {
         runSecondStageGeneration(firstStageMsg, function() {
@@ -20774,6 +21029,10 @@ async function loadConversation(id) {
 
 async function deleteConversation(id) {
     if (!await showGlassConfirm(t('delete_confirm'), { title: '\u5220\u9664\u5bf9\u8bdd', danger: true, okText: '\u5220\u9664' })) return;
+    discardPendingStreamDraftWrite(id);
+    try { await _streamDraftFlushPromise; } catch (_) {}
+    discardPendingStreamDraftWrite(id);
+    try { await StreamDraftStorage.remove(id); } catch (error) { StreamDraftStorage.warn(error); }
     delete state.conversations[id];
     state.conversationOrder = state.conversationOrder.filter(function(x) { return x !== id; });
     if (state.activeConvId === id) {
@@ -24886,8 +25145,7 @@ function continueMessage(actualIdx) {
                 });
             },
             function onComplete(fullContent, fullCot, usageMeta) {
-                clearStreamingMessageDom();
-
+                var streamSnap = getStreamUiSnapshotForConv(conv);
                 delete conv._continueHideMsgId;
 
                 // Abort with no tokens keeps the original text
@@ -24901,11 +25159,11 @@ function continueMessage(actualIdx) {
                 if (conv.mvu) rebuildMvuSnapshots(conv);
                 emitMvuEventsForContent(conv, msg, continued);
                 syncActiveResponseVersion(conv, msg);
-                if (conv.streamingDraft) delete conv.streamingDraft;
-                clearActiveStreamUiState();
+                attachStreamGeneration(msg, streamSnap && streamSnap.generationId);
                 conv.updated = Date.now();
                 conv._lastRenderedVisibleCount = 0;
-                persistState();
+                clearStreamingDraft(conv, true, streamSnap && streamSnap.generationId);
+                clearStreamingMessageDom();
 
                 var c = getActiveConv();
                 if (!c || c.id !== conv.id) {
@@ -24926,7 +25184,6 @@ function continueMessage(actualIdx) {
                 }
             },
             function onError(err) {
-                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 // Keep partial continuation if any tokens arrived before the error.
@@ -24937,6 +25194,7 @@ function continueMessage(actualIdx) {
                     renderMessagesOnly();
                     renderConversationListOnly();
                 }
+                clearStreamingMessageDom();
                 alert('Error: ' + (err.message || err));
             }
         );
@@ -24998,14 +25256,16 @@ function regenerateMessage(actualIdx) {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            handlePrimaryAssistantComplete,
+            function onComplete(fullContent, fullCot, usageMeta) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            },
             function onError(err) {
-                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 if (!salvagePartialAssistantOnError(conv)) {
                     restoreFailedResponseRegeneration(conv);
                 }
+                clearStreamingMessageDom();
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }
@@ -25485,14 +25745,16 @@ function generateAfterUserEdit(conv) {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            handlePrimaryAssistantComplete,
+            function onComplete(fullContent, fullCot, usageMeta) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            },
             function onError(err) {
-                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 if (!salvagePartialAssistantOnError(conv)) {
                     restoreFailedResponseRegeneration(conv);
                 }
+                clearStreamingMessageDom();
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }
@@ -25706,14 +25968,16 @@ function sendMessage() {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            handlePrimaryAssistantComplete,
+            function onComplete(fullContent, fullCot, usageMeta) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            },
             function onError(err) {
-                clearStreamingMessageDom();
                 state.isGenerating = false;
                 appStore.notify('isGenerating');
                 if (!salvagePartialAssistantOnError(conv)) {
                     restoreFailedResponseRegeneration(conv);
                 }
+                clearStreamingMessageDom();
                 renderMessagesOnly();
                 alert('Error: ' + (err.message || err));
             }

@@ -31,6 +31,7 @@ const largeState = {
     conversations: {
         big: {
             id: 'big',
+            streamingDraft: { generationId: 'active-stream', content: 'partial reply' },
             mvu: { initial: { stat_data: { score: 0 } }, current: { stat_data: { score: 999 } } },
             messages: Array.from({ length: 1000 }, (_, index) => ({
                 id: 'm-' + index,
@@ -51,6 +52,7 @@ assert.ok(prepared.bytes < 1_000_000, 'Derived MVU data must not contribute to p
 assert.equal(prepared.data.conversations.big.messages[0].mvuSnapshot, undefined);
 assert.equal(prepared.data.conversations.big.messages[0].mvuSwipeSnapshots, undefined);
 assert.equal(prepared.data.conversations.big.messages[0].responseVersions[0].message.mvuSnapshot, undefined);
+assert.equal(prepared.data.conversations.big.streamingDraft, undefined, 'Streaming drafts belong only in the dedicated draft database');
 assert.ok(largeState.conversations.big.messages[0].mvuSnapshot, 'Preparing persistence must not mutate live state');
 
 assert.equal(context.stripDerivedMvuData(largeState), true);
@@ -68,5 +70,33 @@ const infoEnd = source.indexOf('async clearAllData()', infoStart);
 assert.ok(infoStart >= 0 && infoEnd > infoStart, 'Missing StorageService.getStorageInfo');
 assert.doesNotMatch(source.slice(infoStart, infoEnd), /JSON\.stringify/);
 assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /_readNewestStoredSnapshotNoSync/);
+
+const streamDraftSource = extractFunction('updateStreamingDraftInMemory');
+assert.match(streamDraftSource, /conv\.streamingDraft\s*=/, 'Streaming tokens should still update the in-memory recovery draft');
+assert.doesNotMatch(streamDraftSource, /persistState|StorageService|setTimeout/, 'Streaming token updates must not persist the full application snapshot');
+
+const defaultSettingsSource = extractFunction('defaultSettings');
+assert.match(defaultSettingsSource, /streamIdleTimeoutSec:\s*0/, 'Stream idle timeout must be disabled by default');
+
+const timeoutContext = {
+    Number,
+    Math,
+    state: { settings: { streamIdleTimeoutSec: 45 } },
+    defaultSettings: () => ({ streamIdleTimeoutSec: 0 }),
+    clampNumber: (value, min, max, fallback) => Math.min(max, Math.max(min, Number.isFinite(Number(value)) ? Number(value) : fallback))
+};
+vm.createContext(timeoutContext);
+vm.runInContext(extractFunction('ensureStreamIdleTimeoutSettings'), timeoutContext);
+timeoutContext.ensureStreamIdleTimeoutSettings();
+assert.equal(timeoutContext.state.settings.streamIdleTimeoutSec, 0, 'Previously persisted 45s default must migrate to disabled');
+assert.equal(timeoutContext.state.settings.streamIdleTimeoutSafeDefaultApplied, true);
+
+timeoutContext.state.settings = { streamIdleTimeoutSec: 120 };
+timeoutContext.ensureStreamIdleTimeoutSettings();
+assert.equal(timeoutContext.state.settings.streamIdleTimeoutSec, 120, 'Explicit non-default timeout values must be preserved');
+
+const lifecycleSource = extractFunction('createStreamLifecycle');
+assert.match(lifecycleSource, /settle\('error', createStreamIdleTimeoutError\(\)\)/, 'Idle timeout must use the error salvage path');
+assert.doesNotMatch(lifecycleSource, /settle\('complete', fullContent \|\| '', fullCot \|\| '', null\)/, 'Idle timeout must not masquerade as a normal completion');
 
 console.log('large-storage-snapshot: all assertions passed');
