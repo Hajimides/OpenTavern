@@ -17690,7 +17690,6 @@ function newConversation(charOrChars) {
     state.conversations[conv.id] = conv;
     state.conversationOrder.unshift(conv.id);
     state.activeConvId = conv.id;
-    emitTavernEvent(frontendEventNames.CHAT_CHANGED, { chatId: conv.id });
     if (conv._wiBudgetWarning) conv._wiBudgetWarning = false;
     conv._lastRenderedVisibleCount = 0;
     conv._showAllMessages = false;
@@ -17698,10 +17697,14 @@ function newConversation(charOrChars) {
     conv._historyScrollHandler = null;
     conv._wiCache = null;
 
+    // Clear old chat DOM before re-render so greeting / first message paints on a clean container.
     if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
 
     persistState();
-    emitTavernEvent(frontendEventNames.CHAT_CHANGED, { chatId: id });
+    // Must use conv.id (not a bare `id`) — an undefined ReferenceError here used to abort
+    // before requestRender, so in-chat "new conversation" wiped the UI while state still
+    // had the greeting (re-entering from the library re-rendered it correctly).
+    emitTavernEvent(frontendEventNames.CHAT_CHANGED, { chatId: conv.id });
     requestRender('activeConvId');
     renderTokenBar();
 
