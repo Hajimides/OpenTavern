@@ -2640,6 +2640,17 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 </label>
             </div>
             <hr class="border-white/5">
+            <div class="flex items-center justify-between">
+                <div>
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_stream_enabled_label">启用串流</label>
+                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_enabled_hint">默认开启。开启后边生成边显示回复；关闭后等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。</p>
+                </div>
+                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                    <input type="checkbox" id="streamEnabled" class="sr-only peer" checked>
+                    <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                </label>
+            </div>
+            <hr class="border-white/5">
             <div class="glass rounded-2xl p-3 border border-white/5">
                 <div class="flex items-center justify-between gap-3">
                     <div>
@@ -4899,6 +4910,8 @@ var i18n = {
         settings_show_msg_token_usage_hint: '启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。',
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 来提交',
         settings_submit_cmd_enter_hint: '启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。',
+        settings_stream_enabled_label: '启用串流',
+        settings_stream_enabled_hint: '默认开启。开启后边生成边显示回复；关闭后等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。',
         settings_stream_anim_label: '流式文字动画',
         settings_stream_anim_hint: '默认关闭。开启后仅对「新出现的 token」播放进入动画（不重播已有文字）。效能模式或系统「减少动态效果」开启时自动关闭。长回复建议保持关闭。',
         settings_stream_anim_effect: '动画效果',
@@ -5499,6 +5512,8 @@ var i18n = {
         settings_show_msg_token_usage_hint: '啟用後在助手氣泡下方顯示本輪輸入/輸出 Token 與生成速度。僅控制介面顯示；有 API 資料時仍會寫入訊息，舊訊息無資料則不顯示。預設關閉。',
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 來提交',
         settings_submit_cmd_enter_hint: '啟用後，按 Cmd+Enter（或 Ctrl+Enter）提交訊息；單獨按 Enter 會換行。預設開啟。',
+        settings_stream_enabled_label: '啟用串流',
+        settings_stream_enabled_hint: '預設開啟。開啟後邊生成邊顯示回覆；關閉後等待完整回覆一次性顯示。部分不支援串流的介面或網路不穩定時可關閉。',
         settings_stream_anim_label: '串流文字動畫',
         settings_stream_anim_hint: '預設關閉。開啟後僅對「新出現的 token」播放進入動畫（不重播既有文字）。效能模式或系統「減少動態效果」開啟時自動關閉。長回覆建議保持關閉。',
         settings_stream_anim_effect: '動畫效果',
@@ -6051,6 +6066,8 @@ var i18n = {
         settings_show_msg_token_usage_hint: 'When enabled, show prompt/completion tokens and generation speed under assistant bubbles. Display only — usage is still stored when the API provides it; older messages without data stay hidden. Off by default.',
         settings_submit_cmd_enter_label: 'Require Cmd+Enter to send',
         settings_submit_cmd_enter_hint: 'When enabled, press Cmd+Enter (or Ctrl+Enter) to send; Enter inserts a new line. On by default.',
+        settings_stream_enabled_label: 'Enable streaming',
+        settings_stream_enabled_hint: 'On by default. When enabled, replies appear token by token; when off, the full reply is shown at once. Turn off for APIs without stream support or unstable networks.',
         settings_stream_anim_label: 'Streaming text animation',
         settings_stream_anim_hint: 'Off by default. When enabled, only newly arrived tokens animate (never replays existing text). Auto-disables in Performance Mode or when the OS prefers reduced motion. Keep off for long replies.',
         settings_stream_anim_effect: 'Effect',
@@ -8375,6 +8392,9 @@ function defaultSettings() {
         // 需要 Cmd/Ctrl+Enter 提交消息；Enter 仅换行（默认开启）
         submitWithCmdEnter: true,
 
+        // 启用 API 串流（SSE）；关闭则非流式一次返回完整回复。默认开启。
+        streamEnabled: true,
+
         // 流式文字动画：仅对新出现的 token 做进入动画（默认关闭，避免长回复主线程卡顿）。
         // unit 默认 token：若用户自行开启，优先用 token 批次而非逐字。
         streamTextAnimEnabled: false,
@@ -10637,6 +10657,10 @@ async function initState() {
     // 旧存档无此字段时默认开启：Cmd/Ctrl+Enter 提交，Enter 换行
     if (typeof state.settings.submitWithCmdEnter !== 'boolean') {
         state.settings.submitWithCmdEnter = true;
+    }
+    // 旧存档无此字段时默认开启串流
+    if (typeof state.settings.streamEnabled !== 'boolean') {
+        state.settings.streamEnabled = true;
     }
     ensureStreamTextAnimSettings();
     if (typeof ensureStreamIdleTimeoutSettings === 'function') ensureStreamIdleTimeoutSettings();
@@ -15635,6 +15659,10 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     messages = stripInternalMessageMetadata(messages);
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
+    // requestOptions.stream 可强制覆盖；否则读设置（默认开启）
+    var useStream = requestOptions.stream === true
+        ? true
+        : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
     var payload = {
         model: settings.model,
         messages: messages,
@@ -15643,13 +15671,77 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
         presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
-        stream: true
+        stream: useStream
     };
     // OpenAI-compatible: include usage on the final SSE chunk. Skip for Ollama-style endpoints.
-    if (!shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
+    if (useStream && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
         payload.stream_options = { include_usage: true };
     }
 
+    function finishGenerating() {
+        state.isGenerating = false;
+        appStore.notify('isGenerating');
+        state.abortController = null;
+    }
+
+    function handleApiHttpError(response) {
+        return response.text().then(function(text) {
+            var errMsg = 'API Error ' + response.status;
+            try {
+                var errJson = JSON.parse(text);
+                if (errJson.error && errJson.error.message) errMsg += ': ' + errJson.error.message;
+            } catch(e) {
+                if (text) errMsg += ': ' + text.slice(0, 200);
+            }
+            finishGenerating();
+            life.error(new Error(errMsg));
+        });
+    }
+
+    // ---- 非串流：一次返回完整回复 ----
+    if (!useStream) {
+        var nonStreamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + settings.apiKey
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        }).then(function(response) {
+            if (life.isSettled()) return;
+            if (!response.ok) return handleApiHttpError(response);
+            return response.json().then(function(data) {
+                if (life.isSettled()) return;
+                finishGenerating();
+                if (data && data.error && data.error.message) {
+                    life.error(new Error(data.error.message));
+                    return;
+                }
+                var message = data && data.choices && data.choices[0] && data.choices[0].message;
+                var fullContent = message && message.content != null ? String(message.content) : '';
+                var fullCot = captureCot ? extractCotDelta(message) : '';
+                var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
+                var elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - nonStreamStartedAt;
+                var usageMeta = finalizeUsageMeta(parseApiUsage(data), elapsed);
+                life.noteText(parts.content, parts.cot);
+                if (parts.content || parts.cot) {
+                    life.token(parts.content, parts.content, parts.cot);
+                }
+                life.complete(parts.content, parts.cot, usageMeta);
+            });
+        }).catch(function(e) {
+            if (life.isSettled()) return;
+            finishGenerating();
+            if (e.name === 'AbortError' && life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
+            else if (e.name === 'AbortError') life.complete('', '', null);
+            else life.error(e);
+        });
+        return;
+    }
+
+    // ---- 串流：SSE 逐 token ----
     fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -15661,19 +15753,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     }).then(function(response) {
         if (life.isSettled()) return;
         if (!response.ok) {
-            return response.text().then(function(text) {
-                var errMsg = 'API Error ' + response.status;
-                try {
-                    var errJson = JSON.parse(text);
-                    if (errJson.error && errJson.error.message) errMsg += ': ' + errJson.error.message;
-                } catch(e) {
-                    if (text) errMsg += ': ' + text.slice(0, 200);
-                }
-                state.isGenerating = false;
-                appStore.notify('isGenerating');
-                state.abortController = null;
-                life.error(new Error(errMsg));
-            });
+            return handleApiHttpError(response);
         }
 
         var reader = response.body.getReader();
@@ -15691,9 +15771,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
         function completeStream() {
             if (life.isSettled()) return;
-            state.isGenerating = false;
-            appStore.notify('isGenerating');
-            state.abortController = null;
+            finishGenerating();
             var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
             var usageMeta = finalizeUsageMeta(lastUsage, streamElapsedMs());
             life.noteText(finalParts.content, finalParts.cot);
@@ -15749,9 +15827,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 pump();
             }).catch(function(e) {
                 if (life.isSettled()) return;
-                state.isGenerating = false;
-                appStore.notify('isGenerating');
-                state.abortController = null;
+                finishGenerating();
                 if (e.name === 'AbortError') {
                     var abortParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
                     var abortUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
@@ -15767,9 +15843,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         pump();
     }).catch(function(e) {
         if (life.isSettled()) return;
-        state.isGenerating = false;
-        appStore.notify('isGenerating');
-        state.abortController = null;
+        finishGenerating();
         if (e.name === 'AbortError' && life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
         else if (e.name === 'AbortError') life.complete('', '', null);
         else life.error(e);
@@ -16089,6 +16163,9 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     var settings = state.settings;
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
+    var useStream = requestOptions.stream === true
+        ? true
+        : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
     var req = {
         messages: messages,
         max_tokens: requestOptions.maxTokens || settings.maxTokens || 8192,
@@ -16096,7 +16173,7 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
         presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : (typeof settings.topP === 'number' ? settings.topP : 0.9),
-        stream: true
+        stream: useStream
     };
 
     var life = createStreamLifecycle(onToken, onComplete, onError);
@@ -16118,6 +16195,12 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         return now - streamStartedAt;
     }
 
+    function finishWebLLMGenerating() {
+        state.isGenerating = false;
+        appStore.notify('isGenerating');
+        state._webllmAbort = null;
+    }
+
     function buildWebLLMUsage(content, cot) {
         var apiUsage = finalizeUsageMeta(lastUsage, streamElapsedMs());
         if (apiUsage) return apiUsage;
@@ -16126,6 +16209,28 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     }
 
     try {
+        if (!useStream) {
+            // 非串流：WebLLM 返回完整 completion 对象
+            const result = await webllmEngine.chat.completions.create(req);
+            if (life.isSettled()) return;
+            finishWebLLMGenerating();
+            if (aborted) {
+                life.complete('', '', null);
+                return;
+            }
+            var message = result && result.choices && result.choices[0] && result.choices[0].message;
+            fullContent = message && message.content != null ? String(message.content) : '';
+            fullCot = captureCot ? extractCotDelta(message) : '';
+            lastUsage = parseApiUsage(result);
+            var nonStreamParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
+            life.noteText(nonStreamParts.content, nonStreamParts.cot);
+            if (nonStreamParts.content || nonStreamParts.cot) {
+                life.token(nonStreamParts.content, nonStreamParts.content, nonStreamParts.cot);
+            }
+            life.complete(nonStreamParts.content, nonStreamParts.cot, buildWebLLMUsage(nonStreamParts.content, nonStreamParts.cot));
+            return;
+        }
+
         // stream: true 返回 async iterable
         const stream = await webllmEngine.chat.completions.create(req);
         if (life.isSettled()) return;
@@ -16149,18 +16254,14 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         }
 
         if (life.isSettled()) return;
-        state.isGenerating = false;
-        appStore.notify('isGenerating');
-        state._webllmAbort = null;
+        finishWebLLMGenerating();
         var finalParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
         life.noteText(finalParts.content, finalParts.cot);
         if (life.wasIdleTimedOut()) life.error(createStreamIdleTimeoutError());
         else life.complete(finalParts.content, finalParts.cot, buildWebLLMUsage(finalParts.content, finalParts.cot));
     } catch (e) {
         if (life.isSettled()) return;
-        state.isGenerating = false;
-        appStore.notify('isGenerating');
-        state._webllmAbort = null;
+        finishWebLLMGenerating();
         if (aborted || (e && e.name === 'AbortError')) {
             var abortParts = captureCot ? splitInlineCot(fullContent || '', fullCot) : { content: fullContent || '', cot: '' };
             life.noteText(abortParts.content, abortParts.cot);
@@ -21279,6 +21380,7 @@ function cacheDom() {
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
         'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
+        'streamEnabled',
         'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
         'streamTextAnimDuration','streamTextAnimDurationVal',
         'streamTextAnimDistance','streamTextAnimDistanceVal','streamTextAnimDistanceRow',
@@ -26716,6 +26818,11 @@ function bindEvents() {
             dom.submitWithCmdEnter.checked = state.settings.submitWithCmdEnter !== false;
         }
 
+        // 启用串流（默认开启）
+        if (dom.streamEnabled) {
+            dom.streamEnabled.checked = state.settings.streamEnabled !== false;
+        }
+
         // 流式文字动画
         populateStreamTextAnimSettingsForm();
         // 流式空闲超时
@@ -27063,6 +27170,11 @@ function bindEvents() {
         // Cmd/Ctrl+Enter 提交；Enter 换行（默认开启）
         state.settings.submitWithCmdEnter = dom.submitWithCmdEnter
             ? !!dom.submitWithCmdEnter.checked
+            : true;
+
+        // 启用串流（默认开启）
+        state.settings.streamEnabled = dom.streamEnabled
+            ? !!dom.streamEnabled.checked
             : true;
 
         // 流式文字动画参数
