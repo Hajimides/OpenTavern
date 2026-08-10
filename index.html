@@ -10928,9 +10928,11 @@ function resolveCharacterCardPayload(jsonData) {
     if (typeof data.tags !== 'undefined') cloneStringArray(data.tags, 'tags');
     if (typeof data.alternate_greetings !== 'undefined') cloneStringArray(data.alternate_greetings, 'alternate_greetings');
     if (typeof data.group_only_greetings !== 'undefined') cloneStringArray(data.group_only_greetings, 'group_only_greetings');
-    if (typeof data.source !== 'undefined' && !Array.isArray(data.source) && typeof data.source !== 'string') throw new Error('source must be a string or array');
-    if (typeof data.extensions !== 'undefined' && !isPlainObject(data.extensions)) throw new Error('extensions must be an object');
-    if (typeof data.character_book !== 'undefined' && !isPlainObject(data.character_book)) throw new Error('character_book must be an object');
+    // Treat null/undefined as "unset". Some exporters (e.g. Tavo) write "source": null.
+    // Note: typeof null === 'object' in JS, so a naive typeof check rejects valid cards.
+    if (data.source != null && !Array.isArray(data.source) && typeof data.source !== 'string') throw new Error('source must be a string or array');
+    if (typeof data.extensions !== 'undefined' && data.extensions !== null && !isPlainObject(data.extensions)) throw new Error('extensions must be an object');
+    if (typeof data.character_book !== 'undefined' && data.character_book !== null && !isPlainObject(data.character_book)) throw new Error('character_book must be an object');
     return { root: root, data: data, detectedVersion: detectedVersion };
 }
 
@@ -10951,7 +10953,7 @@ function importCharacterCard(jsonData) {
         creator_notes_multilingual: isPlainObject(data.creator_notes_multilingual) ? cloneJsonData(data.creator_notes_multilingual) : undefined,
         creator: typeof data.creator === 'string' ? data.creator : '',
         character_version: typeof data.character_version === 'string' ? data.character_version : '',
-        source: typeof data.source === 'undefined' ? undefined : cloneJsonData(data.source),
+        source: (data.source == null) ? undefined : cloneJsonData(data.source),
         tags: cloneStringArray(data.tags, 'tags'),
         alternate_greetings: cloneStringArray(data.alternate_greetings, 'alternate_greetings'),
         group_only_greetings: cloneStringArray(data.group_only_greetings, 'group_only_greetings'),
