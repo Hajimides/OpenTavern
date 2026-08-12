@@ -2643,7 +2643,7 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
             <div class="flex items-center justify-between">
                 <div>
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_stream_enabled_label">启用串流</label>
-                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_enabled_hint">默认开启。开启后边生成边显示回复；关闭后等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。</p>
+                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_stream_enabled_hint">默认开启。开启后边生成边显示回复；关闭后发送 stream: false，等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。经 Cloudflare / cloudflared 的长回复关闭串流可能 502。</p>
                 </div>
                 <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
                     <input type="checkbox" id="streamEnabled" class="sr-only peer" checked>
@@ -4580,7 +4580,8 @@ var i18n = {
         api_test_suggest_endpoint_path: '确认 Endpoint 路径正确（很多服务需要 /v1 或无 /v1 直接根路径）。可尝试在输入框粘贴完整 https://.../v1 形式。',
         api_test_suggest_apikey: 'API Key 格式：sk-... （或 provider 特定前缀），并确保 Key 有调用 /models 与 chat 权限。',
         api_test_suggest_stream: '服务器是否开启了 streaming 支持？本次测试主要用 stream:false + /models，非流式若也失败则基本不可用。',
-        api_test_suggest_gateway: '502/503/504：检查 nginx / 反向代理 / 后端服务是否正常运行。',
+        api_test_suggest_gateway: '502/503/504/524：检查 nginx / Cloudflare / cloudflared 隧道。非流式请求常在约 100 秒后被网关断开并返回 HTML 错误页。',
+        api_error_gateway_html: '网关返回了 HTML 错误页（常见于 Cloudflare / cloudflared）。非流式请求约 100 秒会被断开（502/504/524）。若走隧道，长回复请保持串流开启。',
         settings_context_length: '上下文长度（对话气泡数）',
         settings_max_tokens: '最大回复 Token 数',
         settings_temperature: '温度',
@@ -4911,7 +4912,7 @@ var i18n = {
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 来提交',
         settings_submit_cmd_enter_hint: '启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。',
         settings_stream_enabled_label: '启用串流',
-        settings_stream_enabled_hint: '默认开启。开启后边生成边显示回复；关闭后等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。',
+        settings_stream_enabled_hint: '默认开启。开启后边生成边显示回复；关闭后发送 stream: false，等待完整回复一次性显示。部分不支持流式的接口或网络不稳定时可关闭。经 Cloudflare / cloudflared 的长回复关闭串流可能 502。',
         settings_stream_anim_label: '流式文字动画',
         settings_stream_anim_hint: '默认关闭。开启后仅对「新出现的 token」播放进入动画（不重播已有文字）。效能模式或系统「减少动态效果」开启时自动关闭。长回复建议保持关闭。',
         settings_stream_anim_effect: '动画效果',
@@ -5182,7 +5183,8 @@ var i18n = {
         api_test_suggest_endpoint_path: '確認 Endpoint 路徑正確（很多服務需要 /v1 或無 /v1 直接根路徑）。可嘗試在輸入框貼上完整 https://.../v1 形式。',
         api_test_suggest_apikey: 'API Key 格式：sk-... （或 provider 特定前綴），並確保 Key 有呼叫 /models 與 chat 權限。',
         api_test_suggest_stream: '伺服器是否開啟了 streaming 支援？本次測試主要用 stream:false + /models，非串流若也失敗則基本不可用。',
-        api_test_suggest_gateway: '502/503/504：檢查 nginx / 反向代理 / 後端服務是否正常運作。',
+        api_test_suggest_gateway: '502/503/504/524：檢查 nginx / Cloudflare / cloudflared 隧道。非串流請求常在約 100 秒後被閘道中斷並回傳 HTML 錯誤頁。',
+        api_error_gateway_html: '閘道回傳了 HTML 錯誤頁（常見於 Cloudflare / cloudflared）。非串流請求約 100 秒會被中斷（502/504/524）。若走隧道，長回覆請保持串流開啟。',
         settings_context_length: '上下文長度（對話氣泡數）',
         settings_max_tokens: '最大回覆 Token 數',
         settings_temperature: '溫度',
@@ -5513,7 +5515,7 @@ var i18n = {
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 來提交',
         settings_submit_cmd_enter_hint: '啟用後，按 Cmd+Enter（或 Ctrl+Enter）提交訊息；單獨按 Enter 會換行。預設開啟。',
         settings_stream_enabled_label: '啟用串流',
-        settings_stream_enabled_hint: '預設開啟。開啟後邊生成邊顯示回覆；關閉後等待完整回覆一次性顯示。部分不支援串流的介面或網路不穩定時可關閉。',
+        settings_stream_enabled_hint: '預設開啟。開啟後邊生成邊顯示回覆；關閉後傳送 stream: false，等待完整回覆一次性顯示。部分不支援串流的介面或網路不穩定時可關閉。經 Cloudflare / cloudflared 的長回覆關閉串流可能 502。',
         settings_stream_anim_label: '串流文字動畫',
         settings_stream_anim_hint: '預設關閉。開啟後僅對「新出現的 token」播放進入動畫（不重播既有文字）。效能模式或系統「減少動態效果」開啟時自動關閉。長回覆建議保持關閉。',
         settings_stream_anim_effect: '動畫效果',
@@ -5737,7 +5739,8 @@ var i18n = {
         api_test_suggest_endpoint_path: 'Verify the Endpoint path. Many services require /v1 or a root path without /v1. Try pasting the full https://.../v1 form in the input.',
         api_test_suggest_apikey: 'API Key format should be sk-... (or provider-specific prefix). Ensure the key has permission to call /models and chat endpoints.',
         api_test_suggest_stream: 'Does the server support streaming? This test primarily uses stream:false + /v1/models. If non-streaming also fails the server may not be usable.',
-        api_test_suggest_gateway: '502/503/504: Check your nginx / reverse proxy / backend service status.',
+        api_test_suggest_gateway: '502/503/504/524: Check nginx / Cloudflare / cloudflared. Non-streaming requests are often closed after ~100s with an HTML error page.',
+        api_error_gateway_html: 'The gateway returned an HTML error page (typical of Cloudflare / cloudflared). Non-streaming requests are often closed after ~100s with 502/504/524. If you use a tunnel, keep streaming on for long replies.',
         settings_context_length: 'Context Length (chat bubbles)',
         settings_max_tokens: 'Max Response Tokens',
         settings_temperature: 'Temperature',
@@ -6067,7 +6070,7 @@ var i18n = {
         settings_submit_cmd_enter_label: 'Require Cmd+Enter to send',
         settings_submit_cmd_enter_hint: 'When enabled, press Cmd+Enter (or Ctrl+Enter) to send; Enter inserts a new line. On by default.',
         settings_stream_enabled_label: 'Enable streaming',
-        settings_stream_enabled_hint: 'On by default. When enabled, replies appear token by token; when off, the full reply is shown at once. Turn off for APIs without stream support or unstable networks.',
+        settings_stream_enabled_hint: 'On by default. When enabled, replies appear token by token. When off, the request sends stream: false and the full reply is shown at once. Turn off for APIs without stream support or unstable networks. Long replies through Cloudflare / cloudflared may 502 with streaming off.',
         settings_stream_anim_label: 'Streaming text animation',
         settings_stream_anim_hint: 'Off by default. When enabled, only newly arrived tokens animate (never replays existing text). Auto-disables in Performance Mode or when the OS prefers reduced motion. Keep off for long replies.',
         settings_stream_anim_effect: 'Effect',
@@ -8933,15 +8936,7 @@ window.testMainApiConnection = function() {
             } else {
                 // HTTP 错误
                 var text = await resp.text().catch(function(){return '';});
-                var errMsg = 'HTTP ' + resp.status;
-                try {
-                    var j = JSON.parse(text);
-                    if (j.error && j.error.message) errMsg += ' — ' + j.error.message;
-                    else if (j.message) errMsg += ' — ' + j.message;
-                } catch (e) {
-                    if (text) errMsg += ' — ' + text.slice(0, 300);
-                }
-                modelsErrInfo = errMsg;
+                modelsErrInfo = formatApiHttpErrorMessage(resp.status, text).replace(/^API Error /, 'HTTP ');
             }
         } catch (e) {
             var secs = (TIMEOUT_MS / 1000);
@@ -8983,12 +8978,7 @@ window.testMainApiConnection = function() {
                 chatResult = t('api_test_fallback_success') + suffix;
             } else {
                 var ctext = await chatResp.text().catch(function(){return '';});
-                var cmsg = 'HTTP ' + chatResp.status;
-                try {
-                    var cj = JSON.parse(ctext);
-                    if (cj.error && cj.error.message) cmsg += ' — ' + cj.error.message;
-                } catch(e){}
-                chatResult = t('api_test_fallback_failed_prefix') + cmsg;
+                chatResult = t('api_test_fallback_failed_prefix') + formatApiHttpErrorMessage(chatResp.status, ctext).replace(/^API Error /, 'HTTP ');
             }
         } catch (e2) {
             var c2 = '';
@@ -15628,6 +15618,128 @@ function createStreamLifecycle(onToken, onComplete, onError) {
     };
 }
 
+function looksLikeHtmlErrorBody(text) {
+    if (text == null) return false;
+    var s = String(text).replace(/^\uFEFF/, '').trim();
+    if (!s) return false;
+    var head = s.slice(0, 280).toLowerCase();
+    return head.charAt(0) === '<' ||
+        head.indexOf('<!doctype') !== -1 ||
+        head.indexOf('<html') !== -1 ||
+        head.indexOf('cloudflare') !== -1 ||
+        head.indexOf('cf-error') !== -1;
+}
+
+function isGatewayApiStatus(status) {
+    var code = Number(status);
+    if (code === 502 || code === 503 || code === 504) return true;
+    // Cloudflare-specific origin errors / 524 timeout
+    if (code >= 520 && code <= 527) return true;
+    return false;
+}
+
+function formatApiHttpErrorMessage(status, text) {
+    var errMsg = 'API Error ' + status;
+    var raw = text == null ? '' : String(text);
+    if (raw) {
+        try {
+            var errJson = JSON.parse(raw);
+            var jsonMsg = '';
+            if (errJson && errJson.error) {
+                jsonMsg = typeof errJson.error === 'string' ? errJson.error : (errJson.error.message || '');
+            } else if (errJson && errJson.message) {
+                jsonMsg = errJson.message;
+            }
+            if (jsonMsg) return errMsg + ': ' + jsonMsg;
+        } catch (e) {}
+    }
+    if (looksLikeHtmlErrorBody(raw) || isGatewayApiStatus(status)) {
+        var hint = (typeof t === 'function' && t('api_error_gateway_html')) || '';
+        return hint ? (errMsg + ': ' + hint) : errMsg;
+    }
+    if (raw) return errMsg + ': ' + raw.replace(/\s+/g, ' ').slice(0, 200);
+    return errMsg;
+}
+
+function shouldRetryStreamAsNonStream(status, text) {
+    var code = Number(status);
+    if (code !== 400 && code !== 404 && code !== 405 && code !== 415 && code !== 422) return false;
+    var s = String(text || '').toLowerCase();
+    if (!s) return true;
+    return /stream|sse|event[- ]stream|not supported|unsupported|unknown field/.test(s);
+}
+
+function parseChatCompletionBody(text) {
+    var raw = text == null ? '' : String(text).replace(/^\uFEFF/, '');
+    var result = { content: '', finishReason: '', errorMessage: '', html: false, gzip: false, data: null };
+    if (!raw) return result;
+    if (raw.charCodeAt(0) === 0x1f) {
+        result.gzip = true;
+        return result;
+    }
+    var trimmed = raw.trim();
+    if (looksLikeHtmlErrorBody(trimmed)) {
+        result.html = true;
+        return result;
+    }
+    if (trimmed.charAt(0) === '{') {
+        try {
+            var data = JSON.parse(trimmed);
+            result.data = data;
+            if (data && data.error) {
+                result.errorMessage = typeof data.error === 'string' ? data.error : (data.error.message || '');
+            }
+            var choice = data && data.choices && data.choices[0];
+            if (choice) {
+                if (choice.finish_reason) result.finishReason = String(choice.finish_reason);
+                if (choice.message && choice.message.content != null) result.content = String(choice.message.content);
+            }
+            if (result.content || result.errorMessage || choice) return result;
+        } catch (e) {}
+    }
+    var content = '';
+    var sawDelta = false;
+    var lines = trimmed.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (!line || line.charAt(0) === ':') continue;
+        if (line.indexOf('data:') !== 0) continue;
+        var payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+            var json = JSON.parse(payload);
+            result.data = json;
+            if (json && json.error) {
+                result.errorMessage = typeof json.error === 'string' ? json.error : (json.error.message || result.errorMessage);
+            }
+            var ch = json.choices && json.choices[0];
+            if (!ch) continue;
+            if (ch.finish_reason) result.finishReason = String(ch.finish_reason);
+            if (ch.delta && ch.delta.content) {
+                content += ch.delta.content;
+                sawDelta = true;
+            }
+            if (!sawDelta && ch.message && ch.message.content != null) {
+                content = String(ch.message.content);
+            }
+        } catch (e2) {}
+    }
+    result.content = content;
+    return result;
+}
+
+function rememberBufferedStreamProgress(content, cot) {
+    try {
+        var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+        if (!conv) return;
+        var label = typeof getCurrentGeneratingSpeakerName === 'function'
+            ? getCurrentGeneratingSpeakerName(conv)
+            : '';
+        var ui = noteActiveStreamUiState(conv, content, label, cot);
+        updateStreamingDraftInMemory(conv, ui);
+    } catch (e) {}
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
     var preset = ensureSillyTavernPresetSettings();
@@ -15652,7 +15764,6 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     function abortStream() {
         try { controller.abort(); } catch (e) {}
     }
-    life.armIdle(abortStream);
 
     var endpoint = normalizeApiEndpoint(settings.apiEndpoint);
     if (shouldUseOllamaCompat(settings.apiEndpoint)) {
@@ -15661,10 +15772,12 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     messages = stripInternalMessageMetadata(messages);
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
-    // requestOptions.stream 可强制覆盖；否则读设置（默认开启）
+    // requestOptions.stream 可强制覆盖；否则读设置（关闭则发送 stream: false）
     var useStream = requestOptions.stream === true
         ? true
         : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
+    var allowNonStreamFallback = useStream && requestOptions.stream !== true;
+    var retriedAsNonStream = false;
     var payload = {
         model: settings.model,
         messages: messages,
@@ -15675,10 +15788,15 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
         stream: useStream
     };
-    // OpenAI-compatible: include usage on the final SSE chunk. Skip for Ollama-style endpoints.
-    if (useStream && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
-        payload.stream_options = { include_usage: true };
+    function applyStreamPayloadFlags(streamOn) {
+        payload.stream = !!streamOn;
+        if (payload.stream && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
+            payload.stream_options = { include_usage: true };
+        } else {
+            delete payload.stream_options;
+        }
     }
+    applyStreamPayloadFlags(useStream);
 
     function finishGenerating() {
         state.isGenerating = false;
@@ -15686,22 +15804,40 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         state.abortController = null;
     }
 
-    function handleApiHttpError(response) {
+    function emitProgress(delta, content, cot) {
+        life.noteText(content, cot);
+        life.token(delta, content, cot);
+    }
+
+    function completeWithParts(content, cot, usageMeta) {
+        if (life.isSettled()) return;
+        finishGenerating();
+        var parts = captureCot ? splitInlineCot(content || '', cot || '') : { content: content || '', cot: cot || '' };
+        life.noteText(parts.content, parts.cot);
+        life.complete(parts.content, parts.cot, usageMeta);
+    }
+
+    function failHttp(status, text) {
+        if (life.isSettled()) return;
+        finishGenerating();
+        life.error(new Error(formatApiHttpErrorMessage(status, text)));
+    }
+
+    function handleApiHttpError(response, source) {
         return response.text().then(function(text) {
-            var errMsg = 'API Error ' + response.status;
-            try {
-                var errJson = JSON.parse(text);
-                if (errJson.error && errJson.error.message) errMsg += ': ' + errJson.error.message;
-            } catch(e) {
-                if (text) errMsg += ': ' + text.slice(0, 200);
+            if (life.isSettled()) return;
+            if (source === 'stream' && allowNonStreamFallback && !retriedAsNonStream && shouldRetryStreamAsNonStream(response.status, text)) {
+                retriedAsNonStream = true;
+                useStream = false;
+                applyStreamPayloadFlags(false);
+                startNonStreamRequest();
+                return;
             }
-            finishGenerating();
-            life.error(new Error(errMsg));
+            failHttp(response.status, text);
         });
     }
 
-    // ---- 非串流：一次返回完整回复 ----
-    if (!useStream) {
+    function startNonStreamRequest() {
         var nonStreamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         fetch(endpoint, {
             method: 'POST',
@@ -15713,25 +15849,31 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
             signal: controller.signal
         }).then(function(response) {
             if (life.isSettled()) return;
-            if (!response.ok) return handleApiHttpError(response);
-            return response.json().then(function(data) {
+            if (!response.ok) return handleApiHttpError(response, 'nonstream');
+            return response.text().then(function(text) {
                 if (life.isSettled()) return;
-                finishGenerating();
-                if (data && data.error && data.error.message) {
-                    life.error(new Error(data.error.message));
+                var parsed = parseChatCompletionBody(text);
+                if (parsed.gzip) {
+                    finishGenerating();
+                    life.error(new Error('Response looks compressed (gzip) instead of JSON.'));
                     return;
                 }
-                var message = data && data.choices && data.choices[0] && data.choices[0].message;
-                var fullContent = message && message.content != null ? String(message.content) : '';
+                if (parsed.html) {
+                    failHttp(response.status, text);
+                    return;
+                }
+                if (parsed.errorMessage) {
+                    finishGenerating();
+                    life.error(new Error(parsed.errorMessage));
+                    return;
+                }
+                var fullContent = parsed.content || '';
+                var message = parsed.data && parsed.data.choices && parsed.data.choices[0] && parsed.data.choices[0].message;
                 var fullCot = captureCot ? extractCotDelta(message) : '';
                 var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
                 var elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - nonStreamStartedAt;
-                var usageMeta = finalizeUsageMeta(parseApiUsage(data), elapsed);
-                life.noteText(parts.content, parts.cot);
-                if (parts.content || parts.cot) {
-                    life.token(parts.content, parts.content, parts.cot);
-                }
-                life.complete(parts.content, parts.cot, usageMeta);
+                var usageMeta = finalizeUsageMeta(parseApiUsage(parsed.data), elapsed);
+                completeWithParts(parts.content, parts.cot, usageMeta);
             });
         }).catch(function(e) {
             if (life.isSettled()) return;
@@ -15740,11 +15882,11 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
             else if (e.name === 'AbortError') life.complete('', '', null);
             else life.error(e);
         });
-        return;
     }
 
-    // ---- 串流：SSE 逐 token ----
-    fetch(endpoint, {
+    function startStreamingRequest() {
+        life.armIdle(abortStream);
+        fetch(endpoint, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -15755,7 +15897,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     }).then(function(response) {
         if (life.isSettled()) return;
         if (!response.ok) {
-            return handleApiHttpError(response);
+            return handleApiHttpError(response, 'stream');
         }
 
         var reader = response.body.getReader();
@@ -15773,11 +15915,23 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
         function completeStream() {
             if (life.isSettled()) return;
-            finishGenerating();
+            if (!fullContent && buffer) {
+                var parsedBody = parseChatCompletionBody(buffer);
+                if (parsedBody.content) {
+                    fullContent = parsedBody.content;
+                    if (captureCot) {
+                        var parsedMsg = parsedBody.data && parsedBody.data.choices && parsedBody.data.choices[0] && parsedBody.data.choices[0].message;
+                        fullCot = extractCotDelta(parsedMsg) || fullCot;
+                    }
+                    if (parsedBody.data) {
+                        var parsedUsage = parseApiUsage(parsedBody.data);
+                        if (parsedUsage) lastUsage = parsedUsage;
+                    }
+                }
+            }
             var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
             var usageMeta = finalizeUsageMeta(lastUsage, streamElapsedMs());
-            life.noteText(finalParts.content, finalParts.cot);
-            life.complete(finalParts.content, finalParts.cot, usageMeta);
+            completeWithParts(finalParts.content, finalParts.cot, usageMeta);
         }
 
         function processLine(rawLine) {
@@ -15796,9 +15950,8 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 if (contentDelta) fullContent += contentDelta;
                 if (contentDelta || cotDelta) {
                     var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
-                    life.noteText(parts.content, parts.cot);
                     life.armIdle(abortStream);
-                    life.token(contentDelta, parts.content, parts.cot);
+                    emitProgress(contentDelta, parts.content, parts.cot);
                 }
             } catch(e) { /* skip malformed */ }
             return false;
@@ -15850,6 +16003,10 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         else if (e.name === 'AbortError') life.complete('', '', null);
         else life.error(e);
     });
+    }
+
+    if (useStream) startStreamingRequest();
+    else startNonStreamRequest();
 }
 
 function streamChat(onToken, onComplete, onError) {
@@ -17166,54 +17323,67 @@ function generateSummary(messages, callback) {
         summaryMessages = normalizeMessagesForOllamaCompatibility(summaryMessages);
     }
 
-    fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-        body: JSON.stringify({ model: model, messages: summaryMessages, max_tokens: effectiveMaxTokens, temperature: 0.3, stream: false })
-    }).then(function(r) {
-        return r.text().then(function(text) {
-            if (!r.ok) {
-                var errMsg = 'API Error ' + r.status;
-                try {
-                    var errJson = JSON.parse(text);
-                    if (errJson.error && errJson.error.message) errMsg += ': ' + errJson.error.message;
-                    else if (errJson.message) errMsg += ': ' + errJson.message;
-                } catch (e) {
-                    if (text) errMsg += ': ' + String(text).slice(0, 200);
+    var summaryPayload = {
+        model: model,
+        messages: summaryMessages,
+        max_tokens: effectiveMaxTokens,
+        temperature: 0.3,
+        stream: true
+    };
+    if (!shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)) {
+        summaryPayload.stream_options = { include_usage: true };
+    }
+
+    function requestSummary(payload) {
+        return fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+            body: JSON.stringify(payload)
+        }).then(function(r) {
+            return r.text().then(function(text) {
+                if (!r.ok) {
+                    var err = new Error(formatApiHttpErrorMessage(r.status, text));
+                    err.status = r.status;
+                    err.body = text;
+                    throw err;
                 }
-                throw new Error(errMsg);
-            }
-            // Detect accidental binary/gzip bodies (common when a reverse proxy
-            // forwards Accept-Encoding and then strips Content-Encoding).
-            // Gzip magic is 0x1f 0x8b; first byte survives as text char 0x1f.
-            if (text && text.charCodeAt(0) === 0x1f) {
-                throw new Error('Summary response looks compressed (gzip) instead of JSON. Update the Android local proxy (Accept-Encoding handling).');
-            }
-            var data;
-            try {
-                data = JSON.parse(text);
-            } catch (parseErr) {
-                var preview = String(text || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 80);
-                throw new Error('Invalid JSON from summary API: ' + (parseErr.message || parseErr) + (preview ? ' | body: ' + preview : ''));
-            }
-            return data;
+                var parsed = parseChatCompletionBody(text);
+                if (parsed.gzip) {
+                    throw new Error('Summary response looks compressed (gzip) instead of JSON. Update the Android local proxy (Accept-Encoding handling).');
+                }
+                if (parsed.html) {
+                    throw new Error(formatApiHttpErrorMessage(r.status, text));
+                }
+                if (parsed.errorMessage) throw new Error(parsed.errorMessage);
+                parsed.status = r.status;
+                parsed.rawText = text;
+                return parsed;
+            });
         });
-    }).then(function(data) {
-        if (data.choices && data.choices[0] && data.choices[0].message) {
-            var choice = data.choices[0];
-            var raw = (choice.message.content || '').trim();
-            // 检测是否因长度被截（OpenAI 兼容格式）
-            if ((choice.finish_reason === 'length' || choice.finish_reason === 'max_tokens') && raw) {
+    }
+
+    requestSummary(summaryPayload).catch(function(err) {
+        if (err && shouldRetryStreamAsNonStream(err.status, err.body)) {
+            var fallback = {
+                model: model,
+                messages: summaryMessages,
+                max_tokens: effectiveMaxTokens,
+                temperature: 0.3,
+                stream: false
+            };
+            return requestSummary(fallback);
+        }
+        throw err;
+    }).then(function(parsed) {
+        var raw = (parsed.content || '').trim();
+        if (raw) {
+            if ((parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens') && raw) {
                 var truncWarn = t('summary_truncated_warning') || '';
-                if (truncWarn && !raw.startsWith('【') && !raw.startsWith('[')) {
-                    raw = truncWarn + '\n' + raw;
-                } else if (truncWarn) {
-                    raw = truncWarn + '\n' + raw;
-                }
+                if (truncWarn) raw = truncWarn + '\n' + raw;
             }
             callback(null, raw);
-        } else if (data.error && data.error.message) {
-            callback(new Error(data.error.message));
+        } else if (parsed.errorMessage) {
+            callback(new Error(parsed.errorMessage));
         } else {
             callback(new Error('Unexpected API response'));
         }
