@@ -335,6 +335,114 @@ body.has-custom-background #backgroundImportBtn {
 .msg-action-btn.del-btn:hover { color: #f87171; border-color: rgba(248,113,113,0.3); background: rgba(248,113,113,0.08); }
 .msg-action-btn.edit-btn:hover { color: #a78bfa; border-color: rgba(167,139,250,0.3); background: rgba(167,139,250,0.08); }
 .msg-action-btn.edit-btn { font-size: 13px; line-height: 1; }
+.msg-action-btn.fav-btn:hover,
+.msg-action-btn.fav-btn.is-on { color: #fbbf24; border-color: rgba(251,191,36,0.3); background: rgba(245,158,11,0.08); }
+.msg-action-btn.fav-btn.is-on svg { fill: currentColor; }
+.mes.msg-fav-flash .msg-bubble {
+    animation: msg-fav-flash 0.95s ease-out 2;
+}
+@keyframes msg-fav-flash {
+    0% { box-shadow: 0 0 0 0 rgba(245,158,11,0.55); }
+    100% { box-shadow: 0 0 0 14px rgba(245,158,11,0); }
+}
+#favoritesManagerDialog {
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    max-width: min(28rem, 94vw);
+    width: min(28rem, 94vw);
+    max-height: 82vh;
+}
+#favoritesManagerDialog:not([open]):not(.is-fallback-open) {
+    display: none;
+}
+#favoritesManagerDialog:focus { outline: none; }
+#favoritesManagerDialog::backdrop {
+    background: rgba(0,0,0,0.65);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+#favoritesManagerDialog.is-fallback-open {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 120;
+    max-width: none;
+    width: 100%;
+    background: rgba(0,0,0,0.65);
+}
+#favoritesManagerDialog .fav-manager-panel {
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+}
+#favoritesCountBadge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: #f59e0b;
+    color: #18181b;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+}
+#favoritesManagerBtn { position: relative; }
+.fav-manager-item {
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+    width: 100%;
+}
+.fav-manager-jump {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(255,255,255,0.04);
+    color: inherit;
+    cursor: pointer;
+}
+.fav-manager-jump:hover { background: rgba(255,255,255,0.08); border-color: rgba(245,158,11,0.28); }
+.fav-manager-jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fav-manager-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+.fav-manager-sender { font-size: 12px; font-weight: 600; color: #e4e4e7; }
+.fav-manager-pos { font-size: 10px; color: #a1a1aa; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.fav-manager-preview {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #a1a1aa;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.fav-manager-unstar {
+    width: 36px;
+    flex-shrink: 0;
+    border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(255,255,255,0.04);
+    color: #fbbf24;
+    cursor: pointer;
+}
+.fav-manager-unstar:hover { background: rgba(248,113,113,0.12); color: #f87171; }
 .msg-edited-label { align-self: center; color: #71717a; font-size: 10px; line-height: 1; padding: 0 3px; }
 .msg-edit-form { min-width: min(320px, 72vw); white-space: normal; }
 .msg-edit-textarea {
@@ -405,6 +513,7 @@ body.theme-new-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.
         opacity: 1 !important;
         transform: none !important;
     }
+    .mes.msg-fav-flash .msg-bubble { animation: none; box-shadow: 0 0 0 2px rgba(245,158,11,0.55); }
 }
 
 /* ===== Streaming token text animations (new tokens only) =====
@@ -576,11 +685,6 @@ button[title="删除角色卡"] {
         display: inline-flex !important;
     }
 
-    /* GitHub button: hide in chat view on mobile to make room for archive button */
-    #githubBtn {
-        display: none !important;
-    }
-
     .modal-overlay .glass.rounded-3xl {
         width: 96%; max-width: 100%; border-radius: 20px; padding: 16px;
         max-height: 92vh;
@@ -616,14 +720,6 @@ button[title="删除角色卡"] {
         display: flex !important;
     }
     .mobile-hide-sm { display: none !important; }
-
-    /* Mobile adaptation for summarize button (icon only) */
-    #summarizeBtn {
-        width: 32px;
-        height: 32px;
-        padding: 0;
-        font-size: 16px;
-    }
 
     /* 总结管理器移动端强力修复：纯上下布局（上方历史 + 下方新建），彻底消灭右侧留空问题 */
     @media (max-width: 767px) {
@@ -820,6 +916,30 @@ button[title="删除角色卡"] {
     .hamburger-btn { display: none !important; }
 }
 
+/* Desktop: localized text pill. Compact: 32×32 "Sum" square.
+   Phone landscape is often 800px+ wide, so max-width:767px alone is not enough. */
+#summarizeBtn .summarize-label-compact {
+    display: none;
+}
+@media (max-width: 767px), (max-width: 1024px) and (max-height: 540px) {
+    #summarizeBtn {
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        padding: 0;
+        font-size: 16px;
+        flex-shrink: 0;
+        box-sizing: border-box;
+        border-radius: 12px;
+    }
+    #summarizeBtn .summarize-label-full {
+        display: none !important;
+    }
+    #summarizeBtn .summarize-label-compact {
+        display: inline !important;
+    }
+}
+
 .hamburger-btn {
     display: none;
     width: 36px; height: 36px; border-radius: 10px;
@@ -893,6 +1013,7 @@ body.low-power .modal-overlay .glass,
 body.low-power #chatTopBar,
 body.low-power #main-layout .flex-shrink-0.px-4.py-3,
 body.low-power #summaryManagerModal .glass,
+body.low-power #favoritesManagerDialog .glass,
 body.low-power #worldBookModal .glass {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -1346,6 +1467,14 @@ body.theme-new-dark .msg-action-btn.continue-btn:hover {
     border-color: rgba(52,211,153,0.3) !important;
     background: rgba(52,211,153,0.08) !important;
 }
+body.theme-new-light .msg-action-btn.fav-btn:hover,
+body.theme-new-dark .msg-action-btn.fav-btn:hover,
+body.theme-new-light .msg-action-btn.fav-btn.is-on,
+body.theme-new-dark .msg-action-btn.fav-btn.is-on {
+    color: #D56C4E !important;
+    border-color: rgba(213,108,78,0.3) !important;
+    background: rgba(213,108,78,0.08) !important;
+}
 
 /* === #D56C4E accent overrides for new workspace themes === */
 body.theme-new-light .accent-amber-500,
@@ -1673,6 +1802,95 @@ body.theme-new-dark .msg-action-btn.history-btn:hover {
     margin-top: 12px;
 }
 
+.user-persona-manager {
+    margin: 0;
+    min-width: 0;
+    padding: 14px 14px 16px;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 16px;
+    background: rgba(7,7,10,0.22);
+}
+.user-persona-manager > legend {
+    padding: 0 6px;
+    margin-inline-start: 4px;
+}
+.user-persona-manager__toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, 36px);
+    gap: 6px;
+    margin-top: 10px;
+}
+.user-persona-manager__select {
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 30px 0 10px;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 10px;
+    background: rgba(0,0,0,0.28);
+    color: #e4e4e7;
+    font-size: 13px;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+}
+.user-persona-manager__select:focus-visible,
+.user-persona-manager__tool:focus-visible {
+    outline: 2px solid rgba(245,158,11,0.85);
+    outline-offset: 2px;
+}
+.user-persona-manager__tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 10px;
+    background: rgba(255,255,255,0.035);
+    color: #a1a1aa;
+    transition: border-color .16s ease, background .16s ease, color .16s ease;
+}
+.user-persona-manager__tool:hover {
+    border-color: rgba(245,158,11,0.3);
+    background: rgba(245,158,11,0.12);
+    color: #fbbf24;
+}
+.user-persona-manager__tool.is-danger:hover {
+    border-color: rgba(239,68,68,0.3);
+    background: rgba(239,68,68,0.1);
+    color: #f87171;
+}
+.user-persona-manager__tool:disabled {
+    cursor: not-allowed;
+    opacity: .3;
+}
+.user-persona-manager__tool svg {
+    width: 15px;
+    height: 15px;
+}
+@media (pointer: coarse) {
+    .user-persona-manager__select,
+    .user-persona-manager__tool {
+        min-height: 44px;
+        height: 44px;
+    }
+}
+body.theme-new-light .user-persona-manager {
+    background: rgba(255,255,255,0.42);
+    border-color: rgba(89,61,50,0.12);
+}
+body.theme-new-light .user-persona-manager__select {
+    background-color: rgba(255,255,255,0.58);
+    border-color: rgba(89,61,50,0.13);
+    color: var(--ot-ink);
+}
+body.theme-new-dark .user-persona-manager {
+    background: rgba(20,18,16,0.38);
+    border-color: var(--ot-border-strong);
+}
+
 body.theme-new-light .settings-tab-btn,
 body.theme-new-dark .settings-tab-btn { border-radius: 0 !important; }
 body.theme-new-light #settingsTabs,
@@ -1966,6 +2184,8 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
     .st-preset-manager__head { align-items: flex-start; padding: 12px 12px 9px; }
     .st-preset-manager__toolbar { grid-template-columns: repeat(6,34px); }
     .st-preset-manager__select { grid-column: 1 / -1; }
+    .user-persona-manager__toolbar { grid-template-columns: repeat(3, 44px); }
+    .user-persona-manager__select { grid-column: 1 / -1; }
     .st-preset-manager__list { max-height: 340px; }
     .st-preset-row { grid-template-columns: 18px minmax(0,1fr) auto 30px 26px; gap: 6px; padding-left: 10px; }
     .st-preset-row__actions [data-st-action="up"],
@@ -2263,15 +2483,34 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 </div>
                 <input type="range" id="topP" min="0" max="1" step="0.05" value="0.9" class="w-full">
             </div>
-            <div>
-                <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_name">Your Name (replaces {{user}})</label>
-                <input id="userName" type="text" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" placeholder="User">
-            </div>
-            <div>
-                <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_description">User Description / Persona</label>
-                <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_user_description_hint">This will be injected into the prompt as your character setting / background (similar to a character's Description).</p>
-                <textarea id="userDescription" rows="3" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none" data-i18n-placeholder="settings_user_description_placeholder"></textarea>
-            </div>
+            <fieldset class="user-persona-manager">
+                <legend class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_persona_title">User Personas</legend>
+                <p id="userPersonaHint" class="text-[10px] text-zinc-600 mt-0.5 leading-relaxed" data-i18n="settings_user_description_hint">This will be injected into the prompt as your character setting / background (similar to a character's Description).</p>
+                <div class="user-persona-manager__toolbar">
+                    <select id="userPersonaSelect" name="userPersona" class="user-persona-manager__select" data-i18n-aria-label="settings_user_persona_select" aria-describedby="userPersonaHint"></select>
+                    <button id="userPersonaAddBtn" type="button" class="user-persona-manager__tool" data-i18n-title="settings_user_persona_add" data-i18n-aria-label="settings_user_persona_add" title="New persona">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                    </button>
+                    <button id="userPersonaDupBtn" type="button" class="user-persona-manager__tool" data-i18n-title="settings_user_persona_duplicate" data-i18n-aria-label="settings_user_persona_duplicate" title="Duplicate persona">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    <button id="userPersonaDeleteBtn" type="button" class="user-persona-manager__tool is-danger" data-i18n-title="settings_user_persona_delete" data-i18n-aria-label="settings_user_persona_delete" title="Delete persona">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 15H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+                    </button>
+                </div>
+                <div class="mt-3">
+                    <label for="userPersonaTitle" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_persona_name">Persona name</label>
+                    <input id="userPersonaTitle" name="userPersonaTitle" type="text" autocomplete="off" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" data-i18n-placeholder="settings_user_persona_name_placeholder">
+                </div>
+                <div class="mt-3">
+                    <label for="userName" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_name">Your Name (replaces {{user}})</label>
+                    <input id="userName" name="userName" type="text" autocomplete="off" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" placeholder="User">
+                </div>
+                <div class="mt-3">
+                    <label for="userDescription" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_user_description">User Description / Persona</label>
+                    <textarea id="userDescription" name="userDescription" rows="6" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-y" data-i18n-placeholder="settings_user_description_placeholder"></textarea>
+                </div>
+            </fieldset>
             <div>
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2 mb-1.5">
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider min-w-0 flex-1 break-words"><span data-i18n="settings_system_prompt">Custom System Prompt</span> <span class="text-zinc-600" data-i18n="settings_system_prompt_hint">(character card system prompts are always ignored)</span></label>
@@ -3317,6 +3556,19 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
     </div>
 </div>
 
+<dialog id="favoritesManagerDialog" closedby="any" aria-labelledby="favoritesManagerTitle">
+    <div class="fav-manager-panel relative glass rounded-3xl w-full p-0 shadow-2xl border border-white/10">
+        <div class="flex items-center justify-between px-5 py-4 border-b border-white/10 flex-shrink-0">
+            <h2 id="favoritesManagerTitle" class="text-lg font-bold text-zinc-100" data-i18n="favorite_manager_title">收藏的气泡</h2>
+            <form method="dialog">
+                <button id="favoritesManagerCloseBtn" type="submit" class="w-8 h-8 rounded-full glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors text-xl leading-none" data-i18n-aria-label="favorite_manager_close" aria-label="关闭">&times;</button>
+            </form>
+        </div>
+        <p id="favoritesManagerEmpty" class="px-5 py-8 text-sm text-zinc-500 text-center" data-i18n="favorite_manager_empty">当前对话还没有收藏的气泡</p>
+        <div id="favoritesManagerList" class="hidden flex-1 overflow-y-auto px-4 py-3 space-y-2"></div>
+    </div>
+</dialog>
+
 <!-- ===== Disclaimer Modal ===== -->
 <div id="announceModal" class="modal-overlay fixed inset-0 z-[200] flex items-center justify-center hidden">
     <div class="absolute inset-0 bg-black/70 backdrop-blur-md" id="announceBackdrop"></div>
@@ -3620,21 +3872,12 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                         </button>
                         <h2 class="text-lg font-bold" data-i18n="library_title">卡片库</h2>
                     </div>
-                    <!-- Language switcher and GitHub in library view as requested -->
                     <div class="flex items-center gap-2 flex-shrink-0">
                         <div class="flex items-center glass rounded-xl p-0.5 border-white/5">
                             <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 active text-zinc-900" data-lang="zh-CN">简</button>
                             <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="zh-TW">繁</button>
                             <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="en">EN</button>
                         </div>
-                        <!-- GitHub Link -->
-                        <a href="https://github.com/Hajimides/OpenTavern" target="_blank" rel="noopener noreferrer"
-                           class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
-                           title="GitHub Repository">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-                                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
-                            </svg>
-                        </a>
                     </div>
                 </div>
                 <!-- Tabs for switching My vs Public (not simultaneous) -->
@@ -3706,9 +3949,8 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 <button id="summarizeBtn" 
                         class="px-2 sm:px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all flex items-center justify-center"
                         data-i18n-title="summary_manager_title">
-                    <!-- Desktop: full text | Mobile: emoji only (适配移动端) -->
-                    <span data-i18n="summary_btn" class="hidden sm:inline">总结</span>
-                    <span class="sm:hidden text-[10px] font-semibold uppercase leading-none">Sum</span>
+                    <span data-i18n="summary_btn" class="summarize-label-full">总结</span>
+                    <span class="summarize-label-compact text-[10px] font-semibold uppercase leading-none">Sum</span>
                 </button>
                 <button id="archiveBtn" class="mobile-hide-sm px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all" data-i18n="archive" data-i18n-title="archive_title">Archive</button>
                 <button id="backgroundImportBtn" type="button"
@@ -3722,16 +3964,16 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                     </svg>
                 </button>
                 <input id="backgroundImportFile" type="file" accept="image/*" class="hidden">
-                <button id="topSettingsBtn" class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors" aria-label="Settings">Set</button>
-
-                <!-- GitHub Link -->
-                <a id="githubBtn" href="https://github.com/Hajimides/OpenTavern" target="_blank" rel="noopener noreferrer"
-                   class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
-                   title="GitHub Repository">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-                        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+                <button id="favoritesManagerBtn" type="button"
+                        class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition-colors"
+                        data-i18n-title="favorite_manager_title" data-i18n-aria-label="favorite_manager_title"
+                        title="收藏的气泡" aria-label="收藏的气泡">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
                     </svg>
-                </a>
+                    <span id="favoritesCountBadge" class="hidden" aria-hidden="true">0</span>
+                </button>
+                <button id="topSettingsBtn" class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors" aria-label="Settings">Set</button>
             </div>
         </div>
 
@@ -4589,6 +4831,19 @@ var i18n = {
         settings_presence_penalty: '存在惩罚',
         settings_top_p: 'Top P',
         settings_user_name: '你的名字（替换 {{user}}）',
+        settings_user_persona_title: '用户设定',
+        settings_user_persona_select: '当前用户设定',
+        settings_user_persona_name: '设定名称',
+        settings_user_persona_name_placeholder: '例如：侦探线、校园日常',
+        settings_user_persona_add: '新建设定',
+        settings_user_persona_duplicate: '复制当前设定',
+        settings_user_persona_delete: '删除当前设定',
+        settings_user_persona_delete_confirm: '删除这套用户设定？此操作无法撤销。',
+        settings_user_persona_delete_last: '至少需要保留一套用户设定。',
+        settings_user_persona_default: '默认设定',
+        settings_user_persona_untitled: '未命名设定',
+        settings_user_persona_copy_suffix: '副本',
+        settings_user_persona_new: '新设定',
         settings_system_prompt: '自定义系统提示词',
         settings_system_prompt_hint: '（角色卡的系统提示词始终忽略）',
         settings_system_prompt_placeholder: '可选：自定义系统级指令...',
@@ -4665,7 +4920,7 @@ var i18n = {
         settings_st_preset_row_scenario: '场景',
         settings_st_preset_row_chat_history: '聊天记录',
         settings_user_description: '用户设定描述（你的角色/背景设定）',
-        settings_user_description_hint: '会作为你的角色信息注入到提示词中（类似角色卡的 Description）。支持 {{char}} / {{user}} 占位符。',
+        settings_user_description_hint: '会作为你的角色信息注入到提示词中。可保存多套设定，并在对话页随时切换；每套对话会记住上次选用的设定。支持 {{char}} / {{user}} 占位符。',
         settings_user_description_placeholder: '例如：你是一个来自现代都市的年轻侦探，擅长逻辑推理与观察...（此内容将注入提示词）',
         prompt_viewer_title: '完整提示词（发送给 API）',
         copy: '复制',
@@ -5077,7 +5332,16 @@ var i18n = {
         conversation_characters_selected: '已选择 {count} 个角色',
         conversation_characters_empty: '角色库中暂无可用角色卡',
         conversation_characters_cancel: '取消',
-        conversation_characters_save: '保存'
+        conversation_characters_save: '保存',
+        favorite_msg: '收藏这条气泡',
+        unfavorite_msg: '取消收藏',
+        favorite_manager_title: '收藏的气泡',
+        favorite_manager_empty: '当前对话还没有收藏的气泡',
+        favorite_manager_close: '关闭',
+        favorite_manager_jump: '定位到对话',
+        favorite_manager_remove: '取消收藏',
+        favorite_bubble_index: '第 {n} 条',
+        favorite_empty_preview: '（无文字预览）'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -5192,6 +5456,19 @@ var i18n = {
         settings_presence_penalty: '存在懲罰',
         settings_top_p: 'Top P',
         settings_user_name: '你的名字（替換 {{user}}）',
+        settings_user_persona_title: '用戶設定',
+        settings_user_persona_select: '目前用戶設定',
+        settings_user_persona_name: '設定名稱',
+        settings_user_persona_name_placeholder: '例如：偵探線、校園日常',
+        settings_user_persona_add: '新增設定',
+        settings_user_persona_duplicate: '複製目前設定',
+        settings_user_persona_delete: '刪除目前設定',
+        settings_user_persona_delete_confirm: '刪除這套用戶設定？此操作無法復原。',
+        settings_user_persona_delete_last: '至少需要保留一套用戶設定。',
+        settings_user_persona_default: '預設設定',
+        settings_user_persona_untitled: '未命名設定',
+        settings_user_persona_copy_suffix: '副本',
+        settings_user_persona_new: '新設定',
         settings_system_prompt: '自訂系統提示詞',
         settings_system_prompt_hint: '（角色卡的系統提示詞一律忽略）',
         settings_system_prompt_placeholder: '可選：自訂系統級指令...',
@@ -5268,7 +5545,7 @@ var i18n = {
         settings_st_preset_row_scenario: '場景',
         settings_st_preset_row_chat_history: '聊天記錄',
         settings_user_description: '用戶設定描述（你的角色/背景設定）',
-        settings_user_description_hint: '會作為你的角色資訊注入到提示詞中（類似角色卡的 Description）。支援 {{char}} / {{user}} 佔位符。',
+        settings_user_description_hint: '會作為你的角色資訊注入到提示詞中。可保存多套設定，並在對話頁隨時切換；每套對話會記住上次選用的設定。支援 {{char}} / {{user}} 佔位符。',
         settings_user_description_placeholder: '例如：你是一個來自現代都市的年輕偵探，擅長邏輯推理與觀察...（此內容將注入提示詞）',
         prompt_viewer_title: '完整提示詞（傳送給 API）',
         copy: '複製',
@@ -5634,6 +5911,15 @@ var i18n = {
         conversation_characters_empty: '角色庫中暫無可用角色卡',
         conversation_characters_cancel: '取消',
         conversation_characters_save: '儲存',
+        favorite_msg: '收藏這條氣泡',
+        unfavorite_msg: '取消收藏',
+        favorite_manager_title: '收藏的氣泡',
+        favorite_manager_empty: '目前對話還沒有收藏的氣泡',
+        favorite_manager_close: '關閉',
+        favorite_manager_jump: '定位到對話',
+        favorite_manager_remove: '取消收藏',
+        favorite_bubble_index: '第 {n} 條',
+        favorite_empty_preview: '（無文字預覽）',
     },
     'en': {
         app_subtitle: 'AI Character Chat',
@@ -5748,6 +6034,19 @@ var i18n = {
         settings_presence_penalty: 'Presence Penalty',
         settings_top_p: 'Top P',
         settings_user_name: 'Your Name (replaces {{user}})',
+        settings_user_persona_title: 'User Personas',
+        settings_user_persona_select: 'Active user persona',
+        settings_user_persona_name: 'Persona name',
+        settings_user_persona_name_placeholder: 'e.g. Detective run, Campus daily',
+        settings_user_persona_add: 'New persona',
+        settings_user_persona_duplicate: 'Duplicate current persona',
+        settings_user_persona_delete: 'Delete current persona',
+        settings_user_persona_delete_confirm: 'Delete this user persona? This cannot be undone.',
+        settings_user_persona_delete_last: 'At least one user persona must remain.',
+        settings_user_persona_default: 'Default persona',
+        settings_user_persona_untitled: 'Untitled persona',
+        settings_user_persona_copy_suffix: 'copy',
+        settings_user_persona_new: 'New persona',
         settings_system_prompt: 'Custom System Prompt',
         settings_system_prompt_hint: '(character card system prompts are always ignored)',
         settings_system_prompt_placeholder: 'Optional: Custom system-level instructions...',
@@ -5824,7 +6123,7 @@ var i18n = {
         settings_st_preset_row_scenario: 'Scenario',
         settings_st_preset_row_chat_history: 'Chat History',
         settings_user_description: 'User Description / Persona',
-        settings_user_description_hint: 'This describes your character/background and will be injected into the system prompt (similar to a character\'s Description). Supports {{char}} / {{user}} placeholders.',
+        settings_user_description_hint: 'This describes your character/background and is injected into the system prompt. Save multiple personas and switch them anytime in chat; each conversation remembers the last one you used. Supports {{char}} / {{user}} placeholders.',
         settings_user_description_placeholder: 'e.g. You are a young detective from the modern city, skilled at deduction and observation... (this will be injected into the prompt)',
         prompt_viewer_title: 'Full Prompt (sent to API)',
         copy: 'Copy',
@@ -6216,6 +6515,15 @@ var i18n = {
         filter_author: 'Author',
         public_series_back: '← Series',
         public_series_folder: 'Series',
+        favorite_msg: 'Favorite this bubble',
+        unfavorite_msg: 'Remove favorite',
+        favorite_manager_title: 'Favorite bubbles',
+        favorite_manager_empty: 'No favorite bubbles in this chat yet',
+        favorite_manager_close: 'Close',
+        favorite_manager_jump: 'Jump to bubble',
+        favorite_manager_remove: 'Remove favorite',
+        favorite_bubble_index: 'Bubble {n}',
+        favorite_empty_preview: '(No text preview)'
     }
 };
 
@@ -8364,6 +8672,8 @@ function defaultSettings() {
         showCotEnabled: true,
         cotMode: 'auto',
         userDescription: '',
+        userPersonas: [],
+        activeUserPersonaId: '',
         sillyTavernPreset: defaultSillyTavernPreset(),
         lang: 'zh-CN',
         // 超过设定轮数后自动总结旧消息并注入上下文（主功能，默认开启）
@@ -8432,6 +8742,296 @@ function defaultSettings() {
         comfyNegativePrompt: 'low quality, blurry, bad anatomy, bad hands',
         comfyPromptTemplate: 'masterpiece, best quality, anime style, {{char}}, {{scene}}'
     };
+}
+
+function createUserPersonaRecord(partial) {
+    partial = partial || {};
+    var userName = String(partial.userName != null ? partial.userName : (partial.name || '')).trim() || 'User';
+    var title = String(partial.title || '').trim();
+    var description = '';
+    if (partial.description != null) description = String(partial.description);
+    else if (partial.userDescription != null) description = String(partial.userDescription);
+    return {
+        id: String(partial.id || '').trim() || makeId(),
+        title: title,
+        userName: userName,
+        description: description
+    };
+}
+
+function normalizeUserPersonaRecord(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    return createUserPersonaRecord(raw);
+}
+
+function getUserPersonaDisplayLabel(persona, untitledLabel) {
+    if (!persona) return untitledLabel || 'User';
+    var title = String(persona.title || '').trim();
+    var userName = String(persona.userName || '').trim();
+    if (title && userName && title !== userName) return title + '\uFF08' + userName + '\uFF09';
+    return title || userName || untitledLabel || 'User';
+}
+
+function migrateUserPersonaSettings(settings, options) {
+    options = options || {};
+    if (!settings || typeof settings !== 'object') return settings;
+    var defaultTitle = options.defaultTitle || 'Default persona';
+    var list = Array.isArray(settings.userPersonas) ? settings.userPersonas : [];
+    var cleaned = [];
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+        var item = normalizeUserPersonaRecord(list[i]);
+        if (!item || seen[item.id]) continue;
+        seen[item.id] = true;
+        cleaned.push(item);
+    }
+    if (!cleaned.length) {
+        var existingName = String(settings.userName || '').trim() || 'User';
+        var existingDesc = settings.userDescription != null ? String(settings.userDescription) : '';
+        cleaned.push(createUserPersonaRecord({
+            title: (existingName && existingName !== 'User') ? existingName : defaultTitle,
+            userName: existingName,
+            description: existingDesc
+        }));
+    }
+    settings.userPersonas = cleaned;
+    var activeId = settings.activeUserPersonaId != null ? String(settings.activeUserPersonaId) : '';
+    var active = null;
+    for (var j = 0; j < cleaned.length; j++) {
+        if (cleaned[j].id === activeId) {
+            active = cleaned[j];
+            break;
+        }
+    }
+    if (!active) active = cleaned[0];
+    settings.activeUserPersonaId = active.id;
+    settings.userName = active.userName || 'User';
+    settings.userDescription = active.description || '';
+    return settings;
+}
+
+function ensureUserPersonas() {
+    if (!state || !state.settings) return [];
+    var defaultTitle = 'Default persona';
+    try {
+        if (typeof t === 'function') defaultTitle = t('settings_user_persona_default') || defaultTitle;
+    } catch (_) {}
+    migrateUserPersonaSettings(state.settings, { defaultTitle: defaultTitle });
+    return state.settings.userPersonas;
+}
+
+function getUserPersonaById(id) {
+    var list = (state && state.settings && Array.isArray(state.settings.userPersonas))
+        ? state.settings.userPersonas
+        : [];
+    id = String(id || '');
+    for (var i = 0; i < list.length; i++) {
+        if (list[i].id === id) return list[i];
+    }
+    return null;
+}
+
+function getActiveUserPersona() {
+    var list = ensureUserPersonas();
+    var active = getUserPersonaById(state.settings.activeUserPersonaId);
+    return active || list[0] || null;
+}
+
+function isUserPersonaSettingsOpen() {
+    return !!(dom && dom.settingsModal && !dom.settingsModal.classList.contains('hidden'));
+}
+
+var _userPersonaFormSyncing = false;
+
+function writeActiveUserPersonaFromForm(options) {
+    options = options || {};
+    if (!dom || (!dom.userName && !dom.userDescription && !dom.userPersonaTitle)) return;
+    var persona = getActiveUserPersona();
+    if (!persona) return;
+    var title = dom.userPersonaTitle ? String(dom.userPersonaTitle.value || '') : (persona.title || '');
+    var userName = dom.userName ? String(dom.userName.value || '') : (persona.userName || '');
+    var description = dom.userDescription ? String(dom.userDescription.value || '') : (persona.description || '');
+    if (options.trim) {
+        title = title.trim();
+        userName = userName.trim();
+    }
+    persona.title = title;
+    persona.userName = userName || 'User';
+    persona.description = description;
+    state.settings.userName = persona.userName;
+    state.settings.userDescription = persona.description;
+}
+
+function populateUserPersonaForm() {
+    var persona = getActiveUserPersona();
+    if (!persona || !dom) return;
+    _userPersonaFormSyncing = true;
+    try {
+        if (dom.userPersonaTitle) dom.userPersonaTitle.value = persona.title || '';
+        if (dom.userName) dom.userName.value = persona.userName || 'User';
+        if (dom.userDescription) dom.userDescription.value = persona.description || '';
+    } finally {
+        _userPersonaFormSyncing = false;
+    }
+}
+
+function fillUserPersonaSelect(selectEl) {
+    if (!selectEl) return;
+    var list = ensureUserPersonas();
+    var activeId = state.settings.activeUserPersonaId;
+    var untitled = 'Untitled persona';
+    try {
+        if (typeof t === 'function') untitled = t('settings_user_persona_untitled') || untitled;
+    } catch (_) {}
+    selectEl.textContent = '';
+    for (var i = 0; i < list.length; i++) {
+        var persona = list[i];
+        var opt = document.createElement('option');
+        opt.value = persona.id;
+        opt.textContent = getUserPersonaDisplayLabel(persona, untitled);
+        selectEl.appendChild(opt);
+    }
+    if (activeId) selectEl.value = activeId;
+}
+
+function renderUserPersonaSelects() {
+    if (!state || !state.settings) return;
+    fillUserPersonaSelect(dom && dom.userPersonaSelect);
+    if (dom && dom.userPersonaDeleteBtn) {
+        dom.userPersonaDeleteBtn.disabled = (state.settings.userPersonas || []).length <= 1;
+    }
+}
+
+function applyUserPersona(id, options) {
+    options = options || {};
+    ensureUserPersonas();
+    if (!options.skipFlush && isUserPersonaSettingsOpen()) {
+        writeActiveUserPersonaFromForm({ trim: true });
+    }
+    var persona = getUserPersonaById(id);
+    if (!persona) return false;
+    state.settings.activeUserPersonaId = persona.id;
+    state.settings.userName = persona.userName || 'User';
+    state.settings.userDescription = persona.description || '';
+    var conv = (typeof getActiveConv === 'function') ? getActiveConv() : null;
+    if (conv) conv.userPersonaId = persona.id;
+    if (!options.skipForm) populateUserPersonaForm();
+    renderUserPersonaSelects();
+    if (options.persist !== false && typeof persistState === 'function') {
+        persistState(!!options.immediate);
+    }
+    if (typeof appStore !== 'undefined' && appStore && typeof appStore.notify === 'function') {
+        try { appStore.notify(['settings']); } catch (_) {}
+    }
+    return true;
+}
+
+function addUserPersona() {
+    ensureUserPersonas();
+    if (isUserPersonaSettingsOpen()) writeActiveUserPersonaFromForm({ trim: true });
+    var current = getActiveUserPersona();
+    var nextIndex = state.settings.userPersonas.length + 1;
+    var created = createUserPersonaRecord({
+        title: ((typeof t === 'function' ? t('settings_user_persona_new') : 'New persona') + ' ' + nextIndex).trim(),
+        userName: current ? current.userName : (state.settings.userName || 'User'),
+        description: ''
+    });
+    state.settings.userPersonas.push(created);
+    applyUserPersona(created.id, { skipFlush: true, immediate: true });
+    if (dom && dom.userPersonaTitle) {
+        try {
+            dom.userPersonaTitle.focus();
+            dom.userPersonaTitle.select();
+        } catch (_) {}
+    }
+}
+
+function duplicateUserPersona() {
+    ensureUserPersonas();
+    if (isUserPersonaSettingsOpen()) writeActiveUserPersonaFromForm({ trim: true });
+    var current = getActiveUserPersona();
+    if (!current) return;
+    var suffix = (typeof t === 'function') ? t('settings_user_persona_copy_suffix') : 'copy';
+    var baseTitle = current.title || current.userName || ((typeof t === 'function') ? t('settings_user_persona_untitled') : 'Untitled persona');
+    var created = createUserPersonaRecord({
+        title: (baseTitle + ' ' + suffix).trim(),
+        userName: current.userName,
+        description: current.description
+    });
+    state.settings.userPersonas.push(created);
+    applyUserPersona(created.id, { skipFlush: true, immediate: true });
+}
+
+async function deleteUserPersona() {
+    ensureUserPersonas();
+    if ((state.settings.userPersonas || []).length <= 1) {
+        if (typeof showGlassAlert === 'function') {
+            await showGlassAlert(t('settings_user_persona_delete_last'), { title: t('settings_user_persona_delete') });
+        }
+        return;
+    }
+    var confirmed = typeof showGlassConfirm === 'function'
+        ? await showGlassConfirm(t('settings_user_persona_delete_confirm'), {
+            title: t('settings_user_persona_delete'),
+            okText: t('settings_user_persona_delete'),
+            danger: true
+        })
+        : true;
+    if (!confirmed) return;
+    var id = state.settings.activeUserPersonaId;
+    state.settings.userPersonas = state.settings.userPersonas.filter(function(item) {
+        return item.id !== id;
+    });
+    var next = state.settings.userPersonas[0];
+    if (next) applyUserPersona(next.id, { skipFlush: true, immediate: true });
+}
+
+function onUserPersonaFormInput() {
+    if (_userPersonaFormSyncing) return;
+    writeActiveUserPersonaFromForm();
+    renderUserPersonaSelects();
+    if (typeof persistState === 'function') persistState();
+}
+
+function syncConversationUserPersona(conv) {
+    if (!conv) return;
+    ensureUserPersonas();
+    var storedId = conv.userPersonaId ? String(conv.userPersonaId) : '';
+    if (storedId && getUserPersonaById(storedId)) {
+        if (storedId !== state.settings.activeUserPersonaId) {
+            applyUserPersona(storedId, { skipFlush: !isUserPersonaSettingsOpen(), immediate: true });
+        }
+        return;
+    }
+    if (state.settings.activeUserPersonaId) conv.userPersonaId = state.settings.activeUserPersonaId;
+}
+
+function bindUserPersonaControls() {
+    if (!dom) return;
+    if (dom.userPersonaSelect && !dom.userPersonaSelect.dataset.personaBound) {
+        dom.userPersonaSelect.dataset.personaBound = 'true';
+        dom.userPersonaSelect.addEventListener('change', function() {
+            applyUserPersona(this.value, { immediate: true });
+        });
+    }
+    if (dom.userPersonaAddBtn && !dom.userPersonaAddBtn.dataset.personaBound) {
+        dom.userPersonaAddBtn.dataset.personaBound = 'true';
+        dom.userPersonaAddBtn.addEventListener('click', function() { addUserPersona(); });
+    }
+    if (dom.userPersonaDupBtn && !dom.userPersonaDupBtn.dataset.personaBound) {
+        dom.userPersonaDupBtn.dataset.personaBound = 'true';
+        dom.userPersonaDupBtn.addEventListener('click', function() { duplicateUserPersona(); });
+    }
+    if (dom.userPersonaDeleteBtn && !dom.userPersonaDeleteBtn.dataset.personaBound) {
+        dom.userPersonaDeleteBtn.dataset.personaBound = 'true';
+        dom.userPersonaDeleteBtn.addEventListener('click', function() { deleteUserPersona(); });
+    }
+    ['userPersonaTitle', 'userName', 'userDescription'].forEach(function(key) {
+        var el = dom[key];
+        if (!el || el.dataset.personaBound) return;
+        el.dataset.personaBound = 'true';
+        el.addEventListener('input', onUserPersonaFormInput);
+    });
 }
 
 // Streaming text animation helpers (must exist before storage load migration)
@@ -9154,6 +9754,7 @@ function defaultConversation() {
         character: null,          // 单角色模式（向后兼容）
         messages: [],
         summaries: [],
+        favoriteMessageIds: [],
         worldInfo: null,          // LEGACY
         // Phase 2+ world books（支持角色卡内嵌 character_book 自动导入）
         worldBookIds: [],
@@ -9163,7 +9764,8 @@ function defaultConversation() {
         group: null,              // { id, name, members: [{character, muted, order}], replyStrategy, generationMode, ... }
 
         created: Date.now(),
-        updated: Date.now()
+        updated: Date.now(),
+        userPersonaId: (state && state.settings && state.settings.activeUserPersonaId) || ''
     };
 }
 
@@ -9775,7 +10377,9 @@ function normalizeConversation(conv, options) {
     delete conv.characters;
     delete conv.participants;
 
+    if (!Array.isArray(conv.favoriteMessageIds)) conv.favoriteMessageIds = [];
     conv.messages.forEach(function(msg) {
+        if (msg) ensureMessageIdentity(msg);
         if (msg && msg.role === 'assistant' && Array.isArray(msg.swipes)) {
             msg.swipes = msg.swipes.filter(function(item) { return typeof item === 'string'; });
             if (msg.swipes.length > 0) {
@@ -9791,6 +10395,7 @@ function normalizeConversation(conv, options) {
         if (msg && msg.role === 'assistant') ensureResponseVersions(conv, msg);
         if (msg && msg.role === 'user') ensureUserVersions(conv, msg);
     });
+    pruneConversationFavorites(conv);
 
     return conv;
 }
@@ -10494,11 +11099,12 @@ function appendFinalAssistantMessage(conv, fullContent, fullCot) {
         <div class="max-w-[80%] msg-wrapper">
             ${renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(lastMsg, conv))}
             ${renderCotBlock(fullCot, false, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) })}
-            <div class="msg-bubble mes_text">${renderAssistantContent(fullContent, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) })}</div>
+            ${renderMessageBubbleShell(renderAssistantContent(fullContent, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) }), lastMsg, actualIdx)}
             <div class="msg-actions">${renderGreetingSwipeControls(lastMsg, actualIdx)}
                 <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
+                ${renderFavoriteStarHtml(lastMsg, actualIdx)}
                 ${renderSpeakButton(actualIdx)}
                 <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
                 ${renderContinueButton(conv, lastMsg, actualIdx)}
@@ -10678,6 +11284,11 @@ async function initState() {
     if (typeof state.settings.showCotEnabled !== 'boolean') {
         state.settings.showCotEnabled = true;
     }
+    if (typeof ensureUserPersonas === 'function') {
+        var hadUserPersonas = Array.isArray(state.settings.userPersonas) && state.settings.userPersonas.length > 0;
+        ensureUserPersonas();
+        if (!hadUserPersonas && typeof persistState === 'function') persistState(true);
+    }
     if (typeof state.settings.postHistoryInstructions !== 'string') {
         state.settings.postHistoryInstructions = '';
     }
@@ -10843,6 +11454,9 @@ function applyTranslations() {
             var cLabel = t('api_connect_button');
             if (cLabel) connectBtn.textContent = cLabel;
         }
+    }
+    if (typeof renderUserPersonaSelects === 'function') {
+        try { renderUserPersonaSelects(); } catch (_) {}
     }
     // 自定义 option 文案：若列表已填充，同步首项翻译
     var modelSelect = document.getElementById('modelSelect');
@@ -11433,13 +12047,13 @@ function getCharacterGreetingOptions(character, isGroup) {
 function createGreetingMessage(character, isGroup) {
     var greetings = getCharacterGreetingOptions(character, isGroup);
     if (!greetings.length) return null;
-    return {
+    return ensureMessageIdentity({
         role: 'assistant',
         content: greetings[0],
         swipes: greetings.length > 1 ? greetings : undefined,
         swipe_id: 0,
         swipe_source: 'character'
-    };
+    });
 }
 
 // ==================== Phase 4: MVU state adapter ====================
@@ -16480,6 +17094,95 @@ function ensureMessageIdentity(msg, stage) {
     return msg;
 }
 
+function ensureConversationFavorites(conv) {
+    if (!conv) return [];
+    if (!Array.isArray(conv.favoriteMessageIds)) conv.favoriteMessageIds = [];
+    var seen = Object.create(null);
+    conv.favoriteMessageIds = conv.favoriteMessageIds.filter(function(id) {
+        id = String(id || '');
+        if (!id || seen[id]) return false;
+        seen[id] = true;
+        return true;
+    });
+    return conv.favoriteMessageIds;
+}
+
+function getMessageFavoriteId(msg, actualIdx) {
+    if (msg) ensureMessageIdentity(msg);
+    if (msg && msg.id) return String(msg.id);
+    return actualIdx == null ? '' : String(actualIdx);
+}
+
+function isMessageFavorited(conv, msg, actualIdx) {
+    var id = getMessageFavoriteId(msg, actualIdx);
+    if (!id) return false;
+    return ensureConversationFavorites(conv).indexOf(id) !== -1;
+}
+
+function setMessageFavorited(conv, msg, actualIdx, on) {
+    var ids = ensureConversationFavorites(conv);
+    var id = getMessageFavoriteId(msg, actualIdx);
+    if (!id) return false;
+    var idx = ids.indexOf(id);
+    if (on) {
+        if (idx === -1) ids.push(id);
+        return true;
+    }
+    if (idx !== -1) ids.splice(idx, 1);
+    return false;
+}
+
+function pruneConversationFavorites(conv) {
+    var ids = ensureConversationFavorites(conv);
+    if (!conv || !Array.isArray(conv.messages)) {
+        if (conv) conv.favoriteMessageIds = [];
+        return [];
+    }
+    var live = Object.create(null);
+    conv.messages.forEach(function(msg) {
+        if (!msg || msg.role === 'system') return;
+        if (msg.id) live[String(msg.id)] = true;
+        if (msg.messageId) live[String(msg.messageId)] = true;
+    });
+    conv.favoriteMessageIds = ids.filter(function(id) { return !!live[String(id)]; });
+    return conv.favoriteMessageIds;
+}
+
+function getFavoritePreviewText(msg) {
+    var raw = String(msg && msg.content || '');
+    raw = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!raw) return (typeof t === 'function' && t('favorite_empty_preview')) || '';
+    if (raw.length > 96) raw = raw.slice(0, 96) + '…';
+    return raw;
+}
+
+function listConversationFavoriteEntries(conv) {
+    pruneConversationFavorites(conv);
+    var wanted = Object.create(null);
+    ensureConversationFavorites(conv).forEach(function(id) { wanted[String(id)] = true; });
+    var entries = [];
+    if (!conv || !Array.isArray(conv.messages)) return entries;
+    var bubbleNo = 0;
+    conv.messages.forEach(function(msg, actualIdx) {
+        if (!msg || msg.role === 'system') return;
+        bubbleNo += 1;
+        var id = getMessageFavoriteId(msg, actualIdx);
+        if (!id || !wanted[id]) return;
+        var sender = (typeof getMessageSenderName === 'function')
+            ? getMessageSenderName(msg, conv)
+            : (msg.role === 'user' ? 'You' : 'Assistant');
+        entries.push({
+            id: id,
+            actualIdx: actualIdx,
+            bubbleNo: bubbleNo,
+            role: msg.role,
+            sender: sender,
+            preview: getFavoritePreviewText(msg)
+        });
+    });
+    return entries;
+}
+
 function prepareResponseRegeneration(conv, msg) {
     if (!conv || !msg || !Array.isArray(conv.messages)) return null;
     syncActiveResponseVersion(conv, msg);
@@ -16565,6 +17268,160 @@ function scrollMessagesToBottom() {
         top: container.scrollHeight,
         behavior: reducedMotion ? 'auto' : 'smooth'
     });
+}
+
+function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function syncFavoriteStarButtons(actualIdx, on) {
+    var buttons = document.querySelectorAll('.msg-fav-btn[data-msg-idx="' + actualIdx + '"]');
+    var label = t(on ? 'unfavorite_msg' : 'favorite_msg');
+    buttons.forEach(function(btn) {
+        btn.classList.toggle('is-on', !!on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        btn.setAttribute('title', label);
+        btn.setAttribute('aria-label', label);
+    });
+}
+
+function updateFavoritesManagerButton() {
+    var badge = document.getElementById('favoritesCountBadge');
+    var button = dom.favoritesManagerBtn;
+    var conv = getActiveConv();
+    var count = listConversationFavoriteEntries(conv).length;
+    if (badge) {
+        badge.textContent = String(count);
+        badge.classList.toggle('hidden', count < 1);
+    }
+    if (button) {
+        button.classList.toggle('text-amber-300', count > 0);
+        button.setAttribute('data-fav-count', String(count));
+    }
+}
+
+function renderFavoritesManagerList() {
+    var list = dom.favoritesManagerList;
+    var empty = dom.favoritesManagerEmpty;
+    if (!list || !empty) return;
+    var conv = getActiveConv();
+    var entries = listConversationFavoriteEntries(conv);
+    if (!entries.length) {
+        empty.classList.remove('hidden');
+        list.classList.add('hidden');
+        list.innerHTML = '';
+        return;
+    }
+    empty.classList.add('hidden');
+    list.classList.remove('hidden');
+    list.innerHTML = entries.map(function(entry) {
+        var pos = t('favorite_bubble_index').replace('{n}', String(entry.bubbleNo));
+        return '<div class="fav-manager-item" data-fav-id="' + escapeHtml(entry.id) + '">' +
+            '<button type="button" class="fav-manager-jump" data-action="fav-jump" data-fav-id="' + escapeHtml(entry.id) + '">' +
+                '<div class="fav-manager-meta">' +
+                    '<span class="fav-manager-sender">' + escapeHtml(entry.sender || '') + '</span>' +
+                    '<span class="fav-manager-pos">' + escapeHtml(pos) + '</span>' +
+                '</div>' +
+                '<p class="fav-manager-preview">' + escapeHtml(entry.preview || '') + '</p>' +
+                '<span class="text-[10px] text-amber-300/90 mt-2 inline-block">' + escapeHtml(t('favorite_manager_jump')) + '</span>' +
+            '</button>' +
+            '<button type="button" class="fav-manager-unstar" data-action="fav-remove" data-fav-id="' + escapeHtml(entry.id) + '" data-msg-idx="' + entry.actualIdx + '" title="' + escapeHtml(t('favorite_manager_remove')) + '" aria-label="' + escapeHtml(t('favorite_manager_remove')) + '">' +
+                '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
+            '</button>' +
+        '</div>';
+    }).join('');
+}
+
+function closeFavoritesManager() {
+    var dialog = dom.favoritesManagerDialog;
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+        return;
+    }
+    dialog.removeAttribute('open');
+    dialog.classList.remove('is-fallback-open');
+}
+
+function openFavoritesManager() {
+    var conv = getActiveConv();
+    if (!conv) return;
+    renderFavoritesManagerList();
+    var dialog = dom.favoritesManagerDialog;
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+        return;
+    }
+    dialog.setAttribute('open', '');
+    dialog.classList.add('is-fallback-open');
+}
+
+function toggleMessageFavorite(actualIdx) {
+    var conv = getActiveConv();
+    if (!conv || !conv.messages[actualIdx]) return;
+    var msg = conv.messages[actualIdx];
+    if (msg.role === 'system') return;
+    var on = !isMessageFavorited(conv, msg, actualIdx);
+    setMessageFavorited(conv, msg, actualIdx, on);
+    conv.updated = Date.now();
+    persistState();
+    syncFavoriteStarButtons(actualIdx, on);
+    updateFavoritesManagerButton();
+    if (dom.favoritesManagerDialog && (dom.favoritesManagerDialog.open || dom.favoritesManagerDialog.classList.contains('is-fallback-open'))) {
+        renderFavoritesManagerList();
+    }
+}
+
+function findFavoriteMessage(conv, messageId) {
+    var wanted = String(messageId || '');
+    if (!conv || !wanted) return null;
+    for (var i = 0; i < conv.messages.length; i++) {
+        var item = conv.messages[i];
+        if (!item || item.role === 'system') continue;
+        if (String(item.id || '') === wanted || String(item.messageId || '') === wanted || getMessageDomId(item, i) === wanted) {
+            return { msg: item, actualIdx: i };
+        }
+    }
+    return null;
+}
+
+function ensureFavoriteMessageRendered(conv, msg) {
+    var allMessages = conv.messages.filter(function(m) {
+        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
+    });
+    var visibleIdx = allMessages.indexOf(msg);
+    if (visibleIdx < 0) return;
+    var windowSize = conv._historyWindow || 150;
+    var startIdx = Math.max(0, allMessages.length - windowSize);
+    if (visibleIdx >= startIdx) return;
+    conv._historyWindow = Math.max(windowSize, allMessages.length - visibleIdx + 20);
+    conv._lastRenderedVisibleCount = 0;
+    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+    renderMessages();
+}
+
+function scrollToFavoritedMessage(messageId) {
+    var conv = getActiveConv();
+    if (!conv) return;
+    var found = findFavoriteMessage(conv, messageId);
+    if (!found) return;
+    closeFavoritesManager();
+    ensureFavoriteMessageRendered(conv, found.msg);
+    var container = dom.messagesContainer;
+    if (!container) return;
+    var domId = getMessageDomId(found.msg, found.actualIdx);
+    var el = container.querySelector('.mes[data-message-id="' + domId + '"]') ||
+        container.querySelector('.mes[data-mesid="' + found.actualIdx + '"]');
+    if (!el) return;
+    el.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'center',
+        inline: 'nearest'
+    });
+    el.classList.remove('msg-fav-flash');
+    void el.offsetWidth;
+    el.classList.add('msg-fav-flash');
 }
 
 function isMessagesNearBottom(container) {
@@ -20713,8 +21570,6 @@ function switchView(view) {
         const sidebar = document.getElementById('sidebar');
         if (sidebar) sidebar.classList.remove('library-mode');
 
-        // GitHub button and language switcher are in the chatTopBar and visible in main interface
-
         // Force re-render conv list with filter for current character
         if (typeof renderConversationList === 'function') renderConversationList();
     }
@@ -21419,6 +22274,7 @@ async function loadConversation(id) {
     var c = state.conversations[id];
     if (!c) return;
     normalizeConversation(c, { recoverPendingRegeneration: true });
+    if (typeof syncConversationUserPersona === 'function') syncConversationUserPersona(c);
     state.activeConvId = id;           // triggers granular renders via subscription
 
     // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
@@ -21503,13 +22359,13 @@ function cacheDom() {
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
-        'userName','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','userDescription',
+        'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','userDescription',
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
-        'sidebarSettingsBtn','topSettingsBtn','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
+        'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
         'charCardPreview','charCardActions','charCardAvatar','charCardName',
         'charCardTagCount','charCardEmptyHint',
@@ -21520,7 +22376,6 @@ function cacheDom() {
         'charEditRegexEnabled','charEditRegexPromptEnabled',
         'summarizeBtn','summarizeModal','summarizeBackdrop','summarizeTurns',
         'summarizeStatus','summarizeCancelBtn','summarizeConfirmBtn',
-        'githubBtn',
         // 保留旧引用（即使 modal 已删除）避免其他地方报错
         'summaryHistoryModal','summaryHistoryBackdrop','summaryHistoryCloseBtn','summaryHistoryList',
         'summaryNoHistory',
@@ -22883,11 +23738,12 @@ function renderMessages() {
                 <div class="max-w-[80%] msg-wrapper">
                     ${!isUser ? renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv)) : ''}
                     ${!isUser ? renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }) : ''}
-                    <div class="msg-bubble mes_text">${renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 })}</div>
+                    ${renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx)}
                     <div class="msg-actions">${renderGreetingSwipeControls(msg, actualIdx)}
                         <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                         </button>
+                        ${renderFavoriteStarHtml(msg, actualIdx)}
                         ${renderSpeakButton(actualIdx)}
                         <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
                         ${isUser ? renderMessageEditedLabel(msg) : ''}
@@ -22938,10 +23794,11 @@ function renderMessages() {
         html += '<div class="max-w-[80%] msg-wrapper">';
         if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
         if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 });
-        html += '<div class="msg-bubble mes_text">' + renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }) + '</div>';
+        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx);
         html += '<div class="msg-actions">';
         html += renderGreetingSwipeControls(msg, actualIdx);
         html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+        html += renderFavoriteStarHtml(msg, actualIdx);
         html += renderSpeakButton(actualIdx);
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
         if (isUser) html += renderMessageEditedLabel(msg);
@@ -23011,10 +23868,11 @@ function renderMessagesFullHistory(conv) {
         html += '<div class="max-w-[80%] msg-wrapper">';
         if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
         if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 });
-        html += '<div class="msg-bubble mes_text">' + renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 }) + '</div>';
+        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 }), msg, actualIdx);
         html += '<div class="msg-actions">';
         html += renderGreetingSwipeControls(msg, actualIdx);
         html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+        html += renderFavoriteStarHtml(msg, actualIdx);
         html += renderSpeakButton(actualIdx);
         html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
         if (isUser) html += renderMessageEditedLabel(msg);
@@ -23037,6 +23895,7 @@ function renderMessagesFullHistory(conv) {
 function renderTopBar() {
     var conv = getActiveConv();
     if (!conv) return;
+    updateFavoritesManagerButton();
     if (dom.chatTitle) dom.chatTitle.textContent = conv.title || t('new_chat_title');
 
     if (isGroupChat(conv)) {
@@ -23370,6 +24229,7 @@ function renderAll() {
     renderTokenBar();
     updateInputState();
     renderWorldInfoBudgetWarning();
+    if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
 }
 
 function updateInputState() {
@@ -25494,11 +26354,13 @@ function deleteMessage(actualIdx) {
         conv._wiCache = null;
         conv._lastRenderedVisibleCount = 0;   // 消息被删除 → 增量状态失效
         if (conv.mvu) rebuildMvuSnapshots(conv);
+        pruneConversationFavorites(conv);
     }
     persistState();
     emitTavernEvent(frontendEventNames.MESSAGE_DELETED, { chatId: conv.id, messageId: deletedMessageId });
     renderMessagesOnly();
     renderConversationListOnly();
+    updateFavoritesManagerButton();
 }
 
 function continueMessage(actualIdx) {
@@ -25747,6 +26609,19 @@ function renderSpeakButton(actualIdx) {
     if (!isTtsFeatureEnabled()) return '';
     var label = t('speak_msg');
     return '<button class="msg-action-btn speak-btn" data-action="speak" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' + renderSpeechIcon(false) + '</button>';
+}
+
+function renderFavoriteStarHtml(msg, actualIdx) {
+    var conv = (typeof getActiveConv === 'function') ? getActiveConv() : null;
+    var on = isMessageFavorited(conv, msg, actualIdx);
+    var label = t(on ? 'unfavorite_msg' : 'favorite_msg');
+    return '<button type="button" class="msg-action-btn fav-btn msg-fav-btn' + (on ? ' is-on' : '') + '" data-action="favorite" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
+        '</button>';
+}
+
+function renderMessageBubbleShell(innerHtml) {
+    return '<div class="msg-bubble mes_text">' + innerHtml + '</div>';
 }
 
 function setSpeechButtonState(btn, isSpeaking) {
@@ -26605,6 +27480,12 @@ function bindEvents() {
             showFrontendNetworkAudit(frontendAuditBtn.getAttribute('data-frontend-token'));
             return;
         }
+        var favBtn = e.target.closest('.msg-fav-btn');
+        if (favBtn) {
+            var favIdx = parseInt(favBtn.getAttribute('data-msg-idx'), 10);
+            if (!isNaN(favIdx)) toggleMessageFavorite(favIdx);
+            return;
+        }
         var btn = e.target.closest('.msg-action-btn');
         if (!btn) return;
         var action = btn.getAttribute('data-action');
@@ -26615,6 +27496,8 @@ function bindEvents() {
             if (conv && conv.messages[idx]) {
                 copyMessageText(conv.messages[idx].content);
             }
+        } else if (action === 'favorite') {
+            toggleMessageFavorite(idx);
         } else if (action === 'speak') {
             speakMessageText(idx, btn);
         } else if (action === 'delete') {
@@ -26941,7 +27824,10 @@ function bindEvents() {
                 persistState(true);
             };
         }
-        if (dom.userDescription) dom.userDescription.value = state.settings.userDescription || '';
+        if (typeof ensureUserPersonas === 'function') ensureUserPersonas();
+        if (typeof populateUserPersonaForm === 'function') populateUserPersonaForm();
+        else if (dom.userDescription) dom.userDescription.value = state.settings.userDescription || '';
+        if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
         ensureSillyTavernPresetSettings();
         renderSillyTavernPresetSettings();
         dom.summaryEnabled.checked = state.settings.summaryEnabled !== false;
@@ -27297,6 +28183,7 @@ function bindEvents() {
             state.settings.presencePenalty = Number.isFinite(ppSave) ? ppSave : 0;
         }
         state.settings.topP = parseFloat(dom.topP.value) || 0.9;
+        if (typeof writeActiveUserPersonaFromForm === 'function') writeActiveUserPersonaFromForm({ trim: true });
         state.settings.userName = dom.userName.value.trim() || 'User';
         state.settings.systemPrompt = dom.systemPrompt.value.trim();
         if (dom.postHistoryInstructions) state.settings.postHistoryInstructions = dom.postHistoryInstructions.value.trim();
@@ -27309,6 +28196,14 @@ function bindEvents() {
         if (dom.requestCotEnabled) state.settings.requestCotEnabled = !!dom.requestCotEnabled.checked;
         if (dom.showCotEnabled) state.settings.showCotEnabled = !!dom.showCotEnabled.checked;
         if (dom.userDescription) state.settings.userDescription = dom.userDescription.value.trim();
+        if (typeof getActiveUserPersona === 'function') {
+            var closingPersona = getActiveUserPersona();
+            if (closingPersona) {
+                closingPersona.userName = state.settings.userName;
+                closingPersona.description = state.settings.userDescription || '';
+                if (dom.userPersonaTitle) closingPersona.title = String(dom.userPersonaTitle.value || '').trim();
+            }
+        }
         ensureSillyTavernPresetSettings();
         state.settings.summaryEnabled = dom.summaryEnabled.checked;
         if (dom.summaryThreshold) {
@@ -27461,6 +28356,8 @@ function bindEvents() {
     });
     if (dom.settingsCloseBtn) dom.settingsCloseBtn.addEventListener('click', closeSettings);
     if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
+    if (typeof bindUserPersonaControls === 'function') bindUserPersonaControls();
+    if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
     [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled].forEach(function(toggle) {
         if (toggle) toggle.addEventListener('change', syncExpandableSettingDetails);
     });
@@ -27799,6 +28696,37 @@ function bindEvents() {
     // 总结管理器入口（只保留主按钮）
     dom.summarizeBtn.addEventListener('click', openSummaryManager);
 
+    if (dom.favoritesManagerBtn) {
+        dom.favoritesManagerBtn.addEventListener('click', openFavoritesManager);
+    }
+    if (dom.favoritesManagerCloseBtn) {
+        dom.favoritesManagerCloseBtn.addEventListener('click', function(e) {
+            if (!dom.favoritesManagerDialog || typeof dom.favoritesManagerDialog.close !== 'function' || !dom.favoritesManagerDialog.open) {
+                e.preventDefault();
+                closeFavoritesManager();
+            }
+        });
+    }
+    if (dom.favoritesManagerDialog) {
+        dom.favoritesManagerDialog.addEventListener('click', function(e) {
+            if (e.target === dom.favoritesManagerDialog) closeFavoritesManager();
+        });
+        if (dom.favoritesManagerList) {
+            dom.favoritesManagerList.addEventListener('click', function(e) {
+                var jumpBtn = e.target.closest('[data-action="fav-jump"]');
+                if (jumpBtn) {
+                    scrollToFavoritedMessage(jumpBtn.getAttribute('data-fav-id'));
+                    return;
+                }
+                var removeBtn = e.target.closest('[data-action="fav-remove"]');
+                if (removeBtn) {
+                    var removeIdx = parseInt(removeBtn.getAttribute('data-msg-idx'), 10);
+                    if (!isNaN(removeIdx)) toggleMessageFavorite(removeIdx);
+                }
+            });
+        }
+    }
+
     // 总结管理器内部事件绑定（只绑定一次）
     if (dom.summaryManagerCloseBtn) {
         dom.summaryManagerCloseBtn.addEventListener('click', function() {
@@ -27908,6 +28836,10 @@ function bindEvents() {
             if (dom.summarizeModal && !dom.summarizeModal.classList.contains('hidden')) dom.summarizeModal.classList.add('hidden');
             if (dom.summaryHistoryModal && !dom.summaryHistoryModal.classList.contains('hidden')) dom.summaryHistoryModal.classList.add('hidden');
             if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) dom.summaryManagerModal.classList.add('hidden');
+            if (dom.favoritesManagerDialog && (dom.favoritesManagerDialog.open || dom.favoritesManagerDialog.classList.contains('is-fallback-open'))) {
+                closeFavoritesManager();
+                return;
+            }
             if (!dom.worldBookModal.classList.contains('hidden')) closeWorldBookModal();
             if (!dom.announceModal.classList.contains('hidden')) tryCloseAnnouncement();
         }
