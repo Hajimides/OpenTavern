@@ -133,6 +133,26 @@ body {
         height: 100vh;
         min-height: 100vh;
     }
+    #appDialogPanel {
+        max-height: calc(100vh - 1.5rem);
+    }
+}
+
+#appDialogPanel {
+    max-height: min(92dvh, calc(100dvh - 1.5rem));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+#appDialogBody {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
+#appDialogActions {
+    flex-shrink: 0;
 }
 
 #shaderCanvas { position:fixed; inset:0; z-index:0; pointer-events:none; width:100%; height:100%; }
@@ -267,12 +287,21 @@ body.has-custom-background #backgroundImportBtn {
 .msg-bubble table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0.65em 0; }
 .msg-bubble th, .msg-bubble td { border: 1px solid rgba(255,255,255,0.12); padding: 0.35em 0.55em; text-align: left; }
 .msg-bubble img { max-width: 100%; height: auto; border-radius: 6px; }
-.ot-frontend-frame { width: 100%; margin: 0.65em 0; border: 1px solid rgba(245,158,11,0.28); border-radius: 10px; overflow: hidden; background: rgba(0,0,0,0.16); }
-.ot-frontend-frame-placeholder { padding: 12px; color: rgb(161 161 170); font-size: 12px; }
+.ot-frontend-frame { width: 100%; margin: 0.65em 0; border: 1px solid rgba(245,158,11,0.42); border-radius: 14px; overflow: hidden; background: rgba(245,158,11,0.08); }
+.ot-frontend-frame-placeholder { padding: 14px; color: rgb(212 212 216); font-size: 13px; }
 .ot-frontend-frame-placeholder code { color: rgb(251 191 36); }
-.ot-frontend-frame-placeholder .ot-frontend-meta { margin-bottom: 8px; line-height: 1.45; }
-.ot-frontend-frame-placeholder .ot-frontend-trust-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 7px; background: rgba(245,158,11,0.16); color: rgb(251 191 36); }
-.ot-frontend-frame-placeholder .ot-frontend-trust-btn:hover { background: rgba(245,158,11,0.26); }
+.ot-frontend-frame-placeholder .ot-frontend-meta { margin-bottom: 12px; line-height: 1.45; }
+.ot-frontend-frame-placeholder .ot-frontend-meta-title { font-size: 14px; font-weight: 700; color: rgb(254 243 199); margin-bottom: 4px; }
+.ot-frontend-frame-placeholder .ot-frontend-meta-sub { font-size: 12px; color: rgb(212 212 216); margin-bottom: 6px; }
+.ot-frontend-frame-placeholder .ot-frontend-meta-details { font-size: 11px; color: rgb(161 161 170); word-break: break-all; }
+.ot-frontend-frame-placeholder .ot-frontend-trust-btn {
+    display: flex; width: 100%; align-items: center; justify-content: center;
+    min-height: 44px; padding: 10px 16px; border: 0; border-radius: 12px;
+    background: #f59e0b; color: #111827; font-size: 15px; font-weight: 700;
+    cursor: pointer; box-shadow: 0 8px 20px rgba(245,158,11,0.28);
+}
+.ot-frontend-frame-placeholder .ot-frontend-trust-btn:hover { background: #fbbf24; }
+.ot-frontend-frame-placeholder .ot-frontend-trust-btn:focus-visible { outline: 2px solid #fde68a; outline-offset: 2px; }
 .ot-frontend-frame-mounted { padding: 0; }
 .ot-frontend-frame-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid rgba(245,158,11,0.18); color: rgb(161 161 170); font-size: 11px; }
 .ot-frontend-frame-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -1557,6 +1586,18 @@ body.theme-new-dark #wiDirtyIndicator { color: #D56C4E !important; }
 /* App dialog icon */
 body.theme-new-light #appDialogIcon,
 body.theme-new-dark #appDialogIcon { background-color: rgba(213,108,78,0.15) !important; color: #D56C4E !important; }
+body.theme-new-light .ot-frontend-frame {
+    background: rgba(213,108,78,0.08);
+    border-color: rgba(213,108,78,0.38);
+}
+body.theme-new-light .ot-frontend-frame-placeholder { color: #5c534a; }
+body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-meta-title { color: #7a3e1c; }
+body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn {
+    background: #D56C4E;
+    color: #fff7f2;
+    box-shadow: 0 8px 20px rgba(213,108,78,0.28);
+}
+body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn:hover { background: #c45b3f; }
 
 /* Card image button hover/active */
 body.theme-new-light .char-img-btn:hover,
@@ -3087,19 +3128,21 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
 </div>
 
 <!-- ===== Glass Alert / Confirm Dialog ===== -->
-<div id="appDialogModal" class="modal-overlay fixed inset-0 z-[220] flex items-center justify-center hidden">
+<div id="appDialogModal" class="modal-overlay fixed inset-0 z-[220] flex items-center justify-center p-3 hidden">
     <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" id="appDialogBackdrop"></div>
-    <div class="relative glass rounded-3xl w-[92%] max-w-md p-6 shadow-2xl animate-fade-in">
-        <div class="flex items-start gap-3 mb-4">
-            <div id="appDialogIcon" class="w-9 h-9 rounded-2xl bg-amber-500/15 text-amber-300 flex items-center justify-center text-lg flex-shrink-0">!</div>
-            <div class="min-w-0 flex-1">
-                <h2 id="appDialogTitle" class="text-lg font-bold text-zinc-100">提示</h2>
-                <div id="appDialogMessage" class="mt-2 text-sm text-zinc-300 leading-relaxed whitespace-pre-line break-words"></div>
-                <div id="appDialogDetails" class="hidden mt-3 max-h-52 overflow-y-auto space-y-2"></div>
-                <div id="appDialogCheckboxes" class="hidden mt-4 space-y-3"></div>
+    <div id="appDialogPanel" class="relative glass rounded-3xl w-[92%] max-w-md p-6 shadow-2xl animate-fade-in">
+        <div id="appDialogBody" class="min-h-0">
+            <div class="flex items-start gap-3">
+                <div id="appDialogIcon" class="w-9 h-9 rounded-2xl bg-amber-500/15 text-amber-300 flex items-center justify-center text-lg flex-shrink-0">!</div>
+                <div class="min-w-0 flex-1">
+                    <h2 id="appDialogTitle" class="text-lg font-bold text-zinc-100">提示</h2>
+                    <div id="appDialogMessage" class="mt-2 text-sm text-zinc-300 leading-relaxed whitespace-pre-line break-words"></div>
+                    <div id="appDialogDetails" class="hidden mt-3 space-y-2"></div>
+                    <div id="appDialogCheckboxes" class="hidden mt-4 space-y-3"></div>
+                </div>
             </div>
         </div>
-        <div id="appDialogActions" class="flex gap-3 justify-end">
+        <div id="appDialogActions" class="flex gap-3 justify-end pt-4 mt-4 border-t border-white/10">
             <button id="appDialogCancelBtn"
                     class="px-4 py-2.5 rounded-xl text-sm font-semibold bg-white/10 hover:bg-white/15 text-zinc-300 transition-all">取消</button>
             <button id="appDialogOkBtn"
@@ -21471,7 +21514,7 @@ async function importPublicCard(cardMeta) {
             throw new Error('角色卡格式无效或缺少名称');
         }
         character.compatibilityDiagnostics = analyzeCharacterCardCompatibility(jsonData);
-        await showCharacterImportDiagnostics(character);
+        character.fromPublicLibrary = true;
         await requestCharacterRegexConsent(character);
 
         // 2. 自动导入内嵌世界书（如果有）
@@ -25682,10 +25725,13 @@ function renderFrontendFramePlaceholder(source, context) {
     entry.trustKey = frontendTrustKey(entry);
     frontendFrameSources[token] = entry;
     var domains = entry.domains.length ? entry.domains.join(', ') : '无（网络请求默认阻止）';
-    var label = '检测到可执行前端代码，默认已阻止。';
     return '<div class="ot-frontend-frame ot-frontend-frame-placeholder" data-ot-frontend-token="' + escapeHtml(token) + '">' +
-        '<div class="ot-frontend-meta">' + label + '<br>卡片：<code>' + escapeHtml(entry.characterName) + '</code> · 内容哈希：<code>' + sourceHash + '</code><br>引用域名：' + escapeHtml(domains) + '</div>' +
-        '<button type="button" class="msg-action-btn ot-frontend-trust-btn" data-action="frontend-trust" data-frontend-token="' + escapeHtml(token) + '">允许此卡片运行</button>' +
+        '<div class="ot-frontend-meta">' +
+            '<div class="ot-frontend-meta-title">此消息包含卡片前端</div>' +
+            '<div class="ot-frontend-meta-sub">默认已阻止。点下面按钮后才会显示状态栏和选项。</div>' +
+            '<div class="ot-frontend-meta-details">卡片：<code>' + escapeHtml(entry.characterName) + '</code> · 内容哈希：<code>' + sourceHash + '</code><br>引用域名：' + escapeHtml(domains) + '</div>' +
+        '</div>' +
+        '<button type="button" class="ot-frontend-trust-btn" data-action="frontend-trust" data-frontend-token="' + escapeHtml(token) + '">允许此卡片运行</button>' +
         '</div>';
 }
 

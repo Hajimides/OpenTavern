@@ -152,6 +152,11 @@ for (const contract of [
 ]) assert.match(sample, contract);
 
 assert.match(source, /id="appDialogCheckboxes"/);
+assert.match(source, /id="appDialogPanel"/);
+assert.match(source, /id="appDialogBody"/);
+assert.match(source, /#appDialogPanel\s*\{[\s\S]*overflow:\s*hidden/);
+assert.match(source, /#appDialogBody\s*\{[\s\S]*overflow-y:\s*auto/);
+assert.match(source, /#appDialogActions\s*\{[\s\S]*flex-shrink:\s*0/);
 assert.match(source, /id: 'variableWrite',[\s\S]*?checked: false/);
 assert.match(source, /id: 'bundledCompat',[\s\S]*?checked: false/);
 assert.match(source, /frontendAuthorizationRecords\[trust\.authKey\] = trust/);

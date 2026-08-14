@@ -214,6 +214,8 @@ assert.match(source, /sourcePlacement: 'REASONING'/);
 assert.match(source, /UpdateVariable\|JSONPatch\|initvar/);
 assert.match(source, /appDialogDetails/);
 assert.match(source, /showCharacterImportDiagnostics/);
+assert.doesNotMatch(extractFunction('importPublicCard'), /showCharacterImportDiagnostics/);
+assert.match(extractFunction('importPublicCard'), /fromPublicLibrary\s*=\s*true/);
 
 [
     ['marked.min.js', 10000],

@@ -49,6 +49,10 @@ assert.match(source, /else \{\s*frame\.setAttribute\('sandbox', 'allow-scripts'\
 assert.match(source, /if \(entry\.runtimeLevel === 'L3'\)[\s\S]*?allow-scripts allow-same-origin/);
 assert.match(source, /setAttribute\('referrerpolicy', 'no-referrer'\)/);
 assert.match(source, /data-action="frontend-trust"/);
+assert.match(source, /class="ot-frontend-trust-btn"/);
+assert.doesNotMatch(source, /class="msg-action-btn ot-frontend-trust-btn"/);
+assert.match(source, /\.ot-frontend-frame-placeholder \.ot-frontend-trust-btn[\s\S]*width:\s*100%/);
+assert.match(source, /点下面按钮后才会显示状态栏和选项/);
 assert.match(source, /window\.addEventListener\('message', handleFrontendRuntimeMessage\)/);
 assert.match(source, /getVariables:function\(messageId\)/);
 assert.match(source, /replaceMvuData:function\(value\)/);
