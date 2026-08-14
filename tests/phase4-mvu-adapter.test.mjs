@@ -97,6 +97,8 @@ vm.createContext(context);
     'removeJsonPointerValue',
     'addJsonPointerValue',
     'applyMvuJsonPatchOperations',
+    'mvuJsonPatchUsesEnvelopePaths',
+    'applyMvuJsonPatchToMvuData',
     'collectMvuUpdateBlocks',
     'collectMvuUpdateCommands',
     'parseMvuPath',
@@ -147,6 +149,15 @@ assert.equal(mvu.initial.stat_data.level, 2);
 assert.equal(mvu.current.stat_data.stats.score, 9);
 assert.equal(mvu.current.display_data.stats.score, '7->9(quest)');
 assert.equal(context.getMvuDataForMessage(conversation, 'reply-1').stat_data.stats.score, 9);
+
+const sgwAffinity = context.applyMvuContent({
+    stat_data: { 高松灯: { 好感度: 100 } },
+    display_data: {},
+    schema: {},
+    initialized_lorebooks: {}
+}, '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/高松灯/好感度","value":118}]</JSONPatch></UpdateVariable>');
+assert.equal(sgwAffinity.data.stat_data['高松灯']['好感度'], 118);
+assert.equal(sgwAffinity.patchErrors.length, 0);
 assert.equal(Object.hasOwn(conversation.messages[2], 'mvuSnapshot'), false);
 assert.equal(Object.hasOwn(conversation.messages[0], 'mvuSwipeSnapshots'), false);
 

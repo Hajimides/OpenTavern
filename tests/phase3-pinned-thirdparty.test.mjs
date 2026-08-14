@@ -122,6 +122,7 @@ const frameContext = {
 vm.createContext(frameContext);
 [
     'stripFrontendRemoteResources',
+    'rewriteFrontendParentDocumentCompat',
     'frontendRuntimeBootstrap',
     'escapeFrontendInlineScript',
     'frontendPinnedRuntimeScripts',

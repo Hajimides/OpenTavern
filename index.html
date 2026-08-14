@@ -12603,6 +12603,35 @@ function isMvuTypeCompatible(currentValue, nextValue) {
     return typeof current === typeof nextValue;
 }
 
+function mvuJsonPatchUsesEnvelopePaths(operations) {
+    var envelope = { stat_data: true, display_data: true, schema: true, initialized_lorebooks: true };
+    return (Array.isArray(operations) ? operations : []).some(function(operation) {
+        var parts = parseJsonPointer(operation && operation.path);
+        return !!(parts && parts.length && envelope[parts[0]] === true);
+    });
+}
+
+function applyMvuJsonPatchToMvuData(data, operations) {
+    data = normalizeMvuData(data);
+    operations = Array.isArray(operations) ? operations : [];
+    if (!operations.length) return { data: data, commands: [], errors: [] };
+    var useEnvelope = mvuJsonPatchUsesEnvelopePaths(operations);
+    var result = useEnvelope
+        ? applyMvuJsonPatchOperations(data, operations)
+        : applyMvuJsonPatchOperations(data.stat_data, operations);
+    if (useEnvelope) data = normalizeMvuData(result.data);
+    else data.stat_data = result.data;
+    (result.commands || []).forEach(function(command) {
+        if (!command || (command.op !== 'replace' && command.op !== 'add')) return;
+        var parts = parseJsonPointer(command.path);
+        if (!parts || !parts.length) return;
+        var displayParts = useEnvelope ? (parts[0] === 'stat_data' ? parts.slice(1) : null) : parts;
+        if (!displayParts || !displayParts.length) return;
+        setMvuPathValue(data.display_data, displayParts, command.value);
+    });
+    return { data: normalizeMvuData(data), commands: result.commands || [], errors: result.errors || [] };
+}
+
 function applyMvuContent(baseData, content) {
     var data = normalizeMvuData(baseData);
     extractMvuTaggedBlocks(content, 'initvar').forEach(function(block) {
@@ -12615,7 +12644,7 @@ function applyMvuContent(baseData, content) {
     });
     var commands = [], patchErrors = [];
     collectMvuUpdateBlocks(content).forEach(function(block) {
-        var patchResult = applyMvuJsonPatchOperations(data, parseMvuJsonPatchOperations(block.content));
+        var patchResult = applyMvuJsonPatchToMvuData(data, parseMvuJsonPatchOperations(block.content));
         data = patchResult.data;
         commands = commands.concat(patchResult.commands);
         patchErrors = patchErrors.concat(patchResult.errors);
@@ -24642,7 +24671,10 @@ var frontendRpcCapabilityMap = Object.freeze({
     eventEmit: ['events.emit.local'],
     refreshOneMessage: ['display.refresh'],
     getContext: ['chat.read', 'character.read'],
-    formatAsDisplayedMessage: ['display.format']
+    formatAsDisplayedMessage: ['display.format'],
+    setInputText: ['input.write'],
+    appendInputText: ['input.write'],
+    triggerSlash: ['input.write']
 });
 var frontendBaseCapabilityNames = Object.freeze([
     'chat.read',
@@ -24654,7 +24686,8 @@ var frontendBaseCapabilityNames = Object.freeze([
     'events.subscribe',
     'events.emit.local',
     'display.refresh',
-    'display.format'
+    'display.format',
+    'input.write'
 ]);
 var frontendCapabilityLabels = Object.freeze({
     'chat.read': '读取本对话最近最多 200 条非系统消息正文',
@@ -24668,10 +24701,13 @@ var frontendCapabilityLabels = Object.freeze({
     'events.emit.local': '在卡片自身沙箱内发射事件',
     'display.refresh': '请求宿主重渲染消息',
     'display.format': '请求宿主格式化显示文本',
+    'input.write': '把选项文本写入聊天输入框（默认不自动发送）',
+    'media.remote': '加载远程 HTTPS 图片与字体（无脚本、无 fetch）',
+    'generate.trigger': '允许选项按钮直接发送并触发生成',
     'runtime.networked': '通过独立运行时访问已确认的 HTTPS 站点'
 });
 
-function createFrontendCapabilitySet(includeVariableWrite, includeBundledCompat, allowedNames, includePinnedThirdParty, includeNetworked) {
+function createFrontendCapabilitySet(includeVariableWrite, includeBundledCompat, allowedNames, includePinnedThirdParty, includeNetworked, includeRemoteMedia, includeGenerateTrigger) {
     var capabilities = Object.create(null);
     var allowed = Array.isArray(allowedNames) ? allowedNames : null;
     frontendBaseCapabilityNames.forEach(function(name) {
@@ -24681,6 +24717,8 @@ function createFrontendCapabilitySet(includeVariableWrite, includeBundledCompat,
     if (includeBundledCompat) capabilities['runtime.bundled.compat'] = true;
     if (includePinnedThirdParty) capabilities['runtime.pinned.thirdparty'] = true;
     if (includeNetworked) capabilities['runtime.networked'] = true;
+    if (includeRemoteMedia && (!allowed || allowed.indexOf('media.remote') >= 0)) capabilities['media.remote'] = true;
+    if (includeGenerateTrigger && (!allowed || allowed.indexOf('generate.trigger') >= 0)) capabilities['generate.trigger'] = true;
     return capabilities;
 }
 
@@ -24819,26 +24857,67 @@ function getFrontendBundledCompatBaseUrl() {
     return baseUrl;
 }
 
+function listFrontendVendorBaseCandidates() {
+    var seen = Object.create(null);
+    var rows = [];
+    function add(value) {
+        try {
+            var url = new URL(value, location.href);
+            if (url.origin !== location.origin) return;
+            if (seen[url.href]) return;
+            seen[url.href] = true;
+            rows.push(url);
+        } catch (_) {}
+    }
+    if (typeof window.__OT_L1_VENDOR_BASE__ === 'string' && window.__OT_L1_VENDOR_BASE__) add(window.__OT_L1_VENDOR_BASE__);
+    add('./vendor/');
+    add('./mobile/vendor/');
+    add('/vendor/');
+    add('/mobile/vendor/');
+    return rows;
+}
+
+function describeFrontendFetchError(url, error) {
+    return String(url || '') + '（' + (error && error.message || error || 'Failed to fetch') + '）';
+}
+
 async function loadFrontendModuleLexer() {
     if (frontendModuleLexerPromise) return frontendModuleLexerPromise;
     frontendModuleLexerPromise = (async function() {
-        var configured = typeof window.__OT_L2_LEXER_URL__ === 'string' ? window.__OT_L2_LEXER_URL__ : './mobile/vendor/es-module-lexer.js';
-        var url = new URL(configured, location.href);
-        if (url.origin !== location.origin) throw new Error('L2 解析器必须从应用同源固定路径加载');
-        var response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
-        if (!response.ok) throw new Error('无法读取内置 L2 模块解析器');
-        var bytes = await response.arrayBuffer();
-        if (bytes.byteLength !== FRONTEND_L2_LEXER_BYTES || await sha256FrontendBytes(bytes) !== FRONTEND_L2_LEXER_SHA256) {
-            throw new Error('L2 模块解析器完整性校验失败');
+        var configured = typeof window.__OT_L2_LEXER_URL__ === 'string' ? window.__OT_L2_LEXER_URL__ : '';
+        var candidates = configured
+            ? [new URL(configured, location.href)]
+            : listFrontendVendorBaseCandidates().map(function(base) { return new URL('es-module-lexer.js', base); });
+        var errors = [];
+        var lastError = null;
+        for (var i = 0; i < candidates.length; i++) {
+            var url = candidates[i];
+            if (url.origin !== location.origin) {
+                errors.push(url.href + ' 跨源');
+                continue;
+            }
+            try {
+                var response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'follow' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                if (new URL(response.url).origin !== location.origin) throw new Error('重定向后跨源');
+                var bytes = await response.arrayBuffer();
+                if (bytes.byteLength !== FRONTEND_L2_LEXER_BYTES || await sha256FrontendBytes(bytes) !== FRONTEND_L2_LEXER_SHA256) {
+                    throw new Error('完整性校验失败');
+                }
+                var moduleUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' }));
+                try {
+                    var lexer = await import(moduleUrl);
+                    await lexer.init;
+                    return lexer;
+                } finally {
+                    URL.revokeObjectURL(moduleUrl);
+                }
+            } catch (error) {
+                lastError = error;
+                errors.push(describeFrontendFetchError(url.href, error));
+            }
         }
-        var moduleUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' }));
-        try {
-            var lexer = await import(moduleUrl);
-            await lexer.init;
-            return lexer;
-        } finally {
-            URL.revokeObjectURL(moduleUrl);
-        }
+        throw new Error('无法读取内置 L2 模块解析器。已尝试：' + errors.join('；') + (lastError && lastError.message ? '' : ''));
     })().catch(function(error) { frontendModuleLexerPromise = null; throw error; });
     return frontendModuleLexerPromise;
 }
@@ -24911,10 +24990,24 @@ function getFrontendL2HostBootstrapScripts() {
     }];
 }
 
+function getCharacterTavernHelperScriptRecords(character) {
+    var bags = [];
+    if (character && isPlainObject(character.extensions)) bags.push(character.extensions);
+    var raw = character && character.rawCard;
+    var data = raw && isPlainObject(raw.data) ? raw.data : raw;
+    if (data && isPlainObject(data.extensions) && bags.indexOf(data.extensions) < 0) bags.push(data.extensions);
+    var scripts = [];
+    bags.forEach(function(extensions) {
+        var helper = isPlainObject(extensions.tavern_helper)
+            ? extensions.tavern_helper
+            : (isPlainObject(extensions.TavernHelper) ? extensions.TavernHelper : {});
+        if (Array.isArray(helper.scripts)) scripts = scripts.concat(helper.scripts);
+    });
+    return scripts;
+}
+
 function getFrontendPinnedCardScripts(character) {
-    var extensions = character && isPlainObject(character.extensions) ? character.extensions : {};
-    var helper = isPlainObject(extensions.tavern_helper) ? extensions.tavern_helper : {};
-    var scripts = Array.isArray(helper.scripts) ? helper.scripts : [];
+    var scripts = getCharacterTavernHelperScriptRecords(character);
     var totalBytes = 0;
     return scripts.filter(function(script) {
         return isPlainObject(script) && script.enabled !== false && String(script.type || 'script') === 'script' && String(script.content || '').trim();
@@ -25079,15 +25172,21 @@ async function downloadFrontendPinnedClosure(entry) {
     };
 }
 
-async function loadFrontendPinnedHostScripts(dependencies, label) {
-    var baseUrl = getFrontendBundledCompatBaseUrl();
+async function loadFrontendPinnedHostScriptsFromBase(dependencies, label, baseUrl) {
+    if (!baseUrl || baseUrl.origin !== location.origin) throw new Error(label + ' 依赖不得跨源加载');
     var scripts = [];
     for (var i = 0; i < dependencies.length; i++) {
         var dependency = dependencies[i];
         var url = new URL(dependency.file, baseUrl);
         if (url.origin !== location.origin) throw new Error(label + ' 依赖不得跨源加载');
-        var response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
-        if (!response.ok) throw new Error('无法读取内置 ' + label + ' 依赖：' + dependency.file);
+        var response;
+        try {
+            response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'follow' });
+        } catch (error) {
+            throw new Error('无法读取内置 ' + label + ' 依赖：' + describeFrontendFetchError(url.href, error));
+        }
+        if (!response.ok) throw new Error('无法读取内置 ' + label + ' 依赖：' + url.href + '（HTTP ' + response.status + '）');
+        if (new URL(response.url).origin !== location.origin) throw new Error(label + ' 依赖重定向后不得跨源：' + response.url);
         var bytes = await response.arrayBuffer();
         if (bytes.byteLength !== dependency.bytes) throw new Error(label + ' 依赖体积校验失败：' + dependency.file);
         var digest = await sha256FrontendBytes(bytes);
@@ -25099,6 +25198,20 @@ async function loadFrontendPinnedHostScripts(dependencies, label) {
         });
     }
     return scripts;
+}
+
+async function loadFrontendPinnedHostScripts(dependencies, label) {
+    var bases = listFrontendVendorBaseCandidates();
+    if (!bases.length) bases = [getFrontendBundledCompatBaseUrl()];
+    var errors = [];
+    for (var i = 0; i < bases.length; i++) {
+        try {
+            return await loadFrontendPinnedHostScriptsFromBase(dependencies, label, bases[i]);
+        } catch (error) {
+            errors.push(describeFrontendFetchError(bases[i].href, error));
+        }
+    }
+    throw new Error('无法读取内置 ' + label + ' 依赖。已尝试：' + errors.join('；'));
 }
 
 async function loadFrontendBundledCompatSources() {
@@ -25213,6 +25326,7 @@ function extractFrontendNetworkDomains(source) {
     var raw = String(source || ''), match;
     var attrRe = /(?:src|href)\s*=\s*["']([^"']+)["']/gi;
     var callRe = /(?:fetch|import)\s*\(\s*["']([^"']+)["']/gi;
+    var urlRe = /https?:\/\/[^\s"'<>\\]+/gi;
     function collect(value) {
         try {
             var url = new URL(value, location.href);
@@ -25221,6 +25335,7 @@ function extractFrontendNetworkDomains(source) {
     }
     while ((match = attrRe.exec(raw))) collect(match[1]);
     while ((match = callRe.exec(raw))) collect(match[1]);
+    while ((match = urlRe.exec(raw))) collect(match[0]);
     return Object.keys(domains).sort();
 }
 
@@ -25314,11 +25429,22 @@ async function showFrontendNetworkAudit(token) {
     });
 }
 
-function stripFrontendRemoteResources(source) {
-    return String(source || '')
-        .replace(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>[\s\S]*?<\/script>/gi, '')
+function stripFrontendRemoteResources(source, options) {
+    var html = String(source || '')
+        .replace(/<script\b[^>]*\bsrc\s*=\s*["'][^"']+["'][^>]*>[\s\S]*?<\/script>/gi, '');
+    if (options && options.keepRemoteStyles === true) {
+        return html.replace(/<link\b[^>]*\brel\s*=\s*["'](?:modulepreload|preload|prefetch)["'][^>]*>/gi, '');
+    }
+    return html
         .replace(/<link\b[^>]*\bhref\s*=\s*["'][^"']+["'][^>]*>/gi, '')
         .replace(/@import\s+url\s*\([^)]*\)\s*;?/gi, '');
+}
+
+function rewriteFrontendParentDocumentCompat(source) {
+    return String(source || '')
+        .replace(/window\.parent\.document/g, 'window.__OT_PARENT_DOCUMENT__')
+        .replace(/([^\w.$])parent\.document/g, '$1window.__OT_PARENT_DOCUMENT__')
+        .replace(/^parent\.document/g, 'window.__OT_PARENT_DOCUMENT__');
 }
 
 function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) {
@@ -25338,14 +25464,22 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
         'function call(method,args){return new Promise(function(resolve,reject){var id=token+"-"+(++seq);var timer=setTimeout(function(){delete pending[id];reject(new Error("RPC timeout"));},6000);pending[id]={resolve:resolve,reject:reject,timer:timer};sendHost({type:"ot-frontend-rpc",token:token,id:id,method:method,args:Array.isArray(args)?args:[]});});}' +
         'function subscribe(name,callback,once){name=String(name||"");if(!name||typeof callback!=="function")return function(){};(eventHandlers[name]||(eventHandlers[name]=[])).push({callback:callback,once:!!once});call(once?"eventOnce":"eventOn",[name]);return function(){var list=eventHandlers[name]||[];eventHandlers[name]=list.filter(function(item){return item.callback!==callback;});};}' +
         'function dispatchEventToCard(name,detail){try{dispatchEvent(new CustomEvent(name,{detail:detail}));}catch(_){}var list=(eventHandlers[name]||[]).slice();list.forEach(function(item){try{item.callback(detail);}catch(error){setTimeout(function(){throw error;},0);}if(item.once){var current=eventHandlers[name]||[];eventHandlers[name]=current.filter(function(row){return row!==item;});}});}' +
-        'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object")variables=data.detail.variables;dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
+        'function syncLocalMvu(){try{window.mvu=variables&&variables.stat_data?variables.stat_data:variables;}catch(_){}}' +
+        'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
         'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3")handleHostData(data);});' +
         'function resize(){var h=Math.max(document.documentElement.scrollHeight||0,document.body&&document.body.scrollHeight||0);sendHost({type:"ot-frontend-resize",token:token,height:h});}' +
-        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);}};' +
+        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);}};' +
         'window.TavernHelper=window.OpenTavernFrontend;window.TH=window.TavernHelper;' +
         'window.Mvu={getMvuData:function(){requireCapability("variables.read");return variables;},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update",SINGLE_VARIABLE_UPDATED:"mag_variable_updated"}};window.MVU=window.Mvu;' +
         'window.eventOn=window.OpenTavernFrontend.eventOn;window.eventOnce=window.OpenTavernFrontend.eventOnce;window.eventEmit=window.OpenTavernFrontend.eventEmit;' +
+        'try{var memoryStore=function(){var map=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(map,k)?map[k]:null;},setItem:function(k,v){map[String(k)]=String(v);},removeItem:function(k){delete map[String(k)];},clear:function(){map=Object.create(null);},key:function(i){return Object.keys(map)[i]||null;},get length(){return Object.keys(map).length;}};};Object.defineProperty(window,"localStorage",{configurable:true,value:memoryStore()});Object.defineProperty(window,"sessionStorage",{configurable:true,value:memoryStore()});}catch(_storageErr){}' +
         'window.getAllVariables=function(){requireCapability("variables.read");return variables;};' +
+        'window.getvar=function(path){requireCapability("variables.read");path=String(path||"");if(!path)return undefined;if(typeof _!=="undefined"&&_.get)return _.get(variables,path);var parts=path.split("."),cur=variables,i=0;for(;i<parts.length;i++){if(cur==null)return undefined;cur=cur[parts[i]];}return cur;};window.getVar=window.getvar;' +
+        'window.triggerSlash=function(text){return call("triggerSlash",[String(text||"")]);};' +
+        'syncLocalMvu();' +
+        'var otSendTextarea={_value:"",get value(){return this._value;},set value(next){this._value=String(next==null?"":next);call("setInputText",[this._value]).catch(function(){});},focus:function(){},blur:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},style:{},setAttribute:function(){},getAttribute:function(){return null;}};' +
+        'window.__OT_SEND_TEXTAREA__=otSendTextarea;' +
+        'window.__OT_PARENT_DOCUMENT__={querySelector:function(sel){sel=String(sel||"");return /send_textarea|#messageInput/i.test(sel)?otSendTextarea:null;},querySelectorAll:function(sel){var node=this.querySelector(sel);return node?[node]:[];},getElementById:function(id){return String(id||"")==="send_textarea"||String(id||"")==="messageInput"?otSendTextarea:null;}};' +
         'window.waitGlobalInitialized=function(name){return window[String(name||"")]?Promise.resolve(window[String(name||"")]):new Promise(function(resolve,reject){var elapsed=0,timer=setInterval(function(){var value=window[String(name||"")];if(value){clearInterval(timer);resolve(value);return;}elapsed+=25;if(elapsed>=6000){clearInterval(timer);reject(new Error("Global initialization timeout: "+name));}},25);});};' +
         'window.errorCatched=function(fn){return function(){try{return Promise.resolve(typeof fn==="function"?fn.apply(this,arguments):fn).catch(function(error){console.error(error);});}catch(error){console.error(error);}};};' +
         'window.tavern_events={APP_READY:"APP_READY",CHAT_CHANGED:"CHAT_CHANGED",MESSAGE_SENT:"MESSAGE_SENT",MESSAGE_RECEIVED:"MESSAGE_RECEIVED",MESSAGE_UPDATED:"MESSAGE_UPDATED",MESSAGE_DELETED:"MESSAGE_DELETED",MESSAGE_SWIPED:"MESSAGE_SWIPED",GENERATION_STARTED:"GENERATION_STARTED",GENERATION_ENDED:"GENERATION_ENDED"};' +
@@ -25432,12 +25566,50 @@ window.OpenTavernRuntimeDiagnostics = Object.freeze({
     downloadPinnedClosure: downloadFrontendPinnedClosure,
     cachePinnedClosure: cacheFrontendPinnedClosure,
     buildFrontendFrameDocument: buildFrontendFrameDocument,
+    rewriteFrontendParentDocumentCompat: rewriteFrontendParentDocumentCompat,
+    applyMvuContent: applyMvuContent,
+    applyFrontendComposerText: applyFrontendComposerText,
     getL3RuntimeUrl: getConfiguredFrontendL3RuntimeUrl,
-    getNetworkAuditLog: function() { return cloneJsonData(loadFrontendNetworkAuditLog()); }
+    getNetworkAuditLog: function() { return cloneJsonData(loadFrontendNetworkAuditLog()); },
+    mountTrustedFrontendForTests: function(source, capabilities, variables) {
+        if (!frontendRuntimeListenerBound) {
+            window.addEventListener('message', handleFrontendRuntimeMessage);
+            frontendRuntimeListenerBound = true;
+        }
+        var token = createFrontendFrameToken();
+        var entry = {
+            token: token,
+            messageId: 'sgw-test-message',
+            source: source,
+            capabilities: capabilities || {},
+            eventSubscriptions: {},
+            eventOnce: {},
+            runtimeLevel: 'L0',
+            trustKey: 'test:' + token
+        };
+        frontendFrameSources[token] = entry;
+        var frame = document.createElement('iframe');
+        frame.className = 'ot-frontend-frame-iframe ot-sgw-test-frame';
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.srcdoc = buildFrontendFrameDocument(
+            source,
+            token,
+            entry.messageId,
+            variables || createEmptyMvuData(),
+            null,
+            null,
+            entry.capabilities
+        );
+        frontendMountedFrames[token] = frame;
+        document.body.appendChild(frame);
+        return { token: token, frame: frame };
+    }
 });
 
 function buildFrontendFrameDocument(source, token, messageId, variables, bundledCompat, pinnedRuntime, capabilities, networkPolicy) {
-    var body = stripFrontendRemoteResources(source);
+    var allowRemoteMedia = !!(capabilities && capabilities['media.remote'] === true);
+    var body = rewriteFrontendParentDocumentCompat(stripFrontendRemoteResources(source, { keepRemoteStyles: allowRemoteMedia }));
     var bundledScripts = bundledCompat && Array.isArray(bundledCompat.scripts)
         ? bundledCompat.scripts.map(function(script) {
             return '<script data-ot-l1-dependency="' + String(script.id || '') + '">' + escapeFrontendInlineScript(script.source) + '<' + '/script>';
@@ -25447,15 +25619,13 @@ function buildFrontendFrameDocument(source, token, messageId, variables, bundled
     var pinnedScripts = pinnedRuntime && typeof frontendPinnedRuntimeScripts === 'function' ? frontendPinnedRuntimeScripts(pinnedRuntime) : '';
     var runtimeLevel = networkPolicy ? 'L3' : (pinnedRuntime ? 'L2' : (bundledCompat ? 'L1' : 'L0'));
     var head = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'' + (pinnedRuntime ? ' blob:' : '') + '; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; worker-src \'none\'; base-uri \'none\'; form-action \'none\'; navigate-to \'none\'">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'' + (pinnedRuntime ? ' blob:' : '') + '; style-src \'unsafe-inline\'' + (allowRemoteMedia ? ' https:' : '') + '; img-src data: blob:' + (allowRemoteMedia ? ' https:' : '') + '; font-src data:' + (allowRemoteMedia ? ' https:' : '') + '; media-src data: blob:; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; worker-src \'none\'; base-uri \'none\'; form-action \'none\'; navigate-to \'none\'">' +
         bundledScripts +
         frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) +
         (networkPolicy ? frontendL3NetworkBootstrap(token) : '') +
         pinnedScripts;
-    // Use a function replacer — MagVarUpdate and other pinned modules contain `$';` /
-    // `$&` / `` $` `` sequences. If those appear in a string replacement pattern,
-    // String.prototype.replace treats them as special tokens and corrupts the
-    // injected head (L2 runtime then fails with "Unexpected identifier …").
+    // Use a function replacer. MagVarUpdate sources contain replacement-like
+    // dollar sequences; a string pattern would expand them and corrupt the head.
     if (/<html\b/i.test(body)) {
         if (/<head\b[^>]*>/i.test(body)) {
             return body.replace(/(<head\b[^>]*>)/i, function(match) { return match + head; });
@@ -25501,7 +25671,7 @@ function renderFrontendFramePlaceholder(source, context) {
         pinnedCardScripts: pinnedCardScripts,
         pinnedCardScriptsCanonical: pinnedCardScriptsCanonical,
         pinnedScriptError: pinnedScriptError,
-        hasPinnedCandidates: pinnedCardScripts.length > 0 || /<script\b[^>]*\bsrc\s*=/i.test(source),
+        hasPinnedCandidates: pinnedCardScripts.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(source),
         capabilities: Object.create(null),
         eventSubscriptions: Object.create(null),
         eventOnce: Object.create(null)
@@ -25600,6 +25770,49 @@ function getFrontendRpcMessages(entry, options) {
     });
 }
 
+function getFrontendComposerInput() {
+    if (typeof dom !== 'undefined' && dom && dom.messageInput) return dom.messageInput;
+    return typeof document !== 'undefined' ? document.getElementById('messageInput') : null;
+}
+
+function applyFrontendComposerText(text, mode) {
+    var input = getFrontendComposerInput();
+    var next = String(text == null ? '' : text);
+    if (mode === 'append') {
+        var current = input ? String(input.value || '').trim() : '';
+        var addition = next.trim();
+        next = current && addition ? (current + '\n' + addition) : (addition || current);
+    }
+    if (!input) return next;
+    input.value = next;
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+    try { input.focus(); } catch (_) {}
+    return next;
+}
+
+function runFrontendTriggerSlash(entry, raw) {
+    var parts = String(raw || '').split('|');
+    var shouldTrigger = false;
+    parts.forEach(function(part) {
+        var cmd = String(part || '').trim();
+        if (!cmd) return;
+        var send = cmd.match(/^\/send(?:\s+|:)([\s\S]*)$/i);
+        if (send) {
+            applyFrontendComposerText(send[1], 'set');
+            return;
+        }
+        if (/^\/trigger(?:\s|$)/i.test(cmd)) {
+            shouldTrigger = true;
+            return;
+        }
+        if (cmd.charAt(0) !== '/') applyFrontendComposerText(cmd, 'set');
+    });
+    if (shouldTrigger && hasFrontendCapability(entry, 'generate.trigger') && typeof sendMessage === 'function') {
+        sendMessage();
+    }
+    return true;
+}
+
 function handleFrontendRpc(event, entry, data) {
     var context = getFrontendRpcContext(entry), result;
     var currentMessage = getFrontendRpcMessage(entry, context.conv);
@@ -25664,6 +25877,15 @@ function handleFrontendRpc(event, entry, data) {
                 : displayText;
             break;
         }
+        case 'setInputText':
+            result = applyFrontendComposerText(data.args && data.args[0], 'set');
+            break;
+        case 'appendInputText':
+            result = applyFrontendComposerText(data.args && data.args[0], 'append');
+            break;
+        case 'triggerSlash':
+            result = runFrontendTriggerSlash(entry, data.args && data.args[0]);
+            break;
         default: throw new Error('RPC method is not available in safe mode');
     }
     return Promise.resolve(result);
@@ -25861,11 +26083,14 @@ async function revokeFrontendFrameTrust(token) {
 }
 
 function createFrontendL2CapabilityCheckboxes(includeVariableWrite) {
-    var names = frontendBaseCapabilityNames.concat(['variables.write.current']);
+    var names = frontendBaseCapabilityNames.concat(['variables.write.current', 'media.remote', 'generate.trigger']);
     return names.map(function(name) {
+        var checked = true;
+        if (name === 'variables.write.current') checked = !!includeVariableWrite;
+        else if (name === 'generate.trigger') checked = false;
         return {
             id: 'capability:' + name,
-            checked: name === 'variables.write.current' ? !!includeVariableWrite : true,
+            checked: checked,
             label: frontendCapabilityLabels[name] || name
         };
     });
@@ -25902,17 +26127,29 @@ async function requestFrontendPinnedApproval(entry, includeVariableWrite) {
         if (decision.checks[id] && id.indexOf('capability:') === 0) selected.push(id.slice('capability:'.length));
     });
     var writeAllowed = selected.indexOf('variables.write.current') >= 0;
-    var capabilities = createFrontendCapabilitySet(writeAllowed, true, selected, true);
+    var capabilities = createFrontendCapabilitySet(
+        writeAllowed,
+        true,
+        selected,
+        true,
+        false,
+        selected.indexOf('media.remote') >= 0,
+        selected.indexOf('generate.trigger') >= 0
+    );
     await cacheFrontendPinnedClosure(closure);
     return { closure: closure, capabilities: capabilities };
 }
 
 function createFrontendL3CapabilityCheckboxes(includeVariableWrite, targets) {
-    var lowRiskDefaults = ['message.current.read', 'theme.read', 'macros.substitute', 'events.subscribe', 'events.emit.local', 'display.refresh', 'display.format'];
-    var rows = frontendBaseCapabilityNames.concat(['variables.write.current']).map(function(name) {
+    var lowRiskDefaults = ['message.current.read', 'theme.read', 'macros.substitute', 'events.subscribe', 'events.emit.local', 'display.refresh', 'display.format', 'input.write'];
+    var rows = frontendBaseCapabilityNames.concat(['variables.write.current', 'media.remote', 'generate.trigger']).map(function(name) {
+        var checked = lowRiskDefaults.indexOf(name) >= 0;
+        if (name === 'variables.write.current') checked = !!includeVariableWrite;
+        else if (name === 'media.remote') checked = true;
+        else if (name === 'generate.trigger') checked = false;
         return {
             id: 'capability:' + name,
-            checked: name === 'variables.write.current' ? !!includeVariableWrite : lowRiskDefaults.indexOf(name) >= 0,
+            checked: checked,
             label: frontendCapabilityLabels[name] || name
         };
     });
@@ -25962,7 +26199,15 @@ async function requestFrontendNetworkedApproval(entry, includeVariableWrite) {
     });
     if (!selectedTargets.length) throw new Error('L3 必须单独勾选至少一个出站站点');
     var writeAllowed = selectedCapabilities.indexOf('variables.write.current') >= 0;
-    var capabilities = createFrontendCapabilitySet(writeAllowed, true, selectedCapabilities, true, true);
+    var capabilities = createFrontendCapabilitySet(
+        writeAllowed,
+        true,
+        selectedCapabilities,
+        true,
+        true,
+        selectedCapabilities.indexOf('media.remote') >= 0,
+        selectedCapabilities.indexOf('generate.trigger') >= 0
+    );
     var networkPolicy = {
         runtimeUrl: runtimeUrl.href,
         runtimeOrigin: runtimeUrl.origin,
@@ -25979,8 +26224,18 @@ async function requestFrontendFrameTrust(token) {
     var existingTrust = frontendFrameTrust[entry.trustKey];
     if (!existingTrust || existingTrust.executableSource !== entry.source || existingTrust.executableScriptsCanonical !== entry.pinnedCardScriptsCanonical || frontendAuthorizationRecords[existingTrust.authKey] !== existingTrust) {
         var domains = entry.domains.length ? entry.domains.join(', ') : '无（CSP 将阻止网络连接）';
-        var message = '此角色卡包含可执行前端代码。\n\n内容哈希：' + entry.sourceHash + '\n引用域名：' + domains + '\n\n安全模式将允许它读取本对话最近最多 200 条非系统消息正文及消息变量、角色名称/头像地址/完整描述、主题和 MVU 变量；订阅宿主事件；在自身沙箱内发射事件；请求格式化或重渲染消息。\n\n不提供 API 密钥、存储、父页面、原生桥接或网络访问。是否允许本卡片在本次会话运行？';
+        var message = '此角色卡包含可执行前端代码。\n\n内容哈希：' + entry.sourceHash + '\n引用域名：' + domains + '\n\n安全模式将允许它读取本对话最近最多 200 条非系统消息正文及消息变量、角色名称/头像地址/完整描述、主题和 MVU 变量；把选项写入输入框；订阅宿主事件；在自身沙箱内发射事件；请求格式化或重渲染消息。\n\n不提供 API 密钥、存储、父页面、原生桥接或脚本级网络访问。是否允许本卡片在本次会话运行？';
         var runtimeCheckboxes = [
+            {
+                id: 'remoteMedia',
+                checked: !!(entry.domains && entry.domains.length),
+                label: '允许此卡前端加载远程 HTTPS 图片和字体。不会开放 fetch、远程脚本或父页面。'
+            },
+            {
+                id: 'generateTrigger',
+                checked: false,
+                label: '允许选项按钮直接发送并触发生成（等同于点击发送）。'
+            },
             {
                 id: 'variableWrite',
                 checked: false,
@@ -25989,13 +26244,13 @@ async function requestFrontendFrameTrust(token) {
             {
                 id: 'bundledCompat',
                 checked: false,
-                label: '启用 L1 标准前端兼容：注入应用内固定的 lodash 4.17.21 与 jQuery 3.7.1（MIT，gzip 合计 56,310 bytes）及 MVU/TH 事件别名。仍无网络，且仅对此卡授权。'
+                label: '可选 L1：注入应用内固定的 lodash / jQuery。这张卡通常不需要；失败时会自动退回安全模式。'
             }
         ];
         if (entry.hasPinnedCandidates) runtimeCheckboxes.push({
             id: 'pinnedThirdParty',
             checked: false,
-            label: '进入高级 L2：下载卡片声明的第三方脚本及静态依赖闭包，展示每项 SHA-256 后再次确认并离线执行。L2 自动包含 L1；不会把 CDN 加入运行期网络白名单。'
+            label: '可选 L2：下载卡片声明的第三方脚本（如 MagVarUpdate）并钉死后离线执行。失败时会自动退回安全模式，不会开放运行期网络。'
         });
         if (entry.hasPinnedCandidates && entry.l3RuntimeUrl && entry.networkOrigins.length && isFrontendL3PlatformAllowed()) runtimeCheckboxes.push({
             id: 'networkedThirdParty',
@@ -26011,10 +26266,12 @@ async function requestFrontendFrameTrust(token) {
         });
         if (!decision.accepted) return;
         var includeVariableWrite = !!(decision.checks && decision.checks.variableWrite);
+        var includeRemoteMedia = !!(decision.checks && decision.checks.remoteMedia);
+        var includeGenerateTrigger = !!(decision.checks && decision.checks.generateTrigger);
         var includeNetworkedThirdParty = !!(decision.checks && decision.checks.networkedThirdParty);
         var includePinnedThirdParty = includeNetworkedThirdParty || !!(decision.checks && decision.checks.pinnedThirdParty);
         var includeBundledCompat = includePinnedThirdParty || !!(decision.checks && decision.checks.bundledCompat);
-        var capabilities = createFrontendCapabilitySet(includeVariableWrite, includeBundledCompat);
+        var capabilities = createFrontendCapabilitySet(includeVariableWrite, includeBundledCompat, null, false, false, includeRemoteMedia, includeGenerateTrigger);
         var pinnedApproval = null;
         var networkedApproval = null;
         var authorization;
@@ -26031,11 +26288,28 @@ async function requestFrontendFrameTrust(token) {
             }
             authorization = await createFrontendAuthorization(entry, capabilities, includeBundledCompat, pinnedApproval && pinnedApproval.closure, networkedApproval && networkedApproval.networkPolicy);
         } catch (error) {
-            await showGlassAlert('授权未保存，卡片仍保持阻止。\n\n' + (error && error.message || String(error)), {
-                title: '无法启用卡片运行时',
-                danger: true
-            });
-            return;
+            var advancedFailed = includeBundledCompat || includePinnedThirdParty || includeNetworkedThirdParty;
+            if (!advancedFailed) {
+                await showGlassAlert('授权未保存，卡片仍保持阻止。\n\n' + (error && error.message || String(error)), {
+                    title: '无法启用卡片运行时',
+                    danger: true
+                });
+                return;
+            }
+            try {
+                capabilities = createFrontendCapabilitySet(includeVariableWrite, false, null, false, false, includeRemoteMedia, includeGenerateTrigger);
+                authorization = await createFrontendAuthorization(entry, capabilities, false, null, null);
+                includeBundledCompat = false;
+                await showGlassAlert('高级运行时（L1/L2/L3）未能启动，已改用安全模式继续。状态栏和选项仍可使用。\n\n' + (error && error.message || String(error)), {
+                    title: '已降级为安全模式'
+                });
+            } catch (fallbackError) {
+                await showGlassAlert('授权未保存，卡片仍保持阻止。\n\n' + (error && error.message || String(error)) + '\n\n降级也失败：' + (fallbackError && fallbackError.message || fallbackError), {
+                    title: '无法启用卡片运行时',
+                    danger: true
+                });
+                return;
+            }
         }
         var trust = {
             authKey: authorization.authKey,

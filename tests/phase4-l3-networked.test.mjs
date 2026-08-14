@@ -107,7 +107,7 @@ const frameContext = {
     normalizeMvuData: value => value
 };
 vm.createContext(frameContext);
-['stripFrontendRemoteResources', 'frontendRuntimeBootstrap', 'frontendL3NetworkBootstrap', 'escapeFrontendInlineScript', 'frontendPinnedRuntimeScripts', 'buildFrontendFrameDocument']
+['stripFrontendRemoteResources', 'rewriteFrontendParentDocumentCompat', 'frontendRuntimeBootstrap', 'frontendL3NetworkBootstrap', 'escapeFrontendInlineScript', 'frontendPinnedRuntimeScripts', 'buildFrontendFrameDocument']
     .forEach(name => vm.runInContext(extractFunction(name), frameContext));
 const generatedL3Document = frameContext.buildFrontendFrameDocument('<!doctype html><html><head></head><body></body></html>', 'otf-' + 'a'.repeat(32), 'message-1', {}, null, null, { 'runtime.networked': true }, policy);
 assert.match(generatedL3Document, /data-ot-l3-network/);

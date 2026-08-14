@@ -73,6 +73,8 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'removeJsonPointerValue',
     'addJsonPointerValue',
     'applyMvuJsonPatchOperations',
+    'mvuJsonPatchUsesEnvelopePaths',
+    'applyMvuJsonPatchToMvuData',
     'collectMvuUpdateBlocks',
     'collectMvuUpdateCommands',
     'parseMvuPath',
@@ -140,6 +142,25 @@ assert.equal(patched.data.stat_data.copied, undefined);
 assert.equal(patched.commands.length, 7);
 assert.equal(patched.commands.at(-1).type, 'set');
 assert.equal(patched.patchErrors.length, 0);
+
+const sgwPatched = context.applyMvuContent({
+    stat_data: { 高松灯: { 好感度: 100 }, 千早爱音: { 好感度: 100 } },
+    display_data: { 高松灯: { 好感度: 100 }, 千早爱音: { 好感度: 100 } },
+    schema: {},
+    initialized_lorebooks: {}
+}, `<UpdateVariable>
+<Analysis>在场角色好感小幅提升</Analysis>
+<JSONPatch>
+[
+  { "op": "replace", "path": "/高松灯/好感度", "value": 112 },
+  { "op": "replace", "path": "/千早爱音/好感度", "value": 108 }
+]
+</JSONPatch>
+</UpdateVariable>`);
+assert.equal(sgwPatched.patchErrors.length, 0);
+assert.equal(sgwPatched.data.stat_data['高松灯']['好感度'], 112);
+assert.equal(sgwPatched.data.stat_data['千早爱音']['好感度'], 108);
+assert.equal(sgwPatched.data.display_data['高松灯']['好感度'], 112);
 
 const rejected = context.applyMvuJsonPatchOperations(patched.data, [
     { op: 'add', path: '/stat_data/__proto__/polluted', value: true },

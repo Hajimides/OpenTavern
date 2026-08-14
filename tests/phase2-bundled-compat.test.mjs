@@ -65,7 +65,7 @@ const frameContext = {
     normalizeMvuData: value => value
 };
 vm.createContext(frameContext);
-['stripFrontendRemoteResources', 'frontendRuntimeBootstrap', 'escapeFrontendInlineScript', 'buildFrontendFrameDocument']
+['stripFrontendRemoteResources', 'rewriteFrontendParentDocumentCompat', 'frontendRuntimeBootstrap', 'escapeFrontendInlineScript', 'buildFrontendFrameDocument']
     .forEach(name => vm.runInContext(extractFunction(name), frameContext));
 
 const card = '<!doctype html><html><head><script>window.cardStarted=true</script></head><body></body></html>';

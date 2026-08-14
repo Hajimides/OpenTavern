@@ -28,7 +28,7 @@ const context = {
     escapeHtml: value => String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 };
 vm.createContext(context);
-['hashFrontendText', 'extractFrontendSource', 'extractFrontendNetworkDomains', 'stripFrontendRemoteResources', 'frontendRuntimeBootstrap', 'buildFrontendFrameDocument']
+['hashFrontendText', 'extractFrontendSource', 'extractFrontendNetworkDomains', 'stripFrontendRemoteResources', 'rewriteFrontendParentDocumentCompat', 'frontendRuntimeBootstrap', 'buildFrontendFrameDocument']
     .forEach(name => vm.runInContext(extractFunction(name), context));
 
 const frontend = '```html\n<!doctype html><html><head><script src="https://cdn.example.invalid/app.js"></script></head><body><h1 id="status">Ready</h1><script>parent.postMessage({secret: true}, "*")</script></body></html>\n```';
@@ -54,5 +54,37 @@ assert.match(source, /getVariables:function\(messageId\)/);
 assert.match(source, /replaceMvuData:function\(value\)/);
 assert.match(source, /eventOn:function\(name,callback\)/);
 assert.match(source, /substitudeMacros:function\(text\)/);
+assert.match(source, /window\.triggerSlash=function/);
+assert.match(source, /window\.__OT_PARENT_DOCUMENT__/);
+assert.match(source, /input\.write/);
+assert.match(source, /media\.remote/);
+
+const rewritten = context.rewriteFrontendParentDocumentCompat(
+    "const input = window.parent.document.querySelector('#send_textarea'); parent.document.getElementById('send_textarea');"
+);
+assert.match(rewritten, /window\.__OT_PARENT_DOCUMENT__\.querySelector/);
+assert.match(rewritten, /window\.__OT_PARENT_DOCUMENT__\.getElementById/);
+assert.doesNotMatch(rewritten, /window\.parent\.document/);
+
+const mediaDoc = context.buildFrontendFrameDocument(
+    '<!doctype html><html><head><style>@import url("https://fonts.googleapis.com/css2?family=Inter");</style></head><body><img src="https://cdn.example.invalid/hero.png"></body></html>',
+    'otf-media',
+    'message-1',
+    {},
+    null,
+    null,
+    { 'media.remote': true }
+);
+assert.match(mediaDoc, /img-src data: blob: https:/);
+assert.match(mediaDoc, /font-src data: https:/);
+assert.match(mediaDoc, /style-src 'unsafe-inline' https:/);
+assert.match(mediaDoc, /connect-src 'none'/);
+assert.match(mediaDoc, /@import url\("https:\/\/fonts\.googleapis\.com/);
+assert.match(mediaDoc, /https:\/\/cdn\.example\.invalid\/hero\.png/);
+
+assert.deepEqual(
+    context.extractFrontendNetworkDomains("var DEF_BASE='https://pub-example.r2.dev/a.png'; @import url('https://fonts.googleapis.com/css2');"),
+    ['fonts.googleapis.com', 'pub-example.r2.dev']
+);
 
 console.log('phase3-frontend-runtime: all assertions passed');

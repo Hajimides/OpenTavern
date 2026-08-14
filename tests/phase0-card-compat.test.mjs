@@ -36,7 +36,12 @@ const context = {
     structuredClone,
     state: { settings: { userName: 'Tester' } },
     t: key => key,
-    getCharacterBookForExport: () => null
+    getCharacterBookForExport: () => null,
+    makeId: () => 'greeting-id',
+    ensureMessageIdentity: msg => {
+        if (msg && !msg.id) msg.id = 'greeting-id';
+        return msg;
+    }
 };
 vm.createContext(context);
 [
