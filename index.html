@@ -855,27 +855,73 @@ button[title="删除角色卡"] {
         width: 100% !important;
         max-width: 100% !important;
         height: 100% !important;
+        height: 100dvh !important;
         max-height: 100% !important;
+        max-height: 100dvh !important;
         border-radius: 0 !important;
         margin: 0 !important;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
     }
 
-    /* Stack list + editor vertically on mobile */
-    #worldBookModal .flex-1.flex.overflow-hidden {
+    /* Stack list + editor; only one pane is visible at a time */
+    #worldBookModal #wiSplit {
         flex-direction: column !important;
     }
 
-    /* Compact entry list as top section */
-    #worldBookModal .w-72 {
+    /* Entry / book list fills remaining viewport while browsing */
+    #worldBookModal #wiListPane {
         width: 100% !important;
-        max-height: 160px !important;
-        flex-shrink: 0;
+        flex: 1 1 0% !important;
+        min-height: 0 !important;
+        max-height: none !important;
         border-right: none !important;
         border-bottom: 1px solid rgba(255,255,255,0.1);
     }
 
+    #worldBookModal #wiEntryList {
+        overscroll-behavior: contain;
+    }
+
+    /* Hide the unused editor placeholder so the list can grow */
+    #worldBookModal #wiEditorContainer {
+        display: none !important;
+    }
+
+    /* Editing an entry: list hides, editor takes the full remaining height */
+    #worldBookModal.wi-mobile-editing #wiListPane {
+        display: none !important;
+    }
+
+    #worldBookModal.wi-mobile-editing #wiEditorContainer {
+        display: flex !important;
+        flex: 1 1 0% !important;
+        min-height: 0 !important;
+        overflow: hidden !important;
+    }
+
+    #worldBookModal #wiEditorScroll {
+        overscroll-behavior: contain;
+    }
+
+    #worldBookModal #wiBackToEntriesBtn {
+        display: flex !important;
+        align-items: center;
+        width: 100%;
+        flex-shrink: 0;
+        font-size: 13px !important;
+        padding: 10px 12px !important;
+        min-height: 40px;
+        line-height: 1.2;
+        color: #fbbf24;
+        background: rgba(0, 0, 0, 0.25);
+        border: none;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        text-align: left;
+        justify-content: flex-start;
+    }
+
     /* Extra breathing room for search bar below the (now taller) button row */
-    #worldBookModal .w-72 > div:first-child {
+    #worldBookModal #wiListPane > div:first-child {
         padding-top: 10px !important;
     }
 
@@ -943,6 +989,7 @@ button[title="删除角色卡"] {
     #sidebar { transform: translateX(0) !important; }
     #sidebarBackdrop { display: none !important; }
     .hamburger-btn { display: none !important; }
+    #wiBackToEntriesBtn { display: none !important; }
 }
 
 /* Desktop: localized text pill. Compact: 32×32 "Sum" square.
@@ -3282,18 +3329,20 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
         </div>
 
         <!-- Body: list + editor -->
-        <div class="flex-1 flex overflow-hidden min-h-0">
+        <div id="wiSplit" class="wi-split flex-1 flex overflow-hidden min-h-0">
             <!-- Left: Entry List -->
-            <div class="w-72 border-r border-white/10 flex flex-col bg-black/10">
+            <div id="wiListPane" class="wi-list-pane w-72 border-r border-white/10 flex flex-col bg-black/10">
                 <div class="p-2.5 border-b border-white/5">
                     <input id="wiSearch" type="text" class="w-full px-3 py-2 text-sm glass rounded-xl placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-amber-500/30" data-i18n-placeholder="world_book_search" placeholder="搜索关键字或备注...">
                 </div>
-                <div id="wiEntryList" class="flex-1 overflow-y-auto p-2 space-y-1.5 text-sm custom-scroll"></div>
+                <div id="wiEntryList" class="flex-1 overflow-y-auto p-2 space-y-1.5 text-sm custom-scroll min-h-0"></div>
                 <div class="p-2 text-[10px] text-center text-zinc-500 border-t border-white/5" id="wiEntryStats"></div>
             </div>
 
             <!-- Right: Editor -->
-            <div class="flex-1 flex flex-col overflow-y-auto p-4 bg-zinc-950/30" id="wiEditorContainer">
+            <div class="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-950/30" id="wiEditorContainer">
+                <button type="button" id="wiBackToEntriesBtn" class="wi-back-to-entries hidden" data-i18n="world_book_back_to_entries">← 返回条目列表</button>
+                <div id="wiEditorScroll" class="flex-1 overflow-y-auto p-4 min-h-0">
                 <div id="wiNoSelection" class="flex-1 flex items-center justify-center text-center text-zinc-500 text-sm">
                     <div>
                         <div class="text-xs mb-3 opacity-70 uppercase tracking-wider">World Info</div>
@@ -3523,6 +3572,7 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                             </div>
                         </div>
                     </details>
+                </div>
                 </div>
             </div>
         </div>
@@ -5288,6 +5338,7 @@ var i18n = {
 
         world_book_new: '+ 新建世界书',
         world_book_back_to_list: '← 返回世界书列表',
+        world_book_back_to_entries: '← 返回条目列表',
         world_book_link_to_current: '关联到当前对话',
         world_book_unlink: '取消关联',
         world_book_linked: '已关联',
@@ -5913,6 +5964,7 @@ var i18n = {
 
         world_book_new: '+ 新建世界書',
         world_book_back_to_list: '← 返回世界書列表',
+        world_book_back_to_entries: '← 返回條目列表',
         world_book_link_to_current: '關聯到目前對話',
         world_book_unlink: '取消關聯',
         world_book_linked: '已關聯',
@@ -6490,6 +6542,7 @@ var i18n = {
 
         world_book_new: '+ New World Book',
         world_book_back_to_list: '← Back to World Book List',
+        world_book_back_to_entries: '← Back to Entries',
         world_book_link_to_current: 'Link to Current Conversation',
         world_book_unlink: 'Unlink',
         world_book_linked: 'Linked',
@@ -14011,6 +14064,22 @@ function updateWIDirtyIndicator() {
     dom.wiDirtyIndicator.classList.toggle('hidden', !wiState.dirty);
 }
 
+function isWIEntryEditorOpen() {
+    return !!(wiState.selectedUid && dom.wiEditorForm && !dom.wiEditorForm.classList.contains('hidden'));
+}
+
+function updateWIMobilePane() {
+    if (!dom.worldBookModal) return;
+    dom.worldBookModal.classList.toggle('wi-mobile-editing', isWIEntryEditorOpen());
+}
+
+function leaveWIEntryEditor() {
+    wiState.selectedUid = null;
+    showNoSelection();
+    var filter = (dom.wiSearch && dom.wiSearch.value) ? dom.wiSearch.value.trim() : '';
+    renderWIEntryList(filter);
+}
+
 function getActiveWI() {
     // Phase 2+: prefer the currently selected global world book in the editor
     if (wiState.currentWorldBookId && state.worldBooks && state.worldBooks[wiState.currentWorldBookId]) {
@@ -14150,6 +14219,7 @@ function openWorldBookModal() {
 
     renderWIEntryList('');
     showNoSelection();
+    updateWIMobilePane();
 
     // wire dynamic listeners once
     if (!dom.wiBookName._wired) {
@@ -14173,6 +14243,7 @@ function closeWorldBookModal() {
     updateWIDirtyIndicator();
 
     dom.worldBookModal.classList.add('hidden');
+    dom.worldBookModal.classList.remove('wi-mobile-editing');
     wiState.modalOpen = false;
     wiState.selectedUid = null;
     renderConversationListOnly(); // for count badge
@@ -14196,6 +14267,10 @@ function wireWorldBookListeners() {
     dom.worldBookBackdrop.addEventListener('click', closeWorldBookModal);
 
     dom.wiAddEntryBtn.addEventListener('click', addNewWIEntry);
+
+    if (dom.wiBackToEntriesBtn) {
+        dom.wiBackToEntriesBtn.addEventListener('click', leaveWIEntryEditor);
+    }
 
     // Phase 2: Create new global world book
     if (dom.wiNewBookBtn) {
@@ -14580,6 +14655,7 @@ function fillEditorFromEntry(entry) {
     updatePositionConditionalRows(entry.position);
     renderChips(true);
     renderChips(false);
+    updateWIMobilePane();
 }
 
 function showNoSelection() {
@@ -14588,6 +14664,7 @@ function showNoSelection() {
     wiState.selectedUid = null;
     wiState.primaryKeys = [];
     wiState.secondaryKeys = [];
+    updateWIMobilePane();
 }
 
 function updateEntryFromForm() {
@@ -14761,6 +14838,7 @@ function renderWIEntryList(filter) {
             wiState.viewMode = 'books';
             wiState.currentWorldBookId = null;
             wiState.selectedUid = null;
+            showNoSelection();
             renderWIEntryList(dom.wiSearch.value.trim());
             updateWorldBookModalHeader();
         });
@@ -14949,6 +15027,7 @@ function renderWorldBookList(filter) {
             wiState.viewMode = 'entries';
             wiState.selectedUid = null;
             dom.wiBookName.value = wb.name || '';
+            showNoSelection();
             renderWIEntryList(dom.wiSearch.value.trim());
             updateWorldBookModalHeader();
         });
@@ -22461,7 +22540,7 @@ function cacheDom() {
         'worldBookModal','worldBookBackdrop','worldBookBtn','wiEntryCount',
         'wiImportBtn','wiExportBtn','wiDeleteAllBtn','wiAddEntryBtn','wiCloseBtn','wiNewBookBtn',
         'wiBookName','wiSearch','wiEntryList','wiEntryStats',
-        'wiNoSelection','wiEditorForm','wiEditorContainer',
+        'wiNoSelection','wiEditorForm','wiEditorContainer','wiBackToEntriesBtn',
         'wiDisable','wiUidBadge','wiDuplicateBtn','wiDeleteEntryBtn',
         'wiComment','wiOrder','wiKeyChips','wiKeyInput','wiAddKeyBtn',
         'wiSecChips','wiSecInput','wiAddSecBtn','wiSelectiveLogic',
