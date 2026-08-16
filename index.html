@@ -2,7 +2,7 @@
 <html lang="zh-CN" class="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -48,8 +48,6 @@ tailwind.config = {
     --accent-glow: rgba(245,158,11,0.25);
     /* Mobile viewport & safe area */
     --app-height: 100vh;
-    --app-top: 0px;
-    --app-left: 0px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
@@ -87,25 +85,12 @@ tailwind.config = {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 *,*::before,*::after { box-sizing:border-box; }
-html {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    overscroll-behavior: none;
-}
 body {
     font-family: '"SF Pro Display"','"SF Pro"',-apple-system,BlinkMacSystemFont,'"Segoe UI"',sans-serif;
     background:#06060d;
     color:#e4e4e7;
     -webkit-font-smoothing:antialiased;
-    position: fixed;
-    top: var(--app-top, 0px);
-    left: var(--app-left, 0px);
-    width: 100%;
-    overflow: hidden;
-    overscroll-behavior: none;
+    overflow:hidden;
     height: var(--app-height);
     min-height: var(--app-height);
 }
@@ -136,10 +121,6 @@ body {
 
     #chatView .ot-composer {
         padding-bottom: calc(0.75rem + var(--safe-bottom));
-    }
-    /* Home indicator is covered by the keyboard; keep the extra inset off. */
-    html.keyboard-open #chatView .ot-composer {
-        padding-bottom: 0.75rem;
     }
 
     #libraryView {
@@ -4156,7 +4137,6 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 <textarea id="messageInput" rows="1"
                           class="flex-1 px-4 py-3 glass rounded-2xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none transition-all min-h-[44px]"
                           data-i18n-placeholder="input_placeholder"
-                          enterkeyhint="send"
                           disabled></textarea>
                 <button id="comfyGenerateBtn"
                         class="hidden flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
@@ -6665,48 +6645,14 @@ function t(key) {
 }
 
 function updateAppHeight() {
-    var inner = window.innerHeight || 0;
-    var height = inner;
-    var top = 0;
-    var left = 0;
-    var keyboardOpen = false;
+    var height = window.innerHeight;
     try {
-        var vv = window.visualViewport;
-        if (vv && vv.height > 0) {
-            height = vv.height;
-            // Only follow the visual-viewport offset while the keyboard (or
-            // another overlay) has actually shrunk the visible area. iOS 26
-            // can leave offsetTop stuck after the keyboard dismisses.
-            var inset = Math.max(0, inner - vv.height);
-            keyboardOpen = inset > 80;
-            if (keyboardOpen) {
-                top = vv.offsetTop || 0;
-                left = vv.offsetLeft || 0;
-            }
+        if (window.visualViewport && window.visualViewport.height > 0) {
+            height = window.visualViewport.height;
         }
     } catch (_) {}
-    if (!height || !isFinite(height)) height = inner;
-    var root = document.documentElement;
-    root.style.setProperty('--app-height', Math.round(height) + 'px');
-    root.style.setProperty('--app-top', Math.round(top) + 'px');
-    root.style.setProperty('--app-left', Math.round(left) + 'px');
-    root.classList.toggle('keyboard-open', keyboardOpen);
-    // Safari scrolls the focused field to the top of the remaining
-    // viewport, which yanks the composer out of the chat column.
-    if ((window.scrollX || window.scrollY) && (keyboardOpen || isAppEditableFocus())) {
-        window.scrollTo(0, 0);
-    }
-}
-function isAppEditableFocus() {
-    var el = document.activeElement;
-    if (!el) return false;
-    var tag = el.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
-}
-function relockAppViewport() {
-    updateAppHeight();
-    setTimeout(updateAppHeight, 50);
-    setTimeout(updateAppHeight, 300);
+    if (!height || !isFinite(height)) height = window.innerHeight;
+    document.documentElement.style.setProperty('--app-height', Math.round(height) + 'px');
 }
 updateAppHeight();
 window.addEventListener('resize', updateAppHeight);
@@ -6717,14 +6663,6 @@ if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', updateAppHeight);
     window.visualViewport.addEventListener('scroll', updateAppHeight);
 }
-document.addEventListener('focusin', function(e) {
-    var tag = e.target && e.target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') relockAppViewport();
-});
-document.addEventListener('focusout', function() {
-    setTimeout(updateAppHeight, 50);
-    setTimeout(updateAppHeight, 300);
-});
 
 // ==================== WebGL Background ====================
 var shaderCanvas = document.getElementById('shaderCanvas');
