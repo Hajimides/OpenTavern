@@ -70,6 +70,12 @@ const infoEnd = source.indexOf('async clearAllData()', infoStart);
 assert.ok(infoStart >= 0 && infoEnd > infoStart, 'Missing StorageService.getStorageInfo');
 assert.doesNotMatch(source.slice(infoStart, infoEnd), /JSON\.stringify/);
 assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /_readNewestStoredSnapshotNoSync/);
+assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /OPFSStorage\.clear/);
+assert.doesNotMatch(source.slice(source.indexOf('_tryWriteLocalSnapshot'), source.indexOf('_clearMarkerTime')), /removeItem\(STORAGE_KEY\)/);
+const reminderSource = extractFunction('showBackupReminderIfNeeded');
+assert.doesNotMatch(reminderSource, /backend === 'idb'/, 'IndexedDB users must still see the export reminder');
+assert.match(reminderSource, /exportAllConversations/, 'Backup reminder must export the full archive, not open settings');
+assert.doesNotMatch(reminderSource, /settingsBtn|sidebarSettingsBtn|topSettingsBtn/, 'Backup reminder must not redirect to settings');
 
 const streamDraftSource = extractFunction('updateStreamingDraftInMemory');
 assert.match(streamDraftSource, /conv\.streamingDraft\s*=/, 'Streaming tokens should still update the in-memory recovery draft');
