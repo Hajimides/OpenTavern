@@ -53,6 +53,11 @@ tailwind.config = {
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
 }
+@supports (height: 100dvh) {
+    :root {
+        --app-height: 100dvh;
+    }
+}
 
 /*
  * Critical utilities that MUST work even if Tailwind CDN fails to load.
@@ -97,11 +102,11 @@ body {
 }
 
 @media (max-width: 1024px) {
-    /* Apply safe area padding to the chat column (the flex-1 after sidebar/backdrop).
-       This prevents top/bottom content from being hidden behind notch, status bar, or home indicator. */
+    /* Inset the main column for notch / status bar / left-right home indicator.
+       Do NOT also pad the bottom here: the composer already clears the home
+       indicator. Doing both left a large empty band on iPhone Home Screen. */
     #main-layout > .flex-1 {
         padding-top: var(--safe-top);
-        padding-bottom: var(--safe-bottom);
         padding-left: var(--safe-left);
         padding-right: var(--safe-right);
     }
@@ -114,9 +119,12 @@ body {
         }
     }
 
-    /* Bottom input area gets extra protection */
-    #main-layout .flex-shrink-0.px-4.py-3 {
+    #chatView .ot-composer {
         padding-bottom: calc(0.75rem + var(--safe-bottom));
+    }
+
+    #libraryView {
+        padding-bottom: var(--safe-bottom);
     }
 
     /* General improvement for centered modals so they don't get clipped by safe areas or dynamic bars */
@@ -1092,6 +1100,7 @@ body.low-power .msg-bubble,
 body.low-power #sidebar,
 body.low-power .modal-overlay .glass,
 body.low-power #chatTopBar,
+body.low-power #chatView .ot-composer,
 body.low-power #main-layout .flex-shrink-0.px-4.py-3,
 body.low-power #summaryManagerModal .glass,
 body.low-power #favoritesManagerDialog .glass,
@@ -4098,7 +4107,7 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
         </div>
 
         <!-- Input Area -->
-        <div class="flex-shrink-0 px-4 py-3 border-t border-white/5 bg-zinc-950/15 backdrop-blur-2xl">
+        <div class="ot-composer flex-shrink-0 px-4 py-3 border-t border-white/5 bg-zinc-950/15 backdrop-blur-2xl">
             <div id="tokenInfo" class="flex items-center justify-between mb-2 px-1 hidden">
                 <span class="text-[10px] text-zinc-500"><span data-i18n="context_label">Context:</span> <span id="tokenCount">0</span> <span data-i18n="msgs_label">msgs</span></span>
                 <div class="flex-1 mx-3 h-1 bg-white/5 rounded-full overflow-hidden">
@@ -6644,6 +6653,26 @@ function t(key) {
     return dict[key] !== undefined ? dict[key] : (i18n['en'][key] || key);
 }
 
+function updateAppHeight() {
+    var height = window.innerHeight;
+    try {
+        if (window.visualViewport && window.visualViewport.height > 0) {
+            height = window.visualViewport.height;
+        }
+    } catch (_) {}
+    if (!height || !isFinite(height)) height = window.innerHeight;
+    document.documentElement.style.setProperty('--app-height', Math.round(height) + 'px');
+}
+updateAppHeight();
+window.addEventListener('resize', updateAppHeight);
+window.addEventListener('orientationchange', function() {
+    setTimeout(updateAppHeight, 250);
+});
+if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateAppHeight);
+    window.visualViewport.addEventListener('scroll', updateAppHeight);
+}
+
 // ==================== WebGL Background ====================
 var shaderCanvas = document.getElementById('shaderCanvas');
 var gl = shaderCanvas.getContext('webgl') || shaderCanvas.getContext('experimental-webgl');
@@ -6777,17 +6806,6 @@ if (gl) {
         }
         window.addEventListener('resize', resizeShader);
         resizeShader();
-
-        // Mobile / Tablet full-height fix: use dynamic viewport + safe area
-        function updateAppHeight() {
-            // Prefer dvh if supported, fallback to innerHeight for older browsers / keyboard issues
-            var h = window.innerHeight;
-            document.documentElement.style.setProperty('--app-height', h + 'px');
-        }
-        window.addEventListener('resize', updateAppHeight);
-        window.addEventListener('orientationchange', updateAppHeight);
-        // Also update on load
-        setTimeout(updateAppHeight, 0);
 
         var shaderStartTime = performance.now();
         var shaderAnimationFrame = null;
