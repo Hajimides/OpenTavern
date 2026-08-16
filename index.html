@@ -2,7 +2,7 @@
 <html lang="zh-CN" class="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -48,6 +48,8 @@ tailwind.config = {
     --accent-glow: rgba(245,158,11,0.25);
     /* Mobile viewport & safe area */
     --app-height: 100vh;
+    --app-top: 0px;
+    --app-left: 0px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
@@ -85,12 +87,25 @@ tailwind.config = {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 *,*::before,*::after { box-sizing:border-box; }
+html {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+}
 body {
     font-family: '"SF Pro Display"','"SF Pro"',-apple-system,BlinkMacSystemFont,'"Segoe UI"',sans-serif;
     background:#06060d;
     color:#e4e4e7;
     -webkit-font-smoothing:antialiased;
-    overflow:hidden;
+    position: fixed;
+    top: var(--app-top, 0px);
+    left: var(--app-left, 0px);
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
     height: var(--app-height);
     min-height: var(--app-height);
 }
@@ -121,6 +136,10 @@ body {
 
     #chatView .ot-composer {
         padding-bottom: calc(0.75rem + var(--safe-bottom));
+    }
+    /* Home indicator is covered by the keyboard; keep the extra inset off. */
+    html.keyboard-open #chatView .ot-composer {
+        padding-bottom: 0.75rem;
     }
 
     #libraryView {
@@ -4137,6 +4156,7 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
                 <textarea id="messageInput" rows="1"
                           class="flex-1 px-4 py-3 glass rounded-2xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none transition-all min-h-[44px]"
                           data-i18n-placeholder="input_placeholder"
+                          enterkeyhint="send"
                           disabled></textarea>
                 <button id="comfyGenerateBtn"
                         class="hidden flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
@@ -5349,9 +5369,6 @@ var i18n = {
         backup_reminder_title: '建议定期备份你的世界书和对话数据',
         backup_reminder_export_now: '立即导出备份',
         backup_reminder_later: '以后再说',
-        homescreen_hint_title: '建议把 OpenTavern 添加到主屏幕',
-        homescreen_hint_body: 'iPhone Safari 普通标签页可能在一周未打开后清空本地数据。请点分享 → 添加到主屏幕，之后从桌面图标进入。',
-        homescreen_hint_ok: '知道了',
 
         world_book_new: '+ 新建世界书',
         world_book_back_to_list: '← 返回世界书列表',
@@ -5978,9 +5995,6 @@ var i18n = {
         backup_reminder_title: '建議定期備份你的世界書和對話資料',
         backup_reminder_export_now: '立即匯出備份',
         backup_reminder_later: '以後再說',
-        homescreen_hint_title: '建議把 OpenTavern 加入主畫面',
-        homescreen_hint_body: 'iPhone Safari 一般分頁可能在一週未開啟後清空本機資料。請點分享 → 加入主畫面，之後從桌面圖示進入。',
-        homescreen_hint_ok: '知道了',
 
         world_book_new: '+ 新建世界書',
         world_book_back_to_list: '← 返回世界書列表',
@@ -6559,9 +6573,6 @@ var i18n = {
         backup_reminder_title: 'It is recommended to regularly back up your world books and conversations',
         backup_reminder_export_now: 'Export Backup Now',
         backup_reminder_later: 'Remind me later',
-        homescreen_hint_title: 'Add OpenTavern to your Home Screen',
-        homescreen_hint_body: 'Safari tabs may wipe local data after a week unused. Use Share → Add to Home Screen, then open from the icon.',
-        homescreen_hint_ok: 'Got it',
 
         world_book_new: '+ New World Book',
         world_book_back_to_list: '← Back to World Book List',
@@ -6654,14 +6665,48 @@ function t(key) {
 }
 
 function updateAppHeight() {
-    var height = window.innerHeight;
+    var inner = window.innerHeight || 0;
+    var height = inner;
+    var top = 0;
+    var left = 0;
+    var keyboardOpen = false;
     try {
-        if (window.visualViewport && window.visualViewport.height > 0) {
-            height = window.visualViewport.height;
+        var vv = window.visualViewport;
+        if (vv && vv.height > 0) {
+            height = vv.height;
+            // Only follow the visual-viewport offset while the keyboard (or
+            // another overlay) has actually shrunk the visible area. iOS 26
+            // can leave offsetTop stuck after the keyboard dismisses.
+            var inset = Math.max(0, inner - vv.height);
+            keyboardOpen = inset > 80;
+            if (keyboardOpen) {
+                top = vv.offsetTop || 0;
+                left = vv.offsetLeft || 0;
+            }
         }
     } catch (_) {}
-    if (!height || !isFinite(height)) height = window.innerHeight;
-    document.documentElement.style.setProperty('--app-height', Math.round(height) + 'px');
+    if (!height || !isFinite(height)) height = inner;
+    var root = document.documentElement;
+    root.style.setProperty('--app-height', Math.round(height) + 'px');
+    root.style.setProperty('--app-top', Math.round(top) + 'px');
+    root.style.setProperty('--app-left', Math.round(left) + 'px');
+    root.classList.toggle('keyboard-open', keyboardOpen);
+    // Safari scrolls the focused field to the top of the remaining
+    // viewport, which yanks the composer out of the chat column.
+    if ((window.scrollX || window.scrollY) && (keyboardOpen || isAppEditableFocus())) {
+        window.scrollTo(0, 0);
+    }
+}
+function isAppEditableFocus() {
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+function relockAppViewport() {
+    updateAppHeight();
+    setTimeout(updateAppHeight, 50);
+    setTimeout(updateAppHeight, 300);
 }
 updateAppHeight();
 window.addEventListener('resize', updateAppHeight);
@@ -6672,6 +6717,14 @@ if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', updateAppHeight);
     window.visualViewport.addEventListener('scroll', updateAppHeight);
 }
+document.addEventListener('focusin', function(e) {
+    var tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') relockAppViewport();
+});
+document.addEventListener('focusout', function() {
+    setTimeout(updateAppHeight, 50);
+    setTimeout(updateAppHeight, 300);
+});
 
 // ==================== WebGL Background ====================
 var shaderCanvas = document.getElementById('shaderCanvas');
@@ -7300,14 +7353,6 @@ function pickBestStorageSnapshot(candidates) {
         const bTime = Number(b.data && b.data.lastSaved) || 0;
         return bTime - aTime;
     })[0] || null;
-}
-
-function isStandaloneDisplayMode() {
-    try {
-        if (window.navigator && window.navigator.standalone) return true;
-        if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return true;
-    } catch (_) {}
-    return false;
 }
 
 // IndexedDB is loaded first when it already has real user data. OPFS,
@@ -8276,42 +8321,6 @@ function showBackupReminderIfNeeded() {
             } catch (e) {}
         };
     }, 4500);
-}
-
-var HOMESCREEN_HINT_KEY = 'opentavern-homescreen-hint-dismissed';
-
-function shouldShowSafariHomeScreenHint() {
-    try {
-        if (typeof StorageService === 'undefined' || !StorageService._isSafari || !StorageService._isSafari()) return false;
-        if (!/iP(hone|ad|od)/i.test(navigator.userAgent || '')) return false;
-        if (isStandaloneDisplayMode()) return false;
-        return localStorage.getItem(HOMESCREEN_HINT_KEY) !== '1';
-    } catch (_) {
-        return false;
-    }
-}
-
-function showSafariHomeScreenHintIfNeeded() {
-    if (!shouldShowSafariHomeScreenHint()) return;
-
-    setTimeout(() => {
-        if (document.getElementById('homescreen-hint')) return;
-        const hint = document.createElement('div');
-        hint.id = 'homescreen-hint';
-        hint.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(37,99,235,0.94);color:white;padding:12px 18px;border-radius:12px;font-size:13px;z-index:99999;box-shadow:0 4px 12px rgba(0,0,0,0.3);max-width:320px;text-align:left;line-height:1.45;';
-        hint.innerHTML = `
-            <div style="font-weight:600;margin-bottom:6px;">${t('homescreen_hint_title')}</div>
-            <div style="opacity:0.95;">${t('homescreen_hint_body')}</div>
-            <button id="homescreen-hint-ok" style="margin-top:8px;background:white;color:#1d4ed8;border:none;padding:4px 14px;border-radius:6px;font-size:12px;cursor:pointer;">${t('homescreen_hint_ok')}</button>
-        `;
-        document.body.appendChild(hint);
-        const dismiss = () => {
-            hint.remove();
-            try { localStorage.setItem(HOMESCREEN_HINT_KEY, '1'); } catch (_) {}
-        };
-        const ok = document.getElementById('homescreen-hint-ok');
-        if (ok) ok.onclick = dismiss;
-    }, 7000);
 }
 
 function getStorageBackendLabel(backend) {
@@ -29572,7 +29581,6 @@ init().then(function() {
     }
 
     showBackupReminderIfNeeded();
-    if (typeof showSafariHomeScreenHintIfNeeded === 'function') showSafariHomeScreenHintIfNeeded();
 
     // 旧的 IndexedDB 迁移提示已移除（不再使用 IDB）
 }).catch(function(err) {
