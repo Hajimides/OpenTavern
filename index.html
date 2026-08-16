@@ -48,8 +48,6 @@ tailwind.config = {
     --accent-glow: rgba(245,158,11,0.25);
     /* Mobile viewport & safe area */
     --app-height: 100vh;
-    --app-top: 0px;
-    --app-left: 0px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
@@ -87,25 +85,12 @@ tailwind.config = {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 *,*::before,*::after { box-sizing:border-box; }
-html {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    overscroll-behavior: none;
-}
 body {
     font-family: '"SF Pro Display"','"SF Pro"',-apple-system,BlinkMacSystemFont,'"Segoe UI"',sans-serif;
     background:#06060d;
     color:#e4e4e7;
     -webkit-font-smoothing:antialiased;
-    position: fixed;
-    top: var(--app-top, 0px);
-    left: var(--app-left, 0px);
-    width: 100%;
-    overflow: hidden;
-    overscroll-behavior: none;
+    overflow:hidden;
     height: var(--app-height);
     min-height: var(--app-height);
 }
@@ -136,9 +121,6 @@ body {
 
     #chatView .ot-composer {
         padding-bottom: calc(0.75rem + var(--safe-bottom));
-    }
-    html.keyboard-open #chatView .ot-composer {
-        padding-bottom: 0.75rem;
     }
 
     #libraryView {
@@ -6662,116 +6644,15 @@ function t(key) {
     return dict[key] !== undefined ? dict[key] : (i18n['en'][key] || key);
 }
 
-var appViewportMode = 'closed';
-var lastClosedAppHeight = 0;
-
-function isAppEditableFocus() {
-    var el = document.activeElement;
-    if (!el) return false;
-    var tag = el.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
-}
-
-function readAppViewportSize() {
-    var inner = window.innerHeight || 0;
-    var height = inner;
-    var top = 0;
-    var left = 0;
-    try {
-        var vv = window.visualViewport;
-        if (vv && vv.height > 0) {
-            height = vv.height;
-            top = vv.offsetTop || 0;
-            left = vv.offsetLeft || 0;
-        }
-    } catch (_) {}
-    if (!height || !isFinite(height)) height = inner;
-    return { inner: inner, height: height, top: top, left: left };
-}
-
-function applyAppViewport(height, top, left, keyboardOpen) {
-    var root = document.documentElement;
-    root.style.setProperty('--app-height', Math.round(height) + 'px');
-    root.style.setProperty('--app-top', Math.round(top || 0) + 'px');
-    root.style.setProperty('--app-left', Math.round(left || 0) + 'px');
-    root.classList.toggle('keyboard-open', !!keyboardOpen);
-}
-
-function keyboardInset(size) {
-    var fromInner = Math.max(0, (size.inner || 0) - size.height);
-    var fromClosed = lastClosedAppHeight > 0 ? Math.max(0, lastClosedAppHeight - size.height) : 0;
-    return Math.max(fromInner, fromClosed);
-}
-
 function updateAppHeight() {
-    var size = readAppViewportSize();
-    var inset = keyboardInset(size);
-    var keyboardLikely = inset > 80;
-
-    if (appViewportMode === 'closing' && isAppEditableFocus()) {
-        appViewportMode = 'open';
-    }
-
-    if (appViewportMode === 'closing') {
-        if (!keyboardLikely) {
-            appViewportMode = 'closed';
-            lastClosedAppHeight = size.height;
-            applyAppViewport(size.height, 0, 0, false);
-        } else {
-            applyAppViewport(lastClosedAppHeight || size.inner || size.height, 0, 0, false);
-        }
-        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
-        return;
-    }
-
-    if (appViewportMode === 'open') {
-        applyAppViewport(size.height, size.top, size.left, true);
-        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
-        return;
-    }
-
-    lastClosedAppHeight = size.height;
-    applyAppViewport(size.height, 0, 0, false);
+    // Backup feel: size the shell from the layout viewport only.
+    var h = window.innerHeight;
+    if (!h || !isFinite(h)) return;
+    document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
 }
-
-function restoreClosedAppViewport() {
-    if (isAppEditableFocus()) {
-        appViewportMode = 'open';
-        updateAppHeight();
-        return;
-    }
-    appViewportMode = 'closing';
-    var size = readAppViewportSize();
-    applyAppViewport(lastClosedAppHeight || size.inner || size.height, 0, 0, false);
-    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
-}
-
-function onAppEditableFocus() {
-    appViewportMode = 'open';
-    updateAppHeight();
-    requestAnimationFrame(updateAppHeight);
-    setTimeout(function() {
-        if (appViewportMode === 'open' && isAppEditableFocus()) updateAppHeight();
-    }, 50);
-}
-
 updateAppHeight();
 window.addEventListener('resize', updateAppHeight);
-window.addEventListener('orientationchange', function() {
-    lastClosedAppHeight = 0;
-    setTimeout(updateAppHeight, 250);
-});
-if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', updateAppHeight);
-    window.visualViewport.addEventListener('scroll', updateAppHeight);
-}
-document.addEventListener('focusin', function(e) {
-    var tag = e.target && e.target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') onAppEditableFocus();
-});
-document.addEventListener('focusout', function() {
-    setTimeout(restoreClosedAppViewport, 0);
-});
+window.addEventListener('orientationchange', updateAppHeight);
 
 // ==================== WebGL Background ====================
 var shaderCanvas = document.getElementById('shaderCanvas');
