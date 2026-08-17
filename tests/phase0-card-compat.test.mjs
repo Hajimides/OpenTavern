@@ -50,6 +50,8 @@ vm.createContext(context);
     'cloneStringArray',
     'resolveCharacterCardPayload',
     'importCharacterCard',
+    'normalizeSillyTavernMarkerId',
+    'getSillyTavernPresetPromptContent',
     'replacePlaceholders',
     'getCharacterGreetingOptions',
     'createGreetingMessage',

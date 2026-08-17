@@ -58,7 +58,11 @@ const context = {
     },
     isGroupChat(conv) { return !!(conv && conv.group); },
     getGroupMembers(conv) { return conv && conv.group && conv.group.members ? conv.group.members : []; },
-    getCurrentSpeakerCharacter(conv) { return conv && conv.character ? conv.character : alice; }
+    getCurrentSpeakerCharacter(conv) { return conv && conv.character ? conv.character : alice; },
+    normalizeSillyTavernMarkerId(identifier) {
+        return String(identifier || '').toLowerCase().replace(/[\s_-]/g, '');
+    },
+    getSillyTavernPresetPromptContent() { return ''; }
 };
 vm.createContext(context);
 [

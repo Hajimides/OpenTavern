@@ -60,20 +60,34 @@ const context = {
     defaultSettings: () => ({}),
     isGroupChat: conv => !!(conv && conv.group),
     getGroupMembers: conv => conv.group.members,
-    getActiveConv: () => null
+    getActiveConv: () => null,
+    getEffectiveSystemPromptForConversation: () => '',
+    getEffectivePostHistoryInstructionsForConversation: () => '',
+    t: key => key
 };
 vm.createContext(context);
 [
     'replacePlaceholders',
+    'getSillyTavernPresetPromptContent',
     'defaultSillyTavernPreset',
     'normalizePromptRole',
     'normalizeSillyTavernMarkerId',
     'isSillyTavernDynamicMarker',
+    'isSillyTavernSystemPromptIdentifier',
+    'normalizeSillyTavernInjectionTrigger',
+    'sillyTavernPromptMatchesTrigger',
+    'applySillyTavernOriginalMacro',
+    'resolveSillyTavernOverridablePrompt',
+    'normalizeSillyTavernOrderItems',
+    'collectSillyTavernPromptOrderGroups',
+    'pickSillyTavernPromptOrderGroup',
+    'applySillyTavernPresetOrderGroup',
     'ensureSillyTavernPresetSettings',
     'getSillyTavernPresetPlacement',
     'parseSillyTavernDepth',
     'joinSillyTavernWorldInfoEntries',
     'buildSillyTavernDialogueExamplesContent',
+    'compareSillyTavernInChatEntries',
     'buildSillyTavernOrderedPromptMessages'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
 
