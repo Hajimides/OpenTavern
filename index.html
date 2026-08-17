@@ -6393,6 +6393,7 @@ var i18n = {
         char_editor_creator_notes: 'Creator Notes',
         char_editor_save: 'Save',
         char_editor_cancel: 'Cancel',
+        char_create_new: 'New Character',
         char_empty_name: 'Unnamed Character',
         world_book: 'World Book',
         world_book_btn: 'Edit',
@@ -22084,7 +22085,7 @@ function renderMyCards() {
         <div class="text-[10px] text-zinc-400 mt-1">手动创建</div>
     `;
     createCard.addEventListener('click', () => {
-        if (typeof openCharacterEditor === 'function') openCharacterEditor();
+        if (typeof openCharacterEditor === 'function') openCharacterEditor({ mode: 'create' });
     });
     grid.appendChild(createCard);
 
@@ -24345,56 +24346,125 @@ function deleteCharacterFromLibrary(nameOrKey) {
     }
 }
 
-function openCharacterEditor() {
-    var conv = getActiveConv();
-    var c = conv && conv.character;
-    dom.charEditName.value = c ? c.name : '';
-    dom.charEditTags.value = c && c.tags ? c.tags.join(', ') : '';
-    dom.charEditDescription.value = c ? c.description : '';
-    dom.charEditPersonality.value = c ? c.personality : '';
-    dom.charEditScenario.value = c ? c.scenario : '';
-    dom.charEditFirstMes.value = c ? c.first_mes : '';
-    dom.charEditMesExample.value = c ? c.mes_example : '';
-    dom.charEditSystemPrompt.value = c ? c.system_prompt : '';
-    dom.charEditPostHistory.value = c ? c.post_history_instructions : '';
-    dom.charEditCreatorNotes.value = c ? c.creator_notes : '';
+var charEditorMode = 'conversation';
+
+function parseCharacterEditorTags() {
+    var tagsRaw = (dom.charEditTags && dom.charEditTags.value ? dom.charEditTags.value : '').trim();
+    return tagsRaw ? tagsRaw.split(',').map(function(tag) { return tag.trim(); }).filter(Boolean) : [];
+}
+
+function fillCharacterEditorForm(c) {
+    var empty = !c;
+    if (dom.charEditName) dom.charEditName.value = empty ? '' : (c.name || '');
+    if (dom.charEditTags) dom.charEditTags.value = empty || !c.tags ? '' : c.tags.join(', ');
+    if (dom.charEditDescription) dom.charEditDescription.value = empty ? '' : (c.description || '');
+    if (dom.charEditPersonality) dom.charEditPersonality.value = empty ? '' : (c.personality || '');
+    if (dom.charEditScenario) dom.charEditScenario.value = empty ? '' : (c.scenario || '');
+    if (dom.charEditFirstMes) dom.charEditFirstMes.value = empty ? '' : (c.first_mes || '');
+    if (dom.charEditMesExample) dom.charEditMesExample.value = empty ? '' : (c.mes_example || '');
+    if (dom.charEditSystemPrompt) dom.charEditSystemPrompt.value = empty ? '' : (c.system_prompt || '');
+    if (dom.charEditPostHistory) dom.charEditPostHistory.value = empty ? '' : (c.post_history_instructions || '');
+    if (dom.charEditCreatorNotes) dom.charEditCreatorNotes.value = empty ? '' : (c.creator_notes || '');
     if (dom.charEditRegexEnabled) {
         dom.charEditRegexEnabled.checked = !!(c && c.regexScriptsEnabled === true);
-        dom.charEditRegexEnabled.disabled = !(c && characterHasRegexScripts(c));
+        dom.charEditRegexEnabled.disabled = !(c && typeof characterHasRegexScripts === 'function' && characterHasRegexScripts(c));
     }
     if (dom.charEditRegexPromptEnabled) {
         dom.charEditRegexPromptEnabled.checked = !!(c && c.regexScriptsPromptEnabled === true);
-        dom.charEditRegexPromptEnabled.disabled = !(c && characterHasRegexScripts(c) && c.regexScriptsEnabled === true);
+        dom.charEditRegexPromptEnabled.disabled = !(c && typeof characterHasRegexScripts === 'function' && characterHasRegexScripts(c) && c.regexScriptsEnabled === true);
     }
-    dom.charEditorModal.classList.remove('hidden');
 }
 
-async function saveCharacterEdits() {
-    var conv = getActiveConv();
-    if (!conv) return;
+function setCharEditorTitle(isCreate) {
+    var titleEl = dom.charEditorModal && dom.charEditorModal.querySelector
+        ? dom.charEditorModal.querySelector('[data-i18n="char_editor_title"], [data-i18n="char_create_new"]')
+        : null;
+    if (!titleEl) return;
+    var key = isCreate ? 'char_create_new' : 'char_editor_title';
+    titleEl.setAttribute('data-i18n', key);
+    titleEl.textContent = typeof t === 'function' ? t(key) : (isCreate ? 'New Character' : 'Edit Character Card');
+}
 
-    var tagsRaw = dom.charEditTags.value.trim();
-    var tags = tagsRaw ? tagsRaw.split(',').map(function(t) { return t.trim(); }).filter(Boolean) : [];
+function openCharacterEditor(options) {
+    var mode = (options && options.mode) || 'conversation';
+    charEditorMode = mode === 'create' ? 'create' : 'conversation';
 
-    var previous = conv.character || {};
-    var character = Object.assign({}, previous, {
-        name: dom.charEditName.value.trim() || 'Unnamed',
-        description: dom.charEditDescription.value,
-        personality: dom.charEditPersonality.value,
-        scenario: dom.charEditScenario.value,
-        first_mes: dom.charEditFirstMes.value,
-        mes_example: dom.charEditMesExample.value,
-        system_prompt: dom.charEditSystemPrompt.value,
-        post_history_instructions: dom.charEditPostHistory.value,
-        creator_notes: dom.charEditCreatorNotes.value,
-        tags: tags,
-        alternate_greetings: Array.isArray(previous.alternate_greetings) ? previous.alternate_greetings.slice() : [],
-        group_only_greetings: Array.isArray(previous.group_only_greetings) ? previous.group_only_greetings.slice() : [],
-        extensions: isPlainObject(previous.extensions) ? cloneJsonData(previous.extensions) : {},
-        rawCard: previous.rawCard ? cloneJsonData(previous.rawCard) : null,
+    var c = null;
+    if (charEditorMode !== 'create') {
+        var conv = getActiveConv();
+        c = conv && conv.character;
+    }
+
+    fillCharacterEditorForm(c);
+    setCharEditorTitle(charEditorMode === 'create');
+
+    if (dom.charEditorModal) {
+        var editorBody = dom.charEditorModal.querySelector ? dom.charEditorModal.querySelector('.overflow-y-auto') : null;
+        if (editorBody) editorBody.scrollTop = 0;
+        dom.charEditorModal.classList.remove('hidden');
+    }
+
+    if (charEditorMode === 'create' && dom.charEditName && typeof dom.charEditName.focus === 'function') {
+        try { dom.charEditName.focus(); } catch (_) {}
+    }
+}
+
+function buildCharacterFromEditorForm(previous) {
+    var base = previous && typeof previous === 'object' ? previous : {};
+    return Object.assign({}, base, {
+        name: ((dom.charEditName && dom.charEditName.value) || '').trim() || 'Unnamed',
+        description: (dom.charEditDescription && dom.charEditDescription.value) || '',
+        personality: (dom.charEditPersonality && dom.charEditPersonality.value) || '',
+        scenario: (dom.charEditScenario && dom.charEditScenario.value) || '',
+        first_mes: (dom.charEditFirstMes && dom.charEditFirstMes.value) || '',
+        mes_example: (dom.charEditMesExample && dom.charEditMesExample.value) || '',
+        system_prompt: (dom.charEditSystemPrompt && dom.charEditSystemPrompt.value) || '',
+        post_history_instructions: (dom.charEditPostHistory && dom.charEditPostHistory.value) || '',
+        creator_notes: (dom.charEditCreatorNotes && dom.charEditCreatorNotes.value) || '',
+        tags: parseCharacterEditorTags(),
+        alternate_greetings: Array.isArray(base.alternate_greetings) ? base.alternate_greetings.slice() : [],
+        group_only_greetings: Array.isArray(base.group_only_greetings) ? base.group_only_greetings.slice() : [],
+        extensions: isPlainObject(base.extensions) ? cloneJsonData(base.extensions) : {},
+        rawCard: base.rawCard ? cloneJsonData(base.rawCard) : null,
         regexScriptsEnabled: !!(dom.charEditRegexEnabled && dom.charEditRegexEnabled.checked),
         regexScriptsPromptEnabled: !!(dom.charEditRegexPromptEnabled && dom.charEditRegexPromptEnabled.checked)
     });
+}
+
+function upsertCharacterInLibrary(character) {
+    if (!character || !character.name) return;
+    var key = character.name.trim().toLowerCase();
+    if (!key) return;
+    if (!state.characters) state.characters = {};
+    state.characters[key] = JSON.parse(JSON.stringify(character));
+}
+
+function closeCharacterEditor() {
+    charEditorMode = 'conversation';
+    if (dom.charEditorModal) dom.charEditorModal.classList.add('hidden');
+}
+
+async function saveCharacterEdits() {
+    if (charEditorMode === 'create') {
+        var created = buildCharacterFromEditorForm({});
+        created.alternate_greetings = [];
+        created.group_only_greetings = [];
+        created.extensions = {};
+        created.rawCard = null;
+        created.regexScriptsEnabled = false;
+        created.regexScriptsPromptEnabled = false;
+        upsertCharacterInLibrary(created);
+        persistState();
+        if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+        closeCharacterEditor();
+        return;
+    }
+
+    var conv = getActiveConv();
+    if (!conv) return;
+
+    var previous = conv.character || {};
+    var character = buildCharacterFromEditorForm(previous);
 
     if (character.regexScriptsEnabled && character.regexScriptsPrompted !== true) {
         await requestCharacterRegexConsent(character, { enablePrompt: character.regexScriptsPromptEnabled === true });
@@ -24404,12 +24474,7 @@ async function saveCharacterEdits() {
     var wasNew = !conv.character || !conv.character.name || conv.character.name === 'Unnamed';
     conv.character = character;
 
-    // 同步写入全局角色库（让新对话和选择器立即拿到最新版本）
-    if (character.name) {
-        const key = character.name.trim().toLowerCase();
-        if (!state.characters) state.characters = {};
-        state.characters[key] = JSON.parse(JSON.stringify(character));
-    }
+    upsertCharacterInLibrary(character);
 
     if (wasNew && conv.messages.length === 0) {
         var greetingMessage = createGreetingMessage(character, false);
@@ -24427,7 +24492,7 @@ async function saveCharacterEdits() {
         renderLibraryGrids();
     }
 
-    dom.charEditorModal.classList.add('hidden');
+    closeCharacterEditor();
 
     // 角色信息变更后显式触发相关渲染
     renderCharacterUI();
@@ -28099,10 +28164,10 @@ function bindEvents() {
     });
 
     // Character editor
-    dom.charEditBtn.addEventListener('click', openCharacterEditor);
-    dom.charEditorCloseBtn.addEventListener('click', function() { dom.charEditorModal.classList.add('hidden'); });
-    dom.charEditorBackdrop.addEventListener('click', function() { dom.charEditorModal.classList.add('hidden'); });
-    dom.charEditorCancelBtn.addEventListener('click', function() { dom.charEditorModal.classList.add('hidden'); });
+    dom.charEditBtn.addEventListener('click', function() { openCharacterEditor(); });
+    dom.charEditorCloseBtn.addEventListener('click', closeCharacterEditor);
+    dom.charEditorBackdrop.addEventListener('click', closeCharacterEditor);
+    dom.charEditorCancelBtn.addEventListener('click', closeCharacterEditor);
     dom.charEditorSaveBtn.addEventListener('click', saveCharacterEdits);
     if (dom.charEditRegexEnabled && dom.charEditRegexPromptEnabled) {
         dom.charEditRegexEnabled.addEventListener('change', function() {
@@ -29388,7 +29453,7 @@ function bindEvents() {
         if (e.key === 'Escape') {
             if (isMobile() && dom.sidebar.classList.contains('open')) { closeSidebar(); return; }
             if (!dom.settingsModal.classList.contains('hidden')) closeSettings();
-            if (!dom.charEditorModal.classList.contains('hidden')) dom.charEditorModal.classList.add('hidden');
+            if (!dom.charEditorModal.classList.contains('hidden')) closeCharacterEditor();
             if (!dom.importModal.classList.contains('hidden')) dom.importModal.classList.add('hidden');
             if (!dom.promptViewerModal.classList.contains('hidden')) dom.promptViewerModal.classList.add('hidden');
             // 兼容旧引用 + 新管理器
