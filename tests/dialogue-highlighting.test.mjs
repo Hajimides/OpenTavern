@@ -23,7 +23,8 @@ const functionSource = [
     'highlightDialogueInRenderedHtml',
     'normalizeRenderedMessageLayout',
     'sanitizeRenderedMessageHtml',
-    'renderAssistantContent'
+    'renderAssistantContent',
+    'appendStreamingDialogueDelta'
 ].map(extractFunction).join('\n\n');
 
 const browser = await chromium.launch({ headless: true });
@@ -67,25 +68,43 @@ try {
             };
         }
 
+        function inspectStream(text) {
+            const container = document.createElement('div');
+            const stack = [];
+            window.appendStreamingDialogueDelta(container, text, {}, stack, false);
+            return {
+                highlights: Array.from(container.querySelectorAll('.dialogue-highlight')).map((node) => node.textContent),
+                text: container.textContent
+            };
+        }
+
         return {
-            normal: inspect('**旁白** 「你好」 and “世界”'),
-            multiple: inspect('「第一句」 / 「第二句」 / “third”'),
-            multiline: inspect('“第一行\n第二行” and 「**强调**对白」'),
-            code: inspect('`「行内代码」`\n\n```text\n“围栏代码”\n```'),
-            unmatched: inspect('「未闭合 and “also open'),
+            normal: inspect('**旁白** 「你好」 and “世界” and 『白括号』'),
+            multiple: inspect('「第一句」 / 「第二句」 / “third” / 『fourth』'),
+            multiline: inspect('“第一行\n第二行” and 「**强调**对白」 and 『**内层**独白』'),
+            code: inspect('`「行内代码」`\n\n```text\n“围栏代码”\n『也是代码』\n```'),
+            unmatched: inspect('「未闭合 and “also open and 『still open'),
+            white: inspect('旁白 『低等生物，给我跪下。』 结束'),
+            nested: inspect('「外层『内层』继续」'),
+            stream: inspectStream('旁白 『流式对白』 和 「普通对白」'),
             layout: measure('第一段\n\n第二段\n\n第三段')
         };
     }, functionSource);
 
-    assert.deepEqual(results.normal.highlights, ['「你好」', '“世界”']);
+    assert.deepEqual(results.normal.highlights, ['「你好」', '“世界”', '『白括号』']);
     assert.equal(results.normal.strongText, '旁白');
-    assert.deepEqual(results.multiple.highlights, ['「第一句」', '「第二句」', '“third”']);
-    assert.deepEqual(results.multiline.highlights, ['“第一行第二行”', '「强调对白」']);
+    assert.deepEqual(results.multiple.highlights, ['「第一句」', '「第二句」', '“third”', '『fourth』']);
+    assert.deepEqual(results.multiline.highlights, ['“第一行第二行”', '「强调对白」', '『内层独白』']);
     assert.match(results.multiline.html, /dialogue-highlight[^>]*>“第一行<br>第二行”/);
     assert.match(results.multiline.html, /dialogue-highlight[^>]*>「<strong>强调<\/strong>对白」/);
+    assert.match(results.multiline.html, /dialogue-highlight[^>]*>『<strong>内层<\/strong>独白』/);
     assert.deepEqual(results.code.highlights, []);
     assert.equal(results.code.codeHighlights, 0);
     assert.deepEqual(results.unmatched.highlights, []);
+    assert.deepEqual(results.white.highlights, ['『低等生物，给我跪下。』']);
+    assert.deepEqual(results.nested.highlights, ['「外层『内层』继续」']);
+    assert.deepEqual(results.stream.highlights, ['『流式对白』', '「普通对白」']);
+    assert.equal(results.stream.text, '旁白 『流式对白』 和 「普通对白」');
     assert.match(results.normal.html, /class="dialogue-highlight"/);
     assert.equal(results.layout.currentHeight, results.layout.legacyHeight);
     assert.equal(results.layout.currentHtml, '第一段\n\n第二段\n\n第三段');

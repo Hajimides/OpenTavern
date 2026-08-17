@@ -40,6 +40,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.addInitScript(() => {
         localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
     });
     page.on('pageerror', (err) => console.log('[pageerror]', err.message));
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });

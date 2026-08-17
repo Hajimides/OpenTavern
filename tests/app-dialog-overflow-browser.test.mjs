@@ -38,6 +38,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
     await page.addInitScript(() => {
         localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
     });
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => typeof window.showGlassConfirm === 'function', null, { timeout: 20000 });

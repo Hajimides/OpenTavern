@@ -66,6 +66,7 @@ try {
     mobile.on('pageerror', (err) => console.log('[mobile pageerror]', err.message));
     await mobile.addInitScript(() => {
         localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
     });
     await mobile.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await mobile.locator('#worldBookBtn').waitFor({ state: 'attached', timeout: 15000 });
@@ -140,6 +141,7 @@ try {
     desktop.on('pageerror', (err) => console.log('[desktop pageerror]', err.message));
     await desktop.addInitScript(() => {
         localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
     });
     await desktop.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await desktop.locator('#worldBookBtn').waitFor({ state: 'attached', timeout: 15000 });
