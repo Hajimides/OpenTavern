@@ -185,6 +185,32 @@ try {
     const nextBox = await mobile.locator('#onboardingNextBtn').boundingBox();
     assert.ok(nextBox, 'Next button must render on a phone viewport');
     assert.ok(nextBox.y + nextBox.height <= 844, 'Next button must stay on screen');
+    const insets = await mobile.evaluate(() => {
+        const dialog = document.getElementById('onboardingDialog');
+        const panel = dialog && dialog.querySelector('.onboarding-panel');
+        const title = document.getElementById('onboardingTitle');
+        const skip = document.getElementById('onboardingSkipAllBtn');
+        const desc = document.querySelector('[data-onboarding-step="0"].is-active p');
+        const dialogBox = dialog && dialog.getBoundingClientRect();
+        const panelBox = panel && panel.getBoundingClientRect();
+        const titleBox = title && title.getBoundingClientRect();
+        const skipBox = skip && skip.getBoundingClientRect();
+        const descBox = desc && desc.getBoundingClientRect();
+        return {
+            dialogLeft: dialogBox ? dialogBox.left : 0,
+            dialogRight: dialogBox ? 390 - dialogBox.right : 0,
+            panelPadLeft: panelBox && titleBox ? titleBox.left - panelBox.left : 0,
+            panelPadRight: panelBox && skipBox ? panelBox.right - skipBox.right : 0,
+            titleLeft: titleBox ? titleBox.left : 0,
+            descLeft: descBox ? descBox.left : 0
+        };
+    });
+    assert.ok(insets.dialogLeft >= 14, 'Dialog must leave space from the left screen edge');
+    assert.ok(insets.dialogRight >= 14, 'Dialog must leave space from the right screen edge');
+    assert.ok(insets.panelPadLeft >= 18, 'Title must not hug the panel edge');
+    assert.ok(insets.panelPadRight >= 18, 'Skip action must not hug the panel edge');
+    assert.ok(insets.titleLeft >= 32, 'Title must sit inward from the screen edge');
+    assert.ok(insets.descLeft >= 32, 'Body text must sit inward from the screen edge');
     await mobile.locator('#onboardingSkipAllBtn').click();
     await mobile.locator('#onboardingDialog').waitFor({ state: 'hidden', timeout: 8000 });
     await mobile.close();
