@@ -12340,6 +12340,93 @@ function importCharacterBookFromCard(jsonData, characterName) {
     return book;
 }
 
+function getCharacterBookPayload(character) {
+    if (!character) return null;
+    if (character.rawCard) return character.rawCard;
+    if (character.character_book) {
+        return { data: { name: character.name, character_book: character.character_book } };
+    }
+    return null;
+}
+
+function resolveCharacterForWorldBook(character) {
+    if (!character) return null;
+    try {
+        var key = typeof getCharacterRegistryKey === 'function' ? getCharacterRegistryKey(character) : '';
+        if (key && state.characters && state.characters[key]) return state.characters[key];
+    } catch (e) {}
+    return character;
+}
+
+function rememberCharacterWorldBookId(character, bookId) {
+    if (!character || !bookId) return;
+    character.linkedWorldBookId = bookId;
+    try {
+        var key = typeof getCharacterRegistryKey === 'function' ? getCharacterRegistryKey(character) : '';
+        if (key && state.characters && state.characters[key]) {
+            state.characters[key].linkedWorldBookId = bookId;
+        }
+    } catch (e) {}
+}
+
+/**
+ * Create or refresh the global world book that belongs to this character.
+ * Reuses character.linkedWorldBookId so opening another chat does not clone the book.
+ */
+function upsertCharacterWorldBook(character) {
+    if (!character) return null;
+    var source = resolveCharacterForWorldBook(character) || character;
+    var payload = getCharacterBookPayload(source);
+    if (!payload) return null;
+
+    var cb = null;
+    if (payload.data && payload.data.character_book) cb = payload.data.character_book;
+    else if (payload.character_book) cb = payload.character_book;
+    if (!cb) return null;
+
+    var normalized = normalizeImportedWorldInfo(cb);
+    if (!normalized || !normalized.entries || Object.keys(normalized.entries).length === 0) {
+        return null;
+    }
+
+    var bookName = (cb && cb.name) || normalized.name || (source.name ? (source.name + ' 的世界书') : 'Imported Character Book');
+    var existingId = source.linkedWorldBookId || character.linkedWorldBookId;
+    var book = (existingId && state.worldBooks && state.worldBooks[existingId]) ? state.worldBooks[existingId] : null;
+    if (!book) {
+        book = createNewWorldBook(bookName);
+    }
+    book.name = bookName;
+    book.entries = normalized.entries;
+    rememberCharacterWorldBookId(source, book.id);
+    rememberCharacterWorldBookId(character, book.id);
+    return book;
+}
+
+function linkConversationToCharacterWorldBook(conv, character) {
+    if (!conv || !character) return null;
+    var book = upsertCharacterWorldBook(character);
+    if (!book) return null;
+    if (!Array.isArray(conv.worldBookIds)) conv.worldBookIds = [];
+    if (conv.worldBookIds.indexOf(book.id) === -1) {
+        conv.worldBookIds.push(book.id);
+    }
+    return book;
+}
+
+function linkConversationCharacterWorldBooks(conv) {
+    if (!conv) return;
+    if (conv.character) {
+        linkConversationToCharacterWorldBook(conv, resolveCharacterForWorldBook(conv.character) || conv.character);
+    }
+    if (conv.group && Array.isArray(conv.group.members)) {
+        conv.group.members.forEach(function(member) {
+            if (member && member.character) {
+                linkConversationToCharacterWorldBook(conv, resolveCharacterForWorldBook(member.character) || member.character);
+            }
+        });
+    }
+}
+
 /**
  * 从 SillyTavern PNG 角色卡文件中提取嵌入的 character 数据。
  * 支持常见的 "chara" / "ccv3" tEXt / iTXt chunk（base64 编码的 JSON）。
@@ -14885,25 +14972,36 @@ function openWorldBookModal() {
     if (!conv) { newConversation(); conv = getActiveConv(); }
 
     wiState.currentConvId = conv.id;
-    wiState.currentWorldBookId = null;   // reset when opening
     wiState.selectedUid = null;
     wiState.dirty = false;
     wiState.primaryKeys = [];
     wiState.secondaryKeys = [];
 
-    // Phase 2: If the conversation has assigned world books, open the first one by default
-    if (Array.isArray(conv.worldBookIds) && conv.worldBookIds.length > 0) {
-        wiState.currentWorldBookId = conv.worldBookIds[0];
+    var linkedId = null;
+    if (Array.isArray(conv.worldBookIds)) {
+        for (var li = 0; li < conv.worldBookIds.length; li++) {
+            var candidateId = conv.worldBookIds[li];
+            if (state.worldBooks && state.worldBooks[candidateId]) {
+                linkedId = candidateId;
+                break;
+            }
+        }
+    }
+
+    if (linkedId) {
+        wiState.currentWorldBookId = linkedId;
+        wiState.viewMode = 'entries';
+        if (dom.wiBookName) {
+            dom.wiBookName.value = state.worldBooks[linkedId].name || '';
+        }
+    } else {
+        wiState.currentWorldBookId = null;
+        wiState.viewMode = 'books';
+        if (dom.wiBookName) dom.wiBookName.value = '';
     }
 
     dom.worldBookModal.classList.remove('hidden');
     wiState.modalOpen = true;
-
-    // Phase 2: Start by showing the global world book list
-    wiState.viewMode = 'books';
-    wiState.currentWorldBookId = null;
-    wiState.selectedUid = null;
-    wiState.dirty = false;
     updateWIDirtyIndicator();
 
     renderWIEntryList('');
@@ -19655,6 +19753,7 @@ function newConversation(charOrChars) {
     }
 
     normalizeConversation(conv);
+    linkConversationCharacterWorldBooks(conv);
     initializeMvuConversation(conv, false);
 
     state.conversations[conv.id] = conv;
@@ -22294,11 +22393,9 @@ async function importPublicCard(cardMeta) {
         character.fromPublicLibrary = true;
         await requestCharacterRegexConsent(character);
 
-        // 2. 自动导入内嵌世界书（如果有）
-        let embeddedBook = null;
+        // 2. 自动导入内嵌世界书（如果有），并记住角色 ↔ 世界书 id，供开对话时关联
         try {
-            embeddedBook = importCharacterBookFromCard(jsonData, character.name);
-            // importCharacterBookFromCard 内部已调用 createNewWorldBook 并写入 state.worldBooks
+            upsertCharacterWorldBook(character);
         } catch (e) {
             console.warn('[Card Library] 嵌入世界书导入失败（不影响角色导入）:', e);
         }
@@ -23130,6 +23227,7 @@ async function loadConversation(id) {
     if (!c) return;
     normalizeConversation(c, { recoverPendingRegeneration: true });
     if (typeof syncConversationUserPersona === 'function') syncConversationUserPersona(c);
+    linkConversationCharacterWorldBooks(c);
     state.activeConvId = id;           // triggers granular renders via subscription
 
     // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
@@ -30294,13 +30392,7 @@ function bindEvents() {
             // ===== 自动导入角色卡内嵌的 character_book（支持 v1/v2/v3）并关联到当前对话 =====
             var embeddedBook = null;
             try {
-                embeddedBook = importCharacterBookFromCard(json, character.name);
-                if (embeddedBook) {
-                    conv.worldBookIds = conv.worldBookIds || [];
-                    if (!conv.worldBookIds.includes(embeddedBook.id)) {
-                        conv.worldBookIds.push(embeddedBook.id);
-                    }
-                }
+                embeddedBook = linkConversationToCharacterWorldBook(conv, character);
             } catch (e) {
                 console.warn('导入角色卡内嵌世界书失败（不影响角色导入）:', e);
             }
