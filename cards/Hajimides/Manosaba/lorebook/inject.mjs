@@ -62,9 +62,17 @@ function defaultExtensions(position, displayIndex, matchWholeWords) {
   };
 }
 
+function entryPositionNum(e) {
+  if (!e || e.position == null) return 1;
+  if (typeof e.position === 'number' && !Number.isNaN(e.position)) return e.position;
+  const p = String(e.position).toLowerCase().replace(/_/g, '');
+  if (p === 'beforechar' || p === '0') return 0;
+  return 1;
+}
+
 function toCharBookEntry(id, spec) {
   const e = spec.entry;
-  const positionNum = e.constant ? 0 : (e.position ?? 1);
+  const positionNum = entryPositionNum(e);
   return {
     id,
     keys: e.key.slice(),
@@ -83,7 +91,7 @@ function toCharBookEntry(id, spec) {
 
 function toStandaloneEntry(uid, spec) {
   const e = spec.entry;
-  const positionNum = e.constant ? 0 : (e.position ?? 1);
+  const positionNum = entryPositionNum(e);
   return {
     uid,
     key: e.key.slice(),
@@ -203,7 +211,7 @@ function standaloneFromCharBook(entries) {
   entries.forEach((e, i) => {
     const keys = e.keys || e.key || [];
     const secondary = e.secondary_keys || e.keysecondary || [];
-    const positionNum = e.constant ? 0 : (typeof e.position === 'number' ? e.position : 1);
+    const positionNum = entryPositionNum(e);
     out[String(i)] = {
       uid: i,
       key: keys.slice(),
@@ -281,7 +289,7 @@ function injectSetAndWorldInfo(source) {
           constant: !!e.constant,
           selective: e.selective !== false,
           order: e.order ?? e.insertion_order ?? 100,
-          position: e.constant ? 0 : 1
+          position: entryPositionNum(e)
         }
       };
       return toCharBookEntry(sharedCharEntries.length + i, spec);
