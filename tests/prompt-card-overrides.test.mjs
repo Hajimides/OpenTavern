@@ -66,6 +66,8 @@ const context = {
 };
 vm.createContext(context);
 [
+    'sillyTavernMacroOpenToken',
+    'sillyTavernMacroCloseToken',
     'replacePlaceholders',
     'getCharacterCardText',
     'joinGroupCharacterCardFields',

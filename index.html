@@ -292,9 +292,13 @@ body.has-custom-background #backgroundImportBtn {
     letter-spacing: -0.02em;
 }
 .msg-bubble { padding: 14px 18px; line-height: 1.7; font-size: 0.925rem; white-space: pre-wrap; word-break: break-word; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.msg-bubble details { white-space: normal; margin: 0.35rem 0; }
 .msg-bubble details.status-bar { white-space: normal; margin: 0.35rem 0; border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; overflow: hidden; background: rgba(0,0,0,0.18); }
 .msg-bubble details.status-bar summary { cursor: pointer; padding: 8px 12px; background: rgba(255,255,255,0.08); color: #f4f4f5; font-weight: 700; user-select: none; }
 .msg-bubble details.status-bar .status-bar-content { padding: 12px; color: #d4d4d8; line-height: 1.7; }
+.msg-bubble .ot-inline-html-widget { white-space: normal; margin: 0.55em 0; max-width: 100%; overflow-x: auto; }
+.ot-frontend-frame-autorun { border: 0; background: transparent; margin: 0.45em 0; border-radius: 12px; overflow: hidden; }
+.ot-frontend-frame-autorun .ot-frontend-frame-iframe { min-height: 72px; height: 140px; }
 .msg-attachments { display: grid; gap: 8px; margin-top: 10px; white-space: normal; }
 .msg-attachment-image { display: block; width: min(100%, 420px); max-height: 520px; object-fit: contain; border-radius: 14px; border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.18); }
 .msg-attachment-caption { font-size: 10px; line-height: 1.35; color: rgba(161,161,170,0.9); white-space: normal; word-break: break-word; }
@@ -12838,6 +12842,281 @@ function getSillyTavernPresetPromptContent(identifier) {
     return '';
 }
 
+var ST_MACRO_MAX_TEXT = 500000;
+var ST_MACRO_MAX_DEPTH = 8;
+var ST_MACRO_MAX_STEPS = 20000;
+
+function hashSillyTavernPickSeed(text) {
+    var value = String(text || ''), hash = 2166136261;
+    for (var i = 0; i < value.length; i++) {
+        hash ^= value.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+}
+
+function createSillyTavernMacroEnv(conv, extras) {
+    extras = extras || {};
+    var stored = conv && conv.stLocalVars && typeof conv.stLocalVars === 'object' && !Array.isArray(conv.stLocalVars)
+        ? conv.stLocalVars
+        : {};
+    var vars = {};
+    Object.keys(stored).forEach(function(key) { vars[key] = stored[key]; });
+    var history = extras.historyMessages || extras.history || [];
+    var lastUser = '';
+    var lastAssistant = '';
+    var lastMessage = '';
+    history.forEach(function(msg) {
+        if (!msg) return;
+        var content = String(msg.content || '');
+        if (!content) return;
+        lastMessage = content;
+        var role = String(msg.role || '').toLowerCase();
+        if (role === 'user') lastUser = content;
+        else if (role === 'assistant') lastAssistant = content;
+    });
+    var persona = extras.persona;
+    if (persona == null && state && state.settings) persona = state.settings.userDescription || '';
+    return {
+        vars: vars,
+        conv: conv || null,
+        charName: extras.charName || '',
+        userName: extras.userName || (state && state.settings && state.settings.userName) || 'User',
+        persona: persona == null ? '' : String(persona),
+        original: extras.original == null ? '' : String(extras.original),
+        lastUserMessage: lastUser,
+        lastCharMessage: lastAssistant,
+        lastMessage: lastMessage,
+        pickSalt: String((conv && conv.id) || extras.pickSalt || 'chat') + ':pick',
+        pickCounter: 0,
+        persist: extras.persist !== false
+    };
+}
+
+function persistSillyTavernMacroEnv(env) {
+    if (!env || env.persist === false || !env.conv) return;
+    env.conv.stLocalVars = Object.assign({}, env.vars);
+}
+
+function sillyTavernMacroOpenToken() { return String.fromCharCode(123, 123); }
+function sillyTavernMacroCloseToken() { return String.fromCharCode(125, 125); }
+
+function findSillyTavernMacroClose(text, openIndex) {
+    var depth = 0;
+    var openBrace = String.fromCharCode(123);
+    var closeBrace = String.fromCharCode(125);
+    for (var i = openIndex; i < text.length - 1; i++) {
+        if (text.charAt(i) === openBrace && text.charAt(i + 1) === openBrace) {
+            depth++;
+            i++;
+            continue;
+        }
+        if (text.charAt(i) === closeBrace && text.charAt(i + 1) === closeBrace) {
+            depth--;
+            if (depth === 0) return i;
+            i++;
+        }
+    }
+    return -1;
+}
+
+function parseSillyTavernMacroBody(body) {
+    body = String(body || '').trim();
+    if (!body) return { name: '', args: [] };
+    if (body.indexOf('//') === 0) return { name: '//', args: [body.slice(2)] };
+    body = body.replace(/^[\/#!?~>]+/, '').trim();
+    var headEnd = body.indexOf('::');
+    var head, rest;
+    if (headEnd === -1) {
+        head = body;
+        rest = '';
+    } else {
+        head = body.slice(0, headEnd).trim();
+        rest = body.slice(headEnd + 2);
+    }
+    var space = head.match(/^([A-Za-z_][\w-]*)\s+([\s\S]+)$/);
+    if (space) {
+        head = space[1];
+        rest = rest ? space[2] + '::' + rest : space[2];
+    }
+    return { name: String(head || '').toLowerCase(), rest: rest };
+}
+
+function splitSillyTavernMacroArgs(rest) {
+    var parts = [];
+    var raw = String(rest == null ? '' : rest);
+    var start = 0;
+    for (var i = 0; i < raw.length - 1; i++) {
+        if (raw.charAt(i) === ':' && raw.charAt(i + 1) === ':') {
+            parts.push(raw.slice(start, i));
+            start = i + 2;
+            i++;
+        }
+    }
+    parts.push(raw.slice(start));
+    return parts.map(function(part) { return String(part || '').trim(); });
+}
+
+function splitSillyTavernRandomOptions(rest) {
+    var args = splitSillyTavernMacroArgs(rest).filter(function(part) { return part !== ''; });
+    if (args.length > 1) return args;
+    if (args.length === 1 && args[0].indexOf(',') !== -1) {
+        return args[0].split(',').map(function(part) { return part.trim(); }).filter(Boolean);
+    }
+    return args;
+}
+
+function coerceSillyTavernVarNumber(value) {
+    if (value == null || value === '') return 0;
+    var n = Number(value);
+    return Number.isFinite(n) ? n : null;
+}
+
+function serializeSillyTavernVar(value) {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    try { return JSON.stringify(value); } catch (_) { return ''; }
+}
+
+function lookupSillyTavernGetvar(name, env) {
+    name = String(name || '');
+    if (env && env.vars && Object.prototype.hasOwnProperty.call(env.vars, name)) {
+        return serializeSillyTavernVar(env.vars[name]);
+    }
+    if (env && env.conv && env.conv.mvu && typeof getMvuPathValue === 'function' && typeof getMvuDataForMessage === 'function') {
+        try {
+            var data = typeof normalizeMvuData === 'function'
+                ? normalizeMvuData(getMvuDataForMessage(env.conv, null))
+                : getMvuDataForMessage(env.conv, null);
+            var value = getMvuPathValue(data, name);
+            if (typeof value !== 'undefined') return serializeSillyTavernVar(value);
+        } catch (_) {}
+    }
+    return '';
+}
+
+function resolveSillyTavernMacro(body, env, options) {
+    env = env || createSillyTavernMacroEnv(null, {});
+    options = options || {};
+    var mutate = options.mutate !== false;
+    var parsed = parseSillyTavernMacroBody(body);
+    var name = parsed.name;
+    var rest = parsed.rest == null ? '' : parsed.rest;
+    var args = splitSillyTavernMacroArgs(rest);
+
+    if (name === '//' || name === 'comment') return '';
+    if (name === 'char') return env.charName || '';
+    if (name === 'user') return env.userName || 'User';
+    if (name === 'persona') return env.persona == null ? '' : String(env.persona);
+    if (name === 'original') return env.original == null ? '' : String(env.original);
+    if (name === 'newline') {
+        var count = parseInt(args[0], 10);
+        if (!Number.isFinite(count) || count < 1) count = 1;
+        return new Array(Math.min(32, count) + 1).join('\n');
+    }
+    if (name === 'noop' || name === 'trim') return '';
+    if (name === 'charprompt') return getSillyTavernPresetPromptContent('main');
+    if (name === 'charjailbreak' || name === 'charinstruction') return getSillyTavernPresetPromptContent('jailbreak');
+    if (name === 'lastusermessage') return env.lastUserMessage || '';
+    if (name === 'lastcharmessage') return env.lastCharMessage || '';
+    if (name === 'lastmessage') return env.lastMessage || '';
+
+    if (name === 'getvar') {
+        return lookupSillyTavernGetvar(args[0] || rest, env);
+    }
+    if (name === 'setvar') {
+        var setName = args[0] || '';
+        var setValue = args.length > 1 ? args.slice(1).join('::') : '';
+        if (mutate && setName) env.vars[setName] = setValue;
+        return '';
+    }
+    if (name === 'addvar') {
+        var addName = args[0] || '';
+        var delta = args.length > 1 ? args.slice(1).join('::') : '';
+        if (mutate && addName) {
+            var current = env.vars[addName];
+            var left = coerceSillyTavernVarNumber(current);
+            var right = coerceSillyTavernVarNumber(delta);
+            env.vars[addName] = (left != null && right != null)
+                ? (left + right)
+                : (serializeSillyTavernVar(current) + delta);
+        }
+        return '';
+    }
+    if (name === 'incvar' || name === 'decvar') {
+        var stepName = args[0] || rest;
+        var step = name === 'incvar' ? 1 : -1;
+        var base = coerceSillyTavernVarNumber(env.vars[stepName]);
+        if (base == null) base = 0;
+        var next = base + step;
+        if (mutate && stepName) env.vars[stepName] = next;
+        return String(next);
+    }
+    if (name === 'random' || name === 'pick') {
+        var optionsList = splitSillyTavernRandomOptions(rest);
+        if (!optionsList.length) return '';
+        if (name === 'random') {
+            return optionsList[Math.floor(Math.random() * optionsList.length)];
+        }
+        env.pickCounter = (env.pickCounter || 0) + 1;
+        var seed = hashSillyTavernPickSeed(env.pickSalt + ':' + env.pickCounter + ':' + optionsList.join('\0'));
+        return optionsList[seed % optionsList.length];
+    }
+
+    return sillyTavernMacroOpenToken() + String(body || '').trim() + sillyTavernMacroCloseToken();
+}
+
+function evaluateSillyTavernMacros(text, env, options, depth) {
+    text = String(text == null ? '' : text);
+    if (!text) return '';
+    if (text.length > ST_MACRO_MAX_TEXT) return text;
+    depth = depth || 0;
+    if (depth > ST_MACRO_MAX_DEPTH) return text;
+    env = env || createSillyTavernMacroEnv(null, {});
+    options = options || {};
+    var openToken = sillyTavernMacroOpenToken();
+    var result = '';
+    var cursor = 0;
+    var steps = 0;
+    while (cursor < text.length) {
+        if (++steps > ST_MACRO_MAX_STEPS) {
+            result += text.slice(cursor);
+            break;
+        }
+        var open = text.indexOf(openToken, cursor);
+        if (open === -1) {
+            result += text.slice(cursor);
+            break;
+        }
+        result += text.slice(cursor, open);
+        var close = findSillyTavernMacroClose(text, open);
+        if (close === -1) {
+            result += text.slice(open);
+            break;
+        }
+        var inner = text.slice(open + 2, close);
+        var expandedInner = inner.indexOf(openToken) === -1
+            ? inner
+            : evaluateSillyTavernMacros(inner, env, options, depth + 1);
+        result += resolveSillyTavernMacro(expandedInner, env, options);
+        cursor = close + 2;
+    }
+    return result;
+}
+
+function applySillyTavernPromptMacros(text, env, options) {
+    env = env || createSillyTavernMacroEnv(null, {});
+    options = options || {};
+    var evaluated = evaluateSillyTavernMacros(text, env, { mutate: options.mutate !== false });
+    return replacePlaceholders(evaluated, env.charName, env.userName, {
+        conv: env.conv,
+        persona: env.persona,
+        original: env.original,
+        skipStMacros: true
+    });
+}
+
 function replacePlaceholders(text, charName, userName, extras) {
     text = String(text || '');
     if (!text) return '';
@@ -12849,6 +13128,19 @@ function replacePlaceholders(text, charName, userName, extras) {
     var charJailbreak = extras.charJailbreak;
     if (charPrompt == null) charPrompt = getSillyTavernPresetPromptContent('main');
     if (charJailbreak == null) charJailbreak = getSillyTavernPresetPromptContent('jailbreak');
+    if (!extras.skipStMacros && typeof evaluateSillyTavernMacros === 'function' && typeof sillyTavernMacroOpenToken === 'function' && text.indexOf(sillyTavernMacroOpenToken()) !== -1) {
+        var macroEnv = extras.macroEnv || createSillyTavernMacroEnv(extras.conv, {
+            charName: charName,
+            userName: userName,
+            persona: persona,
+            original: original,
+            historyMessages: extras.historyMessages,
+            persist: false
+        });
+        macroEnv.charName = charName || macroEnv.charName;
+        macroEnv.userName = userName || macroEnv.userName;
+        text = evaluateSillyTavernMacros(text, macroEnv, { mutate: extras.allowStVarMutations === true });
+    }
     var replaced = text
         .replace(/\{\{\s*original\s*\}\}/gi, original)
         .replace(/\{\{\s*persona\s*\}\}/gi, persona == null ? '' : String(persona))
@@ -12976,11 +13268,17 @@ function buildRegexScriptPattern(findRegex, flagsHint) {
     }
 }
 
+function regexScriptNumericBound(value) {
+    if (value == null || value === '') return NaN;
+    var numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : NaN;
+}
+
 function regexScriptMatchesDepth(script, depth) {
     var numericDepth = Number(depth);
     if (!Number.isFinite(numericDepth)) return true;
-    var minDepth = Number(script.minDepth);
-    var maxDepth = Number(script.maxDepth);
+    var minDepth = regexScriptNumericBound(script.minDepth);
+    var maxDepth = regexScriptNumericBound(script.maxDepth);
     if (Number.isFinite(minDepth) && numericDepth < minDepth) return false;
     if (Number.isFinite(maxDepth) && numericDepth > maxDepth) return false;
     return true;
@@ -14462,7 +14760,7 @@ function buildSecondStageContextPrompt(conv, worldInfoByPos, focusSpeakerName) {
 function joinSillyTavernWorldInfoEntries(entries, charName, userName) {
     if (!Array.isArray(entries) || entries.length === 0) return '';
     return entries.map(function(entry) {
-        return replacePlaceholders(entry && entry.content || '', charName, userName);
+        return String(entry && entry.content || '');
     }).filter(function(content) { return String(content || '').trim(); }).join('\n\n');
 }
 
@@ -14568,9 +14866,18 @@ function buildSillyTavernOrderedPromptMessages(context) {
 
     var messages = [];
     var inChat = [];
+    var env = context && context.macroEnv
+        ? context.macroEnv
+        : createSillyTavernMacroEnv(context && context.conv, {
+            charName: context && context.charName,
+            userName: context && context.userName,
+            historyMessages: context && context.historyMessages
+        });
+    env.charName = context && context.charName || env.charName;
+    env.userName = context && context.userName || env.userName;
 
     function addMessage(role, content, metadata) {
-        content = replacePlaceholders(content || '', context.charName, context.userName).trim();
+        content = applySillyTavernPromptMacros(content || '', env).trim();
         if (!content) return;
         var message = { role: normalizePromptRole(role || 'system'), content: content };
         if (metadata) Object.assign(message, metadata);
@@ -14604,10 +14911,12 @@ function buildSillyTavernOrderedPromptMessages(context) {
             } else if (prompt) {
                 inChatContent = prompt.content;
             }
+            inChatContent = applySillyTavernPromptMacros(inChatContent, env);
             if (String(inChatContent || '').trim()) {
                 inChat.push({
                     role: normalizePromptRole(merged.role || (prompt && prompt.role) || 'system'),
                     content: inChatContent,
+                    _macrosApplied: true,
                     _depth: parseSillyTavernDepth(merged),
                     _order: typeof item.order === 'number' ? item.order : 0,
                     _injectionOrder: merged.injection_order != null ? Number(merged.injection_order) : 100
@@ -14693,7 +15002,8 @@ function buildSillyTavernOrderedPromptMessages(context) {
     });
 
     inChat.sort(compareSillyTavernInChatEntries);
-    return { messages: messages, inChat: inChat };
+    persistSillyTavernMacroEnv(env);
+    return { messages: messages, inChat: inChat, macroEnv: env };
 }
 
 function compareSillyTavernInChatEntries(a, b) {
@@ -14715,7 +15025,7 @@ function compareSillyTavernInChatEntries(a, b) {
     return ra - rb;
 }
 
-function insertMessagesAtDepth(apiMessages, entries, charName, userName) {
+function insertMessagesAtDepth(apiMessages, entries, charName, userName, env) {
     if (!entries || entries.length === 0) return apiMessages;
     entries = entries.slice().sort(compareSillyTavernInChatEntries);
     entries.forEach(function(e) {
@@ -14725,7 +15035,14 @@ function insertMessagesAtDepth(apiMessages, entries, charName, userName) {
         var role = e.role;
         if (typeof role === 'number') role = (role === 0) ? 'system' : (role === 1 ? 'user' : 'assistant');
         role = normalizePromptRole(role || 'system');
-        var content = replacePlaceholders(e.content || '', charName, userName);
+        var content;
+        if (e._macrosApplied) {
+            content = replacePlaceholders(e.content || '', charName, userName, { skipStMacros: true });
+        } else if (env) {
+            content = applySillyTavernPromptMacros(e.content || '', env);
+        } else {
+            content = replacePlaceholders(e.content || '', charName, userName);
+        }
         if (!content || !String(content).trim()) return;
 
         var insertIdx;
@@ -14830,6 +15147,12 @@ function buildMessagesForAPI(generationType) {
     var apiMessages = [];
     var presetInChat = [];
 
+    var macroEnv = createSillyTavernMacroEnv(conv, {
+        charName: charName,
+        userName: userName,
+        historyMessages: historyMessages
+    });
+
     if (preset.prompts.length > 0 && preset.promptOrder.length > 0) {
         var assembledPreset = buildSillyTavernOrderedPromptMessages({
             conv: conv,
@@ -14840,16 +15163,18 @@ function buildMessagesForAPI(generationType) {
             historyMessages: historyMessages,
             postHistoryMessage: postHistoryMsg,
             generationType: generationType,
-            isGroup: isGroup
+            isGroup: isGroup,
+            macroEnv: macroEnv
         });
         apiMessages = assembledPreset.messages;
         presetInChat = assembledPreset.inChat;
+        if (assembledPreset.macroEnv) macroEnv = assembledPreset.macroEnv;
     } else {
         // No imported Prompt Manager order: preserve OpenTavern's native assembly.
         var systemContent = isGroup
             ? buildGroupSystemPrompt(conv, wiByPos)
             : buildSystemPrompt(conv.character, wiByPos);
-        var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName);
+        var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName, macroEnv);
 
         if (systemContent) apiMessages.push({ role: 'system', content: systemContent });
         apiMessages = apiMessages.concat(presetBuckets.beforeHistory.map(function(message) {
@@ -14869,8 +15194,8 @@ function buildMessagesForAPI(generationType) {
 
     // @D (Depth) insertions: support positive and negative depth + correct roles
     var depthEntries = wiByPos[WI_POS.AT_DEPTH] || [];
-    insertMessagesAtDepth(apiMessages, depthEntries, charName, userName);
-    insertMessagesAtDepth(apiMessages, presetInChat, charName, userName);
+    insertMessagesAtDepth(apiMessages, depthEntries, charName, userName, macroEnv);
+    insertMessagesAtDepth(apiMessages, presetInChat, charName, userName, macroEnv);
 
     // === Outlet Support ===
     // Resolve {{outlet::Name}} in all messages（在克隆对象上操作，不会污染原始存储）
@@ -14882,7 +15207,7 @@ function buildMessagesForAPI(generationType) {
                     var entries = wiOutlets[name];
                     if (!entries || entries.length === 0) return '';
                     var combined = entries.map(function(e) {
-                        return replacePlaceholders(e.content || '', charName, userName);
+                        return applySillyTavernPromptMacros(e.content || '', macroEnv);
                     }).join('\n\n');
                     return combined;
                 });
@@ -14900,7 +15225,7 @@ function buildMessagesForAPI(generationType) {
         }
     }
 
-    return apiMessages.map(function(m, index) {
+    apiMessages = apiMessages.map(function(m, index) {
         var formattedContent = m.content;
         if (Object.prototype.hasOwnProperty.call(promptDepths, index)) {
             formattedContent = formatMessage(m.content, {
@@ -14913,10 +15238,25 @@ function buildMessagesForAPI(generationType) {
                 depth: promptDepths[index]
             });
         }
-        var message = { role: m.role, content: replacePlaceholders(formattedContent, charName, userName) };
+        var message = {
+            role: m.role,
+            content: replacePlaceholders(formattedContent, charName, userName, {
+                conv: conv,
+                skipStMacros: String(m.role || '').toLowerCase() === 'user' || String(m.role || '').toLowerCase() === 'assistant'
+            })
+        };
         if (m._isDialogueExample) message._isDialogueExample = true;
         return message;
     });
+
+    persistSillyTavernMacroEnv(macroEnv);
+    if (generationType !== 'continue' && preset && String(preset.assistantPrefill || '').trim()) {
+        apiMessages.push({
+            role: 'assistant',
+            content: applySillyTavernPromptMacros(preset.assistantPrefill, macroEnv)
+        });
+    }
+    return apiMessages;
 }
 
 function getContinueInstructionText() {
@@ -19072,15 +19412,23 @@ function clearStreamingMessageDom() {
     if (streamingEl) streamingEl.remove();
 }
 
+function presetHasEnabledRegexScripts() {
+    var preset = state && state.settings && state.settings.sillyTavernPreset;
+    return !!(preset && preset.regexScriptsEnabled && Array.isArray(preset.regexScripts) && preset.regexScripts.length);
+}
+
 function contentNeedsStructuralHtml(text, conv) {
     if (!text) return false;
     var raw = String(text);
     if (/<options[\s>]/i.test(raw)) return true;
-    if (/<details\b/i.test(raw) && (raw.indexOf('状态栏') !== -1 || raw.indexOf('狀態欄') !== -1)) return true;
+    if (/<details\b/i.test(raw)) return true;
+    if (/<(?:table|style|font)\b/i.test(raw)) return true;
+    if (/```(?:html?|xml)\b/i.test(raw) || /<!doctype\s+html|<html\b/i.test(raw)) return true;
+    if (/<(?:状态面板|角色状态面板|fox_selc|fox|aftertalk|htm1fenge)[\s>]/i.test(raw)) return true;
+    if (typeof presetHasEnabledRegexScripts === 'function' && presetHasEnabledRegexScripts()) return true;
     if (conv) {
         var character = isGroupChat(conv) ? getCurrentSpeakerCharacter(conv) : conv.character;
         if (characterHasRegexScripts(character) && character.regexScriptsEnabled === true) return true;
-        if (/<style\b/i.test(raw)) return true;
     }
     return false;
 }
@@ -25035,8 +25383,9 @@ function parseSillyTavernDepth(prompt) {
     return isNaN(d) ? 0 : d;
 }
 
-function buildSillyTavernPresetMessageBuckets(charName, userName) {
+function buildSillyTavernPresetMessageBuckets(charName, userName, env) {
     var preset = ensureSillyTavernPresetSettings();
+    env = env || createSillyTavernMacroEnv(null, { charName: charName, userName: userName, persist: false });
     var enabledPrompts = preset.prompts
         .filter(function(p) { return p && p.enabled !== false && p.content && p.content.trim(); })
         .sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
@@ -25069,7 +25418,8 @@ function buildSillyTavernPresetMessageBuckets(charName, userName) {
         var placement = getSillyTavernPresetPlacement(merged, afterHistory ? 'after_history' : 'before_history');
         var msg = {
             role: normalizePromptRole(merged.role || 'system'),
-            content: replacePlaceholders(String(merged.content || '').trim(), charName, userName),
+            content: applySillyTavernPromptMacros(String(merged.content || '').trim(), env),
+            _macrosApplied: true,
             _depth: parseSillyTavernDepth(merged),
             _order: typeof merged.order === 'number' ? merged.order : 0
         };
@@ -27796,10 +28146,90 @@ async function createFrontendAuthorization(entry, capabilities, includeBundledCo
     };
 }
 
+function isAssistantHtmlFenceLanguage(lang) {
+    lang = String(lang || '').toLowerCase();
+    return lang === 'html' || lang === 'htm' || lang === 'xml';
+}
+
+function isFrontendHtmlDocument(text) {
+    return /(?:<!doctype\s+html|<html\b)/i.test(String(text || ''));
+}
+
+function htmlWidgetNeedsScript(text) {
+    var raw = String(text || '');
+    return /<script\b/i.test(raw) || /\son[a-z]+\s*=/i.test(raw);
+}
+
+function extractHtmlWidgetBody(source) {
+    var raw = String(source || '').trim();
+    if (!raw) return '';
+    var styles = [];
+    raw.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, function(_, css) {
+        if (String(css || '').trim()) styles.push('<style>' + css + '</style>');
+        return '';
+    });
+    var body = raw.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    var inner = body
+        ? String(body[1] || '').trim()
+        : raw
+            .replace(/<!doctype[^>]*>/i, '')
+            .replace(/<\/?html\b[^>]*>/gi, '')
+            .replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, '')
+            .trim();
+    inner = inner.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+    return styles.join('') + inner;
+}
+
+function sanitizeInlineWidgetHtml(html) {
+    if (!window.DOMPurify) return highlightDialogue(html);
+    return DOMPurify.sanitize(html, {
+        ADD_TAGS: ['style', 'font', 'details', 'summary', 'ruby', 'rt', 'rp', 'video', 'source', 'picture'],
+        ADD_ATTR: ['class', 'style', 'color', 'open', 'colspan', 'rowspan', 'target', 'rel', 'width', 'height'],
+        ALLOW_DATA_ATTR: true,
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'link', 'meta'],
+        FORBID_ATTR: [/^on/i, 'srcdoc']
+    });
+}
+
+function splitAssistantMessageSegments(text) {
+    var raw = String(text || '');
+    if (!raw) return [{ type: 'text', value: '' }];
+    var cuts = [];
+    var fenceRe = /(^|\n)(`{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)\r?\n?\2[ \t]*(?=\r?\n|$)/g;
+    var match;
+    while ((match = fenceRe.exec(raw))) {
+        var lang = match[3] || '';
+        var body = String(match[4] || '').trim();
+        if (!body) continue;
+        if (!isAssistantHtmlFenceLanguage(lang) && !isFrontendHtmlDocument(body)) continue;
+        var absStart = match.index + match[1].length;
+        cuts.push({ start: absStart, end: match.index + match[0].length, value: body });
+    }
+    var docRe = /(?:<!doctype\s+html[\s\S]*?<\/html\s*>|<html\b[\s\S]*?<\/html\s*>)/gi;
+    while ((match = docRe.exec(raw))) {
+        var overlaps = cuts.some(function(cut) {
+            return match.index < cut.end && (match.index + match[0].length) > cut.start;
+        });
+        if (overlaps) continue;
+        cuts.push({ start: match.index, end: match.index + match[0].length, value: match[0] });
+    }
+    cuts.sort(function(a, b) { return a.start - b.start; });
+    if (!cuts.length) return [{ type: 'text', value: raw }];
+    var segments = [];
+    var cursor = 0;
+    cuts.forEach(function(cut) {
+        if (cut.start > cursor) segments.push({ type: 'text', value: raw.slice(cursor, cut.start) });
+        segments.push({ type: 'widget', value: cut.value });
+        cursor = cut.end;
+    });
+    if (cursor < raw.length) segments.push({ type: 'text', value: raw.slice(cursor) });
+    return segments.length ? segments : [{ type: 'text', value: raw }];
+}
+
 function extractFrontendSource(text) {
     var raw = String(text || '').trim();
-    var fence = raw.match(/^```(?:html?|xml)?\s*\n?([\s\S]*?)\n?```$/i);
-    if (fence) raw = fence[1].trim();
+    var fence = raw.match(/^(`{3,})(?:html?|xml)?[ \t]*\r?\n?([\s\S]*?)\r?\n?\1$/i);
+    if (fence) raw = String(fence[2] || '').trim();
     if (!raw) return null;
     // Cards like RP Hub often put narrative text before a full HTML app document.
     // Prefer the embedded document so srcdoc does not treat prose as markup.
@@ -28138,7 +28568,7 @@ function createFrontendFrameToken() {
     return 'otf-' + hashFrontendText(String(Date.now()) + ':' + (++frontendFrameSequence)).repeat(4);
 }
 
-function renderFrontendFramePlaceholder(source, context) {
+function renderFrontendFramePlaceholder(source, context, options) {
     var sourceHash = hashFrontendText(source);
     var token = createFrontendFrameToken();
     var character = context && context.character;
@@ -28148,10 +28578,12 @@ function renderFrontendFramePlaceholder(source, context) {
     var pinnedCardScriptsCanonical = JSON.stringify(pinnedCardScripts.map(function(script) {
         return { id: script.id, name: script.name, source: script.source };
     }));
+    var autorun = !!(options && options.autorun);
     var entry = {
         token: token,
         source: source,
         sourceHash: sourceHash,
+        autorun: autorun,
         characterName: character && character.name ? String(character.name) : 'unknown',
         convId: context && context.conv && context.conv.id ? context.conv.id : '',
         messageId: getMessageDomId(context && context.msg, context && context.actualIdx),
@@ -28169,6 +28601,9 @@ function renderFrontendFramePlaceholder(source, context) {
     catch (error) { entry.l3RuntimeError = error && error.message || String(error); entry.l3RuntimeUrl = null; }
     entry.trustKey = frontendTrustKey(entry);
     frontendFrameSources[token] = entry;
+    if (autorun) {
+        return '<div class="ot-frontend-frame ot-frontend-frame-autorun ot-frontend-frame-placeholder" data-ot-frontend-token="' + escapeHtml(token) + '" data-ot-frontend-autorun="1"></div>';
+    }
     var domains = entry.domains.length ? entry.domains.join(', ') : '无（网络请求默认阻止）';
     return '<div class="ot-frontend-frame ot-frontend-frame-placeholder" data-ot-frontend-token="' + escapeHtml(token) + '">' +
         '<div class="ot-frontend-meta">' +
@@ -28455,25 +28890,33 @@ function mountFrontendFrames(root) {
     root.querySelectorAll('.ot-frontend-frame-placeholder[data-ot-frontend-token]').forEach(function(placeholder) {
         var token = placeholder.getAttribute('data-ot-frontend-token');
         var entry = frontendFrameSources[token];
-        var trust = entry && frontendFrameTrust[entry.trustKey];
-        if (!entry || !trust || !trust.capabilities || trust.executableSource !== entry.source || trust.executableScriptsCanonical !== entry.pinnedCardScriptsCanonical || frontendAuthorizationRecords[trust.authKey] !== trust) return;
-        entry.capabilities = trust.capabilities;
-        entry.runtimeLevel = trust.manifest && trust.manifest.runtime && trust.manifest.runtime.level || 'L0';
+        if (!entry) return;
+        var autorun = placeholder.getAttribute('data-ot-frontend-autorun') === '1' || entry.autorun === true;
+        var trust = frontendFrameTrust[entry.trustKey];
+        var trusted = !!(trust && trust.capabilities && trust.executableSource === entry.source && trust.executableScriptsCanonical === entry.pinnedCardScriptsCanonical && frontendAuthorizationRecords[trust.authKey] === trust);
+        if (!trusted && !autorun) return;
+        if (trusted) {
+            entry.capabilities = trust.capabilities;
+            entry.runtimeLevel = trust.manifest && trust.manifest.runtime && trust.manifest.runtime.level || 'L0';
+        } else {
+            entry.capabilities = Object.create(null);
+            entry.runtimeLevel = 'L0';
+        }
         var frame = document.createElement('iframe');
         frame.className = 'ot-frontend-frame-iframe';
         frame.setAttribute('referrerpolicy', 'no-referrer');
-        frame.setAttribute('title', 'Card frontend');
+        frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
         var rpcContext = getFrontendRpcContext(entry);
         var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
         var frameDocument = buildFrontendFrameDocument(
             entry.source,
             entry.token,
             entry.messageId,
-            rpcContext.conv ? getMvuDataForMessage(rpcContext.conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId)) : createEmptyMvuData(),
-            trust.bundledCompat,
-            trust.pinnedRuntime,
-            trust.capabilities,
-            trust.networkPolicy
+            trusted && rpcContext.conv ? getMvuDataForMessage(rpcContext.conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId)) : createEmptyMvuData(),
+            trusted ? trust.bundledCompat : null,
+            trusted ? trust.pinnedRuntime : null,
+            entry.capabilities,
+            trusted ? trust.networkPolicy : null
         );
         if (entry.runtimeLevel === 'L3') {
             var runtimeUrl = new URL(trust.networkPolicy.runtimeUrl);
@@ -28536,6 +28979,11 @@ function mountFrontendFrames(root) {
             mounted.appendChild(toolbar);
             mounted.appendChild(frame);
             placeholder.replaceWith(mounted);
+        } else if (autorun && !trusted) {
+            var wrap = document.createElement('div');
+            wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+            wrap.appendChild(frame);
+            placeholder.replaceWith(wrap);
         } else {
             placeholder.replaceWith(frame);
         }
@@ -28819,22 +29267,9 @@ async function requestFrontendFrameTrust(token) {
     renderMessagesOnly();
 }
 
-function renderAssistantContent(text, context) {
-    if (!text) return '';
-
-    context = context || {};
-    var formatted = formatMessage(text, context);
-    var extracted = extractAndScopeStyles(formatted, context);
-    var raw = extracted.text;
-    var frontendSource = extractFrontendSource(raw);
-    if (frontendSource) {
-        var frameHtml = extracted.styles + renderFrontendFramePlaceholder(frontendSource, context);
-        return window.DOMPurify ? sanitizeRenderedMessageHtml(frameHtml) : frameHtml;
-    }
-    if (!window.DOMPurify) return highlightDialogue(raw).replace(/\n/g, '<br>');
+function renderAssistantMarkdownHtml(raw) {
     var optionsHtml = renderOptionsXml(raw);
-    if (optionsHtml) return extracted.styles + sanitizeRenderedMessageHtml(optionsHtml);
-
+    if (optionsHtml) return window.DOMPurify ? sanitizeRenderedMessageHtml(optionsHtml) : optionsHtml;
     var html = '';
     try {
         if (window.marked && typeof window.marked.parse === 'function') {
@@ -28847,7 +29282,58 @@ function renderAssistantContent(text, context) {
     }
     html = highlightDialogueInRenderedHtml(html);
     html = normalizeRenderedMessageLayout(html);
-    return extracted.styles + sanitizeRenderedMessageHtml(html);
+    return window.DOMPurify ? sanitizeRenderedMessageHtml(html) : html;
+}
+
+function renderAssistantHtmlWidget(source, context, regexRewrote) {
+    var raw = String(source || '').trim();
+    if (!raw) return '';
+    var documentSource = extractFrontendSource(raw) || raw;
+    if (!htmlWidgetNeedsScript(documentSource)) {
+        var body = extractHtmlWidgetBody(documentSource);
+        var extracted = extractAndScopeStyles(body, context);
+        var clean = sanitizeInlineWidgetHtml(extracted.text);
+        return extracted.styles + '<div class="ot-inline-html-widget">' + clean + '</div>';
+    }
+    var frameHtml = renderFrontendFramePlaceholder(documentSource, context, { autorun: !!regexRewrote });
+    return window.DOMPurify ? sanitizeRenderedMessageHtml(frameHtml) : frameHtml;
+}
+
+function renderAssistantContent(text, context) {
+    if (!text) return '';
+
+    context = context || {};
+    var original = String(text);
+    var formatted = formatMessage(original, context);
+    var regexRewrote = formatted !== original;
+    var segments = typeof splitAssistantMessageSegments === 'function'
+        ? splitAssistantMessageSegments(formatted)
+        : [{ type: 'text', value: formatted }];
+    var hasWidget = segments.some(function(seg) { return seg.type === 'widget'; });
+
+    if (!hasWidget) {
+        var extracted = extractAndScopeStyles(formatted, context);
+        var raw = extracted.text;
+        if (!window.DOMPurify) return extracted.styles + highlightDialogue(raw).replace(/\n/g, '<br>');
+        return extracted.styles + renderAssistantMarkdownHtml(raw);
+    }
+
+    var html = '';
+    segments.forEach(function(seg) {
+        if (seg.type !== 'widget') {
+            var textExtracted = extractAndScopeStyles(seg.value, context);
+            if (!String(textExtracted.text || '').trim()) {
+                html += textExtracted.styles;
+                return;
+            }
+            html += textExtracted.styles + (window.DOMPurify
+                ? renderAssistantMarkdownHtml(textExtracted.text)
+                : highlightDialogue(textExtracted.text).replace(/\n/g, '<br>'));
+            return;
+        }
+        html += renderAssistantHtmlWidget(seg.value, context, regexRewrote);
+    });
+    return html;
 }
 
 function renderMessageAttachments(msg) {

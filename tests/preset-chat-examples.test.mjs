@@ -63,10 +63,28 @@ const context = {
     getActiveConv: () => null,
     getEffectiveSystemPromptForConversation: () => '',
     getEffectivePostHistoryInstructionsForConversation: () => '',
-    t: key => key
+    t: key => key,
+    ST_MACRO_MAX_TEXT: 500000,
+    ST_MACRO_MAX_DEPTH: 8,
+    ST_MACRO_MAX_STEPS: 20000
 };
 vm.createContext(context);
 [
+    'sillyTavernMacroOpenToken',
+    'sillyTavernMacroCloseToken',
+    'hashSillyTavernPickSeed',
+    'createSillyTavernMacroEnv',
+    'persistSillyTavernMacroEnv',
+    'findSillyTavernMacroClose',
+    'parseSillyTavernMacroBody',
+    'splitSillyTavernMacroArgs',
+    'splitSillyTavernRandomOptions',
+    'coerceSillyTavernVarNumber',
+    'serializeSillyTavernVar',
+    'lookupSillyTavernGetvar',
+    'resolveSillyTavernMacro',
+    'evaluateSillyTavernMacros',
+    'applySillyTavernPromptMacros',
     'replacePlaceholders',
     'getSillyTavernPresetPromptContent',
     'defaultSillyTavernPreset',

@@ -50,13 +50,21 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'getRegexScriptReplacement',
     'getRegexScriptDisplayName',
     'buildRegexScriptPattern',
+    'regexScriptNumericBound',
     'regexScriptMatchesDepth',
     'expandRegexReplacement',
     'normalizeSillyTavernMarkerId',
     'getSillyTavernPresetPromptContent',
+    'sillyTavernMacroOpenToken',
+    'sillyTavernMacroCloseToken',
     'replacePlaceholders',
     'getEnabledRegexScripts',
     'applyRegexScripts',
+    'isAssistantHtmlFenceLanguage',
+    'isFrontendHtmlDocument',
+    'htmlWidgetNeedsScript',
+    'extractHtmlWidgetBody',
+    'splitAssistantMessageSegments',
     'extractFrontendSource',
     'getMessageDomId',
     'sanitizeCardCss',
@@ -83,6 +91,8 @@ assert.equal(
 );
 assert.equal(context.formatMessage('LATEST', { character, depth: 0 }), 'DEPTH_OK');
 assert.equal(context.formatMessage('LATEST', { character, depth: 1 }), 'LATEST');
+assert.equal(context.regexScriptMatchesDepth({ minDepth: 2, maxDepth: null }, 3), true);
+assert.equal(context.regexScriptMatchesDepth({ minDepth: 0, maxDepth: 0 }, 1), false);
 
 const editedCharacter = structuredClone(character);
 editedCharacter.extensions.regex_scripts.push({
@@ -143,6 +153,32 @@ assert.ok(extracted);
 assert.match(extracted, /^<!DOCTYPE html>/i);
 assert.doesNotMatch(extracted, /开场旁白/);
 assert.match(extracted, /常识修改/);
+
+const mixedFence = '她抬起头。\n\n```html\n<!DOCTYPE html><html><body><div class="bar">状态栏</div><script>true</script></body></html>\n```';
+const fenceSegments = context.splitAssistantMessageSegments(mixedFence);
+assert.equal(fenceSegments.length, 2);
+assert.equal(fenceSegments[0].type, 'text');
+assert.match(fenceSegments[0].value, /她抬起头/);
+assert.equal(fenceSegments[1].type, 'widget');
+assert.match(fenceSegments[1].value, /状态栏/);
+assert.doesNotMatch(fenceSegments[1].value, /```/);
+
+const fourTick = '正文。\n\n````html\n<!DOCTYPE html><html><body><div>状态栏</div></body></html>\n````';
+const fourSegments = context.splitAssistantMessageSegments(fourTick);
+assert.equal(fourSegments.some(seg => seg.type === 'widget' && /状态栏/.test(seg.value)), true);
+
+const foxFence = '故事结束。\n``` \n<!DOCTYPE html><html><body><div>狐策</div></body></html>\n```';
+const foxSegments = context.splitAssistantMessageSegments(foxFence);
+assert.equal(foxSegments.some(seg => seg.type === 'widget' && /狐策/.test(seg.value)), true);
+
+const detailsOnly = '旁白。\n<details open><summary>状态栏</summary>\n好感度: 80\n</details>';
+const detailsSegments = context.splitAssistantMessageSegments(detailsOnly);
+assert.equal(detailsSegments.length, 1);
+assert.equal(detailsSegments[0].type, 'text');
+
+assert.equal(context.htmlWidgetNeedsScript('<details style="x"><summary>札记</summary></details>'), false);
+assert.equal(context.htmlWidgetNeedsScript('<div onclick="x()">x</div>'), true);
+assert.match(context.extractHtmlWidgetBody('<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body><div class="x">状态栏</div></body></html>'), /<style>\.x\{color:red\}<\/style><div class="x">状态栏<\/div>/);
 
 const scoped = context.extractAndScopeStyles(
     '<style>@import url(https://example.invalid/x.css); .status, body { background: url(https://example.invalid/a.png); position: fixed; z-index: 99999; color: red; }</style>ok',

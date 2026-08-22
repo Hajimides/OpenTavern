@@ -95,6 +95,9 @@ const context = {
     RegExp,
     parseInt,
     isNaN,
+    ST_MACRO_MAX_TEXT: 500000,
+    ST_MACRO_MAX_DEPTH: 8,
+    ST_MACRO_MAX_STEPS: 20000,
     WI_POS: { BEFORE_CHAR: 0, AFTER_CHAR: 1, BEFORE_EX: 2, AFTER_EX: 3, TOP_AN: 4, BOTTOM_AN: 5, AT_DEPTH: 6, OUTLET: 7 },
     DEFAULT_TWO_STAGE_PROMPT: 'unused',
     state,
@@ -139,6 +142,21 @@ const context = {
 vm.createContext(context);
 
 [
+    'sillyTavernMacroOpenToken',
+    'sillyTavernMacroCloseToken',
+    'hashSillyTavernPickSeed',
+    'createSillyTavernMacroEnv',
+    'persistSillyTavernMacroEnv',
+    'findSillyTavernMacroClose',
+    'parseSillyTavernMacroBody',
+    'splitSillyTavernMacroArgs',
+    'splitSillyTavernRandomOptions',
+    'coerceSillyTavernVarNumber',
+    'serializeSillyTavernVar',
+    'lookupSillyTavernGetvar',
+    'resolveSillyTavernMacro',
+    'evaluateSillyTavernMacros',
+    'applySillyTavernPromptMacros',
     'replacePlaceholders',
     'getSillyTavernPresetPromptContent',
     'defaultSillyTavernPreset',
@@ -322,5 +340,24 @@ assert.equal(regexScripts[0].findRegex, 'STATUS');
 
 assert.equal(context.replacePlaceholders('{{newline}}{{noop}}{{persona}}', 'Alice', 'Tester'), '\nA visitor');
 assert.equal(context.applySillyTavernOriginalMacro('Keep {{original}}', 'BASE'), 'Keep BASE');
+
+const varPreset = {
+    name: 'vars',
+    prompts: [
+        { id: 'init', identifier: 'init', role: 'system', content: '{{setvar::style::Noir}}{{trim}}', marker: false, enabled: true, order: 0 },
+        { id: 'jailbreak', identifier: 'jailbreak', role: 'system', content: 'Voice: {{getvar::style}}', marker: false, enabled: true, order: 1 },
+        { id: 'chatHistory', identifier: 'chatHistory', role: 'system', content: '', marker: true, enabled: true, order: 2 }
+    ],
+    promptOrder: [
+        { identifier: 'init', enabled: true, order: 0 },
+        { identifier: 'jailbreak', enabled: true, order: 1 },
+        { identifier: 'chatHistory', enabled: true, order: 2 }
+    ],
+    promptOrderGroups: []
+};
+result = assemble(varPreset);
+assert.equal(result.messages.some(m => /\{\{setvar::/.test(m.content || '')), false);
+assert.equal(result.messages.find(m => m._stSource === 'jailbreak').content, 'Card PHI Voice: Noir');
+assert.equal(result.messages.some(m => m.content === 'Noir'), false);
 
 console.log('sillytavern-preset-compat: all assertions passed');

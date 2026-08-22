@@ -23,6 +23,14 @@ const functionSource = [
     'highlightDialogueInRenderedHtml',
     'normalizeRenderedMessageLayout',
     'sanitizeRenderedMessageHtml',
+    'isAssistantHtmlFenceLanguage',
+    'isFrontendHtmlDocument',
+    'htmlWidgetNeedsScript',
+    'extractHtmlWidgetBody',
+    'sanitizeInlineWidgetHtml',
+    'splitAssistantMessageSegments',
+    'renderAssistantMarkdownHtml',
+    'renderAssistantHtmlWidget',
     'renderAssistantContent',
     'appendStreamingDialogueDelta'
 ].map(extractFunction).join('\n\n');
