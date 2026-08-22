@@ -48,6 +48,8 @@ tailwind.config = {
     --accent-glow: rgba(245,158,11,0.25);
     /* Mobile viewport & safe area */
     --app-height: 100vh;
+    --app-top: 0px;
+    --app-left: 0px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
@@ -85,12 +87,25 @@ tailwind.config = {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 *,*::before,*::after { box-sizing:border-box; }
+html {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+}
 body {
     font-family: '"SF Pro Display"','"SF Pro"',-apple-system,BlinkMacSystemFont,'"Segoe UI"',sans-serif;
     background:#06060d;
     color:#e4e4e7;
     -webkit-font-smoothing:antialiased;
-    overflow:hidden;
+    position: fixed;
+    top: var(--app-top, 0px);
+    left: var(--app-left, 0px);
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
     height: var(--app-height);
     min-height: var(--app-height);
 }
@@ -122,9 +137,16 @@ body {
     #chatView .ot-composer {
         padding-bottom: calc(0.75rem + var(--safe-bottom));
     }
+    /* Home indicator is covered by the keyboard; keep the extra inset off. */
+    html.keyboard-open #chatView .ot-composer {
+        padding-bottom: 0.75rem;
+    }
 
     #libraryView {
         padding-bottom: var(--safe-bottom);
+    }
+    html.keyboard-open #libraryView {
+        padding-bottom: 0;
     }
 
     /* General improvement for centered modals so they don't get clipped by safe areas or dynamic bars */
@@ -415,6 +437,70 @@ body.has-custom-background #backgroundImportBtn {
     max-width: none;
     width: 100%;
     background: rgba(0,0,0,0.65);
+}
+#wiActivationOverrideDialog {
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    max-width: min(24rem, 94vw);
+    width: min(24rem, 94vw);
+}
+#wiActivationOverrideDialog:not([open]):not(.is-fallback-open) {
+    display: none;
+}
+#wiActivationOverrideDialog:focus { outline: none; }
+#wiActivationOverrideDialog::backdrop {
+    background: rgba(0,0,0,0.65);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+#wiActivationOverrideDialog.is-fallback-open {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    z-index: 170;
+    max-width: none;
+    width: 100%;
+    background: rgba(0,0,0,0.65);
+}
+@media (min-width: 640px) {
+    #wiActivationOverrideDialog.is-fallback-open {
+        align-items: center;
+    }
+}
+@media (max-width: 639px) {
+    #wiActivationOverrideDialog {
+        margin: auto 0 0 0;
+        width: 100%;
+        max-width: 100%;
+    }
+}
+.wi-override-option {
+    position: relative;
+    padding-right: 2.4rem;
+}
+.wi-override-option[aria-checked="true"] {
+    border-color: #d97706;
+    background: rgba(245, 158, 11, 0.2);
+    box-shadow: inset 3px 0 0 #d97706;
+}
+.wi-override-option[aria-checked="true"]::after {
+    content: '\2713';
+    position: absolute;
+    top: 50%;
+    right: 0.9rem;
+    transform: translateY(-50%);
+    color: #d97706;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1;
+}
+#wiActivationOverrideBtn.is-wi-override-active {
+    color: #fcd34d;
+    background-color: rgba(245, 158, 11, 0.2);
 }
 #onboardingDialog {
     border: none;
@@ -1799,7 +1885,21 @@ body.theme-new-dark .summary-edit-btn:hover { color: var(--ot-brand) !important;
 
 /* World Book button hover */
 body.theme-new-light #worldBookBtn:hover,
-body.theme-new-dark #worldBookBtn:hover { color: var(--ot-brand) !important; background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-new-dark #worldBookBtn:hover,
+body.theme-new-light #wiActivationOverrideBtn:hover,
+body.theme-new-dark #wiActivationOverrideBtn:hover,
+body.theme-new-light #wiActivationOverrideBtn.is-wi-override-active,
+body.theme-new-dark #wiActivationOverrideBtn.is-wi-override-active { color: var(--ot-brand) !important; background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-new-light .wi-override-option[aria-checked="true"],
+body.theme-new-dark .wi-override-option[aria-checked="true"] {
+    border-color: var(--ot-brand) !important;
+    background: rgba(var(--ot-brand-rgb), 0.16) !important;
+    box-shadow: inset 3px 0 0 var(--ot-brand) !important;
+}
+body.theme-new-light .wi-override-option[aria-checked="true"]::after,
+body.theme-new-dark .wi-override-option[aria-checked="true"]::after {
+    color: var(--ot-brand) !important;
+}
 
 /* Storage usage bar + WebLLM progress bar */
 body.theme-new-light #storageUsageBar,
@@ -3954,6 +4054,34 @@ body.theme-momotalk .continue-btn:hover {
     </div>
 </div>
 
+<dialog id="wiActivationOverrideDialog" closedby="any" aria-labelledby="wiActivationOverrideTitle">
+    <div class="relative glass rounded-t-3xl sm:rounded-3xl w-full p-4 sm:p-5 shadow-2xl border border-white/10">
+        <div class="flex items-start justify-between gap-3 mb-2">
+            <div class="min-w-0">
+                <h2 id="wiActivationOverrideTitle" class="text-base sm:text-lg font-bold text-zinc-100" data-i18n="wi_activation_override_title">世界书策略覆盖</h2>
+                <p class="text-[11px] sm:text-xs text-zinc-500 mt-1 leading-relaxed" data-i18n="wi_activation_override_hint">不修改世界书原文，仅影响当前对话的激活。已禁用的条目在恒常覆盖下仍不会注入。</p>
+            </div>
+            <form method="dialog">
+                <button id="wiActivationOverrideCloseBtn" type="submit" class="w-8 h-8 rounded-full glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors text-xl leading-none" data-i18n-aria-label="wi_activation_override_close" aria-label="关闭">&times;</button>
+            </form>
+        </div>
+        <div id="wiActivationOverrideOptions" role="radiogroup" aria-labelledby="wiActivationOverrideTitle" class="mt-3 space-y-2">
+            <button type="button" role="radio" aria-checked="true" data-wi-override="default" class="wi-override-option w-full text-left px-3 py-2.5 rounded-2xl border border-white/10 bg-white/5 hover:bg-white/10 transition-all">
+                <span class="block text-sm font-semibold text-zinc-100" data-i18n="wi_activation_override_default">默认</span>
+                <span class="block text-[11px] text-zinc-500 mt-0.5 leading-relaxed" data-i18n="wi_activation_override_default_hint">按各条目自己的恒常 / 关键字设置激活。</span>
+            </button>
+            <button type="button" role="radio" aria-checked="false" data-wi-override="constant" class="wi-override-option w-full text-left px-3 py-2.5 rounded-2xl border border-white/10 bg-white/5 hover:bg-white/10 transition-all">
+                <span class="block text-sm font-semibold text-zinc-100" data-i18n="wi_activation_override_constant">统一恒常激活</span>
+                <span class="block text-[11px] text-zinc-500 mt-0.5 leading-relaxed" data-i18n="wi_activation_override_constant_hint">已应用且未禁用的条目全部视为恒常激活。</span>
+            </button>
+            <button type="button" role="radio" aria-checked="false" data-wi-override="off" class="wi-override-option w-full text-left px-3 py-2.5 rounded-2xl border border-white/10 bg-white/5 hover:bg-white/10 transition-all">
+                <span class="block text-sm font-semibold text-zinc-100" data-i18n="wi_activation_override_off">统一不激活</span>
+                <span class="block text-[11px] text-zinc-500 mt-0.5 leading-relaxed" data-i18n="wi_activation_override_off_hint">当前对话不注入任何世界书条目。</span>
+            </button>
+        </div>
+    </div>
+</dialog>
+
 <dialog id="favoritesManagerDialog" closedby="any" aria-labelledby="favoritesManagerTitle">
     <div class="fav-manager-panel relative glass rounded-3xl w-full p-0 shadow-2xl border border-white/10">
         <div class="flex items-center justify-between px-5 py-4 border-b border-white/10 flex-shrink-0">
@@ -4347,10 +4475,11 @@ body.theme-momotalk .continue-btn:hover {
             </div>
 
             <!-- World Book quick access (below Character Card) -->
-            <div class="glass rounded-xl px-3 py-2 flex items-center gap-2 text-xs">
+            <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
                 <span class="text-zinc-400 flex-shrink-0 text-[10px] font-semibold uppercase tracking-wider">WI</span>
                 <span class="flex-1 text-zinc-300 truncate" data-i18n="world_book">World Book</span>
                 <span id="wiEntryCount" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0"></span>
+                <button type="button" id="wiActivationOverrideBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="wi_activation_override_btn" data-i18n-title="wi_activation_override_title" aria-pressed="false" aria-haspopup="dialog">策略</button>
                 <button id="worldBookBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="world_book_btn">管理</button>
             </div>
 
@@ -5608,6 +5737,16 @@ var i18n = {
         char_empty_name: '未命名角色',
         world_book: '世界书',
         world_book_btn: '编辑',
+        wi_activation_override_btn: '策略',
+        wi_activation_override_title: '世界书策略覆盖',
+        wi_activation_override_hint: '不修改世界书原文，仅影响当前对话的激活。已禁用的条目在恒常覆盖下仍不会注入。',
+        wi_activation_override_default: '默认',
+        wi_activation_override_default_hint: '按各条目自己的恒常 / 关键字设置激活。',
+        wi_activation_override_constant: '统一恒常激活',
+        wi_activation_override_constant_hint: '已应用且未禁用的条目全部视为恒常激活。',
+        wi_activation_override_off: '统一不激活',
+        wi_activation_override_off_hint: '当前对话不注入任何世界书条目。',
+        wi_activation_override_close: '关闭',
         world_book_title: '世界书 / World Info',
         world_book_import: '导入 JSON',
         world_book_export: '导出 JSON',
@@ -6279,6 +6418,16 @@ var i18n = {
         char_empty_name: '未命名角色',
         world_book: '世界書',
         world_book_btn: '編輯',
+        wi_activation_override_btn: '策略',
+        wi_activation_override_title: '世界書策略覆蓋',
+        wi_activation_override_hint: '不修改世界書原文，僅影響目前對話的啟動。已停用的條目在恆常覆蓋下仍不會注入。',
+        wi_activation_override_default: '預設',
+        wi_activation_override_default_hint: '依各條目自己的恆常 / 關鍵字設定啟動。',
+        wi_activation_override_constant: '統一恆常啟動',
+        wi_activation_override_constant_hint: '已套用且未停用的條目全部視為恆常啟動。',
+        wi_activation_override_off: '統一不啟動',
+        wi_activation_override_off_hint: '目前對話不注入任何世界書條目。',
+        wi_activation_override_close: '關閉',
         world_book_title: '世界書 / World Info',
         world_book_import: '匯入 JSON',
         world_book_export: '匯出 JSON',
@@ -6903,6 +7052,16 @@ var i18n = {
         char_empty_name: 'Unnamed Character',
         world_book: 'World Book',
         world_book_btn: 'Edit',
+        wi_activation_override_btn: 'Strategy',
+        wi_activation_override_title: 'World Book Strategy Override',
+        wi_activation_override_hint: 'Does not edit world book entries. Only changes activation for this chat. Disabled entries stay excluded under constant override.',
+        wi_activation_override_default: 'Default',
+        wi_activation_override_default_hint: 'Use each entry’s own constant / keyword settings.',
+        wi_activation_override_constant: 'Force constant',
+        wi_activation_override_constant_hint: 'Treat every applied, enabled entry as always-on.',
+        wi_activation_override_off: 'Force off',
+        wi_activation_override_off_hint: 'Do not inject any world book entries in this chat.',
+        wi_activation_override_close: 'Close',
         world_book_title: 'World Book / World Info',
         world_book_import: 'Import JSON',
         world_book_export: 'Export JSON',
@@ -7193,15 +7352,104 @@ function t(key) {
     return dict[key] !== undefined ? dict[key] : (i18n['en'][key] || key);
 }
 
-function updateAppHeight() {
-    // Backup feel: size the shell from the layout viewport only.
-    var h = window.innerHeight;
-    if (!h || !isFinite(h)) return;
-    document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
+var lastClosedAppHeight = 0;
+
+function isAppEditableFocus() {
+    var el = document.activeElement;
+    if (!el || el === document.body || el === document.documentElement) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
+
+function readAppViewportSize() {
+    var inner = window.innerHeight || 0;
+    var height = inner;
+    var top = 0;
+    var left = 0;
+    try {
+        var vv = window.visualViewport;
+        if (vv && vv.height > 0) {
+            height = vv.height;
+            top = vv.offsetTop || 0;
+            left = vv.offsetLeft || 0;
+        }
+    } catch (_) {}
+    if (!height || !isFinite(height)) height = inner;
+    return { inner: inner, height: height, top: top, left: left };
+}
+
+function applyAppViewport(height, top, left, keyboardOpen) {
+    var root = document.documentElement;
+    root.style.setProperty('--app-height', Math.round(height) + 'px');
+    root.style.setProperty('--app-top', Math.round(top || 0) + 'px');
+    root.style.setProperty('--app-left', Math.round(left || 0) + 'px');
+    root.classList.toggle('keyboard-open', !!keyboardOpen);
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+}
+
+function updateAppHeight() {
+    var size = readAppViewportSize();
+    var inner = size.inner || size.height;
+    if (!inner || !isFinite(inner)) return;
+
+    // Idle: keep the backup innerHeight shell so URL-bar changes still track
+    // the layout viewport. Only follow visualViewport while an input is
+    // actually focused AND the visible area has shrunk by a keyboard-sized
+    // inset — that keeps the composer above the keyboard without letting
+    // Safari/Chrome scroll the whole chat off-screen.
+    var focused = isAppEditableFocus();
+    var closedRef = lastClosedAppHeight || inner;
+    var inset = Math.max(0, closedRef - size.height);
+    if (focused && inset > 80) {
+        applyAppViewport(size.height, size.top, size.left, true);
+        return;
+    }
+
+    lastClosedAppHeight = inner;
+    applyAppViewport(inner, 0, 0, false);
+}
+
+function restoreClosedAppViewport() {
+    if (isAppEditableFocus()) {
+        updateAppHeight();
+        return;
+    }
+    var inner = window.innerHeight || lastClosedAppHeight;
+    if (!inner || !isFinite(inner)) inner = lastClosedAppHeight;
+    if (!inner) return;
+    lastClosedAppHeight = inner;
+    applyAppViewport(inner, 0, 0, false);
+}
+
+function onAppEditableFocus() {
+    updateAppHeight();
+    requestAnimationFrame(updateAppHeight);
+    setTimeout(function() {
+        if (isAppEditableFocus()) updateAppHeight();
+    }, 50);
+}
+
 updateAppHeight();
 window.addEventListener('resize', updateAppHeight);
-window.addEventListener('orientationchange', updateAppHeight);
+window.addEventListener('orientationchange', function() {
+    lastClosedAppHeight = 0;
+    setTimeout(updateAppHeight, 250);
+});
+if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateAppHeight);
+    window.visualViewport.addEventListener('scroll', updateAppHeight);
+}
+document.addEventListener('focusin', function(e) {
+    var el = e.target;
+    if (!el) return;
+    var tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) {
+        onAppEditableFocus();
+    }
+});
+document.addEventListener('focusout', function() {
+    setTimeout(restoreClosedAppViewport, 0);
+});
 
 // ==================== WebGL Background ====================
 var shaderCanvas = document.getElementById('shaderCanvas');
@@ -11175,6 +11423,12 @@ function normalizeConversation(conv, options) {
     delete conv.characters;
     delete conv.participants;
 
+    if (Object.prototype.hasOwnProperty.call(conv, 'worldInfoActivationOverride')) {
+        var wiOverride = normalizeWorldInfoActivationOverride(conv.worldInfoActivationOverride);
+        if (wiOverride === 'default') delete conv.worldInfoActivationOverride;
+        else conv.worldInfoActivationOverride = wiOverride;
+    }
+
     if (!Array.isArray(conv.favoriteMessageIds)) conv.favoriteMessageIds = [];
     conv.messages.forEach(function(msg) {
         if (msg) ensureMessageIdentity(msg);
@@ -12283,6 +12537,9 @@ function applyTranslations() {
             var onboardingConnectLabel = t('api_connect_button');
             if (onboardingConnectLabel) onboardingConnectBtn.textContent = onboardingConnectLabel;
         }
+    }
+    if (typeof renderWorldInfoActivationOverrideBtn === 'function') {
+        try { renderWorldInfoActivationOverrideBtn(); } catch (_) {}
     }
 }
 
@@ -16162,12 +16419,16 @@ function exportCurrentWorldInfo() {
 // Simple render hook for count badge (Phase 3: support multiple global world books)
 function renderWorldInfoBadge() {
     var el = dom.wiEntryCount;
-    if (!el) return;
+    if (!el) {
+        renderWorldInfoActivationOverrideBtn();
+        return;
+    }
 
     var conv = getActiveConv();
     if (!conv) {
         el.textContent = '';
         el.title = '';
+        renderWorldInfoActivationOverrideBtn();
         return;
     }
 
@@ -16190,6 +16451,71 @@ function renderWorldInfoBadge() {
 
     el.textContent = count > 0 ? count : '';
     el.title = count + ' ' + t('world_book_entry') + (conv.worldBookIds && conv.worldBookIds.length > 1 ? ' (来自 ' + conv.worldBookIds.length + ' 个世界书)' : '');
+    renderWorldInfoActivationOverrideBtn();
+}
+
+function renderWorldInfoActivationOverrideBtn() {
+    var btn = dom.wiActivationOverrideBtn;
+    if (!btn) return;
+    var mode = getWorldInfoActivationOverride(getActiveConv());
+    var active = mode !== 'default';
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.classList.toggle('is-wi-override-active', active);
+    btn.title = t('wi_activation_override_title') + ' · ' + t('wi_activation_override_' + mode);
+}
+
+function syncWiActivationOverrideDialogSelection() {
+    var dialog = dom.wiActivationOverrideDialog;
+    if (!dialog) return;
+    var mode = getWorldInfoActivationOverride(getActiveConv());
+    var buttons = dialog.querySelectorAll('[data-wi-override]');
+    for (var i = 0; i < buttons.length; i++) {
+        var selected = buttons[i].getAttribute('data-wi-override') === mode;
+        buttons[i].setAttribute('aria-checked', selected ? 'true' : 'false');
+    }
+}
+
+function closeWiActivationOverrideDialog() {
+    var dialog = dom.wiActivationOverrideDialog;
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+        return;
+    }
+    dialog.removeAttribute('open');
+    dialog.classList.remove('is-fallback-open');
+}
+
+function openWiActivationOverrideDialog() {
+    var conv = getActiveConv();
+    if (!conv) {
+        if (typeof newConversation === 'function') newConversation();
+        conv = getActiveConv();
+    }
+    if (!conv) return;
+    syncWiActivationOverrideDialogSelection();
+    var dialog = dom.wiActivationOverrideDialog;
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+        return;
+    }
+    dialog.setAttribute('open', '');
+    dialog.classList.add('is-fallback-open');
+}
+
+function chooseWorldInfoActivationOverride(value) {
+    var conv = getActiveConv();
+    if (!conv) {
+        if (typeof newConversation === 'function') newConversation();
+        conv = getActiveConv();
+    }
+    if (!conv) return;
+    setWorldInfoActivationOverride(conv, value);
+    if (typeof persistState === 'function') persistState();
+    renderWorldInfoActivationOverrideBtn();
+    syncWiActivationOverrideDialogSelection();
+    closeWiActivationOverrideDialog();
 }
 
 function renderWorldInfoBudgetWarning() {
@@ -16423,6 +16749,79 @@ function applyWorldInfoBudget(entries, settings) {
     return { entries: final, trimmed: trimmed };
 }
 
+function normalizeWorldInfoActivationOverride(value) {
+    if (value === 'constant' || value === 'off') return value;
+    return 'default';
+}
+
+function getWorldInfoActivationOverride(conv) {
+    return normalizeWorldInfoActivationOverride(conv && conv.worldInfoActivationOverride);
+}
+
+function setWorldInfoActivationOverride(conv, value) {
+    if (!conv) return 'default';
+    var next = normalizeWorldInfoActivationOverride(value);
+    if (next === 'default') delete conv.worldInfoActivationOverride;
+    else conv.worldInfoActivationOverride = next;
+    conv._wiCache = null;
+    conv.updated = Date.now();
+    return next;
+}
+
+function applyWorldInfoActivationOverride(entries, override) {
+    var mode = normalizeWorldInfoActivationOverride(override);
+    if (!entries || !entries.length) return entries || [];
+    if (mode === 'off') return [];
+    if (mode === 'constant') {
+        for (var i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            if (!entry || entry.disable) continue;
+            entry.constant = true;
+            entry.selective = false;
+        }
+    }
+    return entries;
+}
+
+function isManosabaCollectionCharacter(character) {
+    var name = String(character && character.name || '').trim();
+    return name === '魔法少女的魔女审判合集' || name.indexOf('合集') !== -1;
+}
+
+function getPreferredWorldInfoActivationOverride(character) {
+    if (!character || isManosabaCollectionCharacter(character)) return 'default';
+    var ext = character.extensions && character.extensions.opentavern;
+    if (ext && typeof ext === 'object') {
+        var fromExt = normalizeWorldInfoActivationOverride(ext.defaultWorldInfoActivationOverride);
+        if (fromExt !== 'default') return fromExt;
+    }
+    var bookName = character.character_book && character.character_book.name;
+    var world = character.extensions && character.extensions.world;
+    if (bookName === '魔法少女的魔女审判' || world === '魔法少女的魔女审判') return 'constant';
+    return 'default';
+}
+
+function characterHasExistingConversation(character, exceptConvId) {
+    if (!character || !character.name || !state || !state.conversations) return false;
+    var name = character.name;
+    var ids = Object.keys(state.conversations);
+    for (var i = 0; i < ids.length; i++) {
+        var existing = state.conversations[ids[i]];
+        if (!existing || existing.id === exceptConvId) continue;
+        if (existing.character && existing.character.name === name) return true;
+    }
+    return false;
+}
+
+function applyPreferredWorldInfoActivationOverride(conv) {
+    if (!conv || conv.group) return;
+    if (getWorldInfoActivationOverride(conv) !== 'default') return;
+    if (characterHasExistingConversation(conv.character, conv.id)) return;
+    var preferred = getPreferredWorldInfoActivationOverride(conv.character);
+    if (preferred === 'default') return;
+    setWorldInfoActivationOverride(conv, preferred);
+}
+
 function getActivatedWorldInfo(conv) {
     // Phase 2+: Collect world info from global worldBooks via worldBookIds + legacy support
     var entries = [];
@@ -16476,14 +16875,22 @@ function getActivatedWorldInfo(conv) {
         }
     });
 
-    var cacheKey = messages.length + '|' + lastContentHash + '|' + wiEntryCount + '|' + fingerprint;
+    var override = getWorldInfoActivationOverride(conv);
+    var cacheKey = messages.length + '|' + lastContentHash + '|' + wiEntryCount + '|' + fingerprint + '|' + override;
 
     if (conv._wiCache && conv._wiCache.key === cacheKey) {
         return conv._wiCache.result;
     }
 
+    if (override === 'off') {
+        var emptyOverride = { entries: [], byPosition: {}, outlets: {} };
+        conv._wiCache = { key: cacheKey, result: emptyOverride };
+        return emptyOverride;
+    }
+
     var all = Object.keys(wi.entries).map(function(k) { return wi.entries[k]; })
         .filter(function(e) { return e && !e.disable; });
+    if (override === 'constant') applyWorldInfoActivationOverride(all, override);
 
     if (all.length === 0) return { entries: [], byPosition: {} };
 
@@ -19990,6 +20397,7 @@ function newConversation(charOrChars) {
     state.conversations[conv.id] = conv;
     state.conversationOrder.unshift(conv.id);
     state.activeConvId = conv.id;
+    applyPreferredWorldInfoActivationOverride(conv);
     if (conv._wiBudgetWarning) conv._wiBudgetWarning = false;
     conv._lastRenderedVisibleCount = 0;
     conv._showAllMessages = false;
@@ -23570,7 +23978,7 @@ function cacheDom() {
         'summaryGenerateBtn','summaryManagerStatus',
         'summaryEnabled', 'summaryThreshold', 'summaryThresholdVal', 'summaryThresholdWarning', 'summaryMaxWords', 'summaryPrompt',
         'hamburgerBtn','sidebarCloseBtn','sidebarBackdrop','libraryHamburgerBtn',
-        'worldBookModal','worldBookBackdrop','worldBookBtn','wiEntryCount',
+        'worldBookModal','worldBookBackdrop','worldBookBtn','wiActivationOverrideBtn','wiActivationOverrideDialog','wiActivationOverrideCloseBtn','wiActivationOverrideOptions','wiEntryCount',
         'wiImportBtn','wiExportBtn','wiDeleteAllBtn','wiAddEntryBtn','wiCloseBtn','wiNewBookBtn',
         'wiBookName','wiSearch','wiEntryList','wiEntryStats',
         'wiNoSelection','wiEditorForm','wiEditorContainer','wiBackToEntriesBtn',
@@ -29965,6 +30373,29 @@ function bindEvents() {
 
     // World Book button (below character card)
     dom.worldBookBtn.addEventListener('click', openWorldBookModal);
+    if (dom.wiActivationOverrideBtn) {
+        dom.wiActivationOverrideBtn.addEventListener('click', openWiActivationOverrideDialog);
+    }
+    if (dom.wiActivationOverrideCloseBtn) {
+        dom.wiActivationOverrideCloseBtn.addEventListener('click', function(e) {
+            if (!dom.wiActivationOverrideDialog || typeof dom.wiActivationOverrideDialog.close !== 'function' || !dom.wiActivationOverrideDialog.open) {
+                e.preventDefault();
+                closeWiActivationOverrideDialog();
+            }
+        });
+    }
+    if (dom.wiActivationOverrideDialog) {
+        dom.wiActivationOverrideDialog.addEventListener('click', function(e) {
+            if (e.target === dom.wiActivationOverrideDialog) closeWiActivationOverrideDialog();
+        });
+    }
+    if (dom.wiActivationOverrideOptions) {
+        dom.wiActivationOverrideOptions.addEventListener('click', function(e) {
+            var option = e.target.closest('[data-wi-override]');
+            if (!option) return;
+            chooseWorldInfoActivationOverride(option.getAttribute('data-wi-override'));
+        });
+    }
 
     // Settings modal
     var SETTINGS_TAB_STORAGE_KEY = 'opentavern-settings-tab';
@@ -30988,6 +31419,7 @@ function bindEvents() {
             } catch (e) {
                 console.warn('导入角色卡内嵌世界书失败（不影响角色导入）:', e);
             }
+            applyPreferredWorldInfoActivationOverride(conv);
 
             var greetingMessage = createGreetingMessage(character, false);
             if (greetingMessage) conv.messages.push(greetingMessage);
@@ -31244,6 +31676,10 @@ function bindEvents() {
             }
             if (typeof isOnboardingOpen === 'function' && isOnboardingOpen()) {
                 if (typeof completeOnboarding === 'function') completeOnboarding();
+                return;
+            }
+            if (dom.wiActivationOverrideDialog && (dom.wiActivationOverrideDialog.open || dom.wiActivationOverrideDialog.classList.contains('is-fallback-open'))) {
+                closeWiActivationOverrideDialog();
                 return;
             }
             if (!dom.worldBookModal.classList.contains('hidden')) closeWorldBookModal();

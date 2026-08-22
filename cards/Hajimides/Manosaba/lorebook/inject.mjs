@@ -1,7 +1,10 @@
 /**
  * Inject Manosaba lorebook entries into solo cards, the set card, and the
  * standalone WorldInfo file. Idempotent: only touches character_book and
- * extensions.world (plus the set card's leftover 千早爱音 example).
+ * extensions.world / extensions.opentavern (plus the set card's leftover
+ * 千早爱音 example). Solo cards also get
+ * extensions.opentavern.defaultWorldInfoActivationOverride = "constant"
+ * so a first imported solo chat activates the shared lorebook as always-on.
  *
  * Usage (from repo root or this folder):
  *   node cards/Hajimides/Manosaba/lorebook/inject.mjs
@@ -163,6 +166,14 @@ function ensureExtensions(obj) {
   obj.extensions.world = WORLD_NAME;
 }
 
+function ensureSoloOpenTavernDefaults(obj) {
+  ensureExtensions(obj);
+  if (!obj.extensions.opentavern || typeof obj.extensions.opentavern !== 'object' || Array.isArray(obj.extensions.opentavern)) {
+    obj.extensions.opentavern = {};
+  }
+  obj.extensions.opentavern.defaultWorldInfoActivationOverride = 'constant';
+}
+
 function fixSetExampleText(text) {
   return String(text || '').replace(/千早爱音\/爱音/g, '樱羽艾玛/艾玛').replace(/千早爱音/g, '樱羽艾玛');
 }
@@ -182,7 +193,7 @@ function injectSolo(source) {
       name: WORLD_NAME,
       entries
     };
-    ensureExtensions(card.data);
+    ensureSoloOpenTavernDefaults(card.data);
 
     if (card.data.description !== beforeDesc || card.data.first_mes !== beforeFirst) {
       throw new Error(`Refusing to write ${meta.file}: description/first_mes changed unexpectedly`);
