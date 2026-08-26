@@ -54,6 +54,9 @@ tailwind.config = {
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
+    --ot-chat-header-h: 3.5rem;
+    --ot-composer-h: 5.75rem;
+    --ot-frontend-viewport-h: 70dvh;
 }
 @supports (height: 100dvh) {
     :root {
@@ -299,6 +302,65 @@ body.has-custom-background #backgroundImportBtn {
 .msg-bubble .ot-inline-html-widget { white-space: normal; margin: 0.55em 0; max-width: 100%; overflow-x: auto; }
 .ot-frontend-frame-autorun { border: 0; background: transparent; margin: 0.45em 0; border-radius: 12px; overflow: hidden; }
 .ot-frontend-frame-autorun .ot-frontend-frame-iframe { min-height: 72px; height: 140px; }
+.ot-frontend-frame-viewport {
+    width: 100%;
+    max-width: 100%;
+    margin-block: 0.35em 0.55em;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #0a0a1a;
+}
+.ot-frontend-frame-viewport .ot-frontend-frame-iframe {
+    display: block;
+    width: 100%;
+    min-height: 420px;
+    height: var(--ot-frontend-viewport-h, 70dvh);
+    max-height: none;
+    border: 0;
+    background: transparent;
+}
+.ot-frontend-frame-viewport.ot-frontend-frame-collapsed .ot-frontend-frame-iframe {
+    min-height: 72px;
+    height: 140px;
+}
+.ot-frontend-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    background: rgba(12,10,22,0.62);
+    color: rgb(161 161 170);
+    font-size: 11px;
+    line-height: 1.35;
+}
+.ot-frontend-chrome-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ot-frontend-chrome-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ot-frontend-chrome-btn {
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+    color: rgb(228 228 231);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.ot-frontend-chrome-btn:hover { background: rgba(255,255,255,0.12); }
+.ot-frontend-chrome-btn:focus-visible { outline: 2px solid #fde68a; outline-offset: 2px; }
+.ot-frontend-chrome-btn-primary {
+    border-color: rgba(245,158,11,0.42);
+    background: rgba(245,158,11,0.16);
+    color: rgb(253 230 138);
+}
+@media (max-width: 767px) {
+    .ot-frontend-frame-viewport:not(.ot-frontend-frame-collapsed) {
+        position: sticky;
+        top: 0;
+        z-index: 6;
+    }
+}
 .msg-attachments { display: grid; gap: 8px; margin-top: 10px; white-space: normal; }
 .msg-attachment-image { display: block; width: min(100%, 420px); max-height: 520px; object-fit: contain; border-radius: 14px; border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.18); }
 .msg-attachment-caption { font-size: 10px; line-height: 1.35; color: rgba(161,161,170,0.9); white-space: normal; word-break: break-word; }
@@ -350,6 +412,7 @@ body.has-custom-background #backgroundImportBtn {
 .ot-frontend-frame-revoke { border: 1px solid rgba(248,113,113,0.28); color: rgb(248 113 113); background: rgba(248,113,113,0.08); }
 .ot-frontend-frame-revoke:hover { background: rgba(248,113,113,0.16); }
 .ot-frontend-frame-iframe { display: block; width: 100%; min-height: 96px; height: 180px; border: 0; background: transparent; }
+.ot-frontend-frame-viewport .ot-frontend-frame-iframe { max-height: none; }
 /* Per-message token usage (display-only; data may exist on msg.usage regardless) */
 .msg-token-meta {
     display: flex;
@@ -13455,7 +13518,7 @@ function collectCharacterCardDiagnosticStrings(value, path, rows, depth) {
 function findUnknownCardMacros(text) {
     var known = Object.create(null);
     [
-        'char', 'user', 'match', 'get_message_variable', 'getvar', 'outlet', 'random', 'roll', 'pick',
+        'char', 'user', 'match', 'get_message_variable', 'getvar', 'format_message_variable', 'outlet', 'random', 'roll', 'pick',
         'time', 'date', 'weekday', 'isotime', 'isodate', 'lastmessage', 'lastusermessage', 'model', 'api'
     ].forEach(function(name) { known[name] = true; });
     var unknown = [], seen = Object.create(null), match;
@@ -13674,8 +13737,38 @@ function stripMvuControlBlocks(text) {
         .trim();
 }
 
+function lookupWorldInfoEntryContent(conv, name) {
+    var needle = String(name || '').trim();
+    if (!needle || !conv || typeof collectMvuWorldBookEntries !== 'function') return '';
+    var rows = collectMvuWorldBookEntries(conv);
+    var exact = null, partial = null;
+    rows.forEach(function(row) {
+        if (!row || !row.entry) return;
+        var label = getMvuEntryLabel(row.entry);
+        var keys = row.entry.keys || row.entry.key || [];
+        var keyText = Array.isArray(keys) ? keys.join('\n') : String(keys || '');
+        if (label === needle || keyText === needle) exact = row;
+        else if (!partial && (label.indexOf(needle) >= 0 || keyText.indexOf(needle) >= 0)) partial = row;
+    });
+    var match = exact || partial;
+    return match ? String(match.entry.content || '') : '';
+}
+
 function parseDeclarativeTemplateSubset(text) {
-    var source = String(text || '');
+    var locals = Object.create(null);
+    var source = String(text || '').replace(/<%_([\s\S]*?)_%>/g, function(full, body) {
+        var raw = String(body || '').trim();
+        var assign = raw.match(/^(?:if\s*\(\s*typeof\s+[A-Za-z_$][\w$]*\s*===\s*['"]undefined['"]\s*\)\s*)?(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*getvar\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*;?\s*$/);
+        if (!assign) return full;
+        locals[assign[1]] = { path: assign[3], fallback: assign[5] || '' };
+        return '';
+    });
+    Object.keys(locals).forEach(function(name) {
+        var info = locals[name];
+        var re = new RegExp('([\\s(,])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s*(===|!==|==|!=))', 'g');
+        var fallbackArg = info.fallback ? ", { defaults: '" + info.fallback.replace(/['\\]/g, '\\$&') + "' }" : '';
+        source = source.replace(re, '$1getvar(\'' + info.path + '\'' + fallbackArg + ')');
+    });
     var diagnostics = [];
     if (source.length > 100000) {
         return { supported: false, nodes: [], diagnostics: [{ level: 'unsupported', code: 'template-input-limit', message: '模板超过 100000 字符上限' }] };
@@ -13698,9 +13791,12 @@ function parseDeclarativeTemplateSubset(text) {
         if (match.index > cursor && !append({ type: 'text', value: source.slice(cursor, match.index) })) break;
         var marker = match[1];
         var body = String(match[2] || '').replace(/[_-]\s*$/, '').trim();
-        var interpolation = body.match(/^(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\1\s*\)$/i);
-        if ((marker === '=' || marker === '-' || interpolation) && interpolation) {
-            if (!append({ type: 'value', path: interpolation[2] })) break;
+        var interpolation = body.match(/^(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\1\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\3\s*\})?\s*\)$/i);
+        var getwiMatch = body.match(/^(?:await\s+)?getwi\s*\(\s*(?:null|undefined|''|"")?\s*,\s*(["'])([^"']+)\1\s*(?:,[\s\S]*)?\)$/i);
+        if (getwiMatch) {
+            if (!append({ type: 'worldinfo', name: getwiMatch[2] })) break;
+        } else if ((marker === '=' || marker === '-' || interpolation) && interpolation) {
+            if (!append({ type: 'value', path: interpolation[2], fallback: interpolation[4] || '' })) break;
         } else {
             var condition = body.match(/^if\s*\(([\s\S]+)\)\s*\{?\s*$/i);
             if (condition) {
@@ -13737,34 +13833,39 @@ function parseDeclarativeTemplateSubset(text) {
 }
 
 function evaluateDeclarativeTemplateCondition(expression, data) {
-    var match = String(expression || '').trim().match(/^(!\s*)?(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\2\s*\)\s*(?:(===|!==|==|!=|>=|<=|>|<)\s*([\s\S]+))?$/i);
+    var match = String(expression || '').trim().match(/^(!\s*)?(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*(?:(===|!==|==|!=|>=|<=|>|<)\s*([\s\S]+))?$/i);
     if (!match) return { supported: false, value: false };
     var left = getMvuPathValue(data, match[3]);
+    if (typeof left === 'undefined' && match[5] != null && match[5] !== '') left = match[5];
     var value;
-    if (!match[4]) {
+    if (!match[6]) {
         value = !!left;
     } else {
-        var right = parseMvuLiteral(match[5]);
+        var right = parseMvuLiteral(match[7]);
         if (typeof right === 'undefined' || (right !== null && typeof right === 'object')) return { supported: false, value: false };
-        if (match[4] === '===' || match[4] === '==') value = left === right;
-        else if (match[4] === '!==' || match[4] === '!=') value = left !== right;
-        else if (match[4] === '>=') value = left >= right;
-        else if (match[4] === '<=') value = left <= right;
-        else if (match[4] === '>') value = left > right;
+        if (match[6] === '===' || match[6] === '==') value = left === right;
+        else if (match[6] === '!==' || match[6] === '!=') value = left !== right;
+        else if (match[6] === '>=') value = left >= right;
+        else if (match[6] === '<=') value = left <= right;
+        else if (match[6] === '>') value = left > right;
         else value = left < right;
     }
     return { supported: true, value: match[1] ? !value : value };
 }
 
-function renderDeclarativeTemplateSubset(text, data) {
+function renderDeclarativeTemplateSubset(text, data, options) {
     var source = String(text || '');
     var current = normalizeMvuData(data);
     var parsed = parseDeclarativeTemplateSubset(source);
     if (!parsed.supported) return { output: source, supported: false, diagnostics: parsed.diagnostics };
     var diagnostics = [];
-    function serialize(path) {
+    var conv = options && options.conv;
+    function serialize(path, fallback) {
         var value = getMvuPathValue(current, String(path || '').trim());
-        if (typeof value === 'undefined') return '';
+        if (typeof value === 'undefined') {
+            if (fallback != null && fallback !== '') return String(fallback);
+            return '';
+        }
         if (value === null) return 'null';
         if (typeof value === 'string') return value;
         if (typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -13775,7 +13876,8 @@ function renderDeclarativeTemplateSubset(text, data) {
         for (var i = 0; i < nodes.length; i++) {
             var node = nodes[i];
             if (node.type === 'text') output += node.value;
-            else if (node.type === 'value') output += serialize(node.path);
+            else if (node.type === 'value') output += serialize(node.path, node.fallback);
+            else if (node.type === 'worldinfo') output += typeof lookupWorldInfoEntryContent === 'function' ? lookupWorldInfoEntryContent(conv, node.name) : '';
             else if (node.type === 'if') {
                 var condition = evaluateDeclarativeTemplateCondition(node.condition, current);
                 if (!condition.supported) {
@@ -13793,17 +13895,21 @@ function renderDeclarativeTemplateSubset(text, data) {
     }
     var output = renderNodes(parsed.nodes);
     if (diagnostics.length) return { output: source, supported: false, diagnostics: diagnostics };
-    output = output.replace(/\{\{(?:get_message_variable|getvar)::([^}]+)\}\}/gi, function(_, path) { return serialize(path); });
+    output = output.replace(/\{\{(?:get_message_variable|getvar|format_message_variable)::([^}]+)\}\}/gi, function(_, path) { return serialize(path); });
     return { output: output, supported: true, diagnostics: [] };
 }
 
-function replaceMvuPromptMacrosInData(text, data) {
-    return renderDeclarativeTemplateSubset(text, data).output;
+function replaceMvuPromptMacrosInData(text, data, options) {
+    return renderDeclarativeTemplateSubset(text, data, options).output;
 }
 
 function replaceMvuPromptMacros(text, conv) {
-    if (!conv || !conv.mvu) return String(text || '');
-    return replaceMvuPromptMacrosInData(text, getMvuDataForMessage(conv, null));
+    var source = String(text || '');
+    if (!source) return '';
+    var needsTemplate = /<%|format_message_variable|getwi\s*\(/i.test(source);
+    if (!conv || (!conv.mvu && !needsTemplate)) return source;
+    var data = conv.mvu ? getMvuDataForMessage(conv, null) : createEmptyMvuData();
+    return replaceMvuPromptMacrosInData(source, data, { conv: conv });
 }
 
 function splitMvuArguments(source) {
@@ -27417,6 +27523,8 @@ var frontendMountedFrames = Object.create(null);
 var frontendVariableWriters = Object.create(null);
 var frontendFrameSequence = 0;
 var frontendRuntimeListenerBound = false;
+var frontendViewportResizeBound = false;
+var frontendViewportCollapsed = Object.create(null);
 var frontendEventNames = {
     APP_READY: 'APP_READY',
     CHAT_CHANGED: 'CHAT_CHANGED',
@@ -27503,6 +27611,7 @@ var frontendRpcCapabilityMap = Object.freeze({
     replaceMvuData: ['variables.write.current'],
     replaceVariables: ['variables.write.current'],
     updateVariablesWith: ['variables.write.current'],
+    patchMvuData: ['variables.write.current'],
     substituteMacros: ['macros.substitute'],
     eventOn: ['events.subscribe'],
     eventOnce: ['events.subscribe'],
@@ -27578,7 +27687,31 @@ function assertFrontendRpcCapability(entry, method) {
 
 function normalizeFrontendEventName(name) {
     var value = String(name || '').trim();
-    return value.length > 0 && value.length <= 120 ? value : '';
+    if (!value || value.length > 120) return '';
+    var aliases = {
+        message_received: 'MESSAGE_RECEIVED',
+        message_sent: 'MESSAGE_SENT',
+        message_updated: 'MESSAGE_UPDATED',
+        message_edited: 'MESSAGE_UPDATED',
+        message_deleted: 'MESSAGE_DELETED',
+        message_swiped: 'MESSAGE_SWIPED',
+        generation_started: 'GENERATION_STARTED',
+        generation_ended: 'GENERATION_ENDED',
+        chat_changed: 'CHAT_CHANGED',
+        app_ready: 'APP_READY',
+        MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
+        MESSAGE_SENT: 'MESSAGE_SENT',
+        MESSAGE_UPDATED: 'MESSAGE_UPDATED',
+        MESSAGE_DELETED: 'MESSAGE_DELETED',
+        MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+        GENERATION_STARTED: 'GENERATION_STARTED',
+        GENERATION_ENDED: 'GENERATION_ENDED',
+        CHAT_CHANGED: 'CHAT_CHANGED',
+        APP_READY: 'APP_READY'
+    };
+    if (aliases[value]) return aliases[value];
+    var upper = value.toUpperCase();
+    return aliases[upper] || value;
 }
 
 function filterFrontendEventDetailForEntry(name, detail, entry) {
@@ -28226,6 +28359,131 @@ function splitAssistantMessageSegments(text) {
     return segments.length ? segments : [{ type: 'text', value: raw }];
 }
 
+function isViewportFrontend(source) {
+    var raw = String(source || '');
+    if (!raw) return false;
+    var hasViewport = /(?:min-)?height\s*:\s*100(?:d|s|l)?vh\b|\b100(?:d|s|l)?vh\b|\bcalc\(\s*100(?:d|s|l)?vh/i.test(raw);
+    var hasFixedChrome = /position\s*:\s*fixed/i.test(raw) && (/top\s*:\s*0|bottom\s*:\s*0|inset\s*:\s*0|\bcalc\(\s*100(?:d|s|l)?vh/i.test(raw));
+    return hasViewport && hasFixedChrome;
+}
+
+function frontendNeedsHostComposerBridge(source) {
+    var raw = String(source || '');
+    return /#send_textarea|#send_but|sendToAI|getAllVariables|Mvu\.patch|message_received|\.mes\[/i.test(raw);
+}
+
+function getFrontendViewportFrameHeightPx() {
+    var host = document.getElementById('messagesContainer');
+    if (host && host.clientHeight >= 280) return Math.max(420, host.clientHeight - 96);
+    var vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 640;
+    var header = document.getElementById('chatTopBar');
+    var composer = document.querySelector('#chatView .ot-composer');
+    var headerH = header ? header.getBoundingClientRect().height : 56;
+    var composerH = composer ? composer.getBoundingClientRect().height : 88;
+    return Math.max(420, Math.round(vh - headerH - composerH - 12));
+}
+
+function applyFrontendViewportFrameHeight(frame) {
+    if (!frame) return;
+    var height = getFrontendViewportFrameHeightPx();
+    frame.style.height = height + 'px';
+    frame.style.minHeight = '420px';
+    frame.style.maxHeight = 'none';
+}
+
+function bindFrontendViewportResize() {
+    if (frontendViewportResizeBound) return;
+    frontendViewportResizeBound = true;
+    function relayout() {
+        Object.keys(frontendMountedFrames).forEach(function(token) {
+            var entry = frontendFrameSources[token];
+            var frame = frontendMountedFrames[token];
+            if (!entry || !frame || !entry.viewportFrontend || frontendViewportCollapsed[entry.sourceHash]) return;
+            applyFrontendViewportFrameHeight(frame);
+        });
+    }
+    window.addEventListener('resize', relayout);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', relayout);
+}
+
+function setFrontendViewportCollapsed(token, collapsed) {
+    var entry = frontendFrameSources[String(token || '')];
+    if (!entry) return;
+    frontendViewportCollapsed[entry.sourceHash] = !!collapsed;
+    var frame = frontendMountedFrames[entry.token];
+    var wrap = frame && (frame.closest('.ot-frontend-frame-viewport') || frame.parentElement);
+    if (wrap && wrap.classList) {
+        if (collapsed) wrap.classList.add('ot-frontend-frame-collapsed');
+        else wrap.classList.remove('ot-frontend-frame-collapsed');
+    }
+    if (!frame) return;
+    if (collapsed) {
+        frame.style.height = '';
+        frame.style.minHeight = '';
+        frame.style.maxHeight = '';
+    } else {
+        applyFrontendViewportFrameHeight(frame);
+    }
+    var toggle = wrap && wrap.querySelector('[data-action="frontend-viewport-toggle"]');
+    if (toggle) toggle.textContent = collapsed ? '展开' : '收起';
+    var title = wrap && wrap.querySelector('.ot-frontend-chrome-title');
+    if (title) title.textContent = collapsed ? '卡应用已收起' : '卡应用';
+}
+
+function decorateFrontendFrameMount(container, frame, entry, options) {
+    var viewport = isViewportFrontend(entry.source);
+    entry.viewportFrontend = viewport;
+    if (frame) frame.setAttribute('allow', 'fullscreen');
+    var showEnable = !!(options && options.showEnable);
+    if (!viewport) {
+        if (showEnable && frontendNeedsHostComposerBridge(entry.source)) {
+            var bar = document.createElement('div');
+            bar.className = 'ot-frontend-chrome';
+            var enable = document.createElement('button');
+            enable.type = 'button';
+            enable.className = 'ot-frontend-chrome-btn ot-frontend-chrome-btn-primary';
+            enable.setAttribute('data-action', 'frontend-trust');
+            enable.setAttribute('data-frontend-token', entry.token);
+            enable.textContent = '启用完整卡功能';
+            bar.appendChild(enable);
+            container.insertBefore(bar, frame);
+        }
+        return;
+    }
+    container.classList.add('ot-frontend-frame-viewport');
+    var collapsed = !!frontendViewportCollapsed[entry.sourceHash];
+    if (collapsed) container.classList.add('ot-frontend-frame-collapsed');
+    else applyFrontendViewportFrameHeight(frame);
+    bindFrontendViewportResize();
+    if (options && options.skipChrome) return;
+    var chrome = document.createElement('div');
+    chrome.className = 'ot-frontend-chrome';
+    var title = document.createElement('span');
+    title.className = 'ot-frontend-chrome-title';
+    title.textContent = collapsed ? '卡应用已收起' : '卡应用';
+    var actions = document.createElement('div');
+    actions.className = 'ot-frontend-chrome-actions';
+    if (showEnable) {
+        var enableBtn = document.createElement('button');
+        enableBtn.type = 'button';
+        enableBtn.className = 'ot-frontend-chrome-btn ot-frontend-chrome-btn-primary';
+        enableBtn.setAttribute('data-action', 'frontend-trust');
+        enableBtn.setAttribute('data-frontend-token', entry.token);
+        enableBtn.textContent = '启用完整卡功能';
+        actions.appendChild(enableBtn);
+    }
+    var toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'ot-frontend-chrome-btn';
+    toggleBtn.setAttribute('data-action', 'frontend-viewport-toggle');
+    toggleBtn.setAttribute('data-frontend-token', entry.token);
+    toggleBtn.textContent = collapsed ? '展开' : '收起';
+    actions.appendChild(toggleBtn);
+    chrome.appendChild(title);
+    chrome.appendChild(actions);
+    container.insertBefore(chrome, frame);
+}
+
 function extractFrontendSource(text) {
     var raw = String(text || '').trim();
     var fence = raw.match(/^(`{3,})(?:html?|xml)?[ \t]*\r?\n?([\s\S]*?)\r?\n?\1$/i);
@@ -28380,24 +28638,32 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
         'function requireCapability(name){if(capabilities[name]!==true)throw new Error("Runtime capability denied: "+name);}' +
         'function sendHost(message){if(runtimeLevel==="L3"){if(hostPort)hostPort.postMessage(message);else hostQueue.push(message);}else parent.postMessage(message,"*");}' +
         'function call(method,args){return new Promise(function(resolve,reject){var id=token+"-"+(++seq);var timer=setTimeout(function(){delete pending[id];reject(new Error("RPC timeout"));},6000);pending[id]={resolve:resolve,reject:reject,timer:timer};sendHost({type:"ot-frontend-rpc",token:token,id:id,method:method,args:Array.isArray(args)?args:[]});});}' +
-        'function subscribe(name,callback,once){name=String(name||"");if(!name||typeof callback!=="function")return function(){};(eventHandlers[name]||(eventHandlers[name]=[])).push({callback:callback,once:!!once});call(once?"eventOnce":"eventOn",[name]);return function(){var list=eventHandlers[name]||[];eventHandlers[name]=list.filter(function(item){return item.callback!==callback;});};}' +
-        'function dispatchEventToCard(name,detail){try{dispatchEvent(new CustomEvent(name,{detail:detail}));}catch(_){}var list=(eventHandlers[name]||[]).slice();list.forEach(function(item){try{item.callback(detail);}catch(error){setTimeout(function(){throw error;},0);}if(item.once){var current=eventHandlers[name]||[];eventHandlers[name]=current.filter(function(row){return row!==item;});}});}' +
+        'var eventAliases={message_received:"MESSAGE_RECEIVED",message_sent:"MESSAGE_SENT",message_updated:"MESSAGE_UPDATED",message_edited:"MESSAGE_UPDATED",message_deleted:"MESSAGE_DELETED",message_swiped:"MESSAGE_SWIPED",generation_started:"GENERATION_STARTED",generation_ended:"GENERATION_ENDED",chat_changed:"CHAT_CHANGED",app_ready:"APP_READY"};' +
+        'function canonicalEvent(name){name=String(name||"");return eventAliases[name]||eventAliases[String(name).toLowerCase()]||name;}' +
+        'function subscribe(name,callback,once){name=canonicalEvent(name);if(!name||typeof callback!=="function")return function(){};(eventHandlers[name]||(eventHandlers[name]=[])).push({callback:callback,once:!!once});call(once?"eventOnce":"eventOn",[name]).catch(function(){});return function(){var list=eventHandlers[name]||[];eventHandlers[name]=list.filter(function(item){return item.callback!==callback;});};}' +
+        'function dispatchEventToCard(name,detail){name=canonicalEvent(name);try{dispatchEvent(new CustomEvent(name,{detail:detail}));}catch(_){}var lower=String(name||"").toLowerCase();if(lower&&lower!==name){try{dispatchEvent(new CustomEvent(lower,{detail:detail}));}catch(_){}}var list=(eventHandlers[name]||[]).slice();list.forEach(function(item){try{item.callback(detail);}catch(error){setTimeout(function(){throw error;},0);}if(item.once){var current=eventHandlers[name]||[];eventHandlers[name]=current.filter(function(row){return row!==item;});}});}' +
         'function syncLocalMvu(){try{window.mvu=variables&&variables.stat_data?variables.stat_data:variables;}catch(_){}}' +
         'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
         'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3")handleHostData(data);});' +
         'function resize(){var h=Math.max(document.documentElement.scrollHeight||0,document.body&&document.body.scrollHeight||0);sendHost({type:"ot-frontend-resize",token:token,height:h});}' +
-        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);}};' +
+        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);}};' +
         'window.TavernHelper=window.OpenTavernFrontend;window.TH=window.TavernHelper;' +
-        'window.Mvu={getMvuData:function(){requireCapability("variables.read");return variables;},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update",SINGLE_VARIABLE_UPDATED:"mag_variable_updated"}};window.MVU=window.Mvu;' +
+        'window.Mvu={getMvuData:function(){requireCapability("variables.read");return variables;},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},patch:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update",SINGLE_VARIABLE_UPDATED:"mag_variable_updated"}};window.MVU=window.Mvu;' +
         'window.eventOn=window.OpenTavernFrontend.eventOn;window.eventOnce=window.OpenTavernFrontend.eventOnce;window.eventEmit=window.OpenTavernFrontend.eventEmit;' +
         'try{var memoryStore=function(){var map=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(map,k)?map[k]:null;},setItem:function(k,v){map[String(k)]=String(v);},removeItem:function(k){delete map[String(k)];},clear:function(){map=Object.create(null);},key:function(i){return Object.keys(map)[i]||null;},get length(){return Object.keys(map).length;}};};Object.defineProperty(window,"localStorage",{configurable:true,value:memoryStore()});Object.defineProperty(window,"sessionStorage",{configurable:true,value:memoryStore()});}catch(_storageErr){}' +
         'window.getAllVariables=function(){requireCapability("variables.read");return variables;};' +
         'window.getvar=function(path){requireCapability("variables.read");path=String(path||"");if(!path)return undefined;if(typeof _!=="undefined"&&_.get)return _.get(variables,path);var parts=path.split("."),cur=variables,i=0;for(;i<parts.length;i++){if(cur==null)return undefined;cur=cur[parts[i]];}return cur;};window.getVar=window.getvar;' +
         'window.triggerSlash=function(text){return call("triggerSlash",[String(text||"")]);};' +
         'syncLocalMvu();' +
-        'var otSendTextarea={_value:"",get value(){return this._value;},set value(next){this._value=String(next==null?"":next);call("setInputText",[this._value]).catch(function(){});},focus:function(){},blur:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},style:{},setAttribute:function(){},getAttribute:function(){return null;}};' +
+        'var otSendTextarea={_value:"",get value(){return this._value;},set value(next){this._value=String(next==null?"":next);call("setInputText",[this._value]).catch(function(){});},focus:function(){},blur:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},style:{},setAttribute:function(){},getAttribute:function(){return null;},click:function(){call("triggerSlash",["/trigger"]).catch(function(){});}};' +
         'window.__OT_SEND_TEXTAREA__=otSendTextarea;' +
-        'window.__OT_PARENT_DOCUMENT__={querySelector:function(sel){sel=String(sel||"");return /send_textarea|#messageInput/i.test(sel)?otSendTextarea:null;},querySelectorAll:function(sel){var node=this.querySelector(sel);return node?[node]:[];},getElementById:function(id){return String(id||"")==="send_textarea"||String(id||"")==="messageInput"?otSendTextarea:null;}};' +
+        'function otComposerNode(sel){sel=String(sel||"");if(/send_textarea|#messageInput/i.test(sel))return document.getElementById("send_textarea")||otSendTextarea;if(/send_but|send_button|#send_but|title\\*=.*Send/i.test(sel))return document.getElementById("send_but")||otSendTextarea;return null;}' +
+        'window.__OT_PARENT_DOCUMENT__={querySelector:function(sel){return otComposerNode(sel);},querySelectorAll:function(sel){var node=this.querySelector(sel);return node?[node]:[];},getElementById:function(id){return otComposerNode(String(id||""));}};' +
+        'function installComposerBridge(){if(document.getElementById("send_textarea"))return;var host=document.body||document.documentElement;if(!host)return;var hide="position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";var ta=document.createElement("textarea");ta.id="send_textarea";ta.setAttribute("aria-hidden","true");ta.tabIndex=-1;ta.style.cssText=hide;var btn=document.createElement("button");btn.id="send_but";btn.type="button";btn.setAttribute("aria-hidden","true");btn.tabIndex=-1;btn.style.cssText=hide;ta.addEventListener("input",function(){call("setInputText",[ta.value]).catch(function(){});});btn.addEventListener("click",function(){call("triggerSlash",["/trigger"]).catch(function(){});});host.appendChild(ta);host.appendChild(btn);}' +
+        'function syncMesShim(messages){var host=document.getElementById("ot-st-mes-shim");if(!host){host=document.createElement("div");host.id="ot-st-mes-shim";host.setAttribute("aria-hidden","true");host.style.cssText="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;";(document.body||document.documentElement).appendChild(host);}host.textContent="";(Array.isArray(messages)?messages:[]).forEach(function(msg){if(!msg||msg.role==="user"||msg.role==="system")return;var mes=document.createElement("div");mes.className="mes";mes.setAttribute("is_user","false");var text=document.createElement("div");text.className="mes_text";text.textContent=String(msg.content||msg.message||"");mes.appendChild(text);host.appendChild(mes);});}' +
+        'function refreshMesShim(){call("getChatMessages",[{limit:30}]).then(syncMesShim).catch(function(){});}' +
+        'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){installComposerBridge();refreshMesShim();});else{installComposerBridge();refreshMesShim();}' +
+        'subscribe("MESSAGE_RECEIVED",function(){refreshMesShim();});' +
         'window.waitGlobalInitialized=function(name){return window[String(name||"")]?Promise.resolve(window[String(name||"")]):new Promise(function(resolve,reject){var elapsed=0,timer=setInterval(function(){var value=window[String(name||"")];if(value){clearInterval(timer);resolve(value);return;}elapsed+=25;if(elapsed>=6000){clearInterval(timer);reject(new Error("Global initialization timeout: "+name));}},25);});};' +
         'window.errorCatched=function(fn){return function(){try{return Promise.resolve(typeof fn==="function"?fn.apply(this,arguments):fn).catch(function(error){console.error(error);});}catch(error){console.error(error);}};};' +
         'window.tavern_events={APP_READY:"APP_READY",CHAT_CHANGED:"CHAT_CHANGED",MESSAGE_SENT:"MESSAGE_SENT",MESSAGE_RECEIVED:"MESSAGE_RECEIVED",MESSAGE_UPDATED:"MESSAGE_UPDATED",MESSAGE_DELETED:"MESSAGE_DELETED",MESSAGE_SWIPED:"MESSAGE_SWIPED",GENERATION_STARTED:"GENERATION_STARTED",GENERATION_ENDED:"GENERATION_ENDED"};' +
@@ -28483,6 +28749,8 @@ window.OpenTavernRuntimeDiagnostics = Object.freeze({
     loadBundledCompatSources: loadFrontendBundledCompatSources,
     downloadPinnedClosure: downloadFrontendPinnedClosure,
     cachePinnedClosure: cacheFrontendPinnedClosure,
+    isViewportFrontend: isViewportFrontend,
+    getFrontendViewportFrameHeightPx: getFrontendViewportFrameHeightPx,
     buildFrontendFrameDocument: buildFrontendFrameDocument,
     rewriteFrontendParentDocumentCompat: rewriteFrontendParentDocumentCompat,
     applyMvuContent: applyMvuContent,
@@ -28774,6 +29042,14 @@ function handleFrontendRpc(event, entry, data) {
             result = replaceFrontendCurrentMessageVariables(entry, nextVariables);
             break;
         }
+        case 'patchMvuData': {
+            var patchOps = data.args && data.args[0];
+            if (!Array.isArray(patchOps)) throw new Error('Mvu.patch expects an array of operations');
+            var patchCurrent = getFrontendRpcVariableData(entry);
+            var patchResult = applyMvuJsonPatchToMvuData(patchCurrent, patchOps);
+            result = replaceFrontendCurrentMessageVariables(entry, patchResult.data || patchCurrent);
+            break;
+        }
         case 'substituteMacros': result = substituteFrontendMacros(data.args && data.args[0] || '', entry); break;
         case 'eventOn': {
             var onName = normalizeFrontendEventName(data.args && data.args[0]);
@@ -28849,12 +29125,18 @@ function handleFrontendRuntimeData(entry, data, reply) {
     }
     if (data.type === 'ot-frontend-resize') {
         var frame = frontendMountedFrames[entry.token];
+        if (entry.viewportFrontend && !frontendViewportCollapsed[entry.sourceHash]) {
+            applyFrontendViewportFrameHeight(frame);
+            return;
+        }
         var height = Math.max(96, Math.min(900, Number(data.height) || 180));
         if (frame) frame.style.height = height + 'px';
         return;
     }
     if (data.type !== 'ot-frontend-rpc') return;
-    handleFrontendRpc(null, entry, data).then(function(result) {
+    Promise.resolve().then(function() {
+        return handleFrontendRpc(null, entry, data);
+    }).then(function(result) {
         reply({ type: 'ot-frontend-rpc-result', token: entry.token, id: data.id, ok: true, result: result });
     }).catch(function(error) {
         reply({ type: 'ot-frontend-rpc-result', token: entry.token, id: data.id, ok: false, error: error && error.message || String(error) });
@@ -28905,6 +29187,7 @@ function mountFrontendFrames(root) {
         var frame = document.createElement('iframe');
         frame.className = 'ot-frontend-frame-iframe';
         frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('allow', 'fullscreen');
         frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
         var rpcContext = getFrontendRpcContext(entry);
         var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
@@ -28978,12 +29261,20 @@ function mountFrontendFrames(root) {
             toolbar.appendChild(actions);
             mounted.appendChild(toolbar);
             mounted.appendChild(frame);
+            decorateFrontendFrameMount(mounted, frame, entry, { skipChrome: true });
             placeholder.replaceWith(mounted);
         } else if (autorun && !trusted) {
             var wrap = document.createElement('div');
             wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
             wrap.appendChild(frame);
+            decorateFrontendFrameMount(wrap, frame, entry, { showEnable: true });
             placeholder.replaceWith(wrap);
+        } else if (isViewportFrontend(entry.source)) {
+            var trustedWrap = document.createElement('div');
+            trustedWrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+            trustedWrap.appendChild(frame);
+            decorateFrontendFrameMount(trustedWrap, frame, entry, { showEnable: false });
+            placeholder.replaceWith(trustedWrap);
         } else {
             placeholder.replaceWith(frame);
         }
@@ -29177,12 +29468,12 @@ async function requestFrontendFrameTrust(token) {
             },
             {
                 id: 'variableWrite',
-                checked: false,
+                checked: isViewportFrontend(entry.source) && /Mvu\.patch/.test(entry.source),
                 label: '额外允许修改承载该前端的当前 assistant 消息 MVU 变量。写入会保存到对话；撤销只阻止后续写入，不自动回滚历史数据。'
             },
             {
                 id: 'bundledCompat',
-                checked: false,
+                checked: /_\.(?:get|set)\s*\(/.test(entry.source),
                 label: '可选 L1：注入应用内固定的 lodash / jQuery。这张卡通常不需要；失败时会自动退回安全模式。'
             }
         ];
@@ -30757,6 +31048,14 @@ function bindEvents() {
         var frontendTrustBtn = e.target.closest('[data-action="frontend-trust"]');
         if (frontendTrustBtn) {
             requestFrontendFrameTrust(frontendTrustBtn.getAttribute('data-frontend-token'));
+            return;
+        }
+        var frontendViewportToggle = e.target.closest('[data-action="frontend-viewport-toggle"]');
+        if (frontendViewportToggle) {
+            var toggleToken = frontendViewportToggle.getAttribute('data-frontend-token');
+            var toggleEntry = frontendFrameSources[toggleToken];
+            var nextCollapsed = !(toggleEntry && frontendViewportCollapsed[toggleEntry.sourceHash]);
+            setFrontendViewportCollapsed(toggleToken, nextCollapsed);
             return;
         }
         var frontendRevokeBtn = e.target.closest('[data-action="frontend-revoke"]');

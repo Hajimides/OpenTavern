@@ -77,12 +77,15 @@ assert.equal(eventResult, true);
 assert.equal(context.events.at(-1).type, 'MESSAGE_SENT');
 assert.equal(context.events.at(-1).detail.messageId, 'u1');
 assert.equal(context.normalizeFrontendEventName('  MESSAGE_RECEIVED  '), 'MESSAGE_RECEIVED');
+assert.equal(context.normalizeFrontendEventName('message_received'), 'MESSAGE_RECEIVED');
 assert.equal(context.normalizeFrontendEventName(''), '');
 
 const bootstrap = context.frontendRuntimeBootstrap('token', 'a1', macroData);
 assert.match(bootstrap, /eventOn/);
 assert.match(bootstrap, /eventOnce/);
 assert.match(bootstrap, /substitudeMacros/);
+assert.match(bootstrap, /patch:function\(ops\)/);
+assert.match(bootstrap, /send_textarea/);
 
 assert.match(source, /case 'eventOn'/);
 assert.match(source, /case 'eventOnce'/);

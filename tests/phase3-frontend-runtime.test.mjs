@@ -28,7 +28,7 @@ const context = {
     escapeHtml: value => String(value || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 };
 vm.createContext(context);
-['hashFrontendText', 'extractFrontendSource', 'extractFrontendNetworkDomains', 'stripFrontendRemoteResources', 'rewriteFrontendParentDocumentCompat', 'frontendRuntimeBootstrap', 'buildFrontendFrameDocument']
+['hashFrontendText', 'extractFrontendSource', 'extractFrontendNetworkDomains', 'stripFrontendRemoteResources', 'rewriteFrontendParentDocumentCompat', 'frontendRuntimeBootstrap', 'buildFrontendFrameDocument', 'isViewportFrontend']
     .forEach(name => vm.runInContext(extractFunction(name), context));
 
 const frontend = '```html\n<!doctype html><html><head><script src="https://cdn.example.invalid/app.js"></script></head><body><h1 id="status">Ready</h1><script>parent.postMessage({secret: true}, "*")</script></body></html>\n```';
@@ -62,6 +62,17 @@ assert.match(source, /window\.triggerSlash=function/);
 assert.match(source, /window\.__OT_PARENT_DOCUMENT__/);
 assert.match(source, /input\.write/);
 assert.match(source, /media\.remote/);
+assert.match(source, /function isViewportFrontend/);
+assert.match(source, /setAttribute\('allow', 'fullscreen'\)/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /patch:function\(ops\)/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /id="send_textarea"/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /id="send_but"/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /canonicalEvent/);
+assert.match(extractFunction('handleFrontendRpc'), /case 'patchMvuData'/);
+assert.match(extractFunction('handleFrontendRuntimeData'), /entry\.viewportFrontend/);
+
+assert.equal(context.isViewportFrontend('<style>body{min-height:100vh}.topbar{position:fixed;top:0}.btm-nav{position:fixed;bottom:0}.page.active{height:calc(100vh - 114px)}</style>'), true);
+assert.equal(context.isViewportFrontend('<div class="status-bar">hp 3</div>'), false);
 
 const rewritten = context.rewriteFrontendParentDocumentCompat(
     "const input = window.parent.document.querySelector('#send_textarea'); parent.document.getElementById('send_textarea');"

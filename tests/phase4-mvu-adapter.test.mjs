@@ -86,6 +86,7 @@ vm.createContext(context);
     'renderDeclarativeTemplateSubset',
     'replaceMvuPromptMacros',
     'replaceMvuPromptMacrosInData',
+    'lookupWorldInfoEntryContent',
     'splitMvuArguments',
     'parseMvuLiteral',
     'parseMvuSetCommands',
@@ -172,6 +173,31 @@ assert.equal(
     '9'
 );
 assert.equal(context.replaceMvuPromptMacros('<%= getvar("stat_data.mood") %>', conversation), 'calm');
+assert.match(context.replaceMvuPromptMacros('{{format_message_variable::stat_data}}', conversation), /"score":9/);
+conversation.character = {
+    name: 'Cos',
+    character_book: {
+        entries: [
+            { comment: '模式_店长', content: 'BOSS_MODE_PROMPT' },
+            { comment: '模式_客户', content: 'CUSTOMER_MODE_PROMPT' }
+        ]
+    }
+};
+assert.match(context.replaceMvuPromptMacros('<%- await getwi(null, \'模式_店长\') %>', conversation), /BOSS_MODE_PROMPT/);
+assert.match(
+    context.replaceMvuPromptMacros(
+        "<%_ if (typeof playerRole === 'undefined') var playerRole = getvar('stat_data.世界.玩家身份', { defaults: '店长' }); _%>\n<%_ if (playerRole === '消费客户') { _%>\n<%- await getwi(null, '模式_客户') %>\n<%_ } else { _%>\n<%- await getwi(null, '模式_店长') %>\n<%_ } _%>",
+        conversation
+    ),
+    /BOSS_MODE_PROMPT/
+);
+assert.doesNotMatch(
+    context.replaceMvuPromptMacros(
+        "<%_ if (typeof playerRole === 'undefined') var playerRole = getvar('stat_data.世界.玩家身份', { defaults: '店长' }); _%>\n<%_ if (playerRole === '消费客户') { _%>\n<%- await getwi(null, '模式_客户') %>\n<%_ } else { _%>\n<%- await getwi(null, '模式_店长') %>\n<%_ } _%>",
+        conversation
+    ),
+    /CUSTOMER_MODE_PROMPT/
+);
 
 const replacement = { stat_data: { stats: { score: 12 } }, display_data: {}, schema: {}, initialized_lorebooks: {} };
 assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', replacement), true);

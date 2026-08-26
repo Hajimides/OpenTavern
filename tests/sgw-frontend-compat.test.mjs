@@ -68,6 +68,7 @@ assert.match(source, /已降级为安全模式/);
 assert.match(source, /listFrontendVendorBaseCandidates/);
 assert.match(extractFunction('handleFrontendRpc'), /case 'setInputText'/);
 assert.match(extractFunction('handleFrontendRpc'), /case 'triggerSlash'/);
+assert.match(extractFunction('handleFrontendRpc'), /case 'patchMvuData'/);
 assert.match(extractFunction('loadFrontendPinnedHostScriptsFromBase'), /redirect: 'follow'/);
 
 const vendorContext = {
