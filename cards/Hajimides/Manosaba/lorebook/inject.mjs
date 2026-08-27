@@ -3,8 +3,8 @@
  * standalone WorldInfo file. Idempotent: only touches character_book and
  * extensions.world / extensions.opentavern (plus the set card's leftover
  * 千早爱音 example). Solo cards also get
- * extensions.opentavern.defaultWorldInfoActivationOverride = "constant"
- * so a first imported solo chat activates the shared lorebook as always-on.
+ * extensions.opentavern.defaultWorldInfoActivationOverride = "off"
+ * so imported and subsequent solo chats start with the shared lorebook forced off.
  *
  * Usage (from repo root or this folder):
  *   node cards/Hajimides/Manosaba/lorebook/inject.mjs
@@ -171,7 +171,7 @@ function ensureSoloOpenTavernDefaults(obj) {
   if (!obj.extensions.opentavern || typeof obj.extensions.opentavern !== 'object' || Array.isArray(obj.extensions.opentavern)) {
     obj.extensions.opentavern = {};
   }
-  obj.extensions.opentavern.defaultWorldInfoActivationOverride = 'constant';
+  obj.extensions.opentavern.defaultWorldInfoActivationOverride = 'off';
 }
 
 function fixSetExampleText(text) {

@@ -57,7 +57,6 @@ vm.createContext(context);
     'applyWorldInfoActivationOverride',
     'isManosabaCollectionCharacter',
     'getPreferredWorldInfoActivationOverride',
-    'characterHasExistingConversation',
     'applyPreferredWorldInfoActivationOverride',
     'getActivatedWorldInfo'
 ].forEach(function(name) {
@@ -150,8 +149,8 @@ Object.keys(sourceCards).forEach(function(cardKey) {
     const card = JSON.parse(fs.readFileSync(path.join(manosabaDir, sourceCards[cardKey].file), 'utf8'));
     assert.equal(
         card.data.extensions.opentavern.defaultWorldInfoActivationOverride,
-        'constant',
-        cardKey + ' solo card should recommend constant world-info override'
+        'off',
+        cardKey + ' solo card should recommend force-off world-info override'
     );
 });
 const ema = JSON.parse(fs.readFileSync(path.join(manosabaDir, 'Sakuraba_Ema.json'), 'utf8'));
@@ -159,7 +158,7 @@ const setCard = JSON.parse(fs.readFileSync(path.join(manosabaDir, 'Manosaba_Set.
 assert.equal(
     !!(setCard.data.extensions && setCard.data.extensions.opentavern && setCard.data.extensions.opentavern.defaultWorldInfoActivationOverride),
     false,
-    'collection card must not force constant activation'
+    'collection card must not force activation override'
 );
 const emaChar = {
     name: ema.data.name,
@@ -173,18 +172,21 @@ const setChar = {
 };
 assert.equal(context.isManosabaCollectionCharacter(emaChar), false);
 assert.equal(context.isManosabaCollectionCharacter(setChar), true);
-assert.equal(context.getPreferredWorldInfoActivationOverride(emaChar), 'constant');
+assert.equal(context.getPreferredWorldInfoActivationOverride(emaChar), 'off');
 assert.equal(context.getPreferredWorldInfoActivationOverride(setChar), 'default');
+const legacyEmaChar = JSON.parse(JSON.stringify(emaChar));
+legacyEmaChar.extensions.opentavern.defaultWorldInfoActivationOverride = 'constant';
+assert.equal(context.getPreferredWorldInfoActivationOverride(legacyEmaChar), 'off', 'legacy constant recommendation is treated as force-off for Manosaba solo cards');
 
 const firstEmaConv = { id: 'ema-first', character: emaChar };
 context.state.conversations = { 'ema-first': firstEmaConv };
 context.applyPreferredWorldInfoActivationOverride(firstEmaConv);
-assert.equal(firstEmaConv.worldInfoActivationOverride, 'constant', 'first solo Manosaba chat uses constant override');
+assert.equal(firstEmaConv.worldInfoActivationOverride, 'off', 'first solo Manosaba chat uses force-off override');
 
 const secondEmaConv = { id: 'ema-second', character: emaChar };
 context.state.conversations['ema-second'] = secondEmaConv;
 context.applyPreferredWorldInfoActivationOverride(secondEmaConv);
-assert.equal(Object.prototype.hasOwnProperty.call(secondEmaConv, 'worldInfoActivationOverride'), false, 'later chats keep default so the first import is the only auto-constant');
+assert.equal(secondEmaConv.worldInfoActivationOverride, 'off', 'later solo chats also use force-off override');
 
 const setConv = { id: 'set-first', character: setChar };
 context.state.conversations = { 'set-first': setConv };

@@ -17254,33 +17254,20 @@ function isManosabaCollectionCharacter(character) {
 
 function getPreferredWorldInfoActivationOverride(character) {
     if (!character || isManosabaCollectionCharacter(character)) return 'default';
+    var bookName = character.character_book && character.character_book.name;
+    var world = character.extensions && character.extensions.world;
+    if (bookName === '魔法少女的魔女审判' || world === '魔法少女的魔女审判') return 'off';
     var ext = character.extensions && character.extensions.opentavern;
     if (ext && typeof ext === 'object') {
         var fromExt = normalizeWorldInfoActivationOverride(ext.defaultWorldInfoActivationOverride);
         if (fromExt !== 'default') return fromExt;
     }
-    var bookName = character.character_book && character.character_book.name;
-    var world = character.extensions && character.extensions.world;
-    if (bookName === '魔法少女的魔女审判' || world === '魔法少女的魔女审判') return 'constant';
     return 'default';
-}
-
-function characterHasExistingConversation(character, exceptConvId) {
-    if (!character || !character.name || !state || !state.conversations) return false;
-    var name = character.name;
-    var ids = Object.keys(state.conversations);
-    for (var i = 0; i < ids.length; i++) {
-        var existing = state.conversations[ids[i]];
-        if (!existing || existing.id === exceptConvId) continue;
-        if (existing.character && existing.character.name === name) return true;
-    }
-    return false;
 }
 
 function applyPreferredWorldInfoActivationOverride(conv) {
     if (!conv || conv.group) return;
     if (getWorldInfoActivationOverride(conv) !== 'default') return;
-    if (characterHasExistingConversation(conv.character, conv.id)) return;
     var preferred = getPreferredWorldInfoActivationOverride(conv.character);
     if (preferred === 'default') return;
     setWorldInfoActivationOverride(conv, preferred);
