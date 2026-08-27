@@ -94,8 +94,12 @@ try {
             })
         });
     });
+    await page.locator('#onboardingZhipuBtn').click();
+    assert.equal(await page.locator('#onboardingApiEndpoint').inputValue(), 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+    assert.equal(await page.locator('#onboardingModelName').inputValue(), 'glm-4.7-flash');
     await page.locator('#onboardingDeepseekBtn').click();
     assert.equal(await page.locator('#onboardingApiEndpoint').inputValue(), 'https://api.deepseek.com');
+    assert.equal(await page.locator('#onboardingModelName').inputValue(), 'deepseek-v4-flash');
     await page.fill('#onboardingApiKey', 'sk-test-onboarding');
     await page.locator('#onboardingSaveApiKey').check();
     await page.locator('#onboardingApiConnectBtn').click();

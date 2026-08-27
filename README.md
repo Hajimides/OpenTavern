@@ -53,7 +53,7 @@ with SillyTavern-compatible V2/V3 character card import/export, partial World In
 1. 前往Cloudflare Pages: https://opentavern.pages.dev
 2. 用现代浏览器打开
 3. 点击右上角或侧边栏的 **⚙️ 设置**
-4. 配置 API Endpoint 和 Key（支持一键预设 DeepSeek），**或者**直接切换「推理后端」为「浏览器本地 (WebLLM)」（首次会弹出确认并下载模型）
+4. 配置 API Endpoint 和 Key（支持一键预设 DeepSeek / 智谱），**或者**直接切换「推理后端」为「浏览器本地 (WebLLM)」（首次会弹出确认并下载模型）
 5. （可选）导入 SillyTavern 角色卡
 6. 开始聊天！
 
@@ -140,7 +140,7 @@ OpenTavern continues to evolve with cutting-edge browser storage technology. The
 1. Download the latest `index.html` (or `OpenTavern.html`)
 2. Open it in any modern browser (Chrome / Edge / Firefox / Safari recommended)
 3. Click the **⚙️ Settings** button (top right or sidebar)
-4. Configure your **API Endpoint** and **API Key** (one-click preset for DeepSeek available)
+4. Configure your **API Endpoint** and **API Key** (one-click presets for DeepSeek and Zhipu available)
    - Or switch **推理后端** to **浏览器本地 (WebLLM)** for fully local inference (see section below)
 5. (Optional) Import a SillyTavern character card
 6. Start chatting!
@@ -299,6 +299,7 @@ OpenTavern uses the standard **OpenAI-compatible** chat completions API (`/v1/ch
 
 ### Popular Supported Providers
 - **DeepSeek** (recommended — one-click preset, including `deepseek-v4-flash`)
+- **Zhipu GLM** (one-click preset: `https://open.bigmodel.cn/api/paas/v4/chat/completions`, default `glm-4.7-flash`)
 - OpenAI (GPT-4o, GPT-4o-mini, o1, etc.)
 - SiliconFlow, Together.ai, Fireworks, Groq
 - Local servers: Ollama, LM Studio, llama.cpp (with OpenAI compatibility layer)
