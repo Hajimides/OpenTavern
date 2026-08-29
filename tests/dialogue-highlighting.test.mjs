@@ -25,6 +25,7 @@ const functionSource = [
     'sanitizeRenderedMessageHtml',
     'isAssistantHtmlFenceLanguage',
     'isFrontendHtmlDocument',
+    'looksLikeHtmlFragment',
     'htmlWidgetNeedsScript',
     'extractHtmlWidgetBody',
     'sanitizeInlineWidgetHtml',

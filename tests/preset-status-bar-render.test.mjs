@@ -66,6 +66,7 @@ vm.runInContext(source.slice(placementStart, placementEnd), vmContext);
     'formatMessage',
     'isAssistantHtmlFenceLanguage',
     'isFrontendHtmlDocument',
+    'looksLikeHtmlFragment',
     'htmlWidgetNeedsScript',
     'extractHtmlWidgetBody',
     'splitAssistantMessageSegments',
@@ -105,8 +106,11 @@ const aftertalkFormatted = vmContext.formatMessage(
     { processingPhase: 'display', sourcePlacement: 'AI_OUTPUT', depth: 0 }
 );
 assert.match(aftertalkFormatted, /<details/i);
-assert.equal(vmContext.splitAssistantMessageSegments(aftertalkFormatted).every(seg => seg.type === 'text'), true);
 assert.equal(vmContext.htmlWidgetNeedsScript(aftertalkFormatted), false);
+assert.equal(
+    vmContext.splitAssistantMessageSegments(aftertalkFormatted).some(seg => seg.type === 'widget' && /<details/i.test(seg.value)),
+    true
+);
 
 vmContext.state.settings.sillyTavernPreset = fox;
 const selcFormatted = vmContext.formatMessage(
@@ -119,6 +123,48 @@ const selcSegments = vmContext.splitAssistantMessageSegments(selcFormatted);
 assert.match(selcSegments[0].value, /故事结束/);
 assert.equal(selcSegments.some(seg => seg.type === 'widget'), true);
 
+const statusBarHtml = [
+    '<style>',
+    '.compact-bar-final { display: flex; flex-wrap: wrap; gap: 8px; }',
+    '.st-item { display: block; }',
+    '.theme-orange { --c-main: #F4A261; --c-bg: #FFF6EE; }',
+    '.st-btn { color: white; background-color: var(--c-main); }',
+    '.st-content { background-color: var(--c-bg); color: #333; }',
+    '.st-icon { width: 13px; height: 13px; fill: currentColor; }',
+    '</style>',
+    '',
+    '<div class="compact-bar-final">',
+    '    <!-- 地点 -->',
+    '    <details class="st-item theme-orange">',
+    '        <summary class="st-btn">',
+    '            <svg class="st-icon" viewBox="0 0 24 24"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"/></svg>',
+    '            地点',
+    '        </summary>',
+    '        <div class="st-content">京都大学 吉田南1号馆 社团招新摊位</div>',
+    '    </details>',
+    '',
+    '    <!-- 时间 -->',
+    '    <details class="st-item theme-green">',
+    '        <summary class="st-btn">时间</summary>',
+    '        <div class="st-content">2017年4月9日</div>',
+    '    </details>',
+    '</div>'
+].join('\n');
+const mixedStatus = '她抬起头。\n\n' + statusBarHtml;
+const statusSegs = vmContext.splitAssistantMessageSegments(mixedStatus);
+assert.equal(statusSegs.some(seg => seg.type === 'text' && /她抬起头/.test(seg.value)), true);
+assert.equal(statusSegs.some(seg => seg.type === 'widget' && /st-item/.test(seg.value)), true);
+assert.equal(vmContext.htmlWidgetNeedsScript(statusBarHtml), false);
+assert.equal(vmContext.looksLikeHtmlFragment(statusBarHtml), true);
+assert.equal(vmContext.looksLikeHtmlFragment('<状态面板>\n内容\n</状态面板>'), false);
+
+const openingFence = '```\n<head><script type="module"></script></head><body><style>.st-hero{color:red}</style><div class="st-hero">开局可视化</div><script>!function(){console.log(1)}()</script></body>\n```';
+const openingSegs = vmContext.splitAssistantMessageSegments(openingFence);
+assert.equal(openingSegs.some(seg => seg.type === 'widget'), true);
+assert.equal(vmContext.htmlWidgetNeedsScript(openingSegs.find(seg => seg.type === 'widget').value), true);
+assert.doesNotMatch(openingSegs.find(seg => seg.type === 'widget').value, /```/);
+assert.equal(vmContext.isFrontendHtmlDocument(openingSegs.find(seg => seg.type === 'widget').value), true);
+
 const functionSource = [
     'escapeHtml',
     'highlightDialogue',
@@ -127,6 +173,7 @@ const functionSource = [
     'sanitizeRenderedMessageHtml',
     'isAssistantHtmlFenceLanguage',
     'isFrontendHtmlDocument',
+    'looksLikeHtmlFragment',
     'htmlWidgetNeedsScript',
     'extractHtmlWidgetBody',
     'sanitizeInlineWidgetHtml',
@@ -163,20 +210,34 @@ try {
         function inspect(label, raw) {
             const rendered = window.renderAssistantContent(raw, { msg: { id: 'm1' }, actualIdx: 0 });
             const box = document.createElement('div');
-            box.innerHTML = rendered;
-            return {
+            box.className = 'mes';
+            box.setAttribute('data-message-id', 'm1');
+            box.innerHTML = '<div class="msg-bubble" style="white-space:pre-wrap">' + rendered + '</div>';
+            document.body.appendChild(box);
+            const visible = box.cloneNode(true);
+            Array.from(visible.querySelectorAll('style, script')).forEach((n) => n.remove());
+            const visibleText = (visible.textContent || '').replace(/\s+/g, ' ');
+            const btn = box.querySelector('.st-btn');
+            const result = {
                 label,
                 detailsCount: box.querySelectorAll('details').length,
-                summaryText: Array.from(box.querySelectorAll('summary')).map((n) => n.textContent),
+                stItemCount: box.querySelectorAll('details.st-item').length,
+                summaryText: Array.from(box.querySelectorAll('summary')).map((n) => n.textContent.replace(/\s+/g, ' ').trim()),
                 widgetCount: box.querySelectorAll('.ot-inline-html-widget').length,
                 placeholder: box.querySelector('.ot-frontend-frame-placeholder'),
                 autorun: box.querySelector('[data-ot-frontend-autorun="1"]') ? true : false,
                 preCount: box.querySelectorAll('pre').length,
                 fontCount: box.querySelectorAll('font').length,
-                storyKept: /她抬起头|正文|旁白|故事结束/.test(box.textContent || ''),
-                textPreview: (box.textContent || '').replace(/\s+/g, ' ').slice(0, 180),
-                htmlPreview: rendered.replace(/\s+/g, ' ').slice(0, 240)
+                svgCount: box.querySelectorAll('svg').length,
+                commentVisible: /<!--/.test(visibleText),
+                rawDetailsVisible: /<details class=/.test(visibleText),
+                storyKept: /她抬起头|正文|旁白|故事结束/.test(visibleText),
+                textPreview: visibleText.slice(0, 180),
+                htmlPreview: rendered.replace(/\s+/g, ' ').slice(0, 240),
+                stBtnBg: btn ? window.getComputedStyle(btn).backgroundColor : ''
             };
+            box.remove();
+            return result;
         }
 
         return {
@@ -185,7 +246,9 @@ try {
             fence: inspect('html fence mixed', '正文旁白。\n\n```html\n<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body><div class="bar">状态栏</div></body></html>\n```'),
             aftertalk: inspect('aftertalk details', fixtures.aftertalkRaw),
             panel: inspect('regex html document', fixtures.panelRaw),
-            escapedXml: inspect('raw xml panel', '<状态面板>\n<诗词意境>床前明月光</诗词意境>\n</状态面板>')
+            escapedXml: inspect('raw xml panel', '<状态面板>\n<诗词意境>床前明月光</诗词意境>\n</状态面板>'),
+            stItem: inspect('indented st-item status bar', fixtures.mixedStatus),
+            opening: inspect('unlabeled head/body fence', fixtures.openingFence)
         };
     }, {
         functions: functionSource,
@@ -193,7 +256,9 @@ try {
             panelRaw,
             panelFormatted,
             aftertalkRaw,
-            aftertalkFormatted
+            aftertalkFormatted,
+            mixedStatus,
+            openingFence
         }
     });
 
@@ -219,6 +284,20 @@ try {
     assert.ok(results.panel.placeholder);
 
     assert.match(results.escapedXml.htmlPreview, /&lt;状态面板&gt;/);
+
+    assert.equal(results.stItem.preCount, 0, 'indented status-bar HTML must not render as a code block');
+    assert.equal(results.stItem.stItemCount, 2);
+    assert.ok(results.stItem.widgetCount >= 1);
+    assert.equal(results.stItem.commentVisible, false);
+    assert.equal(results.stItem.rawDetailsVisible, false);
+    assert.match(results.stItem.textPreview, /地点/);
+    assert.match(results.stItem.textPreview, /京都大学/);
+    assert.equal(results.stItem.storyKept, true);
+    assert.ok(results.stItem.svgCount >= 1, 'status-bar svg icons should survive sanitizer');
+    assert.match(results.stItem.stBtnBg, /244,\s*162,\s*97/, 'theme-orange chip should use the card accent');
+
+    assert.equal(results.opening.preCount, 0, 'unlabeled HTML fences must not stay as escaped code blocks');
+    assert.ok(results.opening.placeholder, 'scripted opening widget should use the frontend trust placeholder');
 } finally {
     await browser.close();
 }

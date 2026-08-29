@@ -62,6 +62,7 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'applyRegexScripts',
     'isAssistantHtmlFenceLanguage',
     'isFrontendHtmlDocument',
+    'looksLikeHtmlFragment',
     'htmlWidgetNeedsScript',
     'extractHtmlWidgetBody',
     'splitAssistantMessageSegments',
@@ -173,8 +174,13 @@ assert.equal(foxSegments.some(seg => seg.type === 'widget' && /狐策/.test(seg.
 
 const detailsOnly = '旁白。\n<details open><summary>状态栏</summary>\n好感度: 80\n</details>';
 const detailsSegments = context.splitAssistantMessageSegments(detailsOnly);
-assert.equal(detailsSegments.length, 1);
-assert.equal(detailsSegments[0].type, 'text');
+assert.equal(detailsSegments.some(seg => seg.type === 'text' && /旁白/.test(seg.value)), true);
+assert.equal(detailsSegments.some(seg => seg.type === 'widget' && /<details/i.test(seg.value)), true);
+assert.equal(context.looksLikeHtmlFragment(detailsOnly), true);
+assert.equal(context.looksLikeHtmlFragment('<状态面板>\n内容\n</状态面板>'), false);
+assert.equal(context.htmlWidgetNeedsScript('<head><script type="module"></script></head><body><div>ok</div></body>'), false);
+assert.equal(context.htmlWidgetNeedsScript('<script>!function(){}()</script>'), true);
+assert.equal(context.isFrontendHtmlDocument('<head><script type="module"></script></head><body><div>ok</div></body>'), true);
 
 assert.equal(context.htmlWidgetNeedsScript('<details style="x"><summary>札记</summary></details>'), false);
 assert.equal(context.htmlWidgetNeedsScript('<div onclick="x()">x</div>'), true);

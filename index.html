@@ -28293,12 +28293,27 @@ function isAssistantHtmlFenceLanguage(lang) {
 }
 
 function isFrontendHtmlDocument(text) {
-    return /(?:<!doctype\s+html|<html\b)/i.test(String(text || ''));
+    return /(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(String(text || ''));
+}
+
+function looksLikeHtmlFragment(text) {
+    var raw = String(text || '');
+    if (!raw) return false;
+    if (isFrontendHtmlDocument(raw)) return true;
+    return /<(?:style|details|summary|table|thead|tbody|tfoot|tr|td|th|svg|section|article|header|footer|nav|aside|figure|blockquote|pre|ul|ol|dl)\b/i.test(raw)
+        || /<div\b[^>]*\bclass\s*=/i.test(raw);
 }
 
 function htmlWidgetNeedsScript(text) {
     var raw = String(text || '');
-    return /<script\b/i.test(raw) || /\son[a-z]+\s*=/i.test(raw);
+    if (/\son[a-z]+\s*=/i.test(raw)) return true;
+    var scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+    var match;
+    while ((match = scriptRe.exec(raw))) {
+        if (/\bsrc\s*=/i.test(match[1] || '')) return true;
+        if (String(match[2] || '').trim()) return true;
+    }
+    return /<script\b[^>]*\bsrc\s*=/i.test(raw);
 }
 
 function extractHtmlWidgetBody(source) {
@@ -28324,8 +28339,8 @@ function extractHtmlWidgetBody(source) {
 function sanitizeInlineWidgetHtml(html) {
     if (!window.DOMPurify) return highlightDialogue(html);
     return DOMPurify.sanitize(html, {
-        ADD_TAGS: ['style', 'font', 'details', 'summary', 'ruby', 'rt', 'rp', 'video', 'source', 'picture'],
-        ADD_ATTR: ['class', 'style', 'color', 'open', 'colspan', 'rowspan', 'target', 'rel', 'width', 'height'],
+        ADD_TAGS: ['style', 'font', 'details', 'summary', 'ruby', 'rt', 'rp', 'video', 'source', 'picture', 'svg', 'path', 'g', 'circle', 'rect', 'line', 'polyline', 'polygon'],
+        ADD_ATTR: ['class', 'style', 'color', 'open', 'colspan', 'rowspan', 'target', 'rel', 'width', 'height', 'viewBox', 'xmlns', 'd', 'fill', 'stroke', 'stroke-width'],
         ALLOW_DATA_ATTR: true,
         FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'link', 'meta'],
         FORBID_ATTR: [/^on/i, 'srcdoc']
@@ -28336,24 +28351,97 @@ function splitAssistantMessageSegments(text) {
     var raw = String(text || '');
     if (!raw) return [{ type: 'text', value: '' }];
     var cuts = [];
+
+    function htmlCutOverlaps(list, start, end) {
+        return list.some(function(cut) {
+            return start < cut.end && end > cut.start;
+        });
+    }
+
+    function findMatchingHtmlCloseTag(source, openIndex, tagName, openLength) {
+        var name = String(tagName || '');
+        if (!name) return -1;
+        var openTag = source.slice(openIndex, openIndex + openLength);
+        if (/\/\s*>$/.test(openTag)) return openIndex + openLength;
+        var escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (/^(?:style|script)$/i.test(name)) {
+            var close = new RegExp('<\\/' + escaped + '\\s*>', 'i');
+            var rest = source.slice(openIndex + openLength);
+            var found = rest.match(close);
+            return found ? openIndex + openLength + found.index + found[0].length : -1;
+        }
+        var re = new RegExp('<\\/?' + escaped + '\\b[^>]*>', 'gi');
+        re.lastIndex = openIndex + openLength;
+        var depth = 1;
+        var token;
+        while ((token = re.exec(source))) {
+            if (/\/\s*>$/.test(token[0])) continue;
+            if (/^<\//.test(token[0])) {
+                depth -= 1;
+                if (depth === 0) return token.index + token[0].length;
+            } else {
+                depth += 1;
+            }
+        }
+        return -1;
+    }
+
+    function mergeAdjacentHtmlIslands(source, islands) {
+        if (islands.length < 2) return islands;
+        islands.sort(function(a, b) { return a.start - b.start; });
+        var merged = [islands[0]];
+        for (var i = 1; i < islands.length; i++) {
+            var prev = merged[merged.length - 1];
+            var cur = islands[i];
+            if (/^[\s\r\n]*$/.test(source.slice(prev.end, cur.start))) {
+                prev.end = cur.end;
+                prev.value = source.slice(prev.start, prev.end);
+            } else {
+                merged.push(cur);
+            }
+        }
+        return merged;
+    }
+
     var fenceRe = /(^|\n)(`{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)\r?\n?\2[ \t]*(?=\r?\n|$)/g;
     var match;
     while ((match = fenceRe.exec(raw))) {
         var lang = match[3] || '';
         var body = String(match[4] || '').trim();
         if (!body) continue;
-        if (!isAssistantHtmlFenceLanguage(lang) && !isFrontendHtmlDocument(body)) continue;
+        var looksLikeHtml = typeof looksLikeHtmlFragment === 'function'
+            ? looksLikeHtmlFragment(body)
+            : /<(?:style|details|summary|table|svg|section|article|header|footer|div)\b/i.test(body);
+        if (!isAssistantHtmlFenceLanguage(lang) && !isFrontendHtmlDocument(body) && !looksLikeHtml) continue;
         var absStart = match.index + match[1].length;
         cuts.push({ start: absStart, end: match.index + match[0].length, value: body });
     }
     var docRe = /(?:<!doctype\s+html[\s\S]*?<\/html\s*>|<html\b[\s\S]*?<\/html\s*>)/gi;
     while ((match = docRe.exec(raw))) {
-        var overlaps = cuts.some(function(cut) {
-            return match.index < cut.end && (match.index + match[0].length) > cut.start;
-        });
-        if (overlaps) continue;
+        if (htmlCutOverlaps(cuts, match.index, match.index + match[0].length)) continue;
         cuts.push({ start: match.index, end: match.index + match[0].length, value: match[0] });
     }
+
+    var islandRe = /<(style|details|table|svg|section|article|header|footer|nav|aside|figure|blockquote|ul|ol|div)\b[^>]*>/gi;
+    var islands = [];
+    while ((match = islandRe.exec(raw))) {
+        var tagName = match[1];
+        if (/^div$/i.test(tagName) && !/\bclass\s*=/i.test(match[0])) continue;
+        var islandStart = match.index;
+        var islandEnd = findMatchingHtmlCloseTag(raw, islandStart, tagName, match[0].length);
+        if (islandEnd < 0) continue;
+        if (htmlCutOverlaps(cuts.concat(islands), islandStart, islandEnd)) {
+            islandRe.lastIndex = islandStart + match[0].length;
+            continue;
+        }
+        islands.push({ start: islandStart, end: islandEnd, value: raw.slice(islandStart, islandEnd) });
+        islandRe.lastIndex = islandEnd;
+    }
+    mergeAdjacentHtmlIslands(raw, islands).forEach(function(island) {
+        if (htmlCutOverlaps(cuts, island.start, island.end)) return;
+        cuts.push(island);
+    });
+
     cuts.sort(function(a, b) { return a.start - b.start; });
     if (!cuts.length) return [{ type: 'text', value: raw }];
     var segments = [];
@@ -29572,6 +29660,14 @@ function renderAssistantMarkdownHtml(raw) {
     var html = '';
     try {
         if (window.marked && typeof window.marked.parse === 'function') {
+            if (!window.__otMarkedNoIndentCode && typeof window.marked.use === 'function') {
+                window.__otMarkedNoIndentCode = true;
+                window.marked.use({
+                    tokenizer: {
+                        code: function() { return false; }
+                    }
+                });
+            }
             html = window.marked.parse(raw, { gfm: true, breaks: true, async: false });
         } else {
             html = highlightDialogue(raw).replace(/\n/g, '<br>');
