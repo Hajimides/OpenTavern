@@ -1,0 +1,119 @@
+/**
+ * Storage security: prototype-pollution keys, unsafe conversation IDs,
+ * and quota exports must not keep secrets or break snapshot hydrate.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(testDir, '..');
+const source = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+
+function extractFunction(name) {
+    const marker = 'function ' + name + '(';
+    const start = source.indexOf(marker);
+    assert.notEqual(start, -1, 'Missing function ' + name);
+    const next = source.indexOf('\nfunction ', start + marker.length);
+    assert.notEqual(next, -1, 'Missing boundary after function ' + name);
+    return source.slice(start, next).trim();
+}
+
+let idSeq = 0;
+const context = {
+    Object,
+    Array,
+    WeakSet,
+    JSON,
+    Reflect,
+    console,
+    makeId: () => 'safeid-' + (++idSeq)
+};
+vm.createContext(context);
+[
+    'isDerivedPersistenceKey',
+    'isUnsafePersistenceKey',
+    'isSafeStorageId',
+    'ensureSafeStorageId',
+    'assignOwnSafe',
+    'stripUnsafePersistenceKeys',
+    'rekeyUnsafeConversationMap',
+    'sanitizeLoadedSnapshot',
+    'cloneForPersistence',
+    'preparePersistableSnapshot'
+].forEach(name => vm.runInContext(extractFunction(name), context));
+
+assert.equal(context.isUnsafePersistenceKey('__proto__'), true);
+assert.equal(context.isUnsafePersistenceKey('constructor'), true);
+assert.equal(context.isSafeStorageId('abc-123'), true);
+assert.equal(context.isSafeStorageId('"><img src=x onerror=alert(1)>'), false);
+assert.equal(context.ensureSafeStorageId('ok-id'), 'ok-id');
+assert.match(context.ensureSafeStorageId('<script>'), /^safeid-/);
+
+const polluted = JSON.parse('{"__proto__":{"polluted":true},"apiKey":"sk-live","saveApiKey":false}');
+const settings = { saveApiKey: false, apiKey: '' };
+context.assignOwnSafe(settings, polluted);
+assert.equal(settings.saveApiKey, false);
+assert.equal(settings.apiKey, 'sk-live');
+assert.equal(Object.prototype.polluted, undefined);
+assert.equal(Object.getPrototypeOf(settings).polluted, undefined);
+
+const snapshot = {
+    lastSaved: 10,
+    settings: JSON.parse('{"__proto__":{"saveApiKey":true},"model":"gpt"}'),
+    conversations: {
+        '"><img src=x onerror=alert(1)>': {
+            id: '"><img src=x onerror=alert(1)>',
+            title: 'pwn',
+            character: { name: '<img src=x onerror=alert(1)>' },
+            messages: [{ role: 'user', content: 'hi' }]
+        }
+    },
+    conversationOrder: ['"><img src=x onerror=alert(1)>', '__proto__'],
+    activeConvId: '"><img src=x onerror=alert(1)>',
+    characters: {},
+    worldBooks: {}
+};
+assert.equal(context.sanitizeLoadedSnapshot(snapshot), true);
+const convIds = Object.keys(snapshot.conversations);
+assert.equal(convIds.length, 1);
+assert.equal(context.isSafeStorageId(convIds[0]), true);
+assert.equal(snapshot.conversations[convIds[0]].id, convIds[0]);
+assert.deepEqual(snapshot.conversationOrder, [convIds[0]]);
+assert.equal(snapshot.activeConvId, convIds[0]);
+assert.equal(context.isUnsafePersistenceKey(convIds[0]), false);
+
+const prepared = context.preparePersistableSnapshot({
+    settings: JSON.parse('{"__proto__":{"saveApiKey":true},"model":"x"}'),
+    conversations: { ok: { id: 'ok', title: 't', messages: [] } }
+});
+assert.equal(prepared.data.settings.model, 'x');
+assert.equal(Object.prototype.hasOwnProperty.call(prepared.data.settings, '__proto__'), false);
+
+const opfsWriteStart = source.indexOf('async _doSaveAll(data)');
+const opfsWriteEnd = source.indexOf('async getStorageInfo()', opfsWriteStart);
+const opfsWrite = source.slice(opfsWriteStart, opfsWriteEnd);
+assert.match(opfsWrite, /_tmpFileName/);
+assert.match(opfsWrite, /temp verification failed/);
+
+const quotaStart = source.indexOf('_handleQuotaExceeded(err, dataSnapshot)');
+const quotaEnd = source.indexOf('getBackend()', quotaStart);
+const quotaSource = source.slice(quotaStart, quotaEnd);
+assert.match(quotaSource, /apiKey: ''/);
+assert.match(quotaSource, /ttsApiKey: ''/);
+
+const convListStart = source.indexOf('function renderConversationList()');
+const convListEnd = source.indexOf('function ensureHistoryLoadUI', convListStart);
+const convList = source.slice(convListStart, convListEnd);
+assert.match(convList, /escapeHtml\(charName/);
+assert.match(convList, /safeId = escapeHtml\(id\)/);
+
+const importStart = source.indexOf('function importConversations(file)');
+const importEnd = source.indexOf('function renderConversationList()', importStart);
+const importSource = source.slice(importStart, importEnd);
+assert.match(importSource, /ensureSafeStorageId\(conv\.id\)/);
+assert.match(importSource, /rejectOversizedImportFile/);
+
+console.log('storage-security: all assertions passed');

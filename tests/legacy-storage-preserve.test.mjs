@@ -25,6 +25,7 @@ const context = { Object, Array, WeakSet, JSON, console };
 vm.createContext(context);
 [
     'isDerivedPersistenceKey',
+    'isUnsafePersistenceKey',
     'cloneForPersistence',
     'preparePersistableSnapshot',
     'stripDerivedMvuData'

@@ -116,12 +116,19 @@ const charOnly = {
 };
 assert.equal(context.snapshotHasSubstantialUserData(charOnly), true, 'character library alone is real user data');
 
+const staleIdbVsNewerOpfs = context.pickBestStorageSnapshot([
+    { backend: 'idb', data: olderRealData },
+    { backend: 'opfs', data: newerRealData }
+]);
+assert.equal(staleIdbVsNewerOpfs.backend, 'opfs', 'a newer OPFS fallback must beat an older substantial IndexedDB snapshot');
+
 const loadStart = source.indexOf('async loadAll(options = {})');
 const loadEnd = source.indexOf('_isDangerouslyEmptySnapshot(data)', loadStart);
 const loadSource = source.slice(loadStart, loadEnd);
-assert.match(loadSource, /snapshotHasSubstantialUserData\(idbCandidate\.data\)/);
+assert.doesNotMatch(loadSource, /Using canonical IndexedDB snapshot \(substantial user data present\)/);
 assert.match(loadSource, /_readLocalHistorySnapshots/);
 assert.match(loadSource, /pickBestStorageSnapshot/);
+assert.match(loadSource, /sanitizeLoadedSnapshot/);
 assert.match(loadSource, /_needsRecoveryPersist/);
 
 console.log('storage-snapshot-safety: all assertions passed');
