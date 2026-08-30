@@ -21,14 +21,23 @@ function extractFunction(name) {
     return source.slice(start, next).trim();
 }
 
-const context = { Object, Array, Number, String };
+const context = { Object, Array, Number, String, WeakSet, JSON, console };
 vm.createContext(context);
 [
+    'isDerivedPersistenceKey',
+    'isUnsafePersistenceKey',
+    'cloneForPersistence',
+    'preparePersistableSnapshot',
     'isPlaceholderConversationTitle',
     'isPlaceholderConversation',
     'countSubstantialSnapshotParts',
     'snapshotHasSubstantialUserData',
     'isDangerouslyEmptySnapshot',
+    'isHeavyPersistedDataUrl',
+    'stripHeavyPersistedDataUrls',
+    'prepareLiteRecoverySnapshot',
+    'summarizeStorageInspection',
+    'shouldRefuseEmptySnapshotWrite',
     'pickBestStorageSnapshot'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
 
@@ -122,13 +131,92 @@ const staleIdbVsNewerOpfs = context.pickBestStorageSnapshot([
 ]);
 assert.equal(staleIdbVsNewerOpfs.backend, 'opfs', 'a newer OPFS fallback must beat an older substantial IndexedDB snapshot');
 
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, { substantial: false, status: 'empty' }, { loadedHadUserData: true }), true);
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, { substantial: true, status: 'hydrated' }, { loadedHadUserData: false }), true, 'inspect finding substantial data must block empty writes even if load missed them');
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, { substantial: false, status: 'uncertain' }, { loadedHadUserData: false }), true, 'failed backend reads must not be treated as empty');
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, { substantial: false, status: 'empty' }, { loadedHadUserData: false }), false, 'confirmed-empty first run may persist');
+assert.equal(context.shouldRefuseEmptySnapshotWrite(olderRealData, { substantial: true, status: 'hydrated' }, { loadedHadUserData: true }), false);
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, null, { loadedHadUserData: false }), true, 'missing inspection must refuse empty writes');
+assert.equal(context.shouldRefuseEmptySnapshotWrite(emptyNewChat, { substantial: false, status: 'empty' }, { allowEmpty: true }), false);
+
+const inspectionHydrated = context.summarizeStorageInspection([
+    { backend: 'idb', error: true },
+    { backend: 'localStorage', data: olderRealData }
+]);
+assert.equal(inspectionHydrated.status, 'hydrated');
+assert.equal(inspectionHydrated.substantial, true);
+
+const inspectionUncertain = context.summarizeStorageInspection([
+    { backend: 'idb', error: true },
+    { backend: 'localStorage', data: null }
+]);
+assert.equal(inspectionUncertain.status, 'uncertain');
+
+const inspectionEmpty = context.summarizeStorageInspection([
+    { backend: 'idb', data: null },
+    { backend: 'localStorage', data: emptyNewChat }
+]);
+assert.equal(inspectionEmpty.status, 'empty');
+assert.equal(inspectionEmpty.substantial, false);
+
+const liteSource = {
+    lastSaved: 1,
+    conversations: {
+        real: {
+            id: 'real',
+            title: '与 阿罗娜',
+            messages: [{ role: 'user', content: 'keep-me', avatar: 'data:image/png;base64,' + 'A'.repeat(80) }]
+        }
+    },
+    characters: {
+        arona: { id: 'arona', name: '阿罗娜', avatar: 'data:image/jpeg;base64,' + 'B'.repeat(120) }
+    },
+    worldBooks: {}
+};
+const lite = context.prepareLiteRecoverySnapshot(liteSource);
+assert.equal(lite.data.conversations.real.messages[0].content, 'keep-me');
+assert.equal(lite.data.conversations.real.messages[0].avatar, '');
+assert.equal(lite.data.characters.arona.name, '阿罗娜');
+assert.equal(lite.data.characters.arona.avatar, '');
+assert.ok(lite.bytes < JSON.stringify(liteSource).length * 2);
+
 const loadStart = source.indexOf('async loadAll(options = {})');
 const loadEnd = source.indexOf('_isDangerouslyEmptySnapshot(data)', loadStart);
 const loadSource = source.slice(loadStart, loadEnd);
 assert.doesNotMatch(loadSource, /Using canonical IndexedDB snapshot \(substantial user data present\)/);
 assert.match(loadSource, /_readLocalHistorySnapshots/);
+assert.match(loadSource, /_readLiteSnapshot/);
 assert.match(loadSource, /pickBestStorageSnapshot/);
 assert.match(loadSource, /sanitizeLoadedSnapshot/);
 assert.match(loadSource, /_needsRecoveryPersist/);
+assert.match(loadSource, /_loadStatus/);
+
+const saveStart = source.indexOf('async _saveAllNow(data)');
+const saveEnd = source.indexOf('_handleQuotaExceeded(err, dataSnapshot)', saveStart);
+const saveSource = source.slice(saveStart, saveEnd);
+assert.match(saveSource, /inspectExistingSnapshots/);
+assert.match(saveSource, /shouldRefuseEmptySnapshotWrite/);
+assert.match(saveSource, /_tryWriteLiteSnapshot/);
+
+const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)');
+const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data)', lsWriteStart);
+assert.match(source.slice(lsWriteStart, lsWriteEnd), /_localSnapshotHasSubstantialCopy/);
+assert.doesNotMatch(source.slice(lsWriteStart, lsWriteEnd), /removeItem\(STORAGE_KEY\)/);
+
+const persistSource = extractFunction('persistState');
+assert.match(persistSource, /preparePersistableSnapshot/);
+assert.match(persistSource, /_savesArmed/);
+
+const initStateStart = source.indexOf('async function initState()');
+const initStateEnd = source.indexOf('function persistState(', initStateStart);
+const initStateSource = source.slice(initStateStart, initStateEnd);
+assert.match(initStateSource, /snapshotHasSubstantialUserData\(state\)/);
+assert.match(initStateSource, /_savesArmed = true/);
+assert.match(initStateSource, /_loadStatus === 'uncertain'/);
+assert.doesNotMatch(initStateSource, /if \(!hadUserPersonas && typeof persistState === 'function'\) persistState\(true\);/);
+
+const pageHideStart = source.indexOf('_installPageHideHandler()');
+const pageHideEnd = source.indexOf('_installPersistenceRequest()', pageHideStart);
+assert.match(source.slice(pageHideStart, pageHideEnd), /this\._savesArmed/);
 
 console.log('storage-snapshot-safety: all assertions passed');

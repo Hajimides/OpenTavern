@@ -3341,7 +3341,7 @@ body.theme-momotalk .continue-btn:hover {
                 <hr class="border-white/5 mt-3">
                 <div>
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider">存储恢复工具</label>
-                    <p class="text-[10px] text-zinc-500 mb-1.5">数据找不到了？点击扫描可检测 IndexedDB / OPFS / localStorage 应急快照（小型数据还会保留一份 localStorage 历史槽）。旧版 IndexedDB 仅在主动扫描时读取。</p>
+                    <p class="text-[10px] text-zinc-500 mb-1.5">数据找不到了？点击扫描可检测 IndexedDB / OPFS / localStorage 应急快照（含不含图片的 lite 槽）。空快照不能恢复，以免再次覆盖。旧版 IndexedDB 仅在主动扫描时读取。</p>
                     <button id="scanStorageBtn"
                             class="w-full px-3 py-1 text-xs rounded-lg bg-blue-500/10 hover:bg-blue-500/20 active:bg-blue-500/30 text-blue-300 border border-blue-500/20 transition-all font-medium">
                         扫描所有存储后端
@@ -6011,7 +6011,9 @@ var i18n = {
         storage_backend: '存储后端',
         storage_used_space: '已用空间',
         storage_hint_ls: '当前使用 localStorage 应急存储，仅支持小型快照。',
-        storage_hint_opfs: 'IndexedDB 保存主数据；小型快照会定期镜像到 OPFS / localStorage。',
+        storage_hint_opfs: 'IndexedDB 保存主数据；小型快照会定期镜像到 OPFS / localStorage。大存档会另存一份不含图片的文字应急副本。',
+        storage_hint_unpersisted: 'Safari 未授予持久存储。大约 7 天无交互可能清站，请加入主屏幕或定期导出备份。',
+        storage_hint_uncertain: '未能读取已有存档，已拒绝把空快照写回存储。请先导出备份再继续。',
         clear_opfs_data: '清除所有用户数据（OPFS + localStorage 快照，含 WebLLM 缓存）',
         storage_usage_calculating: '计算中...',
         storage_high_warning: '存储空间紧张，建议尽快备份！',
@@ -6693,7 +6695,9 @@ var i18n = {
         storage_backend: '儲存後端',
         storage_used_space: '已用空間',
         storage_hint_ls: '目前使用 localStorage 緊急儲存，僅支援小型快照。',
-        storage_hint_opfs: 'IndexedDB 儲存主要資料；小型快照會定期鏡像至 OPFS / localStorage。',
+        storage_hint_opfs: 'IndexedDB 儲存主要資料；小型快照會定期鏡像至 OPFS / localStorage。大型存檔會另存一份不含圖片的文字應急副本。',
+        storage_hint_unpersisted: 'Safari 未授予持久儲存。約 7 天無互動可能清除網站資料，請加入主畫面或定期匯出備份。',
+        storage_hint_uncertain: '無法讀取既有存檔，已拒絕將空快照寫回儲存。請先匯出備份再繼續。',
         clear_opfs_data: '清除所有用戶資料（OPFS + localStorage 快照，含 WebLLM 快取）',
         storage_usage_calculating: '計算中...',
         storage_high_warning: '儲存空間緊張，建議盡快備份！',
@@ -7328,7 +7332,9 @@ var i18n = {
         storage_backend: 'Storage Backend',
         storage_used_space: 'Used Space',
         storage_hint_ls: 'Using localStorage emergency storage for small snapshots only.',
-        storage_hint_opfs: 'IndexedDB stores primary data; small snapshots are mirrored periodically to OPFS / localStorage.',
+        storage_hint_opfs: 'IndexedDB stores primary data; small snapshots are mirrored periodically to OPFS / localStorage. Large archives also keep an image-stripped text emergency copy.',
+        storage_hint_unpersisted: 'Safari has not granted persistent storage. About 7 days without interaction may clear site data. Add to Home Screen or export backups regularly.',
+        storage_hint_uncertain: 'Could not read the existing archive; empty snapshot writes are blocked. Export a backup before continuing.',
         clear_opfs_data: 'Clear ALL user data (OPFS + localStorage snapshot, incl. WebLLM)',
         storage_usage_calculating: 'Calculating...',
         storage_high_warning: 'Storage space is tight. Please back up soon!',
@@ -8002,6 +8008,7 @@ var STATE_SCHEMA_VERSION = 4;
 var CONVERSATION_SCHEMA_VERSION = 2;
 var STORAGE_CLEAR_KEY = 'opentavern-cleared-at';
 var STORAGE_BACKUP_PREFIX = 'opentavern-data-v1-backup-';
+var STORAGE_LITE_KEY = 'opentavern-data-v1-lite';
 var UI_THEME_CACHE_KEY = 'opentavern-ui-theme';
 var LOCAL_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
 var OPFS_AUTO_MIRROR_MAX_BYTES = 8 * 1024 * 1024;
@@ -8249,6 +8256,83 @@ function isDangerouslyEmptySnapshot(data) {
     return !snapshotHasSubstantialUserData(data);
 }
 
+function isHeavyPersistedDataUrl(value) {
+    if (typeof value !== 'string' || value.length < 64) return false;
+    if (value.slice(0, 11) === 'data:image/') return true;
+    if (value.slice(0, 5) === 'data:' && value.length > 8192) return true;
+    return false;
+}
+
+function stripHeavyPersistedDataUrls(value, seen) {
+    if (value == null || typeof value !== 'object') return false;
+    seen = seen || new WeakSet();
+    if (seen.has(value)) return false;
+    seen.add(value);
+    var changed = false;
+    if (Array.isArray(value)) {
+        for (var i = 0; i < value.length; i++) {
+            if (isHeavyPersistedDataUrl(value[i])) {
+                value[i] = '';
+                changed = true;
+            } else if (stripHeavyPersistedDataUrls(value[i], seen)) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    Object.keys(value).forEach(function(key) {
+        if (isHeavyPersistedDataUrl(value[key])) {
+            value[key] = '';
+            changed = true;
+            return;
+        }
+        if (stripHeavyPersistedDataUrls(value[key], seen)) changed = true;
+    });
+    return changed;
+}
+
+function prepareLiteRecoverySnapshot(data) {
+    var prepared = typeof preparePersistableSnapshot === 'function'
+        ? preparePersistableSnapshot(data)
+        : { data: data, bytes: 0 };
+    var lite = prepared.data;
+    stripHeavyPersistedDataUrls(lite);
+    var bytes = prepared.bytes || 0;
+    try {
+        bytes = JSON.stringify(lite).length * 2;
+    } catch (_) {}
+    return { data: lite, bytes: bytes };
+}
+
+function summarizeStorageInspection(results) {
+    results = results || [];
+    var substantial = false;
+    var uncertain = false;
+    var sawRead = false;
+    results.forEach(function(item) {
+        if (!item) return;
+        if (item.error) {
+            uncertain = true;
+            return;
+        }
+        sawRead = true;
+        if (item.data && snapshotHasSubstantialUserData(item.data)) substantial = true;
+    });
+    var status = substantial ? 'hydrated' : (uncertain ? 'uncertain' : (sawRead ? 'empty' : 'uncertain'));
+    return { substantial: substantial, status: status, backends: results };
+}
+
+function shouldRefuseEmptySnapshotWrite(incoming, inspection, options) {
+    options = options || {};
+    if (options.allowEmpty) return false;
+    if (!isDangerouslyEmptySnapshot(incoming)) return false;
+    if (options.loadedHadUserData) return true;
+    if (!inspection) return true;
+    if (inspection.substantial) return true;
+    if (inspection.status === 'uncertain') return true;
+    return false;
+}
+
 function pickBestStorageSnapshot(candidates) {
     const valid = (candidates || []).filter(function(candidate) {
         return candidate && candidate.data;
@@ -8348,13 +8432,16 @@ const OPFSStorage = {
         return data;
     },
 
-    async loadAll() {
+    async loadAll(options) {
+        options = options || {};
         try {
             const root = await this._getRoot();
+            var primaryError = null;
             try {
                 const data = await this._readSnapshotFile(root, this._fileName);
                 if (data) return data;
             } catch (e) {
+                primaryError = e;
                 if (e && e.name !== 'NotFoundError') {
                     console.warn('[OPFS] Primary snapshot unreadable, trying temp file:', e && e.message);
                 }
@@ -8366,6 +8453,7 @@ const OPFSStorage = {
                     return data;
                 }
             } catch (_) {}
+            if (options.throwOnError && primaryError && primaryError.name !== 'NotFoundError') throw primaryError;
             return null;
         } catch (e) {
             // 【Storage Fix】对已知不支持场景（file:// / SecurityError）降低日志噪音
@@ -8378,6 +8466,7 @@ const OPFSStorage = {
             } else {
                 console.error('[OPFS] loadAll failed:', e);
             }
+            if (options.throwOnError) throw e;
             return null;
         }
     },
@@ -8654,6 +8743,10 @@ var StorageService = {
     _loadedHadUserData: false,
     _needsCompactionPersist: false,
     _needsRecoveryPersist: false,
+    _savesArmed: false,
+    _loadStatus: 'pending',
+    _idbReadFailed: false,
+    _opfsReadFailed: false,
     _persistRequestInstalled: false,
     _lastOpfsMirrorAt: 0,
     _savePromise: null,
@@ -8743,9 +8836,44 @@ var StorageService = {
         return snapshots;
     },
 
+    _readLiteSnapshot() {
+        try {
+            const raw = localStorage.getItem(STORAGE_LITE_KEY);
+            if (!raw) return null;
+            const data = JSON.parse(raw);
+            return this._isValidSnapshot(data) ? data : null;
+        } catch (e) {
+            console.warn('[Storage] lite snapshot load failed:', e);
+            return null;
+        }
+    },
+
+    _localSnapshotHasSubstantialCopy() {
+        try {
+            const existing = this._readLocalSnapshot();
+            if (existing && snapshotHasSubstantialUserData(existing)) return true;
+        } catch (_) {}
+        try {
+            const backups = this._readLocalHistorySnapshots();
+            for (let i = 0; i < backups.length; i++) {
+                if (backups[i] && snapshotHasSubstantialUserData(backups[i].data)) return true;
+            }
+        } catch (_) {}
+        try {
+            const lite = this._readLiteSnapshot();
+            if (lite && snapshotHasSubstantialUserData(lite)) return true;
+        } catch (_) {}
+        return false;
+    },
+
     _tryWriteLocalSnapshot(data, estimatedBytes) {
         // Never delete an existing emergency copy. Safari / quota failures
         // must leave the last successful snapshot in place for recovery.
+        const incomingEmpty = isDangerouslyEmptySnapshot(data);
+        if (incomingEmpty && this._localSnapshotHasSubstantialCopy()) {
+            console.warn('[Storage] localStorage snapshot skipped (refusing to overwrite substantial copy with empty data).');
+            return false;
+        }
         if (estimatedBytes > LOCAL_SNAPSHOT_MAX_BYTES) {
             console.warn('[Storage] localStorage snapshot skipped (too large); keeping any existing emergency copy.');
             return false;
@@ -8755,12 +8883,36 @@ var StorageService = {
             localStorage.setItem(STORAGE_KEY, raw);
             // Keep one history slot for snapshots small enough that a second
             // copy is unlikely to blow the ~5MB localStorage quota.
-            if (estimatedBytes <= LOCAL_SNAPSHOT_MAX_BYTES / 2) {
+            if (!incomingEmpty && estimatedBytes <= LOCAL_SNAPSHOT_MAX_BYTES / 2) {
                 try { localStorage.setItem(STORAGE_BACKUP_PREFIX + 'latest', raw); } catch (_) {}
             }
             return true;
         } catch (e) {
             console.warn('[Storage] localStorage snapshot write failed; keeping any existing emergency copy:', e && e.message);
+            return false;
+        }
+    },
+
+    _tryWriteLiteSnapshot(data) {
+        if (isDangerouslyEmptySnapshot(data)) {
+            try {
+                const existing = this._readLiteSnapshot();
+                if (existing && snapshotHasSubstantialUserData(existing)) {
+                    console.warn('[Storage] lite snapshot skipped (refusing to overwrite with empty data).');
+                }
+            } catch (_) {}
+            return false;
+        }
+        const lite = prepareLiteRecoverySnapshot(data);
+        if (!lite || !lite.data || lite.bytes > LOCAL_SNAPSHOT_MAX_BYTES) {
+            console.warn('[Storage] lite snapshot skipped (too large or unserializable).');
+            return false;
+        }
+        try {
+            localStorage.setItem(STORAGE_LITE_KEY, JSON.stringify(lite.data));
+            return true;
+        } catch (e) {
+            console.warn('[Storage] lite snapshot write failed; keeping any existing copy:', e && e.message);
             return false;
         }
     },
@@ -8778,13 +8930,17 @@ var StorageService = {
 
         window.addEventListener('pagehide', () => {
             try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
-            try { if (typeof persistState === 'function') persistState(true); } catch (_) {}
+            try {
+                if (typeof persistState === 'function' && this._savesArmed) persistState(true);
+            } catch (_) {}
         });
 
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
                 try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
-                try { if (typeof persistState === 'function') persistState(true); } catch (_) {}
+                try {
+                    if (typeof persistState === 'function' && this._savesArmed) persistState(true);
+                } catch (_) {}
             }
         });
 
@@ -8852,21 +9008,19 @@ var StorageService = {
             await OPFSStorage._getRoot();
             this._opfsReadableAvailable = true;
 
-            if (this._isSafari()) {
-                this._opfsFailed = true;
-                this._opfsFailureReason = 'Safari OPFS writes are disabled; IndexedDB is canonical.';
-                console.warn('[Storage] Safari detected: OPFS will be read for recovery only, not used for writes.');
-                return;
-            }
-
             const probe = await OPFSStorage.probeWritable();
             if (probe && probe.ok) {
                 this._opfsMirrorAvailable = true;
-                console.log('[Storage] OPFS writable mirror initialized successfully');
+                console.log('[Storage] OPFS writable mirror initialized successfully', this._isSafari() ? '(Safari probe passed)' : '');
             } else {
                 this._opfsFailed = true;
                 this._opfsFailureReason = (probe && probe.reason) || 'OPFS write probe failed';
-                console.warn('[Storage] OPFS write probe failed; keeping IndexedDB/localStorage canonical:', this._opfsFailureReason);
+                if (this._isSafari()) {
+                    this._opfsFailureReason = this._opfsFailureReason || 'Safari OPFS write probe failed; recovery reads only.';
+                    console.warn('[Storage] Safari OPFS writes disabled after failed probe; IndexedDB remains canonical.');
+                } else {
+                    console.warn('[Storage] OPFS write probe failed; keeping IndexedDB/localStorage canonical:', this._opfsFailureReason);
+                }
             }
         } catch (e) {
             this._opfsFailed = true;
@@ -8875,39 +9029,113 @@ var StorageService = {
         }
     },
 
+    async inspectExistingSnapshots() {
+        const results = [];
+        const idbRetries = this._isSafari() ? 3 : 1;
+
+        if (this._idbAvailable || (typeof indexedDB !== 'undefined')) {
+            try {
+                const data = await IDBStorage.loadAll({ fresh: true, throwOnError: true, retries: idbRetries });
+                results.push({ backend: 'idb', data: data || null });
+            } catch (e) {
+                results.push({ backend: 'idb', error: true, message: e && e.message ? e.message : String(e) });
+            }
+        }
+
+        try {
+            if (this._opfsReadableAvailable || (navigator.storage && navigator.storage.getDirectory)) {
+                const data = await OPFSStorage.loadAll({ throwOnError: true });
+                results.push({ backend: 'opfs', data: data || null });
+            }
+        } catch (e) {
+            const unsupported = e && (e.name === 'SecurityError' || /file:|unsafe|OPFS (blocked|unavailable|not supported)/i.test(e.message || ''));
+            if (unsupported) results.push({ backend: 'opfs', data: null });
+            else results.push({ backend: 'opfs', error: true, message: e && e.message ? e.message : String(e) });
+        }
+
+        try {
+            results.push({ backend: 'localStorage', data: this._readLocalSnapshot() });
+        } catch (e) {
+            results.push({ backend: 'localStorage', error: true, message: e && e.message ? e.message : String(e) });
+        }
+
+        try {
+            this._readLocalHistorySnapshots().forEach(function(item) {
+                results.push({ backend: 'localStorage-backup', data: item && item.data ? item.data : null });
+            });
+        } catch (_) {}
+
+        try {
+            results.push({ backend: 'localStorage-lite', data: this._readLiteSnapshot() });
+        } catch (e) {
+            results.push({ backend: 'localStorage-lite', error: true, message: e && e.message ? e.message : String(e) });
+        }
+
+        return summarizeStorageInspection(results);
+    },
+
     async loadAll(options = {}) {
         const shouldReadLegacy = options.includeLegacy !== false;
         const candidates = [];
+        const inspectionResults = [];
+        const idbRetries = this._isSafari() ? 3 : 1;
+        this._idbReadFailed = false;
+        this._opfsReadFailed = false;
 
         if (this._idbAvailable) {
             try {
-                const data = await IDBStorage.loadAll({ fresh: true });
+                const data = await IDBStorage.loadAll({ fresh: true, throwOnError: true, retries: idbRetries });
                 this._idbFailed = false;
                 this._idbFailureReason = null;
                 this._idbAvailable = true;
+                inspectionResults.push({ backend: 'idb', data: data || null });
                 if (this._isUsableSnapshot(data)) candidates.push({ backend: 'idb', data });
             } catch (e) {
+                this._idbReadFailed = true;
                 this._idbFailureReason = e && e.message ? e.message : String(e);
+                inspectionResults.push({ backend: 'idb', error: true, message: this._idbFailureReason });
                 console.warn('[Storage] IDB load failed; keeping IndexedDB retryable:', e && e.message);
             }
         }
 
         try {
             if (this._opfsReadableAvailable || (navigator.storage && navigator.storage.getDirectory)) {
-                const data = await OPFSStorage.loadAll();
+                const data = await OPFSStorage.loadAll({ throwOnError: true });
+                inspectionResults.push({ backend: 'opfs', data: data || null });
                 if (this._isUsableSnapshot(data)) candidates.push({ backend: 'opfs', data });
             }
         } catch (e) {
-            console.warn('[Storage] OPFS recovery read failed:', e && e.message);
+            const unsupported = e && (e.name === 'SecurityError' || /file:|unsafe|OPFS (blocked|unavailable|not supported)/i.test(e.message || ''));
+            if (unsupported) {
+                inspectionResults.push({ backend: 'opfs', data: null });
+            } else {
+                this._opfsReadFailed = true;
+                inspectionResults.push({ backend: 'opfs', error: true, message: e && e.message ? e.message : String(e) });
+                console.warn('[Storage] OPFS recovery read failed:', e && e.message);
+            }
         }
 
-        const lsData = this._readLocalSnapshot();
-        if (lsData && this._isUsableSnapshot(lsData)) candidates.push({ backend: 'localStorage', data: lsData });
+        try {
+            const lsData = this._readLocalSnapshot();
+            inspectionResults.push({ backend: 'localStorage', data: lsData || null });
+            if (lsData && this._isUsableSnapshot(lsData)) candidates.push({ backend: 'localStorage', data: lsData });
+        } catch (e) {
+            inspectionResults.push({ backend: 'localStorage', error: true, message: e && e.message ? e.message : String(e) });
+        }
 
         const self = this;
         this._readLocalHistorySnapshots().forEach(function(item) {
+            inspectionResults.push({ backend: 'localStorage-backup', data: item && item.data ? item.data : null });
             if (item && self._isUsableSnapshot(item.data)) candidates.push(item);
         });
+
+        try {
+            const liteData = this._readLiteSnapshot();
+            inspectionResults.push({ backend: 'localStorage-lite', data: liteData || null });
+            if (liteData && this._isUsableSnapshot(liteData)) candidates.push({ backend: 'localStorage-lite', data: liteData });
+        } catch (e) {
+            inspectionResults.push({ backend: 'localStorage-lite', error: true, message: e && e.message ? e.message : String(e) });
+        }
 
         const hasSubstantial = candidates.some(function(candidate) {
             return snapshotHasSubstantialUserData(candidate.data);
@@ -8915,16 +9143,27 @@ var StorageService = {
         if (!hasSubstantial && shouldReadLegacy && typeof readLegacyIndexedDB === 'function') {
             try {
                 const legacy = await readLegacyIndexedDB();
+                inspectionResults.push({ backend: 'legacy-idb', data: legacy || null });
                 if (this._isUsableSnapshot(legacy)) candidates.push({ backend: 'legacy-idb', data: legacy });
             } catch (_) {}
         }
+
+        const inspection = summarizeStorageInspection(inspectionResults);
+        this._loadStatus = inspection.status;
+        if (inspection.substantial) this._loadStatus = 'hydrated';
 
         const picked = pickBestStorageSnapshot(candidates);
         if (picked && picked.backend !== 'idb') {
             console.log('[Storage] Recovered snapshot from', picked.backend, 'because it is newer or IndexedDB was empty/placeholder-only');
         }
 
-        if (!picked) return null;
+        if (!picked) {
+            this._loadedHadUserData = false;
+            this._lastLoadedBackend = null;
+            this._lastUsedBackend = this.getBackend();
+            console.log('[Storage] No usable snapshot; loadStatus=', this._loadStatus);
+            return null;
+        }
 
         const sanitized = typeof sanitizeLoadedSnapshot === 'function' && sanitizeLoadedSnapshot(picked.data);
         const compacted = stripDerivedMvuData(picked.data);
@@ -8932,11 +9171,12 @@ var StorageService = {
             ? IDBStorage._lastStoredBytes
             : (picked.backend === 'opfs' && OPFSStorage._lastStoredBytes ? OPFSStorage._lastStoredBytes : 0);
         this._loadedHadUserData = snapshotHasSubstantialUserData(picked.data);
+        if (this._loadedHadUserData) this._loadStatus = 'hydrated';
         this._needsCompactionPersist = !!(compacted || sanitized);
         this._needsRecoveryPersist = picked.backend !== 'idb' && this._loadedHadUserData;
         this._lastLoadedBackend = picked.backend;
         this._lastUsedBackend = this.getBackend();
-        console.log('[Storage] Loaded snapshot from', picked.backend, 'canonical backend=', this.getBackend(), 'substantial=', this._loadedHadUserData);
+        console.log('[Storage] Loaded snapshot from', picked.backend, 'canonical backend=', this.getBackend(), 'substantial=', this._loadedHadUserData, 'loadStatus=', this._loadStatus);
         return picked.data;
     },
 
@@ -8973,9 +9213,18 @@ var StorageService = {
             }
         } catch (_) {}
 
-        if (this._isDangerouslyEmptySnapshot(data) && this._loadedHadUserData) {
-            console.warn('[Storage] Refusing to overwrite existing user data with an empty startup snapshot.');
-            return;
+        if (this._isDangerouslyEmptySnapshot(data)) {
+            let inspection = { substantial: this._loadedHadUserData, status: this._loadStatus || 'pending' };
+            try {
+                inspection = await this.inspectExistingSnapshots();
+            } catch (inspectErr) {
+                inspection = { substantial: this._loadedHadUserData, status: 'uncertain' };
+                console.warn('[Storage] Existing snapshot inspect failed; treating as uncertain:', inspectErr && inspectErr.message);
+            }
+            if (shouldRefuseEmptySnapshotWrite(data, inspection, { loadedHadUserData: this._loadedHadUserData })) {
+                console.warn('[Storage] Refusing to overwrite existing or unread user data with an empty snapshot. loadStatus=', inspection.status);
+                return;
+            }
         }
 
         this._lastPersistedBytes = estimatedBytes;
@@ -9000,7 +9249,7 @@ var StorageService = {
             }
         }
 
-        if (!savedCanonical && this._opfsMirrorAvailable && !this._isSafari()) {
+        if (!savedCanonical && this._opfsMirrorAvailable) {
             try {
                 await OPFSStorage.saveAll(data);
                 this._primaryBackend = 'opfs';
@@ -9019,8 +9268,12 @@ var StorageService = {
             savedCanonical = true;
         }
 
+        if (savedCanonical) {
+            try { this._tryWriteLiteSnapshot(data); } catch (_) {}
+        }
+
         const shouldMirror = savedCanonical && this._lastUsedBackend === 'idb' &&
-            this._opfsMirrorAvailable && !this._isSafari() &&
+            this._opfsMirrorAvailable &&
             estimatedBytes <= OPFS_AUTO_MIRROR_MAX_BYTES &&
             Date.now() - this._lastOpfsMirrorAt >= OPFS_AUTO_MIRROR_INTERVAL_MS;
         if (shouldMirror) {
@@ -9092,7 +9345,7 @@ var StorageService = {
 
     getBackend() {
         if (this._idbAvailable) return 'idb';
-        if (this._opfsMirrorAvailable && !this._isSafari()) return 'opfs';
+        if (this._opfsMirrorAvailable) return 'opfs';
         return 'localStorage';
     },
 
@@ -9125,6 +9378,8 @@ var StorageService = {
             return {
                 backend: this.getBackend(),
                 loadedBackend: this._lastLoadedBackend,
+                loadStatus: this._loadStatus,
+                savesArmed: this._savesArmed,
                 compactionPending: this._needsCompactionPersist,
                 used: appUsed,
                 webllmUsed,
@@ -9137,7 +9392,7 @@ var StorageService = {
                 opfsAvailable: this._opfsReadableAvailable,
                 opfsMirrorAvailable: this._opfsMirrorAvailable,
                 opfsFailureReason: this._opfsFailureReason,
-                safariOpfsReadOnly: this._isSafari() && this._opfsReadableAvailable
+                safariOpfsReadOnly: this._isSafari() && this._opfsReadableAvailable && !this._opfsMirrorAvailable
             };
         } catch (e) {}
         return { backend: this.getBackend(), used: 0, webllmUsed: 0, totalUsed: 0, originUsed: 0, quota: null, persisted: null };
@@ -9162,7 +9417,7 @@ var StorageService = {
         };
 
         try {
-            if (typeof OPFSStorage !== 'undefined' && typeof OPFSStorage.saveAll === 'function' && this._opfsMirrorAvailable && !this._isSafari()) {
+            if (typeof OPFSStorage !== 'undefined' && typeof OPFSStorage.saveAll === 'function' && this._opfsMirrorAvailable) {
                 await OPFSStorage.saveAll(emptyData).catch(() => {});
             }
             if (typeof OPFSStorage !== 'undefined' && typeof OPFSStorage.clear === 'function') {
@@ -9202,6 +9457,10 @@ var StorageService = {
         this._loadedHadUserData = false;
         this._needsCompactionPersist = false;
         this._needsRecoveryPersist = false;
+        this._loadStatus = 'empty';
+        this._idbReadFailed = false;
+        this._opfsReadFailed = false;
+        this._savesArmed = true;
 
         try {
             if ('indexedDB' in window) {
@@ -9613,7 +9872,7 @@ async function scanAllStorageBackends() {
     // IndexedDB 快照后端
     try {
         if (typeof IDBStorage !== 'undefined' && IDBStorage.loadAll) {
-            const data = await IDBStorage.loadAll({ fresh: true, retries: 2 });
+            const data = await IDBStorage.loadAll({ fresh: true, retries: 2, throwOnError: true });
             if (data && (Object.keys(data.conversations || {}).length > 0 || data.lastSaved || data.settings)) {
                 candidates.push({
                     backend: 'IndexedDB 快照',
@@ -9625,7 +9884,19 @@ async function scanAllStorageBackends() {
                 });
             }
         }
-    } catch (e) { console.warn('[Recovery] IndexedDB scan failed:', e && e.message); }
+    } catch (e) {
+        console.warn('[Recovery] IndexedDB scan failed:', e && e.message);
+        candidates.push({
+            backend: 'IndexedDB 快照',
+            data: null,
+            lastSaved: 0,
+            convCount: 0,
+            charCount: 0,
+            wbCount: 0,
+            restoreDisabled: true,
+            note: '读取失败：' + (e && e.message ? e.message : '未知错误')
+        });
+    }
     // localStorage 强快照
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -9664,6 +9935,42 @@ async function scanAllStorageBackends() {
                 } catch (_) {}
             });
     } catch (e) { /* ignore */ }
+
+    try {
+        const rawLite = localStorage.getItem(STORAGE_LITE_KEY);
+        if (rawLite) {
+            const data = JSON.parse(rawLite);
+            if (data) {
+                candidates.push({
+                    backend: 'localStorage lite（无图）',
+                    data: data,
+                    lastSaved: data.lastSaved || 0,
+                    convCount: Object.keys(data.conversations || {}).length,
+                    charCount: Object.keys(data.characters || {}).length,
+                    wbCount: Object.keys(data.worldBooks || {}).length
+                });
+            }
+        }
+    } catch (e) { /* ignore */ }
+
+    try {
+        if (typeof StreamDraftStorage !== 'undefined' && StreamDraftStorage.loadAll) {
+            const drafts = await StreamDraftStorage.loadAll();
+            if (drafts && drafts.length) {
+                candidates.push({
+                    backend: '流式草稿库',
+                    data: null,
+                    lastSaved: 0,
+                    convCount: drafts.length,
+                    charCount: 0,
+                    wbCount: 0,
+                    restoreDisabled: true,
+                    note: '仅含未完成的流式回复，不是完整存档'
+                });
+            }
+        }
+    } catch (e) { /* ignore */ }
+
     // 旧版 IndexedDB（只在这里尝试，使用原生 API）
     try {
         const legacy = await readLegacyIndexedDB();
@@ -9680,7 +9987,9 @@ async function scanAllStorageBackends() {
     } catch (e) { /* ignore */ }
 
     candidates.forEach(c => {
-        c.hasUserData = !!(c.convCount || c.charCount || c.wbCount);
+        c.hasUserData = !!(c.data && (typeof snapshotHasSubstantialUserData === 'function'
+            ? snapshotHasSubstantialUserData(c.data)
+            : (c.convCount || c.charCount || c.wbCount)));
     });
     candidates.sort((a, b) => ((b.hasUserData ? 1 : 0) - (a.hasUserData ? 1 : 0)) || ((b.lastSaved || 0) - (a.lastSaved || 0)));
     return candidates;
@@ -12435,9 +12744,9 @@ function renderCharacterUI() {
 
 async function initState() {
     // =====================================================
-    // Safe startup: canonical IndexedDB first when it already has real
-    // user data. Recovery backends are scanned only if IndexedDB is empty
-    // or placeholder-only, so a healthy update does not rewrite live data.
+    // Safe startup: pick the newest substantial snapshot across IndexedDB,
+    // OPFS, localStorage (including the image-stripped lite slot). Empty
+    // startup state is not persisted until backends confirm they are empty.
     // =====================================================
     let migrationResult = { backend: 'idb', attempted: false, success: false };
 
@@ -12577,7 +12886,9 @@ async function initState() {
     if (typeof ensureUserPersonas === 'function') {
         var hadUserPersonas = Array.isArray(state.settings.userPersonas) && state.settings.userPersonas.length > 0;
         ensureUserPersonas();
-        if (!hadUserPersonas && typeof persistState === 'function') persistState(true);
+        if (!hadUserPersonas && typeof snapshotHasSubstantialUserData === 'function' && snapshotHasSubstantialUserData(state) && typeof persistState === 'function') {
+            persistState(true);
+        }
     }
     if (typeof state.settings.postHistoryInstructions !== 'string') {
         state.settings.postHistoryInstructions = '';
@@ -12649,13 +12960,22 @@ async function initState() {
             // 启动阶段创建的空默认对话不立即落盘，避免覆盖用户已有但暂时未读出的数据。
         }
     }
+
+    if (typeof StorageService !== 'undefined' && StorageService) {
+        if (StorageService._loadStatus === 'uncertain') {
+            StorageService._savesArmed = false;
+            console.warn('[Storage] Startup load uncertain; empty snapshot writes stay blocked');
+        } else {
+            StorageService._savesArmed = true;
+        }
+    }
 }
 
 // ==================== Debounced Persist ====================
 var _persistTimeout = null;
 
 function persistState(immediate) {
-    const dataToSave = {
+    const rawToSave = {
         stateSchemaVersion: STATE_SCHEMA_VERSION,
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         settings: getSafeSettingsForPersist(),
@@ -12667,6 +12987,19 @@ function persistState(immediate) {
         charactersMigrated: !!state._charactersMigrated,
         lastSaved: Date.now()                  // 用于双后端冲突解决和判断新鲜度（关键）
     };
+    var prepared = { data: rawToSave };
+    try {
+        if (typeof preparePersistableSnapshot === 'function') prepared = preparePersistableSnapshot(rawToSave);
+    } catch (_) {}
+    const dataToSave = prepared.data || rawToSave;
+    if (dataToSave && !dataToSave.lastSaved) dataToSave.lastSaved = rawToSave.lastSaved;
+
+    if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
+        if (typeof isDangerouslyEmptySnapshot === 'function' && isDangerouslyEmptySnapshot(dataToSave)) {
+            console.warn('[Storage] persist skipped until startup hydration finishes');
+            return Promise.resolve(false);
+        }
+    }
 
     const doPersist = async () => {
         try {
@@ -31906,8 +32239,14 @@ function bindEvents() {
             StorageService.getStorageInfo().then(function(info) {
                 const canonical = getStorageBackendLabel((info && info.backend) || backend);
                 const opfs = getOPFSStatusText(info || {});
-                hintEl.textContent = `\u4e3b\u5b58\u50a8\u4f7f\u7528 ${canonical}\uff0clocalStorage \u4ec5\u4fdd\u7559\u5c0f\u578b\u5e94\u6025\u5feb\u7167\uff0c${opfs}\u3002`;
-                hintEl.style.color = backend === 'idb' ? '#60a5fa' : '#fbbf24';
+                let hint = `\u4e3b\u5b58\u50a8\u4f7f\u7528 ${canonical}\uff0clocalStorage \u4ec5\u4fdd\u7559\u5c0f\u578b\u5e94\u6025\u5feb\u7167\uff0c${opfs}\u3002`;
+                if (info && info.loadStatus === 'uncertain') {
+                    hint += ' ' + (t('storage_hint_uncertain') || '');
+                } else if (info && info.persisted === false) {
+                    hint += ' ' + (t('storage_hint_unpersisted') || '');
+                }
+                hintEl.textContent = hint;
+                hintEl.style.color = (info && info.loadStatus === 'uncertain') ? '#f87171' : (backend === 'idb' ? '#60a5fa' : '#fbbf24');
             }).catch(function() {
                 hintEl.textContent = backend === 'idb'
                     ? 'IndexedDB \u4e3b\u5b58\u50a8\uff0clocalStorage \u4ec5\u4fdd\u7559\u5c0f\u578b\u5e94\u6025\u5feb\u7167\u3002'
@@ -32002,15 +32341,21 @@ function bindEvents() {
                                 <div>
                                     <span class="font-medium text-blue-300">${cand.backend}</span>
                                     <span class="text-zinc-500 ml-1">${timeStr}</span><br>
-                                    <span class="text-zinc-400">${cand.hasUserData ? '' : '空快照 · '}对话 ${cand.convCount} · 角色 ${cand.charCount} · 世界书 ${cand.wbCount}</span>
+                                    <span class="text-zinc-400">${cand.hasUserData ? '' : '空快照 · '}对话 ${cand.convCount} · 角色 ${cand.charCount} · 世界书 ${cand.wbCount}${cand.note ? ' · ' + cand.note : ''}</span>
                                 </div>
                             `;
                             const restoreBtn = document.createElement('button');
                             restoreBtn.className = 'ml-2 px-2 py-0.5 text-[10px] rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30';
-                            restoreBtn.textContent = '恢复';
-                            restoreBtn.onclick = function() {
-                                restoreFromStorageCandidate(cand);
-                            };
+                            if (!cand.hasUserData || cand.restoreDisabled) {
+                                restoreBtn.disabled = true;
+                                restoreBtn.className += ' opacity-40 pointer-events-none';
+                                restoreBtn.textContent = cand.restoreDisabled ? '不可恢复' : '空快照';
+                            } else {
+                                restoreBtn.textContent = '恢复';
+                                restoreBtn.onclick = function() {
+                                    restoreFromStorageCandidate(cand);
+                                };
+                            }
                             row.appendChild(restoreBtn);
                             candidatesDiv.appendChild(row);
                         });
@@ -32788,9 +33133,9 @@ async function init() {
     applyTranslations();
     renderAll();
 
-    if (StorageService && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
+    if (StorageService && StorageService._savesArmed && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
         const compactPersistedData = function() {
-            if (!StorageService._needsCompactionPersist && !StorageService._needsRecoveryPersist) return;
+            if (!StorageService._savesArmed || (!StorageService._needsCompactionPersist && !StorageService._needsRecoveryPersist)) return;
             persistState(true).then(function() {
                 console.log('[Storage] Deferred snapshot persist completed');
             }).catch(function(error) {

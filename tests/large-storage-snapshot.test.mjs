@@ -72,7 +72,11 @@ assert.ok(infoStart >= 0 && infoEnd > infoStart, 'Missing StorageService.getStor
 assert.doesNotMatch(source.slice(infoStart, infoEnd), /JSON\.stringify/);
 assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /_readNewestStoredSnapshotNoSync/);
 assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /OPFSStorage\.clear/);
-assert.doesNotMatch(source.slice(source.indexOf('_tryWriteLocalSnapshot'), source.indexOf('_clearMarkerTime')), /removeItem\(STORAGE_KEY\)/);
+assert.match(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /inspectExistingSnapshots/);
+assert.match(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /_tryWriteLiteSnapshot/);
+assert.doesNotMatch(source.slice(source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)'), source.indexOf('_tryWriteLiteSnapshot(data)')), /removeItem\(STORAGE_KEY\)/);
+assert.match(source, /STORAGE_LITE_KEY/);
+assert.match(source, /prepareLiteRecoverySnapshot/);
 const reminderSource = extractFunction('showBackupReminderIfNeeded');
 assert.doesNotMatch(reminderSource, /backend === 'idb'/, 'IndexedDB users must still see the export reminder');
 assert.match(reminderSource, /exportAllConversations/, 'Backup reminder must export the full archive, not open settings');
