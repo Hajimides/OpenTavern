@@ -11406,6 +11406,11 @@ function registerImportedCharacter(character) {
         if (!next.avatar && previous.avatar) next.avatar = previous.avatar;
         // Prefer previous author only when the new card does not declare one.
         if (!next.author && previous.author) next.author = previous.author;
+        // Keep the already-created world book so re-import does not clone a second copy
+        // and so in-chat world-book edits survive a later card overwrite.
+        if (previous.linkedWorldBookId && !next.linkedWorldBookId) {
+            next.linkedWorldBookId = previous.linkedWorldBookId;
+        }
     }
 
     state.characters[key] = next;
@@ -11414,6 +11419,7 @@ function registerImportedCharacter(character) {
     if (!character.previewImage && next.previewImage) character.previewImage = next.previewImage;
     if (!character.avatar && next.avatar) character.avatar = next.avatar;
     if (!character.author && next.author) character.author = next.author;
+    if (!character.linkedWorldBookId && next.linkedWorldBookId) character.linkedWorldBookId = next.linkedWorldBookId;
 
     var isDataCover = typeof next.previewImage === 'string' && next.previewImage.indexOf('data:image/') === 0;
 
@@ -13291,8 +13297,10 @@ function rememberCharacterWorldBookId(character, bookId) {
 }
 
 /**
- * Create or refresh the global world book that belongs to this character.
+ * Create the global world book that belongs to this character, or reuse the existing one.
  * Reuses character.linkedWorldBookId so opening another chat does not clone the book.
+ * Never overwrite name/entries on an existing book: loadConversation re-runs this on every
+ * chat open, and user edits in the world-book editor must survive a page refresh.
  */
 function upsertCharacterWorldBook(character) {
     if (!character) return null;
@@ -13315,9 +13323,9 @@ function upsertCharacterWorldBook(character) {
     var book = (existingId && state.worldBooks && state.worldBooks[existingId]) ? state.worldBooks[existingId] : null;
     if (!book) {
         book = createNewWorldBook(bookName);
+        book.entries = normalized.entries;
+        if (bookName) book.name = bookName;
     }
-    book.name = bookName;
-    book.entries = normalized.entries;
     rememberCharacterWorldBookId(source, book.id);
     rememberCharacterWorldBookId(character, book.id);
     return book;
@@ -16272,6 +16280,12 @@ function updateWIDirtyIndicator() {
     dom.wiDirtyIndicator.classList.toggle('hidden', !wiState.dirty);
 }
 
+function markWorldBookDirty() {
+    wiState.dirty = true;
+    updateWIDirtyIndicator();
+    if (typeof persistState === 'function') persistState();
+}
+
 function isWIEntryEditorOpen() {
     return !!(wiState.selectedUid && dom.wiEditorForm && !dom.wiEditorForm.classList.contains('hidden'));
 }
@@ -16294,6 +16308,14 @@ function getActiveWI() {
         return state.worldBooks[wiState.currentWorldBookId];
     }
     var conv = getActiveConv();
+    // Fall back to a book already linked to this chat so "新建条目" cannot write
+    // into the empty legacy conv.worldInfo while a real world book is attached.
+    if (conv && Array.isArray(conv.worldBookIds)) {
+        for (var i = 0; i < conv.worldBookIds.length; i++) {
+            var linked = state.worldBooks && state.worldBooks[conv.worldBookIds[i]];
+            if (linked) return linked;
+        }
+    }
     return getWorldInfo(conv);
 }
 
@@ -16477,7 +16499,7 @@ function wireWorldBookListeners() {
     dom.wiBookName.addEventListener('input', function() {
         var wi = getActiveWI();
         wi.name = this.value;
-        wiState.dirty = true;
+        markWorldBookDirty();
         updateWIDirtyIndicator();
     });
 
@@ -16497,7 +16519,7 @@ function wireWorldBookListeners() {
             const newBook = createNewWorldBook('新建世界书');
             wiState.currentWorldBookId = newBook.id;
             wiState.viewMode = 'entries';
-            wiState.dirty = true;
+            markWorldBookDirty();
             updateWIDirtyIndicator();
             dom.wiBookName.value = newBook.name;
             renderWIEntryList('');
@@ -16536,7 +16558,7 @@ function wireWorldBookListeners() {
             // sync extensions for common fields
             if (prop === 'position' && entry.extensions) entry.extensions.position = val;
             if (prop === 'depth' && entry.extensions) entry.extensions.depth = val;
-            wiState.dirty = true;
+            markWorldBookDirty();
             renderWIEntryList(dom.wiSearch.value.trim());
         });
     }
@@ -16561,7 +16583,7 @@ function wireWorldBookListeners() {
             var entry = getActiveWI().entries[wiState.selectedUid];
             if (!entry) return;
             entry.content = this.value;
-            wiState.dirty = true;
+            markWorldBookDirty();
             updateWIDirtyIndicator();
         });
     }
@@ -16595,7 +16617,7 @@ function wireWorldBookListeners() {
             } else {
                 entry[path] = this.checked;
             }
-            wiState.dirty = true;
+            markWorldBookDirty();
             renderWIEntryList(dom.wiSearch.value.trim());
         });
     });
@@ -16606,7 +16628,7 @@ function wireWorldBookListeners() {
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.constant = true;
         entry.selective = false;
-        wiState.dirty = true;
+        markWorldBookDirty();
         updateStrategyButtons(entry);
         renderWIEntryList(dom.wiSearch.value.trim());
     });
@@ -16615,7 +16637,7 @@ function wireWorldBookListeners() {
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.constant = false;
         entry.selective = true;
-        wiState.dirty = true;
+        markWorldBookDirty();
         updateStrategyButtons(entry);
         renderWIEntryList(dom.wiSearch.value.trim());
     });
@@ -16626,7 +16648,7 @@ function wireWorldBookListeners() {
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.position = parseInt(this.value, 10) || 0;
         if (entry.extensions) entry.extensions.position = entry.position;
-        wiState.dirty = true;
+        markWorldBookDirty();
         updatePositionConditionalRows(entry.position);
         renderWIEntryList(dom.wiSearch.value.trim());
     });
@@ -16637,7 +16659,7 @@ function wireWorldBookListeners() {
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.role = parseInt(this.value, 10) || 0;
         if (entry.extensions) entry.extensions.role = entry.role;
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
 
     // Probability slider
@@ -16647,7 +16669,7 @@ function wireWorldBookListeners() {
         entry.probability = parseInt(this.value, 10) || 100;
         if (entry.extensions) entry.extensions.probability = entry.probability;
         dom.wiProbVal.textContent = entry.probability;
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
 
     // Selective logic
@@ -16655,7 +16677,7 @@ function wireWorldBookListeners() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.selectiveLogic = parseInt(this.value, 10) || 0;
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
 
     // Additional match checkboxes (direct ids)
@@ -16669,7 +16691,7 @@ function wireWorldBookListeners() {
             var entry = getActiveWI().entries[wiState.selectedUid];
             entry[matchProps[i]] = this.checked;
             if (entry.extensions) entry.extensions[matchProps[i].replace(/([A-Z])/g, '_$1').toLowerCase()] = this.checked;
-            wiState.dirty = true;
+            markWorldBookDirty();
         });
     });
 
@@ -16698,7 +16720,7 @@ function wireWorldBookListeners() {
         } else {
             entry.triggers = entry.triggers.filter(function(v) { return v !== val; });
         }
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
 
     // Live sync for char filter text inputs
@@ -16707,14 +16729,14 @@ function wireWorldBookListeners() {
         var entry = getActiveWI().entries[wiState.selectedUid];
         var cf = entry.characterFilter || (entry.characterFilter = { isExclude: false, names: [], tags: [] });
         cf.names = (this.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
     if (dom.wiCharTags) dom.wiCharTags.addEventListener('input', function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         var cf = entry.characterFilter || (entry.characterFilter = { isExclude: false, names: [], tags: [] });
         cf.tags = (this.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
-        wiState.dirty = true;
+        markWorldBookDirty();
     });
 }
 
@@ -16731,7 +16753,7 @@ function addWIKeyFromInput(isPrimary) {
     input.value = '';
     if (isPrimary) wiState.primaryKeys = entry.key.slice();
     else wiState.secondaryKeys = entry.keysecondary.slice();
-    wiState.dirty = true;
+    markWorldBookDirty();
     renderChips(isPrimary);
     renderWIEntryList(dom.wiSearch.value.trim());
 }
@@ -16745,7 +16767,7 @@ function removeWIKey(key, isPrimary) {
     if (idx > -1) arr.splice(idx, 1);
     if (isPrimary) wiState.primaryKeys = entry.key.slice();
     else wiState.secondaryKeys = entry.keysecondary.slice();
-    wiState.dirty = true;
+    markWorldBookDirty();
     renderChips(isPrimary);
     renderWIEntryList(dom.wiSearch.value.trim());
 }
@@ -16897,7 +16919,7 @@ function updateEntryFromForm() {
     cf.names = (dom.wiCharNames.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
     cf.tags = (dom.wiCharTags.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
 
-    wiState.dirty = true;
+    markWorldBookDirty();
 }
 
 // Phase 2: Update modal header to reflect global world book management
@@ -16918,7 +16940,7 @@ function addNewWIEntry() {
     var uid = Date.now();
     var entry = createDefaultWIEntry(uid);
     wi.entries[String(uid)] = entry;
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
     renderWIEntryList(dom.wiSearch.value.trim());
     selectWIEntry(uid);
@@ -16933,7 +16955,7 @@ function duplicateCurrentEntry() {
     copy.uid = Date.now();
     copy.comment = (src.comment || 'Entry') + ' (copy)';
     wi.entries[String(copy.uid)] = copy;
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
     renderWIEntryList(dom.wiSearch.value.trim());
     selectWIEntry(copy.uid);
@@ -16944,7 +16966,7 @@ async function deleteCurrentEntry() {
     if (!await showGlassConfirm('\u5220\u9664\u5f53\u524d\u6761\u76ee\uff1f', { title: '\u5220\u9664\u4e16\u754c\u4e66\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
     var wi = getActiveWI();
     delete wi.entries[wiState.selectedUid];
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
     wiState.selectedUid = null;
     renderWIEntryList(dom.wiSearch.value.trim());
@@ -16956,7 +16978,7 @@ async function deleteAllWIEntries() {
     var wi = getActiveWI();
     wi.entries = {};
     wiState.selectedUid = null;
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
     renderWIEntryList('');
     showNoSelection();
@@ -16990,7 +17012,7 @@ async function deleteWorldBook(wbId) {
         wiState.selectedUid = null;
     }
 
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
     // Immediate persist so the deletion sticks even if user closes tab or refreshes soon after.
     persistState(true);
@@ -17078,7 +17100,7 @@ function renderWIEntryList(filter) {
             assocRow.querySelector('button').addEventListener('click', function() {
                 if (!currentConv) return;
                 currentConv.worldBookIds = (currentConv.worldBookIds || []).filter(id => id !== wiState.currentWorldBookId);
-                wiState.dirty = true;
+                markWorldBookDirty();
                 updateWIDirtyIndicator();
                 persistState(true);
                 renderWorldInfoBadge();
@@ -17095,7 +17117,7 @@ function renderWIEntryList(filter) {
                 if (!currentConv.worldBookIds.includes(wiState.currentWorldBookId)) {
                     currentConv.worldBookIds.push(wiState.currentWorldBookId);
                 }
-                wiState.dirty = true;
+                markWorldBookDirty();
                 updateWIDirtyIndicator();
                 persistState(true);
                 renderWorldInfoBadge();
@@ -17158,7 +17180,7 @@ function renderWIEntryList(filter) {
             ev.stopPropagation();
             var e = wi.entries[uidStr];
             e.disable = !this.checked;
-            wiState.dirty = true;
+            markWorldBookDirty();
             updateWIDirtyIndicator();
             renderWIEntryList(dom.wiSearch.value.trim());
         });
@@ -17168,7 +17190,7 @@ function renderWIEntryList(filter) {
             ev.stopPropagation();
             if (!await showGlassConfirm('\u5220\u9664\u6b64\u6761\u76ee\uff1f', { title: '\u5220\u9664\u4e16\u754c\u4e66\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
             delete wi.entries[uidStr];
-            wiState.dirty = true;
+            markWorldBookDirty();
             updateWIDirtyIndicator();
             if (wiState.selectedUid === uidStr) {
                 wiState.selectedUid = null;
@@ -17268,7 +17290,7 @@ function renderWorldBookList(filter) {
                 var currentConv = getActiveConv();
                 if (!currentConv) return;
                 currentConv.worldBookIds = (currentConv.worldBookIds || []).filter(function(id) { return id !== wb.id; });
-                wiState.dirty = true;
+                markWorldBookDirty();
                 updateWIDirtyIndicator();
                 persistState(true);
                 renderWorldInfoBadge();
@@ -17308,7 +17330,7 @@ function importWorldInfoFromParsedJson(json, fileName) {
 
         wiState.currentWorldBookId = newBook.id;
         wiState.viewMode = 'entries';
-        wiState.dirty = true;
+        markWorldBookDirty();
         updateWIDirtyIndicator();
 
         if (dom.wiBookName) dom.wiBookName.value = newBook.name;
@@ -17330,7 +17352,7 @@ function importWorldInfoFromParsedJson(json, fileName) {
         wi.name = normalized.name;
         if (dom.wiBookName) dom.wiBookName.value = normalized.name;
     }
-    wiState.dirty = true;
+    markWorldBookDirty();
     updateWIDirtyIndicator();
 
     if (dom.wiSearch) dom.wiSearch.value = '';

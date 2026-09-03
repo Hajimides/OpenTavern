@@ -67,9 +67,23 @@ const again = context.upsertCharacterWorldBook(character);
 assert.equal(again.id, first.id, 'second upsert must reuse the same book');
 assert.equal(Object.keys(context.state.worldBooks).length, 1, 'must not clone a book per chat');
 
+// In-chat editor writes to state.worldBooks. loadConversation re-runs upsert on every
+// chat open, so a second upsert must not clobber those user edits.
+first.entries['0'].content = 'user-edited world book content';
+first.name = 'My edited book';
+const afterEdit = context.upsertCharacterWorldBook(character);
+assert.equal(afterEdit.id, first.id, 'edited book must keep the same id');
+assert.equal(afterEdit.entries['0'].content, 'user-edited world book content', 'upsert must not clobber user-edited entries');
+assert.equal(afterEdit.name, 'My edited book', 'upsert must not clobber a user-renamed book');
+
 const conv = { id: 'c1', character, worldBookIds: [] };
 context.linkConversationCharacterWorldBooks(conv);
 assert.deepEqual(conv.worldBookIds, [first.id], 'new conversation should link the character book');
+assert.equal(
+    context.state.worldBooks[first.id].entries['0'].content,
+    'user-edited world book content',
+    'reopening a conversation must keep in-chat world book edits'
+);
 
 const other = { name: emaCard.data.name, character_book: emaCard.data.character_book, rawCard: emaCard };
 context.state.characters[emaCard.data.name.trim().toLowerCase()] = character;
