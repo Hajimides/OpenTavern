@@ -469,7 +469,8 @@ body.has-custom-background #backgroundImportBtn {
 .msg-action-btn.fav-btn:hover,
 .msg-action-btn.fav-btn.is-on { color: #fbbf24; border-color: rgba(251,191,36,0.3); background: rgba(245,158,11,0.08); }
 .msg-action-btn.fav-btn.is-on svg { fill: currentColor; }
-.mes.msg-fav-flash .msg-bubble {
+.mes.msg-fav-flash .msg-bubble,
+.mes.msg-search-flash .msg-bubble {
     animation: msg-fav-flash 0.95s ease-out 2;
 }
 @keyframes msg-fav-flash {
@@ -734,6 +735,99 @@ body.has-custom-background #backgroundImportBtn {
     text-align: center;
 }
 #favoritesManagerBtn { position: relative; }
+#messageSearchDialog {
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    max-width: min(28rem, 94vw);
+    width: min(28rem, 94vw);
+    max-height: 82vh;
+}
+#messageSearchDialog:not([open]):not(.is-fallback-open) {
+    display: none;
+}
+#messageSearchDialog:focus { outline: none; }
+#messageSearchDialog::backdrop {
+    background: rgba(0,0,0,0.65);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+#messageSearchDialog.is-fallback-open {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 120;
+    max-width: none;
+    width: 100%;
+    background: rgba(0,0,0,0.65);
+}
+#messageSearchDialog .msg-search-panel {
+    max-height: 82vh;
+    display: flex;
+    flex-direction: column;
+}
+#messageSearchInput {
+    font-size: 16px;
+}
+.msg-search-item {
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(255,255,255,0.04);
+    color: inherit;
+    cursor: pointer;
+}
+.msg-search-item:hover { background: rgba(255,255,255,0.08); border-color: rgba(245,158,11,0.28); }
+.msg-search-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg-search-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+.msg-search-sender { font-size: 12px; font-weight: 600; color: #e4e4e7; }
+.msg-search-pos { font-size: 10px; color: #a1a1aa; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.msg-search-conv {
+    font-size: 10px;
+    color: #d4d4d8;
+    margin-bottom: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.msg-search-preview {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #a1a1aa;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.msg-search-hit {
+    background: rgba(245,158,11,0.32);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+    font: inherit;
+}
+body.theme-new-light .msg-search-item,
+body.theme-new-dark .msg-search-item {
+    border-color: var(--ot-border);
+    background: var(--ot-bg-soft);
+}
+body.theme-new-light .msg-search-sender { color: var(--ot-ink); }
+body.theme-new-light .msg-search-preview,
+body.theme-new-light .msg-search-pos,
+body.theme-new-light .msg-search-conv { color: var(--ot-ink-muted); }
+body.theme-new-light .msg-search-hit { background: rgba(217,119,6,0.28); }
 .fav-manager-item {
     display: flex;
     gap: 8px;
@@ -1013,7 +1107,7 @@ button[title="删除角色卡"] {
     #chatTopBar { padding: 8px 12px; }
     #chatTopBar .topbar-actions { gap: 4px; }
 
-    /* The import action takes the settings slot on compact chat headers. */
+    /* Search stays in the compact chat header; settings remain in the sidebar. */
     #topSettingsBtn { display: none !important; }
 
     /* Keep the archive action accessible in mobile chat; language can still be changed in the library. */
@@ -1433,6 +1527,7 @@ body.low-power #chatView .ot-composer,
 body.low-power #main-layout .flex-shrink-0.px-4.py-3,
 body.low-power #summaryManagerModal .glass,
 body.low-power #favoritesManagerDialog .glass,
+body.low-power #messageSearchDialog .glass,
 body.low-power #onboardingDialog .glass,
 body.low-power #worldBookModal .glass {
     backdrop-filter: none !important;
@@ -3316,9 +3411,16 @@ body.theme-momotalk .continue-btn:hover {
                 <!-- 一键清除已导入的自定义背景图片（不删除对话/角色等其它数据） -->
                 <div class="mt-3">
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="background_clear_section">自定义背景</label>
-                    <p class="text-[10px] text-zinc-500 mt-0.5 mb-1.5" data-i18n="background_clear_hint">移除已导入的聊天背景图，恢复默认背景动画。不影响对话、角色卡与其它设置。</p>
+                    <p class="text-[10px] text-zinc-500 mt-0.5 mb-1.5" data-i18n="background_clear_hint">导入自定义聊天背景图，或清除后恢复默认背景动画。不影响对话、角色卡与其它设置。</p>
+                    <button id="backgroundImportBtn" type="button"
+                            class="w-full px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 border border-white/10 transition-all font-medium flex items-center justify-center gap-1.5"
+                            data-i18n="background_import_title" data-i18n-aria-label="background_import_title"
+                            aria-pressed="false">
+                        导入或替换背景图片
+                    </button>
+                    <input id="backgroundImportFile" type="file" accept="image/*" class="hidden">
                     <button id="clearCustomBackgroundBtn" type="button"
-                            class="w-full px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 active:bg-white/15 text-zinc-300 border border-white/10 transition-all font-medium flex items-center justify-center gap-1"
+                            class="mt-1.5 w-full px-3 py-1.5 text-xs rounded-lg bg-white/5 hover:bg-white/10 active:bg-white/15 text-zinc-300 border border-white/10 transition-all font-medium flex items-center justify-center gap-1"
                             data-i18n="background_clear_btn">
                         清除已导入的背景图片
                     </button>
@@ -4164,6 +4266,25 @@ body.theme-momotalk .continue-btn:hover {
     </div>
 </dialog>
 
+<dialog id="messageSearchDialog" closedby="any" aria-labelledby="messageSearchTitle">
+    <div class="msg-search-panel relative glass rounded-3xl w-full p-0 shadow-2xl border border-white/10">
+        <div class="flex items-center justify-between px-5 py-4 border-b border-white/10 flex-shrink-0">
+            <h2 id="messageSearchTitle" class="text-lg font-bold text-zinc-100" data-i18n="message_search_title_all">搜索所有对话</h2>
+            <form method="dialog">
+                <button id="messageSearchCloseBtn" type="submit" class="w-8 h-8 rounded-full glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors text-xl leading-none" data-i18n-aria-label="message_search_close" aria-label="关闭">&times;</button>
+            </form>
+        </div>
+        <div class="px-4 pt-3 pb-2 flex-shrink-0">
+            <input id="messageSearchInput" type="search" autocomplete="off" enterkeyhint="search" spellcheck="false"
+                   class="w-full px-3 py-2 text-sm glass rounded-xl placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-amber-500/40"
+                   placeholder="输入气泡里的文字..." data-i18n-placeholder="message_search_placeholder">
+            <p id="messageSearchMeta" class="mt-2 text-[10px] text-zinc-500"></p>
+        </div>
+        <p id="messageSearchEmpty" class="hidden px-5 py-8 text-sm text-zinc-500 text-center"></p>
+        <div id="messageSearchList" class="hidden flex-1 overflow-y-auto px-4 py-2 space-y-2 pb-4"></div>
+    </div>
+</dialog>
+
 <!-- ===== Disclaimer Modal ===== -->
 <div id="announceModal" class="modal-overlay fixed inset-0 z-[200] flex items-center justify-center hidden">
     <div class="absolute inset-0 bg-black/70 backdrop-blur-md" id="announceBackdrop"></div>
@@ -4599,6 +4720,15 @@ body.theme-momotalk .continue-btn:hover {
                             <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="zh-TW">繁</button>
                             <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="en">EN</button>
                         </div>
+                        <button id="libraryMessageSearchBtn" type="button"
+                                class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
+                                data-i18n-title="message_search_title_all" data-i18n-aria-label="message_search_title_all"
+                                title="搜索所有对话" aria-label="搜索所有对话">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="7"/>
+                                <path d="m20 20-3.5-3.5"/>
+                            </svg>
+                        </button>
                     </div>
                 </div>
                 <!-- Tabs for switching My vs Public (not simultaneous) -->
@@ -4674,17 +4804,15 @@ body.theme-momotalk .continue-btn:hover {
                     <span class="summarize-label-compact text-[10px] font-semibold uppercase leading-none">Sum</span>
                 </button>
                 <button id="archiveBtn" class="mobile-hide-sm px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all" data-i18n="archive" data-i18n-title="archive_title">Archive</button>
-                <button id="backgroundImportBtn" type="button"
+                <button id="chatMessageSearchBtn" type="button"
                         class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
-                        data-i18n-title="background_import_title" data-i18n-aria-label="background_import_title"
-                        title="导入背景图片" aria-label="导入背景图片">
+                        data-i18n-title="message_search_title_current" data-i18n-aria-label="message_search_title_current"
+                        title="搜索当前对话" aria-label="搜索当前对话">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="3" width="18" height="18" rx="2"/>
-                        <circle cx="8.5" cy="8.5" r="1.5"/>
-                        <path d="m21 15-5-5L5 21"/>
+                        <circle cx="11" cy="11" r="7"/>
+                        <path d="m20 20-3.5-3.5"/>
                     </svg>
                 </button>
-                <input id="backgroundImportFile" type="file" accept="image/*" class="hidden">
                 <button id="favoritesManagerBtn" type="button"
                         class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-amber-300 hover:bg-white/10 transition-colors"
                         data-i18n-title="favorite_manager_title" data-i18n-aria-label="favorite_manager_title"
@@ -5761,7 +5889,7 @@ var i18n = {
         background_import_too_large: '图片文件不能超过 20 MB。',
         background_import_failed: '背景图片导入失败',
         background_clear_section: '自定义背景',
-        background_clear_hint: '移除已导入的聊天背景图，恢复默认背景动画。不影响对话、角色卡与其它设置。',
+        background_clear_hint: '导入自定义聊天背景图，或清除后恢复默认背景动画。不影响对话、角色卡与其它设置。',
         background_clear_btn: '清除已导入的背景图片',
         background_clear_confirm: '确定清除已导入的背景图片？将恢复默认背景。',
         background_clear_confirm_title: '清除背景图片',
@@ -6121,7 +6249,17 @@ var i18n = {
         favorite_manager_jump: '定位到对话',
         favorite_manager_remove: '取消收藏',
         favorite_bubble_index: '第 {n} 条',
-        favorite_empty_preview: '（无文字预览）'
+        favorite_empty_preview: '（无文字预览）',
+        message_search_title_all: '搜索所有对话',
+        message_search_title_current: '搜索当前对话',
+        message_search_placeholder: '输入气泡里的文字...',
+        message_search_hint_all: '在所有对话的气泡中查找文字，点击结果即可跳转。',
+        message_search_hint_current: '在当前对话的气泡中查找文字，点击结果即可跳转。',
+        message_search_need_query: '输入文字开始搜索',
+        message_search_empty: '没有找到匹配的气泡',
+        message_search_count: '{n} 条匹配',
+        message_search_jump: '定位到气泡',
+        message_search_close: '关闭'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -6445,7 +6583,7 @@ var i18n = {
         background_import_too_large: '圖片檔案不能超過 20 MB。',
         background_import_failed: '背景圖片匯入失敗',
         background_clear_section: '自訂背景',
-        background_clear_hint: '移除已匯入的聊天背景圖，恢復預設背景動畫。不影響對話、角色卡與其它設定。',
+        background_clear_hint: '匯入自訂聊天背景圖，或清除後恢復預設背景動畫。不影響對話、角色卡與其它設定。',
         background_clear_btn: '清除已匯入的背景圖片',
         background_clear_confirm: '確定清除已匯入的背景圖片？將恢復預設背景。',
         background_clear_confirm_title: '清除背景圖片',
@@ -6759,6 +6897,16 @@ var i18n = {
         favorite_manager_remove: '取消收藏',
         favorite_bubble_index: '第 {n} 條',
         favorite_empty_preview: '（無文字預覽）',
+        message_search_title_all: '搜尋所有對話',
+        message_search_title_current: '搜尋目前對話',
+        message_search_placeholder: '輸入氣泡裡的文字...',
+        message_search_hint_all: '在所有對話的氣泡中查找文字，點擊結果即可跳轉。',
+        message_search_hint_current: '在目前對話的氣泡中查找文字，點擊結果即可跳轉。',
+        message_search_need_query: '輸入文字開始搜尋',
+        message_search_empty: '沒有找到匹配的氣泡',
+        message_search_count: '{n} 條匹配',
+        message_search_jump: '定位到氣泡',
+        message_search_close: '關閉',
     },
     'en': {
         app_subtitle: 'AI Character Chat',
@@ -7082,7 +7230,7 @@ var i18n = {
         background_import_too_large: 'Image files must be 20 MB or smaller.',
         background_import_failed: 'Background image import failed',
         background_clear_section: 'Custom background',
-        background_clear_hint: 'Remove the imported chat background and restore the default animation. Conversations, characters, and other settings are not affected.',
+        background_clear_hint: 'Import a custom chat background, or clear it to restore the default animation. Conversations, characters, and other settings are not affected.',
         background_clear_btn: 'Clear imported background image',
         background_clear_confirm: 'Clear the imported background image and restore the default background?',
         background_clear_confirm_title: 'Clear background image',
@@ -7422,7 +7570,17 @@ var i18n = {
         favorite_manager_jump: 'Jump to bubble',
         favorite_manager_remove: 'Remove favorite',
         favorite_bubble_index: 'Bubble {n}',
-        favorite_empty_preview: '(No text preview)'
+        favorite_empty_preview: '(No text preview)',
+        message_search_title_all: 'Search all chats',
+        message_search_title_current: 'Search this chat',
+        message_search_placeholder: 'Type text from a bubble...',
+        message_search_hint_all: 'Find text in every conversation bubble, then jump to it.',
+        message_search_hint_current: 'Find text in this conversation, then jump to that bubble.',
+        message_search_need_query: 'Type to start searching',
+        message_search_empty: 'No matching bubbles',
+        message_search_count: '{n} matches',
+        message_search_jump: 'Jump to bubble',
+        message_search_close: 'Close'
     }
 };
 
@@ -13116,6 +13274,9 @@ function applyTranslations() {
     }
     if (typeof renderWorldInfoActivationOverrideBtn === 'function') {
         try { renderWorldInfoActivationOverrideBtn(); } catch (_) {}
+    }
+    if (typeof refreshMessageSearchDialog === 'function') {
+        try { refreshMessageSearchDialog(); } catch (_) {}
     }
 }
 
@@ -19695,6 +19856,92 @@ function getFavoritePreviewText(msg) {
     return raw;
 }
 
+function getMessageSearchText(msg) {
+    return String(msg && msg.content || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeMessageSearchQuery(query) {
+    return String(query || '').replace(/\s+/g, ' ').trim();
+}
+
+function buildMessageSearchPreview(text, query) {
+    var raw = String(text || '');
+    var q = String(query || '');
+    if (!raw) return '';
+    var idx = q ? raw.toLowerCase().indexOf(q.toLowerCase()) : 0;
+    if (idx < 0) idx = 0;
+    var radius = 42;
+    var start = Math.max(0, idx - radius);
+    var end = Math.min(raw.length, Math.max(idx + Math.max(q.length, 1) + radius, start + 72));
+    var snippet = raw.slice(start, end);
+    if (start > 0) snippet = '…' + snippet;
+    if (end < raw.length) snippet += '…';
+    if (snippet.length > 110) snippet = snippet.slice(0, 110) + '…';
+    return snippet;
+}
+
+function searchConversationBubbles(conv, query) {
+    var q = normalizeMessageSearchQuery(query);
+    var entries = [];
+    if (!conv || !Array.isArray(conv.messages) || !q) return entries;
+    var needle = q.toLowerCase();
+    var bubbleNo = 0;
+    for (var i = 0; i < conv.messages.length; i++) {
+        var msg = conv.messages[i];
+        if (!msg || msg.role === 'system') continue;
+        if (typeof isMessageHiddenForContinue === 'function' && isMessageHiddenForContinue(conv, msg)) continue;
+        bubbleNo += 1;
+        var text = getMessageSearchText(msg);
+        if (!text) continue;
+        var matchIndex = text.toLowerCase().indexOf(needle);
+        if (matchIndex < 0) continue;
+        var sender = (typeof getMessageSenderName === 'function')
+            ? getMessageSenderName(msg, conv)
+            : (msg.role === 'user' ? 'You' : (msg.speaker || (conv.character && conv.character.name) || 'Assistant'));
+        var messageId = msg.id || msg.messageId || '';
+        entries.push({
+            convId: conv.id,
+            convTitle: conv.title || '',
+            charName: (conv.character && conv.character.name) || '',
+            actualIdx: i,
+            bubbleNo: bubbleNo,
+            role: msg.role,
+            sender: sender,
+            messageId: messageId ? String(messageId) : '',
+            preview: buildMessageSearchPreview(text, q),
+            matchIndex: matchIndex
+        });
+    }
+    return entries;
+}
+
+function collectMessageSearchResults(query, options) {
+    options = options || {};
+    var q = normalizeMessageSearchQuery(query);
+    if (!q) return [];
+    var maxResults = typeof options.maxResults === 'number' ? options.maxResults : 80;
+    var results = [];
+    var convs = [];
+    if (options.scope === 'current') {
+        if (options.conversation) convs.push(options.conversation);
+    } else {
+        var map = options.conversations || {};
+        var order = options.conversationOrder;
+        if (!Array.isArray(order) || !order.length) order = Object.keys(map);
+        for (var i = 0; i < order.length; i++) {
+            if (map[order[i]]) convs.push(map[order[i]]);
+        }
+    }
+    for (var c = 0; c < convs.length; c++) {
+        var found = searchConversationBubbles(convs[c], q);
+        for (var j = 0; j < found.length; j++) {
+            results.push(found[j]);
+            if (results.length >= maxResults) return results;
+        }
+    }
+    return results;
+}
+
 function listConversationFavoriteEntries(conv) {
     pruneConversationFavorites(conv);
     var wanted = Object.create(null);
@@ -19914,7 +20161,7 @@ function toggleMessageFavorite(actualIdx) {
 
 function findFavoriteMessage(conv, messageId) {
     var wanted = String(messageId || '');
-    if (!conv || !wanted) return null;
+    if (!conv || !wanted || !Array.isArray(conv.messages)) return null;
     for (var i = 0; i < conv.messages.length; i++) {
         var item = conv.messages[i];
         if (!item || item.role === 'system') continue;
@@ -19923,6 +20170,16 @@ function findFavoriteMessage(conv, messageId) {
         }
     }
     return null;
+}
+
+function findConversationMessage(conv, messageId, actualIdx) {
+    var found = findFavoriteMessage(conv, messageId);
+    if (found) return found;
+    if (!conv || !Array.isArray(conv.messages)) return null;
+    if (actualIdx == null || actualIdx < 0 || actualIdx >= conv.messages.length) return null;
+    var msg = conv.messages[actualIdx];
+    if (!msg || msg.role === 'system') return null;
+    return { msg: msg, actualIdx: actualIdx };
 }
 
 function ensureFavoriteMessageRendered(conv, msg) {
@@ -19940,27 +20197,216 @@ function ensureFavoriteMessageRendered(conv, msg) {
     renderMessages();
 }
 
-function scrollToFavoritedMessage(messageId) {
-    var conv = getActiveConv();
-    if (!conv) return;
-    var found = findFavoriteMessage(conv, messageId);
-    if (!found) return;
-    closeFavoritesManager();
-    ensureFavoriteMessageRendered(conv, found.msg);
+function locateMessageElement(found) {
     var container = dom.messagesContainer;
-    if (!container) return;
+    if (!container || !found) return null;
     var domId = getMessageDomId(found.msg, found.actualIdx);
-    var el = container.querySelector('.mes[data-message-id="' + domId + '"]') ||
+    return container.querySelector('.mes[data-message-id="' + domId + '"]') ||
         container.querySelector('.mes[data-mesid="' + found.actualIdx + '"]');
+}
+
+function flashAndScrollToMessageElement(el, flashClass) {
     if (!el) return;
     el.scrollIntoView({
         behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'center',
         inline: 'nearest'
     });
-    el.classList.remove('msg-fav-flash');
+    el.classList.remove('msg-fav-flash', 'msg-search-flash');
     void el.offsetWidth;
-    el.classList.add('msg-fav-flash');
+    el.classList.add(flashClass || 'msg-fav-flash');
+}
+
+function scrollToConversationMessage(conv, messageId, actualIdx, options) {
+    options = options || {};
+    if (!conv) return false;
+    var found = findConversationMessage(conv, messageId, actualIdx);
+    if (!found) return false;
+    ensureFavoriteMessageRendered(conv, found.msg);
+    var flashClass = options.flashClass || 'msg-fav-flash';
+    var attempt = 0;
+    var run = function() {
+        var el = locateMessageElement(found);
+        if (el) {
+            flashAndScrollToMessageElement(el, flashClass);
+            return;
+        }
+        attempt += 1;
+        if (attempt < 12) requestAnimationFrame(run);
+    };
+    run();
+    return true;
+}
+
+function scrollToFavoritedMessage(messageId) {
+    var conv = getActiveConv();
+    if (!conv) return;
+    closeFavoritesManager();
+    scrollToConversationMessage(conv, messageId, null, { flashClass: 'msg-fav-flash' });
+}
+
+var messageSearchResults = [];
+var messageSearchTimer = 0;
+
+function getMessageSearchScope() {
+    return (typeof currentView !== 'undefined' && currentView === 'chat') ? 'current' : 'all';
+}
+
+function isMessageSearchDialogOpen() {
+    var dialog = dom.messageSearchDialog;
+    return !!(dialog && (dialog.open || dialog.classList.contains('is-fallback-open')));
+}
+
+function highlightMessageSearchMatch(text, query) {
+    var escaped = escapeHtml(text);
+    var q = String(query || '');
+    if (!q) return escaped;
+    var safe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escaped.replace(new RegExp('(' + safe + ')', 'gi'), '<mark class="msg-search-hit">$1</mark>');
+}
+
+function updateMessageSearchChrome() {
+    var scope = getMessageSearchScope();
+    var titleKey = scope === 'current' ? 'message_search_title_current' : 'message_search_title_all';
+    if (dom.messageSearchTitle) {
+        dom.messageSearchTitle.setAttribute('data-i18n', titleKey);
+        dom.messageSearchTitle.textContent = t(titleKey);
+    }
+    if (dom.messageSearchInput) {
+        dom.messageSearchInput.placeholder = t('message_search_placeholder');
+    }
+}
+
+function renderMessageSearchList() {
+    var list = dom.messageSearchList;
+    var empty = dom.messageSearchEmpty;
+    var meta = dom.messageSearchMeta;
+    if (!list || !empty) return;
+    var scope = getMessageSearchScope();
+    var query = normalizeMessageSearchQuery(dom.messageSearchInput ? dom.messageSearchInput.value : '');
+    if (meta) {
+        if (!query) meta.textContent = t(scope === 'current' ? 'message_search_hint_current' : 'message_search_hint_all');
+        else if (!messageSearchResults.length) meta.textContent = '';
+        else meta.textContent = t('message_search_count').replace('{n}', String(messageSearchResults.length));
+    }
+    if (!query) {
+        empty.classList.add('hidden');
+        list.classList.add('hidden');
+        list.innerHTML = '';
+        return;
+    }
+    if (!messageSearchResults.length) {
+        empty.textContent = t('message_search_empty');
+        empty.classList.remove('hidden');
+        list.classList.add('hidden');
+        list.innerHTML = '';
+        return;
+    }
+    empty.classList.add('hidden');
+    list.classList.remove('hidden');
+    var showConv = scope !== 'current';
+    list.innerHTML = messageSearchResults.map(function(entry, idx) {
+        var pos = t('favorite_bubble_index').replace('{n}', String(entry.bubbleNo));
+        var convLabel = entry.convTitle || (entry.charName ? t('chat_with') + entry.charName : t('new_chat_title'));
+        return '<button type="button" class="msg-search-item" data-action="search-jump" data-search-idx="' + idx + '">' +
+            (showConv ? '<div class="msg-search-conv">' + escapeHtml(convLabel) + '</div>' : '') +
+            '<div class="msg-search-meta">' +
+                '<span class="msg-search-sender">' + escapeHtml(entry.sender || '') + '</span>' +
+                '<span class="msg-search-pos">' + escapeHtml(pos) + '</span>' +
+            '</div>' +
+            '<p class="msg-search-preview">' + highlightMessageSearchMatch(entry.preview || '', query) + '</p>' +
+            '<span class="text-[10px] text-amber-300/90 mt-2 inline-block">' + escapeHtml(t('message_search_jump')) + '</span>' +
+        '</button>';
+    }).join('');
+}
+
+function runMessageSearch(query) {
+    var q = normalizeMessageSearchQuery(query);
+    var scope = getMessageSearchScope();
+    if (!q) {
+        messageSearchResults = [];
+        renderMessageSearchList();
+        return;
+    }
+    if (scope === 'current') {
+        messageSearchResults = collectMessageSearchResults(q, {
+            scope: 'current',
+            conversation: typeof getActiveConv === 'function' ? getActiveConv() : null
+        });
+    } else {
+        messageSearchResults = collectMessageSearchResults(q, {
+            scope: 'all',
+            conversations: state.conversations || {},
+            conversationOrder: state.conversationOrder || []
+        });
+    }
+    renderMessageSearchList();
+}
+
+function scheduleMessageSearch(query) {
+    if (messageSearchTimer) {
+        clearTimeout(messageSearchTimer);
+        messageSearchTimer = 0;
+    }
+    messageSearchTimer = setTimeout(function() {
+        messageSearchTimer = 0;
+        runMessageSearch(query);
+    }, 160);
+}
+
+function closeMessageSearch() {
+    if (messageSearchTimer) {
+        clearTimeout(messageSearchTimer);
+        messageSearchTimer = 0;
+    }
+    var dialog = dom.messageSearchDialog;
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+        return;
+    }
+    dialog.removeAttribute('open');
+    dialog.classList.remove('is-fallback-open');
+}
+
+function openMessageSearch() {
+    updateMessageSearchChrome();
+    runMessageSearch(dom.messageSearchInput ? dom.messageSearchInput.value : '');
+    var dialog = dom.messageSearchDialog;
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+    } else {
+        dialog.setAttribute('open', '');
+        dialog.classList.add('is-fallback-open');
+    }
+    setTimeout(function() {
+        if (dom.messageSearchInput) {
+            dom.messageSearchInput.focus();
+            dom.messageSearchInput.select();
+        }
+    }, 30);
+}
+
+function refreshMessageSearchDialog() {
+    if (!isMessageSearchDialogOpen()) return;
+    updateMessageSearchChrome();
+    runMessageSearch(dom.messageSearchInput ? dom.messageSearchInput.value : '');
+}
+
+async function jumpToMessageSearchResult(result) {
+    if (!result) return;
+    closeMessageSearch();
+    var convId = result.convId;
+    if (convId && state.conversations[convId] && state.activeConvId !== convId) {
+        await loadConversation(convId);
+    } else if (typeof currentView !== 'undefined' && currentView !== 'chat') {
+        switchView('chat');
+        if (typeof renderMessagesOnly === 'function') renderMessagesOnly();
+    }
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    if (!conv) return;
+    scrollToConversationMessage(conv, result.messageId, result.actualIdx, { flashClass: 'msg-search-flash' });
 }
 
 function isMessagesNearBottom(container) {
@@ -24928,7 +25374,7 @@ function cacheDom() {
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
         'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
-        'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
+        'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','libraryMessageSearchBtn','chatMessageSearchBtn','messageSearchDialog','messageSearchTitle','messageSearchCloseBtn','messageSearchInput','messageSearchMeta','messageSearchEmpty','messageSearchList','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
         'charCardPreview','charCardActions','charCardAvatar','charCardName',
         'charCardTagCount','charCardEmptyHint',
@@ -32957,6 +33403,49 @@ function bindEvents() {
     if (dom.favoritesManagerBtn) {
         dom.favoritesManagerBtn.addEventListener('click', openFavoritesManager);
     }
+    function bindMessageSearchOpen(button) {
+        if (button) button.addEventListener('click', openMessageSearch);
+    }
+    bindMessageSearchOpen(dom.libraryMessageSearchBtn);
+    bindMessageSearchOpen(dom.chatMessageSearchBtn);
+    if (dom.messageSearchCloseBtn) {
+        dom.messageSearchCloseBtn.addEventListener('click', function(e) {
+            if (!dom.messageSearchDialog || typeof dom.messageSearchDialog.close !== 'function' || !dom.messageSearchDialog.open) {
+                e.preventDefault();
+                closeMessageSearch();
+            }
+        });
+    }
+    if (dom.messageSearchInput) {
+        dom.messageSearchInput.addEventListener('input', function() {
+            scheduleMessageSearch(this.value);
+        });
+        dom.messageSearchInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                if (messageSearchTimer) {
+                    clearTimeout(messageSearchTimer);
+                    messageSearchTimer = 0;
+                }
+                runMessageSearch(this.value);
+            }
+        });
+    }
+    if (dom.messageSearchDialog) {
+        dom.messageSearchDialog.addEventListener('click', function(e) {
+            if (e.target === dom.messageSearchDialog) closeMessageSearch();
+        });
+        if (dom.messageSearchList) {
+            dom.messageSearchList.addEventListener('click', function(e) {
+                var jumpBtn = e.target.closest('[data-action="search-jump"]');
+                if (!jumpBtn) return;
+                var idx = parseInt(jumpBtn.getAttribute('data-search-idx'), 10);
+                if (!isNaN(idx) && messageSearchResults[idx]) {
+                    jumpToMessageSearchResult(messageSearchResults[idx]);
+                }
+            });
+        }
+    }
     if (dom.favoritesManagerCloseBtn) {
         dom.favoritesManagerCloseBtn.addEventListener('click', function(e) {
             if (!dom.favoritesManagerDialog || typeof dom.favoritesManagerDialog.close !== 'function' || !dom.favoritesManagerDialog.open) {
@@ -33098,6 +33587,10 @@ function bindEvents() {
             if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) dom.summaryManagerModal.classList.add('hidden');
             if (dom.favoritesManagerDialog && (dom.favoritesManagerDialog.open || dom.favoritesManagerDialog.classList.contains('is-fallback-open'))) {
                 closeFavoritesManager();
+                return;
+            }
+            if (dom.messageSearchDialog && (dom.messageSearchDialog.open || dom.messageSearchDialog.classList.contains('is-fallback-open'))) {
+                closeMessageSearch();
                 return;
             }
             if (typeof isOnboardingOpen === 'function' && isOnboardingOpen()) {
