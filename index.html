@@ -12761,7 +12761,9 @@ function switchGreetingSwipe(actualIdx, delta) {
     next = (next + msg.swipes.length) % msg.swipes.length;
     msg.swipe_id = next;
     msg.content = msg.swipes[next];
-    if (conv.mvu) rebuildMvuSnapshots(conv);
+    if (conv.mvu || (typeof conversationHasMvuMarkers === 'function' && conversationHasMvuMarkers(conv))) {
+        initializeMvuConversation(conv, true);
+    }
     conv.updated = Date.now();
     conv._wiCache = null;
     persistState();
@@ -13533,27 +13535,29 @@ async function extractCharaFromPng(file) {
     }
 
     let offset = 8;
-    while (offset < bytes.length) {
-        const length = (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+    var charaJson = null;
+    var ccv3Json = null;
+    while (offset + 12 <= bytes.length) {
+        const length = ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
         const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+        if (offset + 12 + length > bytes.length) break;
         const chunkData = bytes.slice(offset + 8, offset + 8 + length);
 
         if (type === 'tEXt' || type === 'iTXt') {
-            // keyword is null-terminated
             let keywordEnd = 0;
             while (keywordEnd < chunkData.length && chunkData[keywordEnd] !== 0) keywordEnd++;
             const keyword = new TextDecoder('utf-8').decode(chunkData.slice(0, keywordEnd));
             if (keyword === 'chara' || keyword === 'ccv3') {
-                const valueBytes = chunkData.slice(keywordEnd + 1);
-                const b64 = new TextDecoder('utf-8').decode(valueBytes);
-                // base64 -> bytes -> string
-                const binary = atob(b64);
-                const decoded = new Uint8Array(binary.length);
-                for (let i = 0; i < binary.length; i++) {
-                    decoded[i] = binary.charCodeAt(i);
-                }
-                const jsonStr = new TextDecoder('utf-8').decode(decoded);
-                return JSON.parse(jsonStr);
+                try {
+                    const valueBytes = chunkData.slice(keywordEnd + 1);
+                    const b64 = new TextDecoder('utf-8').decode(valueBytes);
+                    const binary = atob(b64);
+                    const decoded = new Uint8Array(binary.length);
+                    for (let i = 0; i < binary.length; i++) decoded[i] = binary.charCodeAt(i);
+                    const parsed = JSON.parse(new TextDecoder('utf-8').decode(decoded));
+                    if (keyword === 'ccv3') ccv3Json = parsed;
+                    else charaJson = parsed;
+                } catch (_) {}
             }
         }
 
@@ -13561,6 +13565,8 @@ async function extractCharaFromPng(file) {
         if (type === 'IEND') break;
     }
 
+    if (ccv3Json) return ccv3Json;
+    if (charaJson) return charaJson;
     throw new Error('No SillyTavern character data found in PNG (missing chara/ccv3 chunk)');
 }
 
@@ -13630,7 +13636,10 @@ function createSillyTavernMacroEnv(conv, extras) {
 
 function persistSillyTavernMacroEnv(env) {
     if (!env || env.persist === false || !env.conv) return;
-    env.conv.stLocalVars = Object.assign({}, env.vars);
+    var current = env.conv.stLocalVars && typeof env.conv.stLocalVars === 'object' && !Array.isArray(env.conv.stLocalVars)
+        ? env.conv.stLocalVars
+        : {};
+    env.conv.stLocalVars = Object.assign({}, current, env.vars || {});
 }
 
 function sillyTavernMacroOpenToken() { return String.fromCharCode(123, 123); }
@@ -14019,6 +14028,123 @@ function regexScriptMatchesDepth(script, depth) {
     return true;
 }
 
+function canonicalizeCommunityCardNewlines(text) {
+    return String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+}
+
+function canonicalizeStatusPlaceholders(text) {
+    return String(text || '')
+        .replace(/<\s*StatusPlaceHolder[Il1]mpl\s*\/\s*>/gi, '<StatusPlaceHolderImpl/>')
+        .replace(/<\s*StatusPlaceHolder\s*\/\s*>/gi, '<StatusPlaceHolderImpl/>');
+}
+
+function unwrapCommunityCardMarkup(text) {
+    var raw = String(text == null ? '' : text);
+    var match = raw.match(/^\s*<content\b[^>]*>([\s\S]*?)<\/content>\s*/i);
+    if (!match) return raw;
+    var rest = raw.slice(match[0].length);
+    var inner = String(match[1] || '').replace(/^\s+|\s+$/g, '');
+    return rest ? (inner + '\n' + rest) : inner;
+}
+
+function getMessageRegexDepth(conv, msg) {
+    if (!conv || !msg || !Array.isArray(conv.messages)) return 0;
+    var depth = 0;
+    for (var i = conv.messages.length - 1; i >= 0; i--) {
+        var item = conv.messages[i];
+        if (!item) continue;
+        var role = String(item.role || '').toLowerCase();
+        if (role !== 'user' && role !== 'assistant') continue;
+        if (item === msg) return depth;
+        depth++;
+    }
+    return depth;
+}
+
+function decodeBase64Utf8(b64) {
+    try {
+        var binary = atob(String(b64 || ''));
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return typeof TextDecoder === 'function' ? new TextDecoder('utf-8').decode(bytes) : binary;
+    } catch (_) {
+        return '';
+    }
+}
+
+function tavernHelperScriptHasRemoteImport(source) {
+    var text = String(source || '');
+    if (/import\s*['"]https?:/i.test(text)) return true;
+    if (/import\s*\(\s*['"]https?:/i.test(text)) return true;
+    return /from\s*['"]https?:/i.test(text);
+}
+
+function isHostProtocolTavernHelperScript(script) {
+    var source = String(script && script.content || '').trim();
+    if (!source) return false;
+    var hasImport = tavernHelperScriptHasRemoteImport(source);
+    if (hasImport && source.length < 800 && /MagVarUpdate|MVU-offline|mvu_bundle(?:_full)?/i.test(source)) return true;
+    if (/registerMvuSchema/i.test(source) && /mvu_zod|variable_zod/i.test(source)) return true;
+    if (hasImport && source.length < 800 && /data_schema\/index\.js/i.test(source)) return true;
+    return false;
+}
+
+function isHostDocumentMounterTavernHelperScript(script) {
+    var source = String(script && script.content || '');
+    if (!source) return false;
+    if (/\bwindow\.top\b/i.test(source)) return true;
+    var touchesParentDoc = /window\.parent\.document|parent\.document/.test(source);
+    var touchesChatDom = /#chat|\.mes_text|\$mesText|\$mes\b/.test(source);
+    return touchesParentDoc && touchesChatDom;
+}
+
+function isMessageDomInjectorTavernHelperScript(script) {
+    var source = String(script && script.content || '');
+    if (!source) return false;
+    if (isHostDocumentMounterTavernHelperScript(script)) return true;
+    if (!/CHARACTER_MESSAGE_RENDERED/.test(source)) return false;
+    return /mes_text|\$mes|mahjong-iframe|#chat|\.mes\b/.test(source) || /HTML_B64/.test(source);
+}
+
+function collectCharacterMessageTagWidgets(character) {
+    var widgets = [];
+    if (typeof getCharacterTavernHelperScriptRecords !== 'function') return widgets;
+    getCharacterTavernHelperScriptRecords(character).forEach(function(script) {
+        if (!script || script.enabled === false) return;
+        var source = String(script.content || '');
+        var tagMatch = source.match(/\/<([A-Za-z][\w-]*)>(?:\(\.\*\?\)|\[\s\\S\]\*\?|\.\*\?)<\\\/\1>\//);
+        var b64Match = source.match(/(?:const|let|var)\s+[A-Za-z0-9_]*HTML_B64\s*=\s*'([^']+)'/)
+            || source.match(/(?:const|let|var)\s+[A-Za-z0-9_]*HTML_B64\s*=\s*"([^"]+)"/);
+        if (!tagMatch || !b64Match) return;
+        var html = decodeBase64Utf8(b64Match[1]);
+        if (!html) return;
+        widgets.push({ tag: String(tagMatch[1] || '').toLowerCase(), html: html, name: script.name || '' });
+    });
+    return widgets;
+}
+
+function applyMessageTagWidgetHtml(html, innerText) {
+    var names = String(innerText || '').split(/[,，;；]/).map(function(part) { return part.trim(); }).filter(Boolean);
+    var next = String(html || '');
+    if (/var\s+PLAYER_NAMES\s*=\s*null\s*;/.test(next)) {
+        next = next.replace(/var\s+PLAYER_NAMES\s*=\s*null\s*;/, 'var PLAYER_NAMES = ' + JSON.stringify(names) + ';');
+    }
+    return next;
+}
+
+function getMessageTagWidgetHtml(character, matchText) {
+    var raw = String(matchText || '');
+    var tagMatch = raw.match(/^<([A-Za-z][\w-]*)\b[^>]*>([\s\S]*)<\/\1\s*>$/);
+    if (!tagMatch) return '';
+    var tag = String(tagMatch[1] || '').toLowerCase();
+    var inner = tagMatch[2];
+    var widgets = collectCharacterMessageTagWidgets(character);
+    for (var i = 0; i < widgets.length; i++) {
+        if (widgets[i].tag === tag) return applyMessageTagWidgetHtml(widgets[i].html, inner);
+    }
+    return '';
+}
+
 function expandRegexReplacement(template, args) {
     return String(template || '').replace(/\$(\$|&|\d{1,2})/g, function(token, key) {
         if (key === '$') return '$';
@@ -14026,6 +14152,62 @@ function expandRegexReplacement(template, args) {
         var index = parseInt(key, 10);
         return Number.isFinite(index) && args[index] != null ? String(args[index]) : token;
     });
+}
+
+var frontendRegexRemoteHtmlCache = Object.create(null);
+
+function extractRegexRemoteHtmlLoadUrl(replaceString) {
+    var source = String(replaceString || '');
+    var match = source.match(/\$\(\s*['"]body['"]\s*\)\s*\.load\(\s*['"](https?:[^'"]+)['"]/i);
+    if (match) return match[1];
+    match = source.match(/jQuery\s*\(\s*['"]body['"]\s*\)\s*\.load\(\s*['"](https?:[^'"]+)['"]/i);
+    return match ? match[1] : '';
+}
+
+function collectRegexRemoteHtmlUrlsFromText(text) {
+    var urls = [];
+    var seen = Object.create(null);
+    var source = String(text || '');
+    var re = /\$\(\s*['"]body['"]\s*\)\s*\.load\(\s*['"](https?:[^'"]+)['"]/gi;
+    var match;
+    while ((match = re.exec(source))) {
+        if (!seen[match[1]]) {
+            seen[match[1]] = true;
+            urls.push(match[1]);
+        }
+    }
+    return urls;
+}
+
+function rememberRegexRemoteHtml(url, html) {
+    var key = String(url || '');
+    if (!key || html == null) return;
+    frontendRegexRemoteHtmlCache[key] = String(html);
+}
+
+function collectCharacterRegexRemoteHtmlUrls(character) {
+    var urls = [];
+    var seen = Object.create(null);
+    function add(url) {
+        if (!url || seen[url]) return;
+        seen[url] = true;
+        urls.push(url);
+    }
+    var scripts = typeof getCharacterRegexScripts === 'function' ? getCharacterRegexScripts(character) : [];
+    scripts.forEach(function(script) {
+        if (!script || script.disabled === true || script.enabled === false) return;
+        add(extractRegexRemoteHtmlLoadUrl(typeof getRegexScriptReplacement === 'function' ? getRegexScriptReplacement(script) : script.replaceString));
+    });
+    return urls;
+}
+
+function rewriteRegexRemoteHtmlReplacement(replaceString) {
+    var source = String(replaceString == null ? '' : replaceString);
+    var url = extractRegexRemoteHtmlLoadUrl(source);
+    if (!url) return source;
+    var html = frontendRegexRemoteHtmlCache[url];
+    if (html == null || html === '') return source;
+    return '```html\n' + String(html) + '\n```';
 }
 
 function getEnabledRegexScripts(character, context) {
@@ -14057,10 +14239,17 @@ function applyRegexScripts(text, character, context) {
         sourcePlacement = messageRole === 'user' ? REGEX_SOURCE_PLACEMENTS.USER_INPUT : REGEX_SOURCE_PLACEMENTS.AI_OUTPUT;
     }
     var scripts = getEnabledRegexScripts(character, context);
-    if (!scripts.length) return String(text || '');
+    var sourceText = typeof canonicalizeCommunityCardNewlines === 'function'
+        ? canonicalizeCommunityCardNewlines(text || '')
+        : String(text || '');
+    sourceText = typeof canonicalizeStatusPlaceholders === 'function'
+        ? canonicalizeStatusPlaceholders(sourceText)
+        : sourceText;
+    if (!scripts.length) return sourceText;
 
     var charName = character && character.name ? character.name : 'Assistant';
     var userName = state && state.settings ? (state.settings.userName || 'User') : 'User';
+    var displayPhase = processingPhase === 'display';
     return scripts.reduce(function(result, script) {
         if (script.disabled === true || script.enabled === false) return result;
         if (!regexScriptHasPlacement(script, sourcePlacement)) return result;
@@ -14071,6 +14260,9 @@ function applyRegexScripts(text, character, context) {
         var pattern = buildRegexScriptPattern(getRegexScriptFindSource(script), script.flags);
         if (!pattern) return result;
         var replacement = getRegexScriptReplacement(script);
+        if (typeof rewriteRegexRemoteHtmlReplacement === 'function') {
+            replacement = rewriteRegexRemoteHtmlReplacement(replacement);
+        }
         replacement = replacePlaceholders(replacement, charName, userName);
         try {
             return result.replace(pattern, function() {
@@ -14082,13 +14274,17 @@ function applyRegexScripts(text, character, context) {
                         if (trim) rendered = rendered.split(String(trim)).join('');
                     });
                 }
+                if (displayPhase && !String(rendered || '').trim() && typeof getMessageTagWidgetHtml === 'function') {
+                    var widgetHtml = getMessageTagWidgetHtml(character, match);
+                    if (widgetHtml) rendered = '```html\n' + widgetHtml + '\n```';
+                }
                 return rendered;
             });
         } catch (e) {
             console.warn('[Regex] Card regex failed:', e && e.message);
             return result;
         }
-    }, String(text || ''));
+    }, sourceText);
 }
 
 function getMessageDomId(msg, actualIdx) {
@@ -14144,10 +14340,17 @@ function formatMessage(message, context) {
         context.sourcePlacement = role === 'user' ? 'USER_INPUT' : 'AI_OUTPUT';
     }
     var character = context.character || (context.conv && (isGroupChat(context.conv) ? getCurrentSpeakerCharacter(context.conv) : context.conv.character));
-    var formatted = applyRegexScripts(String(message == null ? '' : message), character, context);
+    if (context.depth == null && context.conv && context.msg && typeof getMessageRegexDepth === 'function') {
+        context.depth = getMessageRegexDepth(context.conv, context.msg);
+    }
+    var sourceMessage = typeof canonicalizeCommunityCardNewlines === 'function'
+        ? canonicalizeCommunityCardNewlines(message == null ? '' : message)
+        : String(message == null ? '' : message);
+    var formatted = applyRegexScripts(sourceMessage, character, context);
+    if (typeof unwrapCommunityCardMarkup === 'function') formatted = unwrapCommunityCardMarkup(formatted);
     formatted = typeof stripMvuControlBlocks === 'function'
         ? stripMvuControlBlocks(formatted)
-        : formatted.replace(/<(?:UpdateVariable|JSONPatch|initvar)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|JSONPatch|initvar)>/gi, '').trim();
+        : formatted.replace(/<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|JSONPatch|json_patch|initvar)>/gi, '').trim();
     if (context.forPrompt === true) {
         return formatted.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
     }
@@ -14191,7 +14394,8 @@ function findUnknownCardMacros(text) {
     var known = Object.create(null);
     [
         'char', 'user', 'match', 'get_message_variable', 'getvar', 'format_message_variable', 'outlet', 'random', 'roll', 'pick',
-        'time', 'date', 'weekday', 'isotime', 'isodate', 'lastmessage', 'lastusermessage', 'model', 'api'
+        'time', 'date', 'weekday', 'isotime', 'isodate', 'lastmessage', 'lastusermessage', 'lastcharmessage', 'model', 'api',
+        'setvar', 'addvar', 'incvar', 'decvar', 'persona', 'original', 'newline', 'noop', 'trim', 'charprompt', 'charjailbreak'
     ].forEach(function(name) { known[name] = true; });
     var unknown = [], seen = Object.create(null), match;
     var re = /\{\{\s*([a-zA-Z_][\w-]*)(?:::([^}]*))?\s*\}\}/g;
@@ -14220,7 +14424,7 @@ function analyzeCharacterCardCompatibility(jsonData) {
         while ((urlMatch = urlRe.exec(value))) {
             try { domains[new URL(urlMatch[0]).hostname] = true; } catch (_) {}
         }
-        if (/\[\s*initvar\s*\]/i.test(value) || /<initvar\b/i.test(value)) initVarCount++;
+        if (/\[\s*initvar\s*\]/i.test(value) || /<initvar\b/i.test(value) || /\binitvar\b/i.test(value)) initVarCount++;
         collectMvuUpdateBlocks(value).forEach(function(block) {
             jsonPatchCount += parseMvuJsonPatchOperations(block.content).length;
         });
@@ -14246,13 +14450,109 @@ function analyzeCharacterCardCompatibility(jsonData) {
             level: templateDiagnostics.length || macroList.length ? 'unsupported' : 'info',
             code: 'unsupported',
             text: '未知宏/模板：' + (templateDiagnostics.length || macroList.length
-                ? (templateDiagnostics.length + ' 个模板问题' + (macroList.length ? '；宏 ' + macroList.join(', ') : ''))
+                ? (templateDiagnostics.length + ' 个模板问题' + (templateDiagnostics.length ? '（世界书条件注入未执行）' : '') + (macroList.length ? '；宏 ' + macroList.join(', ') : ''))
                 : '未检测到')
         }
     ];
     templateDiagnostics.slice(0, 5).forEach(function(diagnostic) {
         details.push({ level: 'unsupported', code: diagnostic.code, text: diagnostic.path + '：' + diagnostic.message + (diagnostic.snippet ? ' — ' + diagnostic.snippet : '') });
     });
+    var helperScripts = [];
+    var extensions = payload.data && isPlainObject(payload.data.extensions) ? payload.data.extensions : {};
+    var helper = isPlainObject(extensions.tavern_helper) ? extensions.tavern_helper : (isPlainObject(extensions.TavernHelper) ? extensions.TavernHelper : {});
+    if (Array.isArray(helper.scripts)) helperScripts = helper.scripts;
+    var hostProtocolScripts = 0, injectorScripts = 0, hostDomScripts = 0, otherScripts = 0;
+    helperScripts.forEach(function(script) {
+        if (!script || script.enabled === false) return;
+        if (isHostProtocolTavernHelperScript(script)) hostProtocolScripts++;
+        else if (typeof isHostDocumentMounterTavernHelperScript === 'function' && isHostDocumentMounterTavernHelperScript(script)) hostDomScripts++;
+        else if (isMessageDomInjectorTavernHelperScript(script)) injectorScripts++;
+        else if (String(script.content || '').trim()) otherScripts++;
+    });
+    if (hostProtocolScripts) {
+        details.push({ level: 'info', code: 'mvu-host', text: '检测到 MagVarUpdate/Zod 会话脚本 ' + hostProtocolScripts + ' 个：默认走宿主 MVU 适配器，不在消息 iframe 执行官方 bundle。' });
+    }
+    if (hostDomScripts) {
+        details.push({
+            level: 'warning',
+            code: 'host-dom-mounter',
+            text: '检测到宿主文档挂载脚本 ' + hostDomScripts + ' 个：将改写到当前消息 iframe 的 #chat / .mes_text overlay，需授权 L2。不会在主页面执行 window.top。超 1 MiB 的脚本仍会跳过。'
+        });
+    }
+    if (injectorScripts) {
+        var widgetCount = typeof collectCharacterMessageTagWidgets === 'function'
+            ? collectCharacterMessageTagWidgets({ extensions: extensions }).length
+            : 0;
+        details.push({
+            level: widgetCount ? 'warning' : 'unsupported',
+            code: widgetCount ? 'message-widget' : 'message-dom-injector',
+            text: widgetCount
+                ? ('检测到宿主 DOM 注入脚本 ' + injectorScripts + ' 个：将改走消息标签小部件，而不是在主页面执行脚本。')
+                : ('检测到宿主 DOM 注入脚本 ' + injectorScripts + ' 个且无法抽成消息小部件：网页不执行，需要 SillyTavern 消息 DOM。')
+        });
+    }
+    if (otherScripts) {
+        details.push({ level: 'warning', code: 'th-scripts', text: '其余 TavernHelper 脚本 ' + otherScripts + ' 个：仅在用户授权的 L2 消息 iframe 中钉死执行。超 1 MiB 的脚本会被跳过，不会中断导入。' });
+        var needsNetwork = helperScripts.some(function(script) {
+            if (!script || script.enabled === false) return false;
+            if (isHostProtocolTavernHelperScript(script)) return false;
+            var source = String(script.content || '');
+            return /\bfetch\s*\(|XMLHttpRequest|import\s*\(\s*['"]https?:/i.test(source) || /import\s*['"]https?:/i.test(source);
+        });
+        if (needsNetwork) {
+            details.push({ level: 'warning', code: 'th-network', text: '其余脚本含 fetch 或远程 import：L2 运行期断网，这些调用会失败。Web 桌面需 L3 并勾选出站站点。' });
+        }
+    }
+    var regexRemoteHtmlUrls = typeof collectCharacterRegexRemoteHtmlUrls === 'function'
+        ? collectCharacterRegexRemoteHtmlUrls({ extensions: extensions })
+        : [];
+    if (regexRemoteHtmlUrls.length) {
+        details.push({
+            level: 'warning',
+            code: 'regex-remote-html',
+            text: '角色正则含远程 HTML（' + regexRemoteHtmlUrls.length + ' 个）：$(\'body\').load 不会在沙箱里执行，授权 L2 后会按 URL 钉死并内联。'
+        });
+    }
+    if (extensions['xiaobaix-tasks'] && isPlainObject(extensions['xiaobaix-tasks'])) {
+        var taskCount = Array.isArray(extensions['xiaobaix-tasks'].tasks) ? extensions['xiaobaix-tasks'].tasks.length : 0;
+        details.push({ level: 'unsupported', code: 'xiaobaix-tasks', text: '检测到 xiaobaix-tasks' + (taskCount ? '（' + taskCount + ' 条）' : '') + '：网页不执行 <<taskjs>>。' });
+    }
+    if (extensions['xiaobaix-template'] && isPlainObject(extensions['xiaobaix-template'])) {
+        details.push({ level: 'unsupported', code: 'xiaobaix-template', text: '检测到 xiaobaix-template：网页不执行该模板扩展。' });
+    }
+    if (extensions.chatSheets) {
+        details.push({ level: 'unsupported', code: 'chatsheets', text: '检测到 chatSheets：网页不执行表格插件。' });
+    }
+    var book = payload.data && payload.data.character_book;
+    var bookEntries = book && book.entries
+        ? (Array.isArray(book.entries) ? book.entries : Object.keys(book.entries).map(function(key) { return book.entries[key]; }))
+        : [];
+    var initVarParseFailures = 0;
+    bookEntries.forEach(function(entry) {
+        if (!entry || typeof isMvuInitVarEntry !== 'function' || !isMvuInitVarEntry(entry)) return;
+        if (typeof parseMvuStructuredText !== 'function') return;
+        var parsedInit = parseMvuStructuredText(entry.content);
+        if (!isPlainObject(parsedInit)) initVarParseFailures++;
+    });
+    if (initVarParseFailures) {
+        details.push({ level: 'warning', code: 'initvar-parse', text: '有 ' + initVarParseFailures + ' 处 InitVar 无法解析为对象；已尝试 YAML/JSON5/缩进回退。' });
+    }
+    var blob = rows.map(function(row) { return String(row.value || ''); }).join('\n');
+    var dialect = [];
+    if (/"op"\s*:\s*"delta"/i.test(blob) || /op:\s*delta/i.test(blob)) dialect.push('delta');
+    if (/"op"\s*:\s*"insert"/i.test(blob) || /op:\s*insert/i.test(blob)) dialect.push('insert');
+    if (/\bto"\s*:/.test(blob) && /"op"\s*:\s*"move"/i.test(blob)) dialect.push('move.to');
+    if (/<json_patch\b/i.test(blob)) dialect.push('json_patch');
+    if (dialect.length) {
+        details.push({ level: 'info', code: 'mvu-dialect', text: 'MagVarUpdate 方言：' + dialect.join(', ') + '（由宿主适配器解析）' });
+    }
+    if (/\/setvar\b/i.test(blob) || /\/trigger\b/i.test(blob)) {
+        details.push({ level: 'info', code: 'slash', text: '前端含 STScript 子集（/setvar、/send、/trigger）。触发生成需单独授权。' });
+    }
+    var firstMes = String((payload.data && payload.data.first_mes) || '');
+    if (/StatusPlaceHolder/i.test(firstMes)) {
+        details.push({ level: 'info', code: 'placeholder', text: '开场含状态栏占位符；展示时会按 StatusPlaceHolderImpl 族做拼写归一。' });
+    }
     return {
         version: 1,
         cardVersion: payload.detectedVersion,
@@ -14263,7 +14563,7 @@ function analyzeCharacterCardCompatibility(jsonData) {
         unknownMacros: macroList,
         unsupportedTemplates: templateDiagnostics,
         details: details,
-        hasWarnings: scripts.length > 0 || domainList.length > 0 || macroList.length > 0 || templateDiagnostics.length > 0
+        hasWarnings: scripts.length > 0 || domainList.length > 0 || macroList.length > 0 || templateDiagnostics.length > 0 || injectorScripts > 0 || hostDomScripts > 0 || otherScripts > 0 || regexRemoteHtmlUrls.length > 0
     };
 }
 
@@ -14287,7 +14587,8 @@ function getCharacterGreetingOptions(character, isGroup) {
     var raw = [character.first_mes].concat(Array.isArray(character.alternate_greetings) ? character.alternate_greetings : []);
     if (isGroup && Array.isArray(character.group_only_greetings)) raw = raw.concat(character.group_only_greetings);
     return raw.map(function(greeting) {
-        return replacePlaceholders(greeting, charName, userName);
+        var text = typeof unwrapCommunityCardMarkup === 'function' ? unwrapCommunityCardMarkup(greeting) : greeting;
+        return replacePlaceholders(text, charName, userName);
     }).filter(function(greeting) {
         return String(greeting || '').trim().length > 0;
     });
@@ -14342,16 +14643,77 @@ function deepMergeMvuObject(target, source) {
     return target;
 }
 
+function parseMvuIndentYaml(text) {
+    var source = typeof canonicalizeCommunityCardNewlines === 'function'
+        ? canonicalizeCommunityCardNewlines(text)
+        : String(text || '').replace(/\r\n?/g, '\n');
+    var lines = source.split('\n');
+    var root = {};
+    var stack = [{ indent: -1, container: root }];
+    function current() { return stack[stack.length - 1]; }
+    function parseScalar(raw) {
+        raw = String(raw == null ? '' : raw).trim();
+        if (!raw) return '';
+        if (raw === '{}') return {};
+        if (raw === '[]') return [];
+        if ((raw.charAt(0) === '"' && raw.charAt(raw.length - 1) === '"') || (raw.charAt(0) === "'" && raw.charAt(raw.length - 1) === "'")) {
+            return raw.slice(1, -1).replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\'/g, "'");
+        }
+        if (/^(true|false)$/i.test(raw)) return raw.toLowerCase() === 'true';
+        if (/^null$/i.test(raw)) return null;
+        if (/^-?\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
+        return raw;
+    }
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (!String(line || '').trim() || /^\s*#/.test(line)) continue;
+        var indent = line.match(/^\s*/)[0].replace(/\t/g, '  ').length;
+        var trimmed = line.trim();
+        var kv = trimmed.match(/^([^:]+):\s*(.*)$/);
+        if (!kv) continue;
+        var key = kv[1].trim().replace(/^["']|["']$/g, '');
+        if (!key || key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+        var rest = kv[2];
+        while (stack.length > 1 && indent <= current().indent) stack.pop();
+        var parent = current().container;
+        if (!parent || typeof parent !== 'object' || Array.isArray(parent)) continue;
+        if (rest === '' || rest === '|' || rest === '>') {
+            var child = {};
+            parent[key] = child;
+            stack.push({ indent: indent, container: child });
+        } else {
+            parent[key] = parseScalar(rest);
+        }
+    }
+    return root;
+}
+
 function parseMvuStructuredText(text) {
     var raw = String(text || '').trim();
     if (!raw) return null;
+    var looksJson = raw.charAt(0) === '{' || raw.charAt(0) === '[';
+    if (looksJson) {
+        try {
+            if (window.JSON5 && typeof window.JSON5.parse === 'function') return window.JSON5.parse(raw);
+        } catch (_) {}
+        try { return JSON.parse(raw); } catch (_) {}
+    }
     try {
-        if (window.JSON5 && typeof window.JSON5.parse === 'function') return window.JSON5.parse(raw);
+        if (window.jsyaml && typeof window.jsyaml.load === 'function') {
+            var yamlParsed = window.jsyaml.load(raw, { json: false });
+            if (isPlainObject(yamlParsed) && Object.keys(yamlParsed).length) return yamlParsed;
+            if (Array.isArray(yamlParsed) && yamlParsed.length) return yamlParsed;
+        }
     } catch (_) {}
-    try {
-        if (window.jsyaml && typeof window.jsyaml.load === 'function') return window.jsyaml.load(raw, { json: false });
-    } catch (_) {}
-    try { return JSON.parse(raw); } catch (_) { return null; }
+    if (!looksJson) {
+        try {
+            if (window.JSON5 && typeof window.JSON5.parse === 'function') return window.JSON5.parse(raw);
+        } catch (_) {}
+        try { return JSON.parse(raw); } catch (_) {}
+        var indentParsed = parseMvuIndentYaml(raw);
+        if (isPlainObject(indentParsed) && Object.keys(indentParsed).length) return indentParsed;
+    }
+    return null;
 }
 
 function getMvuEntryLabel(entry) {
@@ -14365,7 +14727,7 @@ function collectMvuWorldBookEntries(conv) {
         var entries = Array.isArray(book.entries) ? book.entries : Object.keys(book.entries).map(function(key) { return book.entries[key]; });
         entries.forEach(function(entry, index) {
             if (!entry || typeof entry !== 'object') return;
-            var fingerprint = hashFrontendText(sourceName + ':' + index + ':' + getMvuEntryLabel(entry) + ':' + String(entry.content || ''));
+            var fingerprint = hashFrontendText(getMvuEntryLabel(entry) + '\n' + String(entry.content || ''));
             if (seen[fingerprint]) return;
             seen[fingerprint] = true;
             rows.push({ entry: entry, sourceName: sourceName, fingerprint: fingerprint });
@@ -14387,10 +14749,38 @@ function collectMvuWorldBookEntries(conv) {
     return rows;
 }
 
+function isMvuInitVarEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    var label = getMvuEntryLabel(entry);
+    var content = String(entry.content || '');
+    if (/\[\s*initvar\s*\]/i.test(label)) return true;
+    if (/\binitvar\b/i.test(label)) return true;
+    if (/<initvar\b/i.test(content)) return true;
+    return false;
+}
+
 function collectMvuInitVarEntries(conv) {
     return collectMvuWorldBookEntries(conv).filter(function(row) {
-        return /\[\s*initvar\s*\]/i.test(getMvuEntryLabel(row.entry));
+        return isMvuInitVarEntry(row.entry);
     });
+}
+
+function collectMvuGreetingInitVarTexts(conv) {
+    var texts = [];
+    var messages = conv && Array.isArray(conv.messages) ? conv.messages : [];
+    var greeting = null;
+    for (var i = 0; i < messages.length; i++) {
+        if (messages[i] && String(messages[i].role || '').toLowerCase() === 'assistant') {
+            greeting = messages[i];
+            break;
+        }
+    }
+    if (!greeting) return texts;
+    var content = typeof getActiveMvuMessageContent === 'function' ? getActiveMvuMessageContent(greeting) : String(greeting.content || '');
+    extractMvuTaggedBlocks(content, 'initvar').forEach(function(block) {
+        if (String(block || '').trim()) texts.push(block);
+    });
+    return texts;
 }
 
 function extractMvuTaggedBlocks(text, tagName) {
@@ -14405,7 +14795,7 @@ function extractMvuTaggedBlocks(text, tagName) {
 
 function stripMvuControlBlocks(text) {
     return String(text || '')
-        .replace(/<(?:UpdateVariable|JSONPatch|initvar)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|JSONPatch|initvar)>/gi, '')
+        .replace(/<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b[^>]*>[\s\S]*?<\/(?:UpdateVariable|JSONPatch|json_patch|initvar)>/gi, '')
         .trim();
 }
 
@@ -14426,9 +14816,53 @@ function lookupWorldInfoEntryContent(conv, name) {
     return match ? String(match.entry.content || '') : '';
 }
 
+function unwrapDeclarativeTemplateIife(source) {
+    var raw = String(source || '').trim();
+    var match = raw.match(/^;?\s*\(\s*(?:async\s*)?(?:function\s*\(\s*\)|\(\s*\)\s*=>)\s*\{([\s\S]*)\}\s*\)\s*\(\s*\)\s*;?\s*$/);
+    if (!match) return source;
+    var inner = match[1];
+    if (/\bprint\s*\(|\beval\s*\(|new\s+Function\s*\(|\bstat_data\s*=/.test(inner)) return source;
+    return inner;
+}
+
+function rewriteDeclarativeLodashGet(source) {
+    return String(source || '').replace(
+        /_\.get\s*\(\s*(getvar\s*\(\s*(["'])([^"']+)\2\s*(?:,\s*\{[\s\S]*?\})?\s*\)|[A-Za-z_$][\w$]*)\s*,\s*(["'])([^"']+)\4\s*(?:,\s*([^)]*?))?\s*\)/g,
+        function(full, rootExpr, _q1, rootPath, _q2, childPath, defaultExpr) {
+            var path;
+            if (rootPath) path = rootPath + '.' + childPath;
+            else if (rootExpr === 'stat_data') path = 'stat_data.' + childPath;
+            else if (rootExpr === 'stat' || rootExpr === 'data') path = 'stat_data.' + childPath;
+            else return full;
+            var fallback = '';
+            if (defaultExpr != null && String(defaultExpr).trim() !== '') {
+                var lit = String(defaultExpr).trim();
+                if ((lit.charAt(0) === "'" && lit.charAt(lit.length - 1) === "'") || (lit.charAt(0) === '"' && lit.charAt(lit.length - 1) === '"')) {
+                    fallback = lit.slice(1, -1);
+                } else if (lit === 'true' || lit === 'false' || lit === 'null' || /^-?\d+(?:\.\d+)?$/.test(lit)) {
+                    fallback = lit;
+                }
+            }
+            return "getvar('" + path.replace(/'/g, "\\'") + "'" + (fallback !== '' ? ", { defaults: '" + fallback.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "' }" : '') + ')';
+        }
+    );
+}
+
+function canonicalizeDeclarativeTemplateSource(text) {
+    var source = unwrapDeclarativeTemplateIife(text);
+    source = String(source || '').replace(/\b(?:getMessageVar|getGlobalVar|getLocalVar)\s*\(/g, 'getvar(');
+    source = source.replace(/_\.cloneDeep\s*\(\s*([\s\S]*?)\s*\)/g, '$1');
+    source = source.replace(
+        /\bdefine\s*\(\s*(["'])([^"']+)\1\s*,\s*(getvar\s*\(\s*(["'])([^"']+)\4\s*(?:,\s*\{[\s\S]*?\})?\s*\))\s*\)\s*;?/g,
+        'const $2 = $3;'
+    );
+    source = rewriteDeclarativeLodashGet(source);
+    return source;
+}
+
 function parseDeclarativeTemplateSubset(text) {
     var locals = Object.create(null);
-    var source = String(text || '').replace(/<%_([\s\S]*?)_%>/g, function(full, body) {
+    var source = canonicalizeDeclarativeTemplateSource(text).replace(/<%_([\s\S]*?)_%>/g, function(full, body) {
         var raw = String(body || '').trim();
         var assign = raw.match(/^(?:if\s*\(\s*typeof\s+[A-Za-z_$][\w$]*\s*===\s*['"]undefined['"]\s*\)\s*)?(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*getvar\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*;?\s*$/);
         if (!assign) return full;
@@ -14464,7 +14898,7 @@ function parseDeclarativeTemplateSubset(text) {
         var marker = match[1];
         var body = String(match[2] || '').replace(/[_-]\s*$/, '').trim();
         var interpolation = body.match(/^(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\1\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\3\s*\})?\s*\)$/i);
-        var getwiMatch = body.match(/^(?:await\s+)?getwi\s*\(\s*(?:null|undefined|''|"")?\s*,\s*(["'])([^"']+)\1\s*(?:,[\s\S]*)?\)$/i);
+        var getwiMatch = body.match(/^(?:await\s+)?getwi\s*\(\s*(?:(?:null|undefined|''|"")\s*,\s*)?(["'])([^"']+)\1\s*(?:,[\s\S]*)?\)$/i);
         if (getwiMatch) {
             if (!append({ type: 'worldinfo', name: getwiMatch[2] })) break;
         } else if ((marker === '=' || marker === '-' || interpolation) && interpolation) {
@@ -14504,10 +14938,20 @@ function parseDeclarativeTemplateSubset(text) {
     return { supported: diagnostics.length === 0, nodes: diagnostics.length ? [] : root, diagnostics: diagnostics };
 }
 
+function lookupMvuTemplateValue(data, path) {
+    var value = getMvuPathValue(data, path);
+    if (typeof value !== 'undefined') return value;
+    if (data && isPlainObject(data.stat_data)) {
+        value = getMvuPathValue(data.stat_data, path);
+        if (typeof value !== 'undefined') return value;
+    }
+    return undefined;
+}
+
 function evaluateDeclarativeTemplateCondition(expression, data) {
     var match = String(expression || '').trim().match(/^(!\s*)?(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*(?:(===|!==|==|!=|>=|<=|>|<)\s*([\s\S]+))?$/i);
     if (!match) return { supported: false, value: false };
-    var left = getMvuPathValue(data, match[3]);
+    var left = lookupMvuTemplateValue(data, match[3]);
     if (typeof left === 'undefined' && match[5] != null && match[5] !== '') left = match[5];
     var value;
     if (!match[6]) {
@@ -14533,7 +14977,7 @@ function renderDeclarativeTemplateSubset(text, data, options) {
     var diagnostics = [];
     var conv = options && options.conv;
     function serialize(path, fallback) {
-        var value = getMvuPathValue(current, String(path || '').trim());
+        var value = lookupMvuTemplateValue(current, String(path || '').trim());
         if (typeof value === 'undefined') {
             if (fallback != null && fallback !== '') return String(fallback);
             return '';
@@ -14700,11 +15144,19 @@ function parseMvuJsonPatchOperations(text) {
         : (isPlainObject(parsed) && Array.isArray(parsed.patches) ? parsed.patches
             : (isPlainObject(parsed) && Array.isArray(parsed.jsonpatch) ? parsed.jsonpatch : []));
     return operations.slice(0, 256).filter(function(operation) {
-        return isPlainObject(operation)
-            && /^(?:add|replace|remove|copy|move|test)$/.test(String(operation.op || '').toLowerCase())
-            && typeof operation.path === 'string';
+        if (!isPlainObject(operation)) return false;
+        var op = String(operation.op || '').toLowerCase();
+        if (!/^(?:add|replace|remove|copy|move|test|delta|insert)$/.test(op)) return false;
+        if (op === 'move') return typeof operation.path === 'string' || typeof operation.to === 'string';
+        return typeof operation.path === 'string';
     }).map(function(operation) {
-        return cloneJsonData(operation);
+        var mapped = cloneJsonData(operation);
+        var op = String(mapped.op || '').toLowerCase();
+        mapped.op = op === 'insert' ? 'add' : op;
+        if (mapped.op === 'move' && (mapped.path == null || mapped.path === '') && typeof mapped.to === 'string') {
+            mapped.path = mapped.to;
+        }
+        return mapped;
     });
 }
 
@@ -14800,14 +15252,33 @@ function applyMvuJsonPatchOperations(data, operations) {
             errors.push({ index: index, reason: 'invalid path' });
             return;
         }
-        if ((op === 'add' || op === 'replace' || op === 'test') && typeof operation.value === 'undefined') {
+        if ((op === 'add' || op === 'replace' || op === 'test' || op === 'delta') && typeof operation.value === 'undefined') {
             errors.push({ index: index, reason: 'missing value' });
             return;
         }
         var candidate = cloneJsonData(data);
         var ok = false;
+        var previousValue;
         if (op === 'add') ok = addJsonPointerValue(candidate, path, operation.value, false);
         else if (op === 'replace') ok = addJsonPointerValue(candidate, path, operation.value, true);
+        else if (op === 'delta') {
+            var existing = getJsonPointerValue(candidate, path);
+            if (existing.found) {
+                var current = existing.value;
+                var description;
+                if (Array.isArray(current) && current.length > 1 && typeof current[0] === 'number') {
+                    description = current[1];
+                    current = current[0];
+                }
+                var delta = Number(operation.value);
+                if (typeof current === 'number' && Number.isFinite(current) && Number.isFinite(delta)) {
+                    previousValue = current;
+                    var next = current + delta;
+                    ok = addJsonPointerValue(candidate, path, description !== undefined ? [next, description] : next, true);
+                    operation = Object.assign({}, operation, { value: next });
+                }
+            }
+        }
         else if (op === 'remove') ok = removeJsonPointerValue(candidate, path);
         else if (op === 'test') {
             var tested = getJsonPointerValue(candidate, path);
@@ -14826,7 +15297,14 @@ function applyMvuJsonPatchOperations(data, operations) {
         }
         if (ok) {
             data = candidate;
-            commands.push({ type: 'json-patch', op: op, path: operation.path, from: operation.from, value: typeof operation.value === 'undefined' ? undefined : cloneJsonData(operation.value) });
+            commands.push({
+                type: 'json-patch',
+                op: op,
+                path: operation.path,
+                from: operation.from,
+                previous: previousValue,
+                value: typeof operation.value === 'undefined' ? undefined : cloneJsonData(operation.value)
+            });
         }
         else errors.push({ index: index, reason: 'operation rejected', operation: cloneJsonData(operation) });
     });
@@ -14834,7 +15312,8 @@ function applyMvuJsonPatchOperations(data, operations) {
 }
 
 function collectMvuUpdateBlocks(content) {
-    var source = String(content || ''), blocks = [], match;
+    var source = String(content || '').replace(/<\s*(\/?)\s*json_patch\b/gi, '<$1JSONPatch');
+    var blocks = [], match;
     var re = /<(UpdateVariable|JSONPatch)\b[^>]*>([\s\S]*?)<\/\1>/gi;
     while ((match = re.exec(source))) blocks.push({ type: match[1].toLowerCase(), content: match[2], index: match.index });
     return blocks;
@@ -14846,7 +15325,7 @@ function collectMvuUpdateCommands(content) {
         parseMvuJsonPatchOperations(block.content).forEach(function(operation) {
             commands.push({ type: 'json-patch', op: operation.op, path: operation.path, from: operation.from, value: typeof operation.value === 'undefined' ? undefined : cloneJsonData(operation.value) });
         });
-        if (block.type === 'updatevariable') {
+        if (block.type === 'updatevariable' || block.type === 'jsonpatch') {
             parseMvuSetCommands(block.content).forEach(function(command) {
                 commands.push(Object.assign({ type: 'set' }, command));
             });
@@ -14914,12 +15393,16 @@ function applyMvuJsonPatchToMvuData(data, operations) {
     if (useEnvelope) data = normalizeMvuData(result.data);
     else data.stat_data = result.data;
     (result.commands || []).forEach(function(command) {
-        if (!command || (command.op !== 'replace' && command.op !== 'add')) return;
+        if (!command || (command.op !== 'replace' && command.op !== 'add' && command.op !== 'delta')) return;
         var parts = parseJsonPointer(command.path);
         if (!parts || !parts.length) return;
         var displayParts = useEnvelope ? (parts[0] === 'stat_data' ? parts.slice(1) : null) : parts;
         if (!displayParts || !displayParts.length) return;
-        setMvuPathValue(data.display_data, displayParts, command.value);
+        var displayValue = command.value;
+        if (command.op === 'delta') {
+            displayValue = String(command.previous == null ? '' : command.previous) + '->' + String(command.value == null ? '' : command.value);
+        }
+        setMvuPathValue(data.display_data, displayParts, displayValue);
     });
     return { data: normalizeMvuData(data), commands: result.commands || [], errors: result.errors || [] };
 }
@@ -14940,7 +15423,7 @@ function applyMvuContent(baseData, content) {
         data = patchResult.data;
         commands = commands.concat(patchResult.commands);
         patchErrors = patchErrors.concat(patchResult.errors);
-        if (block.type !== 'updatevariable') return;
+        if (block.type !== 'updatevariable' && block.type !== 'jsonpatch') return;
         parseMvuSetCommands(block.content).forEach(function(command) {
         var path = parseMvuPath(command.path);
         if (!path.length) return;
@@ -14979,23 +15462,236 @@ function emitMvuUpdateEvents(commands, data, meta) {
 
 function emitMvuEventsForContent(conv, msg, content) {
     var commands = collectMvuUpdateCommands(content);
-    if (commands.length || /<(?:UpdateVariable|JSONPatch|initvar)\b/i.test(String(content || ''))) {
+    if (commands.length || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(String(content || ''))) {
         emitMvuUpdateEvents(commands, getMvuDataForMessage(conv, msg && msg.id), {
             messageId: msg && msg.id ? msg.id : null
         });
     }
 }
 
+function mergeParsedMvuInit(data, parsed, fingerprint, label) {
+    if (!isPlainObject(parsed)) return;
+    var stat = isPlainObject(parsed.stat_data) ? parsed.stat_data : parsed;
+    deepMergeMvuObject(data.stat_data, stat);
+    if (isPlainObject(parsed.schema)) deepMergeMvuObject(data.schema, parsed.schema);
+    if (fingerprint) data.initialized_lorebooks[fingerprint] = label || fingerprint;
+}
+
+function unwrapMvuInitVarPayload(text) {
+    var raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    raw = raw.replace(/^#\s*yaml-language-server:[^\n]*\n/, '');
+    raw = raw.replace(/^<\[initvar\][^>]*>\s*/i, '');
+    return raw.trim();
+}
+
+function collectMvuExtensionInitVarTexts(conv) {
+    var texts = [];
+    var characters = typeof getConversationCharacters === 'function'
+        ? getConversationCharacters(conv)
+        : (conv && conv.character ? [conv.character] : []);
+    characters.forEach(function(character) {
+        var bags = [];
+        if (character && isPlainObject(character.extensions)) bags.push(character.extensions);
+        var raw = character && character.rawCard;
+        var data = raw && isPlainObject(raw.data) ? raw.data : raw;
+        if (data && isPlainObject(data.extensions) && bags.indexOf(data.extensions) < 0) bags.push(data.extensions);
+        bags.forEach(function(extensions) {
+            if (!isPlainObject(extensions.mvu)) return;
+            if (extensions.mvu.initvar != null && String(extensions.mvu.initvar).trim()) {
+                texts.push(String(extensions.mvu.initvar));
+            }
+        });
+    });
+    return texts;
+}
+
+function parseMvuZodDefaultLiteral(text) {
+    var raw = String(text || '').trim();
+    if (!raw) return undefined;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    if (raw === 'null') return null;
+    if (raw === 'undefined') return '';
+    if (raw === '[]') return [];
+    if (raw === '{}') return {};
+    if (/^-?\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
+    if ((raw.charAt(0) === "'" && raw.charAt(raw.length - 1) === "'") || (raw.charAt(0) === '"' && raw.charAt(raw.length - 1) === '"')) {
+        return raw.slice(1, -1);
+    }
+    return undefined;
+}
+
+function extractMvuZodObjectDefaults(source, openIndex) {
+    if (openIndex < 0 || source.charAt(openIndex) !== '{') return null;
+    var i = openIndex + 1;
+    var result = {};
+    var hasKey = false;
+    function skipWs() {
+        while (i < source.length && /[\s,]/.test(source.charAt(i))) i++;
+    }
+    function skipComment() {
+        if (source.slice(i, i + 2) === '//') {
+            while (i < source.length && source.charAt(i) !== '\n') i++;
+            return true;
+        }
+        if (source.slice(i, i + 2) === '/*') {
+            var end = source.indexOf('*/', i + 2);
+            i = end < 0 ? source.length : end + 2;
+            return true;
+        }
+        return false;
+    }
+    function readKey() {
+        skipWs();
+        while (skipComment()) skipWs();
+        if (i >= source.length || source.charAt(i) === '}') return '';
+        if (source.charAt(i) === '"' || source.charAt(i) === "'") {
+            var quote = source.charAt(i);
+            var start = i + 1;
+            i += 1;
+            while (i < source.length && source.charAt(i) !== quote) {
+                if (source.charAt(i) === '\\') i++;
+                i++;
+            }
+            var key = source.slice(start, i);
+            if (source.charAt(i) === quote) i++;
+            return key;
+        }
+        var identStart = i;
+        if (!/[A-Za-z_$\u0080-\uFFFF]/.test(source.charAt(i))) return '';
+        i++;
+        while (i < source.length && /[\w$\u0080-\uFFFF]/.test(source.charAt(i))) i++;
+        return source.slice(identStart, i);
+    }
+    function skipValue() {
+        skipWs();
+        var depth = 0, quote = '';
+        while (i < source.length) {
+            var ch = source.charAt(i);
+            if (quote) {
+                if (ch === '\\') { i += 2; continue; }
+                if (ch === quote) quote = '';
+                i++;
+                continue;
+            }
+            if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+            if (ch === '(' || ch === '{' || ch === '[') { depth++; i++; continue; }
+            if (ch === ')' || ch === '}' || ch === ']') {
+                if (!depth) return;
+                depth--;
+                i++;
+                continue;
+            }
+            if ((ch === ',' || ch === '\n') && depth === 0) return;
+            i++;
+        }
+    }
+    while (i < source.length) {
+        skipWs();
+        while (skipComment()) skipWs();
+        if (i >= source.length) break;
+        if (source.charAt(i) === '}') { i++; break; }
+        var key = readKey();
+        if (!key || key === '__proto__' || key === 'prototype' || key === 'constructor') {
+            skipValue();
+            continue;
+        }
+        skipWs();
+        if (source.charAt(i) !== ':') { skipValue(); continue; }
+        i++;
+        skipWs();
+        var valueStart = i;
+        var objectMatch = source.slice(i).match(/^z\.object\s*\(\s*\{/);
+        if (objectMatch) {
+            var innerOpen = i + objectMatch[0].length - 1;
+            var nested = extractMvuZodObjectDefaults(source, innerOpen);
+            skipValue();
+            if (nested && isPlainObject(nested)) {
+                result[key] = nested;
+                hasKey = true;
+            }
+            continue;
+        }
+        skipValue();
+        var valueText = source.slice(valueStart, i);
+        var defaultMatch = valueText.match(/\.default\s*\(\s*([\s\S]+)\s*\)\s*(?:;|\.|$)/);
+        if (!defaultMatch) {
+            defaultMatch = valueText.match(/\.default\s*\(([\s\S]*)\)/);
+        }
+        if (defaultMatch) {
+            var literal = parseMvuZodDefaultLiteral(defaultMatch[1]);
+            if (typeof literal !== 'undefined') {
+                result[key] = literal;
+                hasKey = true;
+            }
+        }
+    }
+    return hasKey ? result : null;
+}
+
+function extractMvuDefaultsFromZodSchema(source) {
+    var text = String(source || '');
+    var marker = text.search(/z\.object\s*\(\s*\{/);
+    if (marker < 0) return null;
+    var brace = text.indexOf('{', marker);
+    return extractMvuZodObjectDefaults(text, brace);
+}
+
+function collectMvuZodDefaultObjects(conv) {
+    var objects = [];
+    var characters = typeof getConversationCharacters === 'function'
+        ? getConversationCharacters(conv)
+        : (conv && conv.character ? [conv.character] : []);
+    characters.forEach(function(character) {
+        var scripts = typeof getCharacterTavernHelperScriptRecords === 'function'
+            ? getCharacterTavernHelperScriptRecords(character)
+            : [];
+        scripts.forEach(function(script) {
+            if (!script || script.enabled === false) return;
+            if (typeof isHostProtocolTavernHelperScript === 'function' && !isHostProtocolTavernHelperScript(script)) {
+                if (!/registerMvuSchema|z\.object\s*\(/i.test(String(script.content || ''))) return;
+            }
+            var extracted = extractMvuDefaultsFromZodSchema(script.content);
+            if (extracted && isPlainObject(extracted) && Object.keys(extracted).length) objects.push(extracted);
+        });
+    });
+    return objects;
+}
+
 function buildMvuInitialData(conv) {
     var data = createEmptyMvuData();
     collectMvuInitVarEntries(conv).forEach(function(row) {
-        var parsed = parseMvuStructuredText(row.entry.content);
-        if (!isPlainObject(parsed)) return;
-        var stat = isPlainObject(parsed.stat_data) ? parsed.stat_data : parsed;
-        deepMergeMvuObject(data.stat_data, stat);
-        if (isPlainObject(parsed.schema)) deepMergeMvuObject(data.schema, parsed.schema);
-        data.initialized_lorebooks[row.fingerprint] = row.sourceName + ':' + getMvuEntryLabel(row.entry);
+        var content = unwrapMvuInitVarPayload(row.entry.content || '');
+        var blocks = extractMvuTaggedBlocks(content, 'initvar');
+        var payload = blocks.length ? blocks.map(unwrapMvuInitVarPayload).join('\n') : content;
+        mergeParsedMvuInit(
+            data,
+            parseMvuStructuredText(payload),
+            row.fingerprint,
+            row.sourceName + ':' + getMvuEntryLabel(row.entry)
+        );
     });
+    collectMvuExtensionInitVarTexts(conv).forEach(function(block, index) {
+        mergeParsedMvuInit(
+            data,
+            parseMvuStructuredText(unwrapMvuInitVarPayload(block)),
+            'extension-mvu-initvar-' + index,
+            'extensions.mvu.initvar'
+        );
+    });
+    collectMvuGreetingInitVarTexts(conv).forEach(function(block, index) {
+        mergeParsedMvuInit(
+            data,
+            parseMvuStructuredText(unwrapMvuInitVarPayload(block)),
+            'greeting-initvar-' + index,
+            'greeting:<initvar>'
+        );
+    });
+    if (!Object.keys(data.stat_data).length) {
+        collectMvuZodDefaultObjects(conv).forEach(function(parsed, index) {
+            mergeParsedMvuInit(data, parsed, 'zod-defaults-' + index, 'zod.schema.default');
+        });
+    }
     data.display_data = cloneJsonData(data.stat_data);
     return data;
 }
@@ -15003,10 +15699,22 @@ function buildMvuInitialData(conv) {
 function conversationHasMvuMarkers(conv) {
     if (!conv) return false;
     if (collectMvuInitVarEntries(conv).length) return true;
+    if (typeof collectMvuExtensionInitVarTexts === 'function' && collectMvuExtensionInitVarTexts(conv).length) return true;
+    var characters = typeof getConversationCharacters === 'function'
+        ? getConversationCharacters(conv)
+        : (conv && conv.character ? [conv.character] : []);
+    if (characters.some(function(character) {
+        var scripts = typeof getCharacterTavernHelperScriptRecords === 'function'
+            ? getCharacterTavernHelperScriptRecords(character)
+            : [];
+        return scripts.some(function(script) {
+            return /registerMvuSchema/i.test(String(script && script.content || ''));
+        });
+    })) return true;
     return (conv.messages || []).some(function(msg) {
         if (!msg) return false;
         var contents = [msg.content].concat(Array.isArray(msg.swipes) ? msg.swipes : []);
-        return contents.some(function(content) { return /<(?:UpdateVariable|JSONPatch|initvar)\b/i.test(String(content || '')); });
+        return contents.some(function(content) { return /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(String(content || '')); });
     });
 }
 
@@ -15095,6 +15803,7 @@ function updateMvuForAppendedMessage(conv, msg) {
 
 function initializeMvuConversation(conv, force) {
     if (!conv || (!force && !conv.mvu && !conversationHasMvuMarkers(conv))) return null;
+    if (typeof seedConversationTavernHelperVariables === 'function') seedConversationTavernHelperVariables(conv);
     var newlyInitialized = !!(force || !conv.mvu || !isPlainObject(conv.mvu.initial));
     if (newlyInitialized) {
         var initial = buildMvuInitialData(conv);
@@ -15404,9 +16113,17 @@ function injectWorldInfoIntoSystem(systemParts, wiByPos, charName, userName) {
 
     function joinEntries(list) {
         if (!list || !list.length) return '';
-        return list.map(function(e) {
-            return replacePlaceholders(e.content || '', charName, userName);
+        var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+        var env = conv && typeof createSillyTavernMacroEnv === 'function'
+            ? createSillyTavernMacroEnv(conv, { charName: charName, userName: userName, persist: true })
+            : null;
+        var joined = list.map(function(e) {
+            var text = e.content || '';
+            if (env) return applySillyTavernPromptMacros(text, env);
+            return replacePlaceholders(text, charName, userName, { conv: conv, allowStVarMutations: !!conv });
         }).join('\n\n');
+        if (env) persistSillyTavernMacroEnv(env);
+        return joined;
     }
 
     var before = joinEntries(wiByPos[WI_POS.BEFORE_CHAR] || []);
@@ -15855,6 +16572,16 @@ function formatWorldInfoEntriesForPrompt(groups, character, conv) {
                 sourcePlacement: 'WORLD_INFO',
                 depth: Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : undefined
             });
+            if (conv && typeof applySillyTavernPromptMacros === 'function') {
+                var env = createSillyTavernMacroEnv(conv, {
+                    charName: character && character.name,
+                    userName: state && state.settings && state.settings.userName,
+                    persist: true
+                });
+                copy.content = applySillyTavernPromptMacros(copy.content, env);
+                persistSillyTavernMacroEnv(env);
+                copy._macrosApplied = true;
+            }
             return copy;
         });
     });
@@ -16302,6 +17029,14 @@ function getMergedWorldInfoForConv(conv) {
     return conv.worldInfo;
 }
 
+function canonicalizeWorldInfoUid(uid, fallback) {
+    if (uid == null || uid === '') return fallback;
+    if (typeof uid === 'number') return Number.isFinite(uid) ? uid : fallback;
+    var text = String(uid);
+    if (/^-?\d+$/.test(text)) return parseInt(text, 10);
+    return text;
+}
+
 function normalizeImportedWorldInfo(raw) {
     // Accept SillyTavern format { entries: { "0": {...}, ... } } or { worldInfo: ... } or array fallback
     var wi = { name: '', entries: {} };
@@ -16311,10 +17046,10 @@ function normalizeImportedWorldInfo(raw) {
     if (Array.isArray(src)) {
         src.forEach(function(e, idx) {
             var entry = normalizeWIEntry(e) || JSON.parse(JSON.stringify(e));
-            // uid: support uid / id / index
+            // uid: support uid / id / index. Keep non-numeric string ids (npc_xxx);
+            // never collapse them onto Date.now() or they overwrite each other.
             var uid = (entry.uid != null) ? entry.uid : (entry.id != null ? entry.id : idx);
-            var parsed = parseInt(uid, 10);
-            entry.uid = (parsed === 0 || !isNaN(parsed)) ? parsed : Date.now();
+            entry.uid = canonicalizeWorldInfoUid(uid, idx);
             wi.entries[String(entry.uid)] = entry;
         });
     } else if (src && typeof src === 'object') {
@@ -16322,8 +17057,7 @@ function normalizeImportedWorldInfo(raw) {
             var entry = normalizeWIEntry(src[k]) || JSON.parse(JSON.stringify(src[k]));
             // Preserve uid 0 correctly (common in SillyTavern exports)
             var uid = (entry.uid != null) ? entry.uid : (entry.id != null ? entry.id : k);
-            var parsed = parseInt(uid, 10);
-            entry.uid = (parsed === 0 || !isNaN(parsed)) ? parsed : Date.now();
+            entry.uid = canonicalizeWorldInfoUid(uid, k);
             wi.entries[String(entry.uid)] = entry;
         });
     }
@@ -20866,7 +21600,7 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     // Completed message replaces any in-progress draft.
     if (pushObj.incomplete) delete pushObj.incomplete;
     conv.messages.push(pushObj);
-    if (conv.mvu || /<(?:UpdateVariable|JSONPatch|initvar)\b/i.test(fullContent)) {
+    if (conv.mvu || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(fullContent)) {
         const alreadyInitialized = !!conv.mvu;
         initializeMvuConversation(conv, false);
         if (alreadyInitialized) updateMvuForAppendedMessage(conv, pushObj);
@@ -25691,6 +26425,7 @@ function classifySillyTavernJson(raw) {
         return 'text_completion';
     }
     if (Array.isArray(src.regex_scripts) || Array.isArray(src.scripts)) return 'regex';
+    if (src.findRegex != null || src.regex != null || src.find != null || (src.scriptName && src.replaceString != null)) return 'regex';
     return 'unknown';
 }
 
@@ -25700,6 +26435,7 @@ function normalizeSillyTavernRegexScripts(raw) {
     else if (raw && Array.isArray(raw.regex_scripts)) list = raw.regex_scripts;
     else if (raw && Array.isArray(raw.scripts)) list = raw.scripts;
     else if (raw && raw.data && Array.isArray(raw.data.regex_scripts)) list = raw.data.regex_scripts;
+    else if (raw && typeof raw === 'object' && (raw.findRegex != null || raw.regex != null || raw.find != null || raw.scriptName)) list = [raw];
     return list.filter(function(script) { return script && typeof script === 'object'; }).map(function(script) {
         return {
             scriptName: getRegexScriptDisplayName(script),
@@ -28756,7 +29492,27 @@ function getFrontendRpcVariableData(entry, messageRef) {
     var context = getFrontendRpcContext(entry), conv = context.conv;
     if (!conv) return createEmptyMvuData();
     var msg = messageRef == null ? getFrontendRpcMessage(entry, conv) : messageRef;
-    return getMvuDataForMessage(conv, msg && msg.id ? msg.id : msg);
+    var data = getMvuDataForMessage(conv, msg && msg.id ? msg.id : msg);
+    if (conv.stLocalVars && isPlainObject(conv.stLocalVars)) {
+        data = normalizeMvuData(data);
+        Object.keys(conv.stLocalVars).forEach(function(key) {
+            if (key === 'stat_data' || key === 'display_data' || key === 'schema' || key === 'initialized_lorebooks' || key === '__proto__' || key === 'prototype' || key === 'constructor') return;
+            if (typeof data[key] === 'undefined') data[key] = cloneJsonData(conv.stLocalVars[key]);
+        });
+    }
+    return data;
+}
+
+function describeFrontendPinnedScriptRequirements(scripts) {
+    var needsNetwork = false;
+    var needsEvents = false;
+    (Array.isArray(scripts) ? scripts : []).forEach(function(script) {
+        var source = String(script && (script.source || script.content) || '');
+        if (!source) return;
+        if (/\bfetch\s*\(|XMLHttpRequest|import\s*\(\s*['"]https?:/i.test(source) || /import\s*['"]https?:/i.test(source)) needsNetwork = true;
+        if (/eventOn\s*\(/.test(source)) needsEvents = true;
+    });
+    return { needsNetwork: needsNetwork, needsEvents: needsEvents };
 }
 
 function substituteFrontendMacros(text, entry) {
@@ -28940,6 +29696,14 @@ function getFrontendL2HostBootstrapScripts() {
     }];
 }
 
+function tavernHelperScriptDedupeKey(script) {
+    if (!script || typeof script !== 'object') return '';
+    if (script.id != null && String(script.id) !== '') return 'id:' + String(script.id);
+    var name = String(script.name || '');
+    var content = String(script.content || '');
+    return 'body:' + name + ':' + content.length + ':' + content.slice(0, 80) + ':' + content.slice(-80);
+}
+
 function getCharacterTavernHelperScriptRecords(character) {
     var bags = [];
     if (character && isPlainObject(character.extensions)) bags.push(character.extensions);
@@ -28953,24 +29717,85 @@ function getCharacterTavernHelperScriptRecords(character) {
             : (isPlainObject(extensions.TavernHelper) ? extensions.TavernHelper : {});
         if (Array.isArray(helper.scripts)) scripts = scripts.concat(helper.scripts);
     });
-    return scripts;
+    var seen = Object.create(null);
+    var unique = [];
+    scripts.forEach(function(script) {
+        if (!script || typeof script !== 'object') return;
+        var key = tavernHelperScriptDedupeKey(script);
+        if (!key || seen[key]) return;
+        seen[key] = true;
+        unique.push(script);
+    });
+    return unique;
+}
+
+function getCharacterTavernHelperVariables(character) {
+    var bags = [];
+    if (character && isPlainObject(character.extensions)) bags.push(character.extensions);
+    var raw = character && character.rawCard;
+    var data = raw && isPlainObject(raw.data) ? raw.data : raw;
+    if (data && isPlainObject(data.extensions) && bags.indexOf(data.extensions) < 0) bags.push(data.extensions);
+    var merged = {};
+    bags.forEach(function(extensions) {
+        var helper = isPlainObject(extensions.tavern_helper)
+            ? extensions.tavern_helper
+            : (isPlainObject(extensions.TavernHelper) ? extensions.TavernHelper : {});
+        if (!isPlainObject(helper.variables)) return;
+        Object.keys(helper.variables).forEach(function(key) {
+            if (key === '__proto__' || key === 'prototype' || key === 'constructor') return;
+            if (typeof merged[key] === 'undefined') merged[key] = cloneJsonData(helper.variables[key]);
+        });
+    });
+    return merged;
+}
+
+function seedConversationTavernHelperVariables(conv) {
+    if (!conv) return;
+    var vars = {};
+    var characters = typeof getConversationCharacters === 'function'
+        ? getConversationCharacters(conv)
+        : (conv.character ? [conv.character] : []);
+    characters.forEach(function(character) {
+        var extra = getCharacterTavernHelperVariables(character);
+        Object.keys(extra).forEach(function(key) {
+            if (typeof vars[key] === 'undefined') vars[key] = extra[key];
+        });
+    });
+    if (!Object.keys(vars).length) return;
+    if (!conv.stLocalVars || typeof conv.stLocalVars !== 'object' || Array.isArray(conv.stLocalVars)) conv.stLocalVars = {};
+    Object.keys(vars).forEach(function(key) {
+        if (typeof conv.stLocalVars[key] === 'undefined') conv.stLocalVars[key] = cloneJsonData(vars[key]);
+    });
 }
 
 function getFrontendPinnedCardScripts(character) {
     var scripts = getCharacterTavernHelperScriptRecords(character);
     var totalBytes = 0;
-    return scripts.filter(function(script) {
-        return isPlainObject(script) && script.enabled !== false && String(script.type || 'script') === 'script' && String(script.content || '').trim();
-    }).slice(0, FRONTEND_L2_MAX_CARD_SCRIPTS).map(function(script, index) {
-        var source = String(script.content || '');
-        totalBytes += new TextEncoder().encode(source).byteLength;
-        if (totalBytes > FRONTEND_L2_MAX_MODULE_BYTES) throw new Error('卡侧 L2 脚本总量超过 1 MiB');
-        return {
+    var selected = [];
+    var encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+    function byteLength(text) {
+        if (encoder) return encoder.encode(text).byteLength;
+        return unescape(encodeURIComponent(text)).length;
+    }
+    scripts.forEach(function(script, index) {
+        if (!isPlainObject(script) || script.enabled === false) return;
+        if (String(script.type || 'script') !== 'script') return;
+        var source = String(script.content || '').trim();
+        if (!source) return;
+        if (isHostProtocolTavernHelperScript(script)) return;
+        if (/HTML_B64/.test(source) && /CHARACTER_MESSAGE_RENDERED/.test(source)) return;
+        if (selected.length >= FRONTEND_L2_MAX_CARD_SCRIPTS) return;
+        var bytes = byteLength(source);
+        if (bytes > FRONTEND_L2_MAX_MODULE_BYTES) return;
+        if (totalBytes + bytes > FRONTEND_L2_MAX_MODULE_BYTES) return;
+        totalBytes += bytes;
+        selected.push({
             id: String(script.id || ('script-' + index)),
-            name: String(script.name || ('Script ' + (index + 1))),
+            name: String(script.name || ('Script ' + (selected.length + 1))),
             source: source
-        };
+        });
     });
+    return selected;
 }
 
 function collectFrontendInlineModuleSources(source) {
@@ -29087,6 +29912,15 @@ async function downloadFrontendPinnedClosure(entry) {
         if (runnableCardScripts.indexOf(script) >= 0) rewrittenCardScripts.push({ id: script.id, name: script.name, source: rewritten.source });
     }
     remoteScripts.forEach(function(script) { roots.push({ url: script.url, mode: script.mode, execute: true }); });
+    var htmlUrls = [];
+    if (Array.isArray(entry.regexRemoteHtmlUrls)) htmlUrls = htmlUrls.concat(entry.regexRemoteHtmlUrls);
+    if (typeof collectRegexRemoteHtmlUrlsFromText === 'function') {
+        collectRegexRemoteHtmlUrlsFromText(entry.source).forEach(function(url) { htmlUrls.push(url); });
+    }
+    htmlUrls.forEach(function(url) {
+        if (!url) return;
+        roots.push({ url: url, mode: 'html', execute: false });
+    });
     if (!roots.length) throw new Error('未发现可钉死的第三方脚本 URL');
 
     var queue = roots.slice(), records = Object.create(null), totalBytes = 0;
@@ -29100,14 +29934,21 @@ async function downloadFrontendPinnedClosure(entry) {
         var fetched = await fetchFrontendPinnedModule(request.url);
         totalBytes += fetched.bytes;
         if (totalBytes > FRONTEND_L2_MAX_TOTAL_BYTES) throw new Error('L2 依赖闭包超过 4 MiB 总量上限');
-        var references;
-        try { references = await scanFrontendModuleSpecifiers(fetched.source); }
-        catch (error) { throw new Error('解析 L2 模块失败：' + request.url + '（' + (error && error.message || error) + '）'); }
-        var rewritten = rewriteFrontendModuleSpecifiers(fetched.source, references, request.url);
+        var references = [];
+        var rewrittenSource = fetched.source;
+        if (request.mode !== 'html') {
+            try { references = await scanFrontendModuleSpecifiers(fetched.source); }
+            catch (error) { throw new Error('解析 L2 模块失败：' + request.url + '（' + (error && error.message || error) + '）'); }
+            var rewritten = rewriteFrontendModuleSpecifiers(fetched.source, references, request.url);
+            rewrittenSource = rewritten.source;
+            references = rewritten.references;
+        } else if (typeof rememberRegexRemoteHtml === 'function') {
+            rememberRegexRemoteHtml(request.url, fetched.source);
+        }
         var record = Object.assign({}, fetched, {
-            source: rewritten.source,
+            source: rewrittenSource,
             originalSource: fetched.source,
-            imports: rewritten.references.map(function(reference) { return reference.resolvedUrl; }),
+            imports: request.mode === 'html' ? [] : references.map(function(reference) { return reference.resolvedUrl; }),
             rootMode: request.mode || 'module'
         });
         records[request.url] = record;
@@ -29374,7 +30215,7 @@ function splitAssistantMessageSegments(text) {
         return merged;
     }
 
-    var fenceRe = /(^|\n)(`{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)\r?\n?\2[ \t]*(?=\r?\n|$)/g;
+    var fenceRe = /(^|\n)([`~]{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?([\s\S]*?)\r?\n?\2[ \t]*(?=\r?\n|$)/g;
     var match;
     while ((match = fenceRe.exec(raw))) {
         var lang = match[3] || '';
@@ -29680,14 +30521,19 @@ function stripFrontendRemoteResources(source, options) {
     }
     return html
         .replace(/<link\b[^>]*\bhref\s*=\s*["'][^"']+["'][^>]*>/gi, '')
-        .replace(/@import\s+url\s*\([^)]*\)\s*;?/gi, '');
+        .replace(/@import\s+url\s*\([^)]*\)\s*;?/gi, '')
+        .replace(/url\s*\(\s*['"]?https?:[^)]+\)/gi, 'none');
 }
 
 function rewriteFrontendParentDocumentCompat(source) {
     return String(source || '')
         .replace(/window\.parent\.document/g, 'window.__OT_PARENT_DOCUMENT__')
         .replace(/([^\w.$])parent\.document/g, '$1window.__OT_PARENT_DOCUMENT__')
-        .replace(/^parent\.document/g, 'window.__OT_PARENT_DOCUMENT__');
+        .replace(/^parent\.document/g, 'window.__OT_PARENT_DOCUMENT__')
+        .replace(/window\.top\.document/g, 'window.__OT_HOST_DOCUMENT__')
+        .replace(/window\.top\b/g, 'window.__OT_HOST_WINDOW__')
+        .replace(/([^\w.$])top\.document/g, '$1window.__OT_HOST_DOCUMENT__')
+        .replace(/^top\.document/g, 'window.__OT_HOST_DOCUMENT__');
 }
 
 function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) {
@@ -29713,23 +30559,27 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
         'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
         'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3")handleHostData(data);});' +
         'function resize(){var h=Math.max(document.documentElement.scrollHeight||0,document.body&&document.body.scrollHeight||0);sendHost({type:"ot-frontend-resize",token:token,height:h});}' +
-        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);}};' +
+        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);},createChatMessages:function(list){list=Array.isArray(list)?list:[];var text=list.map(function(item){return item&&(item.message||item.content)||"";}).filter(Boolean).join("\\n");return call("setInputText",[text]);}};' +
         'window.TavernHelper=window.OpenTavernFrontend;window.TH=window.TavernHelper;' +
         'window.Mvu={getMvuData:function(){requireCapability("variables.read");return variables;},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},patch:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update",SINGLE_VARIABLE_UPDATED:"mag_variable_updated"}};window.MVU=window.Mvu;' +
         'window.eventOn=window.OpenTavernFrontend.eventOn;window.eventOnce=window.OpenTavernFrontend.eventOnce;window.eventEmit=window.OpenTavernFrontend.eventEmit;' +
         'try{var memoryStore=function(){var map=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(map,k)?map[k]:null;},setItem:function(k,v){map[String(k)]=String(v);},removeItem:function(k){delete map[String(k)];},clear:function(){map=Object.create(null);},key:function(i){return Object.keys(map)[i]||null;},get length(){return Object.keys(map).length;}};};Object.defineProperty(window,"localStorage",{configurable:true,value:memoryStore()});Object.defineProperty(window,"sessionStorage",{configurable:true,value:memoryStore()});}catch(_storageErr){}' +
+        '(function(){try{var dbs=Object.create(null);function later(fn){setTimeout(fn,0);}function storeApi(rows,opts){opts=opts||{};var keyPath=opts.keyPath||"id",auto=!!opts.autoIncrement,seq=1;function rec(value){return value&&typeof value==="object"?Object.assign({},value):{value:value};}function request(result){var r={result:result,error:null,onsuccess:null,onerror:null};later(function(){if(typeof r.onsuccess==="function")r.onsuccess({target:r});});return r;}return{add:function(value){var item=rec(value);if(auto&&item[keyPath]==null)item[keyPath]=seq++;rows.push(item);return request(item[keyPath]);},put:function(value){var item=rec(value),k=item[keyPath],i=0;for(;i<rows.length;i++){if(rows[i][keyPath]===k){rows[i]=item;return request(k);}}if(auto&&k==null)item[keyPath]=seq++;rows.push(item);return request(item[keyPath]);},get:function(k){var i=0;for(;i<rows.length;i++){if(rows[i][keyPath]===k)return request(rows[i]);}return request(undefined);},delete:function(k){for(var i=rows.length-1;i>=0;i--){if(rows[i][keyPath]===k)rows.splice(i,1);}return request(undefined);},clear:function(){rows.length=0;return request(undefined);},getAll:function(){return request(rows.slice());}}; }function openDb(name){if(!dbs[name])dbs[name]={stores:Object.create(null),options:Object.create(null)};var db=dbs[name];var names={contains:function(n){return !!db.stores[n];},item:function(i){return Object.keys(db.stores)[i]||null;},get length(){return Object.keys(db.stores).length;}};var result={objectStoreNames:names,createObjectStore:function(n,opt){if(!db.stores[n])db.stores[n]=[];db.options[n]=opt||{};return storeApi(db.stores[n],db.options[n]);},transaction:function(n){n=Array.isArray(n)?n[0]:n;if(!db.stores[n])db.stores[n]=[];var tx={oncomplete:null,onerror:null,error:null,objectStore:function(){return storeApi(db.stores[n],db.options[n]||{});}};later(function(){if(typeof tx.oncomplete==="function")tx.oncomplete({target:tx});});return tx;}};var req={result:result,error:null,onsuccess:null,onerror:null,onupgradeneeded:null};later(function(){if(typeof req.onupgradeneeded==="function")req.onupgradeneeded({target:req});later(function(){if(typeof req.onsuccess==="function")req.onsuccess({target:req});});});return req;}Object.defineProperty(window,"indexedDB",{configurable:true,value:{open:openDb}});}catch(_idbErr){}})();' +
         'window.getAllVariables=function(){requireCapability("variables.read");return variables;};' +
         'window.getvar=function(path){requireCapability("variables.read");path=String(path||"");if(!path)return undefined;if(typeof _!=="undefined"&&_.get)return _.get(variables,path);var parts=path.split("."),cur=variables,i=0;for(;i<parts.length;i++){if(cur==null)return undefined;cur=cur[parts[i]];}return cur;};window.getVar=window.getvar;' +
         'window.triggerSlash=function(text){return call("triggerSlash",[String(text||"")]);};' +
+        'window.createChatMessages=function(list){list=Array.isArray(list)?list:[];var text=list.map(function(item){return item&&(item.message||item.content)||"";}).filter(Boolean).join("\\n");return call("setInputText",[text]);};' +
         'syncLocalMvu();' +
         'var otSendTextarea={_value:"",get value(){return this._value;},set value(next){this._value=String(next==null?"":next);call("setInputText",[this._value]).catch(function(){});},focus:function(){},blur:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},style:{},setAttribute:function(){},getAttribute:function(){return null;},click:function(){call("triggerSlash",["/trigger"]).catch(function(){});}};' +
         'window.__OT_SEND_TEXTAREA__=otSendTextarea;' +
         'function otComposerNode(sel){sel=String(sel||"");if(/send_textarea|#messageInput/i.test(sel))return document.getElementById("send_textarea")||otSendTextarea;if(/send_but|send_button|#send_but|title\\*=.*Send/i.test(sel))return document.getElementById("send_but")||otSendTextarea;return null;}' +
-        'window.__OT_PARENT_DOCUMENT__={querySelector:function(sel){return otComposerNode(sel);},querySelectorAll:function(sel){var node=this.querySelector(sel);return node?[node]:[];},getElementById:function(id){return otComposerNode(String(id||""));}};' +
+        'window.__OT_HOST_WINDOW__=window;window.__OT_HOST_DOCUMENT__=document;' +
+        'window.__OT_PARENT_DOCUMENT__={querySelector:function(sel){return otComposerNode(sel)||document.querySelector(sel);},querySelectorAll:function(sel){var node=otComposerNode(sel);if(node)return[node];try{return Array.prototype.slice.call(document.querySelectorAll(sel));}catch(_){return[];}},getElementById:function(id){return otComposerNode(String(id||""))||document.getElementById(String(id||""));},createElement:function(name){return document.createElement(name);},createTextNode:function(text){return document.createTextNode(text);},addEventListener:function(){return document.addEventListener.apply(document,arguments);},removeEventListener:function(){return document.removeEventListener.apply(document,arguments);},get body(){return document.body;},get head(){return document.head;},get documentElement(){return document.documentElement;}};' +
+        'function installHostChatOverlay(){var host=document.body||document.documentElement;if(!host)return;var chat=document.getElementById("chat");if(!chat){chat=document.createElement("div");chat.id="chat";chat.setAttribute("data-ot-host-chat","1");host.insertBefore(chat,host.firstChild);}if(!chat.querySelector(".mes .mes_text")){var mes=document.createElement("div");mes.className="mes last_mes";mes.setAttribute("is_user","false");var text=document.createElement("div");text.className="mes_text";mes.appendChild(text);chat.appendChild(mes);}}' +
         'function installComposerBridge(){if(document.getElementById("send_textarea"))return;var host=document.body||document.documentElement;if(!host)return;var hide="position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";var ta=document.createElement("textarea");ta.id="send_textarea";ta.setAttribute("aria-hidden","true");ta.tabIndex=-1;ta.style.cssText=hide;var btn=document.createElement("button");btn.id="send_but";btn.type="button";btn.setAttribute("aria-hidden","true");btn.tabIndex=-1;btn.style.cssText=hide;ta.addEventListener("input",function(){call("setInputText",[ta.value]).catch(function(){});});btn.addEventListener("click",function(){call("triggerSlash",["/trigger"]).catch(function(){});});host.appendChild(ta);host.appendChild(btn);}' +
         'function syncMesShim(messages){var host=document.getElementById("ot-st-mes-shim");if(!host){host=document.createElement("div");host.id="ot-st-mes-shim";host.setAttribute("aria-hidden","true");host.style.cssText="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;";(document.body||document.documentElement).appendChild(host);}host.textContent="";(Array.isArray(messages)?messages:[]).forEach(function(msg){if(!msg||msg.role==="user"||msg.role==="system")return;var mes=document.createElement("div");mes.className="mes";mes.setAttribute("is_user","false");var text=document.createElement("div");text.className="mes_text";text.textContent=String(msg.content||msg.message||"");mes.appendChild(text);host.appendChild(mes);});}' +
         'function refreshMesShim(){call("getChatMessages",[{limit:30}]).then(syncMesShim).catch(function(){});}' +
-        'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){installComposerBridge();refreshMesShim();});else{installComposerBridge();refreshMesShim();}' +
+        'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){installHostChatOverlay();installComposerBridge();refreshMesShim();});else{installHostChatOverlay();installComposerBridge();refreshMesShim();}' +
         'subscribe("MESSAGE_RECEIVED",function(){refreshMesShim();});' +
         'window.waitGlobalInitialized=function(name){return window[String(name||"")]?Promise.resolve(window[String(name||"")]):new Promise(function(resolve,reject){var elapsed=0,timer=setInterval(function(){var value=window[String(name||"")];if(value){clearInterval(timer);resolve(value);return;}elapsed+=25;if(elapsed>=6000){clearInterval(timer);reject(new Error("Global initialization timeout: "+name));}},25);});};' +
         'window.errorCatched=function(fn){return function(){try{return Promise.resolve(typeof fn==="function"?fn.apply(this,arguments):fn).catch(function(error){console.error(error);});}catch(error){console.error(error);}};};' +
@@ -29782,7 +30632,10 @@ function frontendPinnedRuntimeScripts(pinnedRuntime) {
     });
     (pinnedRuntime.cardScripts || []).forEach(function(script, index) {
         var url = 'https://opentavern.invalid/__card_script__/' + encodeURIComponent(String(script.id || index)) + '.mjs';
-        descriptors.push({ url: url, source: script.source });
+        var cardSource = typeof rewriteFrontendParentDocumentCompat === 'function'
+            ? rewriteFrontendParentDocumentCompat(script.source)
+            : script.source;
+        descriptors.push({ url: url, source: cardSource });
         moduleRoots.push(url);
     });
     var encodedDescriptors = JSON.stringify(descriptors).replace(/</g, '\\u003c');
@@ -29910,23 +30763,33 @@ function renderFrontendFramePlaceholder(source, context, options) {
     var pinnedCardScripts = [], pinnedScriptError = '';
     try { pinnedCardScripts = getFrontendPinnedCardScripts(character); }
     catch (error) { pinnedScriptError = error && error.message || String(error); }
+    var regexRemoteHtmlUrls = typeof collectCharacterRegexRemoteHtmlUrls === 'function'
+        ? collectCharacterRegexRemoteHtmlUrls(character)
+        : [];
+    collectRegexRemoteHtmlUrlsFromText(source).forEach(function(url) {
+        if (regexRemoteHtmlUrls.indexOf(url) < 0) regexRemoteHtmlUrls.push(url);
+    });
     var pinnedCardScriptsCanonical = JSON.stringify(pinnedCardScripts.map(function(script) {
         return { id: script.id, name: script.name, source: script.source };
     }));
     var autorun = !!(options && options.autorun);
+    var resolvedSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
+        ? rewriteRegexRemoteHtmlReplacement(source)
+        : source;
     var entry = {
         token: token,
-        source: source,
+        source: resolvedSource,
         sourceHash: sourceHash,
         autorun: autorun,
         characterName: character && character.name ? String(character.name) : 'unknown',
         convId: context && context.conv && context.conv.id ? context.conv.id : '',
         messageId: getMessageDomId(context && context.msg, context && context.actualIdx),
-        domains: extractFrontendNetworkDomains(source),
+        domains: extractFrontendNetworkDomains(resolvedSource),
         pinnedCardScripts: pinnedCardScripts,
         pinnedCardScriptsCanonical: pinnedCardScriptsCanonical,
         pinnedScriptError: pinnedScriptError,
-        hasPinnedCandidates: pinnedCardScripts.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(source),
+        regexRemoteHtmlUrls: regexRemoteHtmlUrls,
+        hasPinnedCandidates: pinnedCardScripts.length > 0 || regexRemoteHtmlUrls.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(resolvedSource),
         capabilities: Object.create(null),
         eventSubscriptions: Object.create(null),
         eventOnce: Object.create(null)
@@ -30051,6 +30914,46 @@ function applyFrontendComposerText(text, mode) {
     return next;
 }
 
+function parseFrontendSlashSetvar(cmd) {
+    var rest = String(cmd || '').replace(/^\/(?:setvar|addvar)\s+/i, '');
+    var key = '';
+    var value = '';
+    var keyMatch = rest.match(/(?:^|\s)key=(\S+)/i);
+    var valueMatch = rest.match(/(?:^|\s)value=([\s\S]*)/i);
+    if (keyMatch) {
+        key = keyMatch[1];
+        value = valueMatch ? String(valueMatch[1] || '').replace(/^\s+/, '') : rest.replace(keyMatch[0], '').replace(/^\s+/, '');
+    } else {
+        var parts = rest.match(/^(\S+)\s+([\s\S]*)$/);
+        if (parts) {
+            key = parts[1];
+            value = parts[2];
+        } else key = rest;
+    }
+    return { key: String(key || '').trim(), value: value };
+}
+
+function writeFrontendSlashVar(entry, name, value, mode) {
+    var rpcContext = typeof getFrontendRpcContext === 'function' ? getFrontendRpcContext(entry) : null;
+    var conv = rpcContext && rpcContext.conv;
+    if (!name) return false;
+    if (conv) {
+        if (!conv.stLocalVars || typeof conv.stLocalVars !== 'object' || Array.isArray(conv.stLocalVars)) conv.stLocalVars = {};
+        if (mode === 'add') {
+            var left = coerceSillyTavernVarNumber(conv.stLocalVars[name]);
+            var right = coerceSillyTavernVarNumber(value);
+            conv.stLocalVars[name] = (left != null && right != null)
+                ? (left + right)
+                : (String(conv.stLocalVars[name] == null ? '' : conv.stLocalVars[name]) + String(value == null ? '' : value));
+        } else {
+            conv.stLocalVars[name] = value;
+        }
+        conv.updated = Date.now();
+        if (typeof persistState === 'function') persistState();
+    }
+    return true;
+}
+
 function runFrontendTriggerSlash(entry, raw) {
     var parts = String(raw || '').split('|');
     var shouldTrigger = false;
@@ -30064,6 +30967,12 @@ function runFrontendTriggerSlash(entry, raw) {
         }
         if (/^\/trigger(?:\s|$)/i.test(cmd)) {
             shouldTrigger = true;
+            return;
+        }
+        var isAdd = /^\/addvar\b/i.test(cmd);
+        if (/^\/setvar\b/i.test(cmd) || isAdd) {
+            var parsed = parseFrontendSlashSetvar(cmd);
+            if (parsed.key) writeFrontendSlashVar(entry, parsed.key, parsed.value, isAdd ? 'add' : 'set');
             return;
         }
         if (cmd.charAt(0) !== '/') applyFrontendComposerText(cmd, 'set');
@@ -30258,8 +31167,11 @@ function mountFrontendFrames(root) {
         frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
         var rpcContext = getFrontendRpcContext(entry);
         var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
+        var frameSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
+            ? rewriteRegexRemoteHtmlReplacement(entry.source)
+            : entry.source;
         var frameDocument = buildFrontendFrameDocument(
-            entry.source,
+            frameSource,
             entry.token,
             entry.messageId,
             trusted && rpcContext.conv ? getMvuDataForMessage(rpcContext.conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId)) : createEmptyMvuData(),
@@ -30384,6 +31296,7 @@ function createFrontendL2CapabilityCheckboxes(includeVariableWrite) {
     return names.map(function(name) {
         var checked = true;
         if (name === 'variables.write.current') checked = !!includeVariableWrite;
+        else if (name === 'media.remote') checked = false;
         else if (name === 'generate.trigger') checked = false;
         return {
             id: 'capability:' + name,
@@ -30396,10 +31309,20 @@ function createFrontendL2CapabilityCheckboxes(includeVariableWrite) {
 async function requestFrontendPinnedApproval(entry, includeVariableWrite) {
     if (entry.pinnedScriptError) throw new Error(entry.pinnedScriptError);
     var closure = await downloadFrontendPinnedClosure(entry);
-    var details = [{
+    var requirements = typeof describeFrontendPinnedScriptRequirements === 'function'
+        ? describeFrontendPinnedScriptRequirements(entry.pinnedCardScripts)
+        : { needsNetwork: false, needsEvents: false };
+    var details = [];
+    if (requirements.needsNetwork) {
+        details.push({
+            level: 'warning',
+            text: '检测到 fetch 或远程 import。L2 运行期断网，这些调用会失败，不会假装成功。Web 桌面可改用 L3 并勾选出站站点；Android/WebView 最高只允许 L2。'
+        });
+    }
+    details.push({
         level: 'warning',
         text: '依赖闭包：' + closure.modules.length + ' 个模块，共 ' + closure.totalBytes.toLocaleString('zh-CN') + ' bytes。确认后按 SHA-256 存入本机不可变缓存；iframe 运行期仍完全断网。'
-    }];
+    });
     closure.modules.forEach(function(module) {
         details.push({
             level: 'info',
@@ -30442,7 +31365,7 @@ function createFrontendL3CapabilityCheckboxes(includeVariableWrite, targets) {
     var rows = frontendBaseCapabilityNames.concat(['variables.write.current', 'media.remote', 'generate.trigger']).map(function(name) {
         var checked = lowRiskDefaults.indexOf(name) >= 0;
         if (name === 'variables.write.current') checked = !!includeVariableWrite;
-        else if (name === 'media.remote') checked = true;
+        else if (name === 'media.remote') checked = false;
         else if (name === 'generate.trigger') checked = false;
         return {
             id: 'capability:' + name,
@@ -30525,7 +31448,7 @@ async function requestFrontendFrameTrust(token) {
         var runtimeCheckboxes = [
             {
                 id: 'remoteMedia',
-                checked: !!(entry.domains && entry.domains.length),
+                checked: false,
                 label: '允许此卡前端加载远程 HTTPS 图片和字体。不会开放 fetch、远程脚本或父页面。'
             },
             {
@@ -30540,7 +31463,7 @@ async function requestFrontendFrameTrust(token) {
             },
             {
                 id: 'bundledCompat',
-                checked: /_\.(?:get|set)\s*\(/.test(entry.source),
+                checked: /_\.(?:get|set)\s*\(/.test(entry.source) || /\b(?:eventOn|getChatMessages|waitGlobalInitialized|getAllVariables)\s*\(/.test(entry.source),
                 label: '可选 L1：注入应用内固定的 lodash / jQuery。这张卡通常不需要；失败时会自动退回安全模式。'
             }
         ];

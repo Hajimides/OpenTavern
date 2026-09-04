@@ -38,6 +38,7 @@ vm.createContext(context);
 [
     'getCharacterRegistryKey',
     'normalizeWIEntry',
+    'canonicalizeWorldInfoUid',
     'normalizeImportedWorldInfo',
     'createNewWorldBook',
     'getCharacterBookPayload',
@@ -89,3 +90,12 @@ const other = { name: emaCard.data.name, character_book: emaCard.data.character_
 context.state.characters[emaCard.data.name.trim().toLowerCase()] = character;
 const resolved = context.linkConversationToCharacterWorldBook({ worldBookIds: [] }, other);
 assert.equal(resolved.id, first.id, 'registry character should reuse the stored book id');
+
+const stringIds = context.normalizeImportedWorldInfo({
+    entries: [
+        { id: 'npc_suluo_001', keys: ['苏洛'], content: 'a', enabled: true },
+        { id: 'npc_lin_001', keys: ['林清许'], content: 'b', enabled: true }
+    ]
+});
+assert.equal(Object.keys(stringIds.entries).length, 2, 'string world-book ids must not collapse');
+assert.equal(stringIds.entries.npc_suluo_001.uid, 'npc_suluo_001');

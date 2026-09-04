@@ -234,17 +234,22 @@ assert.equal(redacted.variables, undefined);
 assert.equal(redacted.commands, undefined);
 assert.equal(redacted.chatId, 'visible-metadata');
 
-const sample = JSON.parse(fs.readFileSync(path.join(root, 'tmp', 'card-32832.json'), 'utf8'));
-const sampleScripts = sample.data.extensions.tavern_helper.scripts.filter(script => script.enabled !== false);
-assert.equal(sampleScripts.length, 2);
-const sampleImports = (await Promise.all(sampleScripts.map(script => moduleContext.scanFrontendModuleSpecifiers(script.content))))
-    .flatMap(rows => Array.from(rows, row => row.value));
-assert.deepEqual(sampleImports, [
-    'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
-    'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/util/mvu_zod.js'
-]);
+const samplePath = path.join(root, 'tmp', 'card-32832.json');
+if (fs.existsSync(samplePath)) {
+    const sample = JSON.parse(fs.readFileSync(samplePath, 'utf8'));
+    const sampleScripts = sample.data.extensions.tavern_helper.scripts.filter(script => script.enabled !== false);
+    assert.equal(sampleScripts.length, 2);
+    const sampleImports = (await Promise.all(sampleScripts.map(script => moduleContext.scanFrontendModuleSpecifiers(script.content))))
+        .flatMap(rows => Array.from(rows, row => row.value));
+    assert.deepEqual(sampleImports, [
+        'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js',
+        'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/util/mvu_zod.js'
+    ]);
+}
 
 assert.match(source, /id: 'pinnedThirdParty',[\s\S]*?checked: false/);
+assert.match(source, /id: 'remoteMedia',\s*checked: false/);
+assert.match(extractFunction('createFrontendL2CapabilityCheckboxes'), /name === 'media\.remote'\) checked = false/);
 assert.match(source, /确认 L2 钉死第三方运行时/);
 assert.match(source, /capability:/);
 assert.match(source, /open\('opentavern-pinned-runtime', 1\)/);

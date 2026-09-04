@@ -94,7 +94,7 @@ const pinContext = {
     isPlainObject: value => !!value && typeof value === 'object' && !Array.isArray(value)
 };
 vm.createContext(pinContext);
-['getCharacterTavernHelperScriptRecords', 'getFrontendPinnedCardScripts'].forEach(name => {
+['tavernHelperScriptHasRemoteImport', 'isHostProtocolTavernHelperScript', 'isHostDocumentMounterTavernHelperScript', 'isMessageDomInjectorTavernHelperScript', 'tavernHelperScriptDedupeKey', 'getCharacterTavernHelperScriptRecords', 'getFrontendPinnedCardScripts'].forEach(name => {
     vm.runInContext(extractFunction(name), pinContext);
 });
 const londonLike = {
@@ -110,5 +110,33 @@ const londonLike = {
     }
 };
 assert.equal(pinContext.getFrontendPinnedCardScripts(londonLike).length, 0, 'disabled MagVarUpdate must not force L2');
+
+const enabledMvu = {
+    extensions: {
+        tavern_helper: {
+            scripts: [{
+                type: 'script',
+                enabled: true,
+                name: 'MVU 变量系统',
+                content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js'"
+            }]
+        }
+    }
+};
+assert.equal(pinContext.getFrontendPinnedCardScripts(enabledMvu).length, 0, 'host MagVarUpdate must not pin into the message iframe');
+
+const compactMvu = {
+    extensions: {
+        tavern_helper: {
+            scripts: [{
+                type: 'script',
+                enabled: true,
+                name: 'MVU',
+                content: "import'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js';"
+            }]
+        }
+    }
+};
+assert.equal(pinContext.getFrontendPinnedCardScripts(compactMvu).length, 0, 'compact MagVarUpdate import must stay on the host adapter');
 
 console.log('sgw-frontend-compat: all assertions passed');

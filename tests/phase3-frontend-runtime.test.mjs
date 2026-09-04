@@ -39,6 +39,9 @@ assert.deepEqual(context.extractFrontendNetworkDomains(extracted), ['cdn.example
 const documentHtml = context.buildFrontendFrameDocument(extracted, 'otf-test-1');
 assert.match(documentHtml, /Content-Security-Policy/);
 assert.match(documentHtml, /connect-src 'none'/);
+assert.doesNotMatch(documentHtml, /img-src data: blob: https:/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /installHostChatOverlay/);
+assert.match(extractFunction('frontendRuntimeBootstrap'), /__OT_HOST_DOCUMENT__/);
 assert.match(documentHtml, /getChatMessages/);
 assert.match(documentHtml, /<\/script><\/head>/);
 assert.doesNotMatch(documentHtml, /cdn\.example\.invalid\/app\.js/);
@@ -75,11 +78,14 @@ assert.equal(context.isViewportFrontend('<style>body{min-height:100vh}.topbar{po
 assert.equal(context.isViewportFrontend('<div class="status-bar">hp 3</div>'), false);
 
 const rewritten = context.rewriteFrontendParentDocumentCompat(
-    "const input = window.parent.document.querySelector('#send_textarea'); parent.document.getElementById('send_textarea');"
+    "const input = window.parent.document.querySelector('#send_textarea'); parent.document.getElementById('send_textarea'); window.top.document.getElementById('chat'); top.document.querySelector('.mes_text');"
 );
 assert.match(rewritten, /window\.__OT_PARENT_DOCUMENT__\.querySelector/);
 assert.match(rewritten, /window\.__OT_PARENT_DOCUMENT__\.getElementById/);
 assert.doesNotMatch(rewritten, /window\.parent\.document/);
+assert.match(rewritten, /window\.__OT_HOST_DOCUMENT__\.getElementById\('chat'\)/);
+assert.match(rewritten, /window\.__OT_HOST_DOCUMENT__\.querySelector\('\.mes_text'\)/);
+assert.doesNotMatch(rewritten, /window\.top/);
 
 const mediaDoc = context.buildFrontendFrameDocument(
     '<!doctype html><html><head><style>@import url("https://fonts.googleapis.com/css2?family=Inter");</style></head><body><img src="https://cdn.example.invalid/hero.png"></body></html>',
@@ -96,6 +102,20 @@ assert.match(mediaDoc, /style-src 'unsafe-inline' https:/);
 assert.match(mediaDoc, /connect-src 'none'/);
 assert.match(mediaDoc, /@import url\("https:\/\/fonts\.googleapis\.com/);
 assert.match(mediaDoc, /https:\/\/cdn\.example\.invalid\/hero\.png/);
+
+const blockedMediaDoc = context.buildFrontendFrameDocument(
+    '<!doctype html><html><head><style>@import url("https://fonts.googleapis.com/css2?family=Inter");.bg{background:url("https://cdn.example.invalid/bg.png")}</style></head><body><img src="https://cdn.example.invalid/hero.png"></body></html>',
+    'otf-media-off',
+    'message-1',
+    {},
+    null,
+    null,
+    {}
+);
+assert.doesNotMatch(blockedMediaDoc, /img-src data: blob: https:/);
+assert.doesNotMatch(blockedMediaDoc, /font-src data: https:/);
+assert.doesNotMatch(blockedMediaDoc, /@import url\("https:\/\/fonts\.googleapis\.com/);
+assert.match(blockedMediaDoc, /background:none/);
 
 assert.deepEqual(
     context.extractFrontendNetworkDomains("var DEF_BASE='https://pub-example.r2.dev/a.png'; @import url('https://fonts.googleapis.com/css2');"),

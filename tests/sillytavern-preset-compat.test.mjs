@@ -189,6 +189,34 @@ vm.createContext(context);
 assert.equal(context.classifySillyTavernJson(communityPreset), 'openai_preset');
 assert.equal(context.classifySillyTavernJson(worldBook), 'world_info');
 assert.equal(context.classifySillyTavernJson([{ findRegex: '/a/', replaceString: 'b' }]), 'regex');
+assert.equal(context.classifySillyTavernJson({
+    scriptName: 'Ny-去除之前的四个选项',
+    findRegex: '<small>[\\s\\S]*?</small>',
+    replaceString: '',
+    placement: [1, 2],
+    markdownOnly: true,
+    promptOnly: true,
+    minDepth: 2
+}), 'regex');
+const sidecarScripts = context.normalizeSillyTavernRegexScripts({
+    id: 'fa003b02-00f0-4dfc-b155-48466e29c822',
+    scriptName: 'Ny-去除之前的四个选项',
+    findRegex: '<small>[\\s\\S]*?</small>',
+    replaceString: '',
+    placement: [1, 2],
+    markdownOnly: true,
+    promptOnly: true,
+    minDepth: 2
+});
+assert.equal(sidecarScripts.length, 1);
+assert.equal(sidecarScripts[0].scriptName, 'Ny-去除之前的四个选项');
+assert.equal(sidecarScripts[0].minDepth, 2);
+const set3Sidecar = path.join(root, 'sqk/set3/V1/regex-ny-去除之前的四个选项.json');
+if (fs.existsSync(set3Sidecar)) {
+    const sidecarJson = JSON.parse(fs.readFileSync(set3Sidecar, 'utf8'));
+    assert.equal(context.classifySillyTavernJson(sidecarJson), 'regex');
+    assert.equal(context.normalizeSillyTavernRegexScripts(sidecarJson)[0].scriptName, 'Ny-去除之前的四个选项');
+}
 assert.equal(context.classifySillyTavernJson({ story_string: '{{system}}', input_sequence: 'User:' }), 'text_completion');
 assert.equal(context.classifySillyTavernJson({ hello: true }), 'unknown');
 

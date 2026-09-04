@@ -56,9 +56,15 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'createEmptyMvuData',
     'normalizeMvuData',
     'deepMergeMvuObject',
+    'canonicalizeCommunityCardNewlines',
+    'parseMvuIndentYaml',
     'parseMvuStructuredText',
     'extractMvuTaggedBlocks',
+    'unwrapDeclarativeTemplateIife',
+    'rewriteDeclarativeLodashGet',
+    'canonicalizeDeclarativeTemplateSource',
     'parseDeclarativeTemplateSubset',
+    'lookupMvuTemplateValue',
     'evaluateDeclarativeTemplateCondition',
     'renderDeclarativeTemplateSubset',
     'replaceMvuPromptMacrosInData',
@@ -184,6 +190,11 @@ assert.equal(refused.supported, false);
 assert.equal(refused.output, unsupported);
 assert.match(refused.diagnostics[0].code, /unsupported/);
 
+const lodashIf = '<%_ if (_.get(stat_data, "hp", 0) >= 3) { _%>ok<%_ } else { _%>no<%_ } _%>';
+const lodashRendered = context.renderDeclarativeTemplateSubset(lodashIf, patched.data);
+assert.equal(lodashRendered.supported, true, JSON.stringify(lodashRendered.diagnostics));
+assert.equal(lodashRendered.output, 'ok');
+
 const diagnosticCard = {
     spec: 'chara_card_v3',
     spec_version: '3.0',
@@ -211,7 +222,7 @@ assert.equal(diagnostics.details.length >= 6, true);
 assert.match(source, /sourcePlacement: String\(m\.role/);
 assert.match(source, /sourcePlacement: isUser \? 'USER_INPUT' : 'AI_OUTPUT'/);
 assert.match(source, /sourcePlacement: 'REASONING'/);
-assert.match(source, /UpdateVariable\|JSONPatch\|initvar/);
+assert.match(source, /UpdateVariable\|JSONPatch\|json_patch\|initvar/);
 assert.match(source, /appDialogDetails/);
 assert.match(source, /showCharacterImportDiagnostics/);
 assert.doesNotMatch(extractFunction('importPublicCard'), /showCharacterImportDiagnostics/);

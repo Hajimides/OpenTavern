@@ -75,13 +75,21 @@ vm.createContext(context);
     'createEmptyMvuData',
     'normalizeMvuData',
     'deepMergeMvuObject',
+    'canonicalizeCommunityCardNewlines',
+    'parseMvuIndentYaml',
     'parseMvuStructuredText',
     'getMvuEntryLabel',
     'collectMvuWorldBookEntries',
+    'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
+    'collectMvuGreetingInitVarTexts',
     'extractMvuTaggedBlocks',
     'stripMvuControlBlocks',
+    'unwrapDeclarativeTemplateIife',
+    'rewriteDeclarativeLodashGet',
+    'canonicalizeDeclarativeTemplateSource',
     'parseDeclarativeTemplateSubset',
+    'lookupMvuTemplateValue',
     'evaluateDeclarativeTemplateCondition',
     'renderDeclarativeTemplateSubset',
     'replaceMvuPromptMacros',
@@ -108,6 +116,19 @@ vm.createContext(context);
     'isMvuTypeCompatible',
     'applyMvuContent',
     'emitMvuUpdateEvents',
+    'mergeParsedMvuInit',
+    'unwrapMvuInitVarPayload',
+    'collectMvuExtensionInitVarTexts',
+    'parseMvuZodDefaultLiteral',
+    'extractMvuZodObjectDefaults',
+    'extractMvuDefaultsFromZodSchema',
+    'collectMvuZodDefaultObjects',
+    'tavernHelperScriptDedupeKey',
+    'getCharacterTavernHelperScriptRecords',
+    'tavernHelperScriptHasRemoteImport',
+    'isHostProtocolTavernHelperScript',
+    'getCharacterTavernHelperVariables',
+    'seedConversationTavernHelperVariables',
     'buildMvuInitialData',
     'conversationHasMvuMarkers',
     'getMvuRuntimeState',
@@ -149,6 +170,65 @@ assert.equal(mvu.initial.stat_data.mood, 'calm');
 assert.equal(mvu.initial.stat_data.level, 2);
 assert.equal(mvu.current.stat_data.stats.score, 9);
 assert.equal(mvu.current.display_data.stats.score, '7->9(quest)');
+
+const extensionInitConv = {
+    id: 'mvu-ext-init',
+    character: {
+        name: '余烬',
+        extensions: {
+            mvu: {
+                initvar: "---\n系统:\n  纪元天数: 1\n  时段: 清晨\n"
+            }
+        }
+    },
+    messages: [{ role: 'assistant', content: 'hello' }],
+    worldBookIds: []
+};
+assert.equal(context.conversationHasMvuMarkers(extensionInitConv), true);
+const extensionInitial = context.buildMvuInitialData(extensionInitConv);
+assert.equal(extensionInitial.stat_data.系统.纪元天数, 1);
+assert.equal(extensionInitial.stat_data.系统.时段, '清晨');
+
+assert.equal(context.unwrapMvuInitVarPayload('<[initvar]变量初始化勿开_id16>\n资金余额: 850'), '资金余额: 850');
+
+const zodDefaults = context.extractMvuDefaultsFromZodSchema(`
+import { registerMvuSchema } from 'https://example.test/mvu_zod.js';
+const Schema = z.object({
+  主角: z.object({
+    姓名: z.string().default('无名'),
+    金币: z.number().default(0),
+    在场: z.boolean().default(true)
+  }),
+  世界: z.object({
+    地点: z.string().default('废墟')
+  })
+});
+`);
+assert.equal(zodDefaults.主角.姓名, '无名');
+assert.equal(zodDefaults.主角.金币, 0);
+assert.equal(zodDefaults.主角.在场, true);
+assert.equal(zodDefaults.世界.地点, '废墟');
+
+const zodConv = {
+    id: 'mvu-zod',
+    character: {
+        name: '苍玄',
+        extensions: {
+            tavern_helper: {
+                scripts: [{
+                    type: 'script',
+                    enabled: true,
+                    name: '变量结构',
+                    content: "import { registerMvuSchema } from 'https://example.test/mvu_zod.js';\nconst Schema = z.object({ 境界: z.string().default('炼气一层') });"
+                }]
+            }
+        }
+    },
+    messages: [{ role: 'assistant', content: 'start' }],
+    worldBookIds: []
+};
+assert.equal(context.conversationHasMvuMarkers(zodConv), true);
+assert.equal(context.buildMvuInitialData(zodConv).stat_data.境界, '炼气一层');
 assert.equal(context.getMvuDataForMessage(conversation, 'reply-1').stat_data.stats.score, 9);
 
 const sgwAffinity = context.applyMvuContent({
@@ -159,6 +239,39 @@ const sgwAffinity = context.applyMvuContent({
 }, '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/高松灯/好感度","value":118}]</JSONPatch></UpdateVariable>');
 assert.equal(sgwAffinity.data.stat_data['高松灯']['好感度'], 118);
 assert.equal(sgwAffinity.patchErrors.length, 0);
+
+const dialect = context.applyMvuContent({
+    stat_data: { 主角: { 体力: 100, 金钱: 500 }, bag: ['券'] },
+    display_data: {},
+    schema: {},
+    initialized_lorebooks: {}
+}, `<UpdateVariable>
+<JSONPatch>
+[
+  { "op": "delta", "path": "/主角/金钱", "value": -80 },
+  { "op": "insert", "path": "/bag/-", "value": "门票" },
+  { "op": "move", "from": "/主角/体力", "to": "/hp" }
+]
+</JSONPatch>
+</UpdateVariable>`);
+assert.equal(dialect.patchErrors.length, 0, JSON.stringify(dialect.patchErrors));
+assert.equal(dialect.data.stat_data.主角.金钱, 420);
+assert.deepEqual(dialect.data.stat_data.bag, ['券', '门票']);
+assert.equal(dialect.data.stat_data.hp, 100);
+assert.equal(dialect.data.stat_data.主角.体力, undefined);
+
+const jsonPatchAlias = context.applyMvuContent({
+    stat_data: { time: ['白天', 'desc'] },
+    display_data: {},
+    schema: {},
+    initialized_lorebooks: {}
+}, `<UpdateVariable>
+<json_patch>
+_.set('time', '白天', '夜幕已至');//开局
+</json_patch>
+</UpdateVariable>`);
+assert.equal(jsonPatchAlias.commands.some(command => command.type === 'set' && command.path === 'time'), true);
+assert.deepEqual(jsonPatchAlias.data.stat_data.time, ['夜幕已至', 'desc']);
 assert.equal(Object.hasOwn(conversation.messages[2], 'mvuSnapshot'), false);
 assert.equal(Object.hasOwn(conversation.messages[0], 'mvuSwipeSnapshots'), false);
 
@@ -208,6 +321,29 @@ assert.equal(context.replaceMvuDataForMessage(conversation, 'reply-1', { __proto
 assert.equal(Object.prototype.polluted, undefined);
 
 assert.match(context.stripMvuControlBlocks('<initvar>x</initvar>shown<UpdateVariable>y</UpdateVariable>'), /^shown$/);
+
+assert.equal(context.isMvuInitVarEntry({ comment: '[MVU] InitVar宝可梦初始设定', content: '训练家: 1' }), true);
+const greetingConv = {
+    id: 'greeting-initvar',
+    character: { name: 'card', character_book: { entries: [] } },
+    messages: [{
+        role: 'assistant',
+        id: 'g0',
+        swipe_id: 0,
+        content: '<开局>',
+        swipes: [
+            '<开局>',
+            '<initvar>\n世界:\n  日: 1\n</initvar>'
+        ]
+    }],
+    worldBookIds: []
+};
+context.initializeMvuConversation(greetingConv, true);
+assert.equal(greetingConv.mvu.current.stat_data.世界, undefined);
+greetingConv.messages[0].swipe_id = 1;
+greetingConv.messages[0].content = greetingConv.messages[0].swipes[1];
+context.initializeMvuConversation(greetingConv, true);
+assert.equal(greetingConv.mvu.current.stat_data.世界.日, 1);
 assert.match(source, /function emitMvuUpdateEvents\(/);
 assert.match(source, /mag_variable_update_started/);
 assert.match(source, /data: cloneJsonData\(getMvuDataForMessage/);
