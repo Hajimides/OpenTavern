@@ -31,6 +31,12 @@ const context = {
     state: { settings: { userName: 'Tester' } },
     t: key => key,
     cloneJsonData: value => structuredClone(value),
+    FRONTEND_L2_MAX_CARD_SCRIPTS: 32,
+    FRONTEND_L2_MAX_MODULE_BYTES: 3 * 1024 * 1024,
+    FRONTEND_L2_MAX_CARD_SCRIPT_BYTES: 8 * 1024 * 1024,
+    collectCharacterRegexRemoteHtmlUrls: () => [],
+    collectCharacterMessageTagWidgets: () => [],
+    isMvuInitVarEntry: () => false,
     window: {
         JSON5: { parse: text => JSON.parse(text) },
         jsyaml: { load: () => null }
@@ -63,6 +69,8 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'unwrapDeclarativeTemplateIife',
     'rewriteDeclarativeLodashGet',
     'canonicalizeDeclarativeTemplateSource',
+    'parseDeclarativeScriptLocals',
+    'resolveDeclarativeTemplateLocals',
     'parseDeclarativeTemplateSubset',
     'lookupMvuTemplateValue',
     'evaluateDeclarativeTemplateCondition',
@@ -90,6 +98,16 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'applyMvuContent',
     'collectCharacterCardDiagnosticStrings',
     'findUnknownCardMacros',
+    'frontendScriptByteLength',
+    'formatFrontendMib',
+    'tavernHelperScriptHasRemoteImport',
+    'isHostProtocolTavernHelperScript',
+    'isHostDocumentMounterTavernHelperScript',
+    'isMessageDomInjectorTavernHelperScript',
+    'tavernHelperScriptDedupeKey',
+    'getCharacterTavernHelperScriptRecords',
+    'selectFrontendPinnedCardScripts',
+    'getFrontendPinnedCardScripts',
     'analyzeCharacterCardCompatibility',
     'formatWorldInfoEntriesForPrompt'
 ].forEach(name => vm.runInContext(extractFunction(name), context));

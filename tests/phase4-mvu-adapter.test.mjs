@@ -51,6 +51,7 @@ const context = {
     cloneJsonData: value => JSON.parse(JSON.stringify(value)),
     hashFrontendText: text => String(text).split('').reduce((sum, char) => (sum + char.charCodeAt(0)) >>> 0, 0).toString(16),
     getConversationCharacters: conv => conv && conv.character ? [conv.character] : [],
+    isGroupChat: () => false,
     state: { worldBooks: {} },
     MVU_STATE_VERSION: 1,
     MVU_CHECKPOINT_INTERVAL: 100,
@@ -82,12 +83,16 @@ vm.createContext(context);
     'collectMvuWorldBookEntries',
     'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
+    'listCharacterGreetingSources',
+    'extractNonEmptyInitVarBlocks',
     'collectMvuGreetingInitVarTexts',
     'extractMvuTaggedBlocks',
     'stripMvuControlBlocks',
     'unwrapDeclarativeTemplateIife',
     'rewriteDeclarativeLodashGet',
     'canonicalizeDeclarativeTemplateSource',
+    'parseDeclarativeScriptLocals',
+    'resolveDeclarativeTemplateLocals',
     'parseDeclarativeTemplateSubset',
     'lookupMvuTemplateValue',
     'evaluateDeclarativeTemplateCondition',
@@ -344,6 +349,86 @@ greetingConv.messages[0].swipe_id = 1;
 greetingConv.messages[0].content = greetingConv.messages[0].swipes[1];
 context.initializeMvuConversation(greetingConv, true);
 assert.equal(greetingConv.mvu.current.stat_data.世界.日, 1);
+
+const disabledLoreConv = {
+    id: 'disabled-initvar',
+    character: {
+        name: 'disabled-lore',
+        character_book: {
+            entries: [{ comment: '[initvar]勿开', enabled: false, content: '金币: 1' }]
+        }
+    },
+    messages: [{ role: 'assistant', id: 'g0', content: 'hi' }],
+    worldBookIds: []
+};
+assert.equal(context.buildMvuInitialData(disabledLoreConv).stat_data.金币, 1);
+
+const prefaultDefaults = context.extractMvuDefaultsFromZodSchema(`
+import { registerMvuSchema } from 'https://example.test/mvu_zod.js';
+const Schema = z.object({ 金币: z.number().prefault(100) });
+`);
+assert.equal(prefaultDefaults.金币, 100);
+
+const firstGreetingConv = {
+    id: 'first-greeting-initvar',
+    character: {
+        name: '苍玄',
+        first_mes: '<首页>',
+        alternate_greetings: [
+            '<initvar>\n主角状态:\n  剧本: A\n</initvar>',
+            '<initvar>\n主角状态:\n  剧本: B\n</initvar>'
+        ]
+    },
+    messages: [{ role: 'assistant', id: 'g0', swipe_id: 0, content: '<首页>' }],
+    worldBookIds: []
+};
+const firstInit = context.buildMvuInitialData(firstGreetingConv);
+assert.equal(firstInit.stat_data.主角状态.剧本, 'A');
+assert.equal(firstGreetingConv.mvuInitVarGreetingIndex, 1);
+
+const sgwTemplate = `<%
+var love = Number(getvar('stat_data.高松灯.好感度')) || 0;
+var stage = "";
+
+if (love < 0) stage = "戒备";
+else if (love < 350) stage = "陌生";
+else if (love < 700) stage = "熟悉";
+else if (love < 900) stage = "恋慕";
+else stage = "不渝";
+%>
+<%= stage %> <%= love %>
+<% if (stage === "戒备") { %>
+戒备文案
+<% } else if (stage === "陌生") { %>
+陌生文案
+<% } else if (stage === "熟悉") { %>
+熟悉文案
+<% } else if (stage === "恋慕") { %>
+恋慕文案
+<% } else if (stage === "不渝") { %>
+不渝文案
+<% } %>`;
+const sgwParsed = context.parseDeclarativeTemplateSubset(sgwTemplate);
+assert.equal(sgwParsed.supported, true, JSON.stringify(sgwParsed.diagnostics));
+const sgwRendered = context.renderDeclarativeTemplateSubset(sgwTemplate, {
+    stat_data: { 高松灯: { 好感度: 100 } },
+    display_data: {},
+    schema: {},
+    initialized_lorebooks: {}
+});
+assert.equal(sgwRendered.supported, true, JSON.stringify(sgwRendered.diagnostics));
+assert.match(sgwRendered.output, /陌生/);
+assert.match(sgwRendered.output, /陌生文案/);
+assert.doesNotMatch(sgwRendered.output, /Number\(getvar/);
+assert.doesNotMatch(sgwRendered.output, /<%= stage %>/);
+
+const rejectedGetwi = context.parseDeclarativeTemplateSubset('<% var catalog = await getwi("成就目录"); %>');
+assert.equal(rejectedGetwi.supported, false);
+const rejectedIncludes = context.parseDeclarativeTemplateSubset('<% if (bag.includes("钥匙")) { %>x<% } %>');
+assert.equal(rejectedIncludes.supported, false);
+const rejectedFn = context.parseDeclarativeTemplateSubset('<% x = Function("return 1")() %>');
+assert.equal(rejectedFn.supported, false);
+
 assert.match(source, /function emitMvuUpdateEvents\(/);
 assert.match(source, /mag_variable_update_started/);
 assert.match(source, /data: cloneJsonData\(getMvuDataForMessage/);

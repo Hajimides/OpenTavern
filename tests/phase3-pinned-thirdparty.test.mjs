@@ -38,7 +38,7 @@ const moduleContext = {
     Array,
     Math,
     TextEncoder,
-    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@1',
+    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@2',
     FRONTEND_L2_MAX_MODULES: 48,
     FRONTEND_L2_MAX_TOTAL_BYTES: 4 * 1024 * 1024,
     loadFrontendModuleLexer: async () => moduleLexer,
@@ -191,7 +191,7 @@ const authContext = {
     JSON,
     String,
     FRONTEND_L1_ABI_VERSION: 'opentavern-l1-bundled-compat@1',
-    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@1',
+    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@2',
     FRONTEND_L1_DEPENDENCIES: [{ id: 'lodash', version: '4.17.21', sha256: 'a'.repeat(64) }],
     FRONTEND_L2_HOST_GLOBALS: [{ id: 'vue', version: '3.5.13', sha256: 'b'.repeat(64) }],
     loadFrontendBundledCompatSources: async () => ({ abiVersion: 'opentavern-l1-bundled-compat@1', scripts: [] }),
@@ -206,7 +206,7 @@ const authEntry = {
 };
 const authA = await authContext.createFrontendAuthorization(authEntry, { 'chat.read': true, 'runtime.pinned.thirdparty': true }, true, closure);
 assert.equal(authA.manifest.runtime.level, 'L2');
-assert.equal(authA.manifest.runtime.abiVersion, 'opentavern-l2-pinned-thirdparty@1');
+assert.equal(authA.manifest.runtime.abiVersion, 'opentavern-l2-pinned-thirdparty@2');
 assert.equal(authA.manifest.executableCardArtifacts.length, 2);
 // L1 lodash + L2 host vue + 4 pinned modules
 assert.equal(authA.manifest.dependencies.length, 6);

@@ -90,11 +90,13 @@ const pinContext = {
     JSON,
     TextEncoder,
     FRONTEND_L2_MAX_CARD_SCRIPTS: 32,
-    FRONTEND_L2_MAX_MODULE_BYTES: 1024 * 1024,
+    FRONTEND_L2_MAX_MODULE_BYTES: 3 * 1024 * 1024,
+    FRONTEND_L2_MAX_CARD_SCRIPT_BYTES: 8 * 1024 * 1024,
+    FRONTEND_L2_MAX_TOTAL_BYTES: 8 * 1024 * 1024,
     isPlainObject: value => !!value && typeof value === 'object' && !Array.isArray(value)
 };
 vm.createContext(pinContext);
-['tavernHelperScriptHasRemoteImport', 'isHostProtocolTavernHelperScript', 'isHostDocumentMounterTavernHelperScript', 'isMessageDomInjectorTavernHelperScript', 'tavernHelperScriptDedupeKey', 'getCharacterTavernHelperScriptRecords', 'getFrontendPinnedCardScripts'].forEach(name => {
+['tavernHelperScriptHasRemoteImport', 'isHostProtocolTavernHelperScript', 'isHostDocumentMounterTavernHelperScript', 'isMessageDomInjectorTavernHelperScript', 'tavernHelperScriptDedupeKey', 'getCharacterTavernHelperScriptRecords', 'frontendScriptByteLength', 'formatFrontendMib', 'selectFrontendPinnedCardScripts', 'getFrontendPinnedCardScripts'].forEach(name => {
     vm.runInContext(extractFunction(name), pinContext);
 });
 const londonLike = {

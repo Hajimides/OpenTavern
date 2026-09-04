@@ -58,7 +58,7 @@ const context = {
 };
 vm.createContext(context);
 
-['frontendRuntimeBootstrap', 'normalizeFrontendEventName', 'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendRpcMessages', 'getFrontendRpcVariableData', 'unwrapDeclarativeTemplateIife', 'rewriteDeclarativeLodashGet', 'canonicalizeDeclarativeTemplateSource', 'parseDeclarativeTemplateSubset', 'lookupMvuTemplateValue', 'evaluateDeclarativeTemplateCondition', 'renderDeclarativeTemplateSubset', 'replaceMvuPromptMacrosInData', 'substituteFrontendMacros', 'emitTavernEvent']
+['frontendRuntimeBootstrap', 'normalizeFrontendEventName', 'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendRpcMessages', 'getFrontendRpcVariableData', 'unwrapDeclarativeTemplateIife', 'rewriteDeclarativeLodashGet', 'canonicalizeDeclarativeTemplateSource', 'parseDeclarativeScriptLocals', 'resolveDeclarativeTemplateLocals', 'parseDeclarativeTemplateSubset', 'lookupMvuTemplateValue', 'evaluateDeclarativeTemplateCondition', 'renderDeclarativeTemplateSubset', 'replaceMvuPromptMacrosInData', 'substituteFrontendMacros', 'emitTavernEvent']
     .forEach(name => vm.runInContext(extractFunction(name), context));
 
 const rows = context.getFrontendRpcMessages({ convId: conversation.id }, { limit: 2 });

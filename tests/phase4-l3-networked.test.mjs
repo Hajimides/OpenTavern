@@ -68,7 +68,7 @@ const authContext = {
     JSON,
     String,
     FRONTEND_L1_ABI_VERSION: 'opentavern-l1-bundled-compat@1',
-    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@1',
+    FRONTEND_L2_ABI_VERSION: 'opentavern-l2-pinned-thirdparty@2',
     FRONTEND_L3_ABI_VERSION: 'opentavern-l3-networked@1',
     FRONTEND_L1_DEPENDENCIES: [],
     FRONTEND_L2_HOST_GLOBALS: [],
@@ -145,5 +145,8 @@ assert.match(source, /runtimeLevel === 'L3'[\s\S]*?allow-scripts allow-same-orig
 assert.match(source, /frontendL3NetworkBootstrap/);
 assert.match(source, /connect-src \\'none\\'/);
 assert.match(source, /navigate-to \\'none\\'/);
+assert.match(source, /meta name="opentavern-l3-runtime" content="https:\/\/opentavern-l3\.pages\.dev\/"/);
+assert.match(fs.readFileSync(path.join(root, 'l3-runtime', 'wrangler.toml'), 'utf8'), /name = "opentavern-l3"/);
+assert.match(runtimeConfig, /https:\/\/opentavern\.pages\.dev/);
 
 console.log('phase4-l3-networked: all assertions passed');

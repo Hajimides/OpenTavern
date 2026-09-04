@@ -7,6 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="OpenTavern">
+<meta name="opentavern-l3-runtime" content="https://opentavern-l3.pages.dev/">
 <link rel="icon" type="image/png" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <title>OpenTavern — AI Character Chat</title>
@@ -13368,7 +13369,7 @@ function importCharacterCard(jsonData) {
         scenario: String(data.scenario || ''),
         first_mes: String(data.first_mes || ''),
         mes_example: String(data.mes_example || ''),
-        system_prompt: String(data.system_prompt || ''),
+        system_prompt: String(data.system_prompt || (typeof data.system_prompts === 'string' ? data.system_prompts : '') || ''),
         post_history_instructions: String(data.post_history_instructions || ''),
         creator_notes: String(data.creator_notes || ''),
         creator_notes_multilingual: isPlainObject(data.creator_notes_multilingual) ? cloneJsonData(data.creator_notes_multilingual) : undefined,
@@ -13524,11 +13525,30 @@ function linkConversationCharacterWorldBooks(conv) {
  * 支持常见的 "chara" / "ccv3" tEXt / iTXt chunk（base64 编码的 JSON）。
  * 返回可直接传给 importCharacterCard 的 JSON 对象。
  */
-async function extractCharaFromPng(file) {
+async function inflatePngZlibBytes(bytes) {
+    if (typeof DecompressionStream === 'function') {
+        try {
+            var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+            var buffer = await new Response(stream).arrayBuffer();
+            return new Uint8Array(buffer);
+        } catch (_) {}
+    }
+    throw new Error('Compressed PNG iTXt is not supported in this browser');
+}
+
+function decodePngTextPayload(payloadBytes) {
+    var b64 = new TextDecoder('utf-8').decode(payloadBytes);
+    var binary = atob(b64);
+    var decoded = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) decoded[i] = binary.charCodeAt(i);
+    return JSON.parse(new TextDecoder('utf-8').decode(decoded));
+}
+
+async function extractCharaFromPng(file, progress) {
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
+    if (typeof progress === 'function') progress('Decoding PNG…');
 
-    // PNG signature
     const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     for (let i = 0; i < 8; i++) {
         if (bytes[i] !== sig[i]) throw new Error('Not a valid PNG file');
@@ -13543,17 +13563,33 @@ async function extractCharaFromPng(file) {
         if (offset + 12 + length > bytes.length) break;
         const chunkData = bytes.slice(offset + 8, offset + 8 + length);
 
-        if (type === 'tEXt' || type === 'iTXt') {
+        if (type === 'tEXt' || type === 'iTXt' || type === 'zTXt') {
             let keywordEnd = 0;
             while (keywordEnd < chunkData.length && chunkData[keywordEnd] !== 0) keywordEnd++;
             const keyword = new TextDecoder('utf-8').decode(chunkData.slice(0, keywordEnd));
             if (keyword === 'chara' || keyword === 'ccv3') {
                 try {
-                    const valueBytes = chunkData.slice(keywordEnd + 1);
-                    const b64 = new TextDecoder('utf-8').decode(valueBytes);
-                    const binary = atob(b64);
-                    const decoded = new Uint8Array(binary.length);
-                    for (let i = 0; i < binary.length; i++) decoded[i] = binary.charCodeAt(i);
+                    var payloadBytes;
+                    if (type === 'tEXt') {
+                        payloadBytes = chunkData.slice(keywordEnd + 1);
+                    } else if (type === 'zTXt') {
+                        payloadBytes = await inflatePngZlibBytes(chunkData.slice(keywordEnd + 2));
+                    } else {
+                        var cursor = keywordEnd + 1;
+                        var flag = chunkData[cursor];
+                        var method = chunkData[cursor + 1];
+                        cursor += 2;
+                        while (cursor < chunkData.length && chunkData[cursor] !== 0) cursor++;
+                        cursor++;
+                        while (cursor < chunkData.length && chunkData[cursor] !== 0) cursor++;
+                        cursor++;
+                        payloadBytes = chunkData.slice(cursor);
+                        if (flag === 1 && method === 0) payloadBytes = await inflatePngZlibBytes(payloadBytes);
+                    }
+                    var b64 = new TextDecoder('utf-8').decode(payloadBytes);
+                    var binary = atob(b64);
+                    var decoded = new Uint8Array(binary.length);
+                    for (var di = 0; di < binary.length; di++) decoded[di] = binary.charCodeAt(di);
                     const parsed = JSON.parse(new TextDecoder('utf-8').decode(decoded));
                     if (keyword === 'ccv3') ccv3Json = parsed;
                     else charaJson = parsed;
@@ -13625,6 +13661,7 @@ function createSillyTavernMacroEnv(conv, extras) {
         userName: extras.userName || (state && state.settings && state.settings.userName) || 'User',
         persona: persona == null ? '' : String(persona),
         original: extras.original == null ? '' : String(extras.original),
+        historyMessages: history,
         lastUserMessage: lastUser,
         lastCharMessage: lastAssistant,
         lastMessage: lastMessage,
@@ -13765,6 +13802,10 @@ function resolveSillyTavernMacro(body, env, options) {
     if (name === 'lastusermessage') return env.lastUserMessage || '';
     if (name === 'lastcharmessage') return env.lastCharMessage || '';
     if (name === 'lastmessage') return env.lastMessage || '';
+    if (name === 'lastmessageid') {
+        var history = env.historyMessages || env.history || [];
+        return history.length ? String(history.length - 1) : '0';
+    }
 
     if (name === 'getvar') {
         return lookupSillyTavernGetvar(args[0] || rest, env);
@@ -14394,7 +14435,7 @@ function findUnknownCardMacros(text) {
     var known = Object.create(null);
     [
         'char', 'user', 'match', 'get_message_variable', 'getvar', 'format_message_variable', 'outlet', 'random', 'roll', 'pick',
-        'time', 'date', 'weekday', 'isotime', 'isodate', 'lastmessage', 'lastusermessage', 'lastcharmessage', 'model', 'api',
+        'time', 'date', 'weekday', 'isotime', 'isodate', 'lastmessage', 'lastmessageid', 'lastusermessage', 'lastcharmessage', 'model', 'api',
         'setvar', 'addvar', 'incvar', 'decvar', 'persona', 'original', 'newline', 'noop', 'trim', 'charprompt', 'charjailbreak'
     ].forEach(function(name) { known[name] = true; });
     var unknown = [], seen = Object.create(null), match;
@@ -14476,7 +14517,7 @@ function analyzeCharacterCardCompatibility(jsonData) {
         details.push({
             level: 'warning',
             code: 'host-dom-mounter',
-            text: '检测到宿主文档挂载脚本 ' + hostDomScripts + ' 个：将改写到当前消息 iframe 的 #chat / .mes_text overlay，需授权 L2。不会在主页面执行 window.top。超 1 MiB 的脚本仍会跳过。'
+            text: '检测到宿主文档挂载脚本 ' + hostDomScripts + ' 个：将改写到当前消息 iframe 的 #chat / .mes_text overlay，需授权 L2。这不是 SillyTavern 的 window.top 主页面挂载。超 ' + formatFrontendMib(FRONTEND_L2_MAX_MODULE_BYTES) + ' 的单脚本仍会跳过。'
         });
     }
     if (injectorScripts) {
@@ -14492,7 +14533,7 @@ function analyzeCharacterCardCompatibility(jsonData) {
         });
     }
     if (otherScripts) {
-        details.push({ level: 'warning', code: 'th-scripts', text: '其余 TavernHelper 脚本 ' + otherScripts + ' 个：仅在用户授权的 L2 消息 iframe 中钉死执行。超 1 MiB 的脚本会被跳过，不会中断导入。' });
+        details.push({ level: 'warning', code: 'th-scripts', text: '其余 TavernHelper 脚本 ' + otherScripts + ' 个：仅在用户授权的 L2 消息 iframe 中钉死执行。超 ' + formatFrontendMib(FRONTEND_L2_MAX_MODULE_BYTES) + ' 的单脚本或合计超限会被跳过，不会中断导入。' });
         var needsNetwork = helperScripts.some(function(script) {
             if (!script || script.enabled === false) return false;
             if (isHostProtocolTavernHelperScript(script)) return false;
@@ -14510,7 +14551,19 @@ function analyzeCharacterCardCompatibility(jsonData) {
         details.push({
             level: 'warning',
             code: 'regex-remote-html',
-            text: '角色正则含远程 HTML（' + regexRemoteHtmlUrls.length + ' 个）：$(\'body\').load 不会在沙箱里执行，授权 L2 后会按 URL 钉死并内联。'
+            text: '角色正则含远程 HTML（' + regexRemoteHtmlUrls.length + ' 个）：' + regexRemoteHtmlUrls.join(', ') + '。$(\'body\').load 不会在沙箱里执行，授权 L2 后会按 URL 钉死并内联。'
+        });
+    }
+    var pinSelection = typeof selectFrontendPinnedCardScripts === 'function'
+        ? selectFrontendPinnedCardScripts({ extensions: extensions })
+        : { selected: [], skipped: [] };
+    if (pinSelection.skipped && pinSelection.skipped.length) {
+        details.push({
+            level: 'warning',
+            code: 'l2-skipped',
+            text: 'L2 跳过脚本 ' + pinSelection.skipped.length + ' 个：' + pinSelection.skipped.map(function(row) {
+                return String(row.name || '') + '（' + row.reason + ', ' + Number(row.bytes || 0).toLocaleString('zh-CN') + ' B）';
+            }).join('；')
         });
     }
     if (extensions['xiaobaix-tasks'] && isPlainObject(extensions['xiaobaix-tasks'])) {
@@ -14528,14 +14581,38 @@ function analyzeCharacterCardCompatibility(jsonData) {
         ? (Array.isArray(book.entries) ? book.entries : Object.keys(book.entries).map(function(key) { return book.entries[key]; }))
         : [];
     var initVarParseFailures = 0;
+    var initVarEmptyLore = 0;
+    var initVarLoreWithContent = 0;
     bookEntries.forEach(function(entry) {
         if (!entry || typeof isMvuInitVarEntry !== 'function' || !isMvuInitVarEntry(entry)) return;
+        if (!String(entry.content || '').trim()) {
+            initVarEmptyLore++;
+            return;
+        }
+        initVarLoreWithContent++;
         if (typeof parseMvuStructuredText !== 'function') return;
         var parsedInit = parseMvuStructuredText(entry.content);
         if (!isPlainObject(parsedInit)) initVarParseFailures++;
     });
     if (initVarParseFailures) {
         details.push({ level: 'warning', code: 'initvar-parse', text: '有 ' + initVarParseFailures + ' 处 InitVar 无法解析为对象；已尝试 YAML/JSON5/缩进回退。' });
+    }
+    if (initVarEmptyLore) {
+        details.push({ level: 'warning', code: 'initvar-empty-entry', text: '有 ' + initVarEmptyLore + ' 处 InitVar 世界书 content 为空（disabled 本身不会跳过；空 content 无法灌变量）。' });
+    }
+    var greetingInitIndex = -1;
+    var greetingSources = [payload.data && payload.data.first_mes].concat(Array.isArray(payload.data && payload.data.alternate_greetings) ? payload.data.alternate_greetings : []);
+    for (var gi = 0; gi < greetingSources.length; gi++) {
+        if (typeof extractMvuTaggedBlocks === 'function' && extractMvuTaggedBlocks(greetingSources[gi], 'initvar').some(function(block) { return String(block || '').trim(); })) {
+            greetingInitIndex = gi;
+            break;
+        }
+    }
+    if (greetingInitIndex > 0) {
+        details.push({ level: 'info', code: 'initvar-greeting', text: '默认开场没有 InitVar；将使用第 ' + greetingInitIndex + ' 份问候（0=first_mes）灌初始变量。滑动到其它开局会按当前剧本重建。' });
+    }
+    if (initVarCount && !initVarLoreWithContent && greetingInitIndex < 0) {
+        details.push({ level: 'warning', code: 'initvar-mismatch', text: '诊断扫到 InitVar 文本，但世界书/问候收集器没有非空载荷。' });
     }
     var blob = rows.map(function(row) { return String(row.value || ''); }).join('\n');
     var dialect = [];
@@ -14563,7 +14640,10 @@ function analyzeCharacterCardCompatibility(jsonData) {
         unknownMacros: macroList,
         unsupportedTemplates: templateDiagnostics,
         details: details,
-        hasWarnings: scripts.length > 0 || domainList.length > 0 || macroList.length > 0 || templateDiagnostics.length > 0 || injectorScripts > 0 || hostDomScripts > 0 || otherScripts > 0 || regexRemoteHtmlUrls.length > 0
+        skippedPinnedScripts: pinSelection.skipped || [],
+        pinnedScriptCount: (pinSelection.selected || []).length,
+        initVarGreetingIndex: greetingInitIndex,
+        hasWarnings: scripts.length > 0 || domainList.length > 0 || macroList.length > 0 || templateDiagnostics.length > 0 || injectorScripts > 0 || hostDomScripts > 0 || otherScripts > 0 || regexRemoteHtmlUrls.length > 0 || (pinSelection.skipped && pinSelection.skipped.length > 0)
     };
 }
 
@@ -14571,7 +14651,7 @@ async function showCharacterImportDiagnostics(character) {
     var diagnostics = character && character.compatibilityDiagnostics;
     if (!diagnostics || !Array.isArray(diagnostics.details)) return;
     await showGlassAlert(
-        '已完成 Safe/L0 静态检查。unsupported 内容不会执行；需要更高能力的项目仍会保留在原始角色卡中。',
+        '已完成分层静态检查。unsupported 内容不会执行。网页接近 SillyTavern 的是 L0 文本 + 宿主 MVU + L2 overlay；不是主页面 window.top。需要更高能力的项目仍会保留在原始角色卡中。',
         {
             title: '角色卡兼容性诊断 · ' + String(character.name || '未命名角色'),
             okText: '继续导入',
@@ -14760,8 +14840,25 @@ function isMvuInitVarEntry(entry) {
 }
 
 function collectMvuInitVarEntries(conv) {
+    // enabled:false / disable:true is NOT a skip: ST keeps InitVar lore disabled
+    // so it does not inject into the prompt, but still seeds variables.
     return collectMvuWorldBookEntries(conv).filter(function(row) {
         return isMvuInitVarEntry(row.entry);
+    });
+}
+
+function listCharacterGreetingSources(character, isGroup) {
+    var raw = [];
+    if (!character) return raw;
+    raw.push(character.first_mes);
+    if (Array.isArray(character.alternate_greetings)) raw = raw.concat(character.alternate_greetings);
+    if (isGroup && Array.isArray(character.group_only_greetings)) raw = raw.concat(character.group_only_greetings);
+    return raw;
+}
+
+function extractNonEmptyInitVarBlocks(text) {
+    return extractMvuTaggedBlocks(text, 'initvar').filter(function(block) {
+        return String(block || '').trim().length > 0;
     });
 }
 
@@ -14775,11 +14872,28 @@ function collectMvuGreetingInitVarTexts(conv) {
             break;
         }
     }
-    if (!greeting) return texts;
-    var content = typeof getActiveMvuMessageContent === 'function' ? getActiveMvuMessageContent(greeting) : String(greeting.content || '');
-    extractMvuTaggedBlocks(content, 'initvar').forEach(function(block) {
-        if (String(block || '').trim()) texts.push(block);
-    });
+    if (greeting) {
+        var content = typeof getActiveMvuMessageContent === 'function' ? getActiveMvuMessageContent(greeting) : String(greeting.content || '');
+        extractNonEmptyInitVarBlocks(content).forEach(function(block) { texts.push(block); });
+        if (texts.length) {
+            if (conv) conv.mvuInitVarGreetingIndex = greeting.swipe_id == null ? 0 : greeting.swipe_id;
+            return texts;
+        }
+    }
+    var isGroup = typeof isGroupChat === 'function' ? !!isGroupChat(conv) : false;
+    var character = conv && conv.character;
+    if (typeof getConversationCharacters === 'function') {
+        var characters = getConversationCharacters(conv) || [];
+        if (characters.length) character = characters[0];
+    }
+    var sources = listCharacterGreetingSources(character, isGroup);
+    for (var j = 0; j < sources.length; j++) {
+        var blocks = extractNonEmptyInitVarBlocks(sources[j]);
+        if (blocks.length) {
+            if (conv) conv.mvuInitVarGreetingIndex = j;
+            return blocks;
+        }
+    }
     return texts;
 }
 
@@ -14821,7 +14935,17 @@ function unwrapDeclarativeTemplateIife(source) {
     var match = raw.match(/^;?\s*\(\s*(?:async\s*)?(?:function\s*\(\s*\)|\(\s*\)\s*=>)\s*\{([\s\S]*)\}\s*\)\s*\(\s*\)\s*;?\s*$/);
     if (!match) return source;
     var inner = match[1];
-    if (/\bprint\s*\(|\beval\s*\(|new\s+Function\s*\(|\bstat_data\s*=/.test(inner)) return source;
+    if (/\beval\s*\(|new\s+Function\s*\(|\bgetwi\s*\(|\bimport\s*\(|\bfetch\s*\(/i.test(inner)) return source;
+    if (/\bprint\s*\(/.test(inner)) return source;
+    inner = inner.replace(/typeof\s+[A-Za-z_$][\w$]*\s*===\s*['"]undefined['"]\s*&&\s*\(\s*[A-Za-z_$][\w$]*\s*=\s*\{\s*\}\s*\)\s*;?/g, '');
+    var dataBind = inner.match(/(?:var|let|const)\s+(data|d|stat|stat_data)\s*=\s*getvar\s*\(\s*(['"])stat_data\2[\s\S]*?\)\s*;?/);
+    if (dataBind) {
+        var ident = dataBind[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        inner = inner.replace(dataBind[0], '');
+        inner = inner.replace(new RegExp('\\b' + ident + '\\s*\\??\\.\\s*([A-Za-z_\\u0080-\\uFFFF][\\w\\u0080-\\uFFFF]*)', 'g'), function(_, key) {
+            return "getvar('stat_data." + key + "')";
+        });
+    }
     return inner;
 }
 
@@ -14860,8 +14984,111 @@ function canonicalizeDeclarativeTemplateSource(text) {
     return source;
 }
 
+function parseDeclarativeScriptLocals(body) {
+    var text = String(body || '').trim();
+    if (!text) return null;
+    if (/\b(?:eval|Function|getwi|print|fetch|import)\b/.test(text)) return null;
+    var locals = Object.create(null);
+    var lines = text.split(/\n/).map(function(line) { return String(line || '').trim().replace(/;+$/, ''); }).filter(Boolean);
+    var i = 0;
+    var numberGetvar = /^(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*Number\s*\(\s*getvar\s*\(\s*(['"])([^'"]+)\2\s*(?:,\s*\{[\s\S]*?\})?\s*\)\s*\)\s*(?:\|\|\s*(-?\d+(?:\.\d+)?))?$/;
+    var emptyString = /^(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])\2$/;
+    var getvarAssign = /^(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*getvar\s*\(\s*(['"])([^'"]+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(['"])([^'"]*)\4\s*\})?\s*\)$/;
+    function isNumericLocal(name) {
+        return locals[name] && (locals[name].kind === 'number-getvar' || locals[name].kind === 'number');
+    }
+    while (i < lines.length) {
+        var line = lines[i];
+        var match;
+        if ((match = line.match(numberGetvar))) {
+            locals[match[1]] = { kind: 'number-getvar', path: match[3], fallback: match[4] != null ? Number(match[4]) : 0 };
+            i++;
+            continue;
+        }
+        if ((match = line.match(emptyString))) {
+            locals[match[1]] = { kind: 'string', value: '' };
+            i++;
+            continue;
+        }
+        if ((match = line.match(getvarAssign))) {
+            locals[match[1]] = { kind: 'getvar', path: match[3], fallback: match[5] || '' };
+            i++;
+            continue;
+        }
+        var ifStart = line.match(/^if\s*\(\s*([A-Za-z_$][\w$]*)\s*(<=|>=|===|!==|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*\)\s*([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\5$/);
+        if (ifStart) {
+            var sourceName = ifStart[1];
+            var target = ifStart[4];
+            if (!isNumericLocal(sourceName)) return null;
+            var ranges = [{ op: ifStart[2], n: Number(ifStart[3]), value: ifStart[6] }];
+            var elseValue = '';
+            i++;
+            while (i < lines.length) {
+                var next = lines[i];
+                var elif = next.match(/^else\s+if\s*\(\s*([A-Za-z_$][\w$]*)\s*(<=|>=|===|!==|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*\)\s*([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\5$/);
+                if (elif) {
+                    if (elif[1] !== sourceName || elif[4] !== target) return null;
+                    ranges.push({ op: elif[2], n: Number(elif[3]), value: elif[6] });
+                    i++;
+                    continue;
+                }
+                var el = next.match(/^else\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])([^'"]*)\2$/);
+                if (el) {
+                    if (el[1] !== target) return null;
+                    elseValue = el[3];
+                    i++;
+                    break;
+                }
+                break;
+            }
+            locals[target] = { kind: 'range', source: sourceName, ranges: ranges, elseValue: elseValue };
+            continue;
+        }
+        return null;
+    }
+    return Object.keys(locals).length ? locals : null;
+}
+
+function resolveDeclarativeTemplateLocals(defs, data) {
+    var values = Object.create(null);
+    Object.keys(defs || {}).forEach(function(name) {
+        var def = defs[name];
+        if (!def) return;
+        if (def.kind === 'number-getvar') {
+            var raw = lookupMvuTemplateValue(data, def.path);
+            var n = Number(raw);
+            values[name] = Number.isFinite(n) ? n : (Number(def.fallback) || 0);
+        } else if (def.kind === 'getvar') {
+            var value = lookupMvuTemplateValue(data, def.path);
+            values[name] = typeof value === 'undefined' ? (def.fallback || '') : value;
+        } else if (def.kind === 'string') {
+            values[name] = def.value;
+        } else if (def.kind === 'range') {
+            var src = Number(values[def.source]);
+            var assigned = def.elseValue;
+            for (var i = 0; i < (def.ranges || []).length; i++) {
+                var range = def.ranges[i];
+                var ok = false;
+                if (range.op === '<') ok = src < range.n;
+                else if (range.op === '<=') ok = src <= range.n;
+                else if (range.op === '>') ok = src > range.n;
+                else if (range.op === '>=') ok = src >= range.n;
+                else if (range.op === '===' || range.op === '==') ok = src === range.n;
+                else ok = src !== range.n;
+                if (ok) {
+                    assigned = range.value;
+                    break;
+                }
+            }
+            values[name] = assigned;
+        }
+    });
+    return values;
+}
+
 function parseDeclarativeTemplateSubset(text) {
     var locals = Object.create(null);
+    var scriptLocals = Object.create(null);
     var source = canonicalizeDeclarativeTemplateSource(text).replace(/<%_([\s\S]*?)_%>/g, function(full, body) {
         var raw = String(body || '').trim();
         var assign = raw.match(/^(?:if\s*\(\s*typeof\s+[A-Za-z_$][\w$]*\s*===\s*['"]undefined['"]\s*\)\s*)?(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*getvar\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*;?\s*$/);
@@ -14877,7 +15104,7 @@ function parseDeclarativeTemplateSubset(text) {
     });
     var diagnostics = [];
     if (source.length > 100000) {
-        return { supported: false, nodes: [], diagnostics: [{ level: 'unsupported', code: 'template-input-limit', message: '模板超过 100000 字符上限' }] };
+        return { supported: false, nodes: [], diagnostics: [{ level: 'unsupported', code: 'template-input-limit', message: '模板超过 100000 字符上限' }], locals: scriptLocals };
     }
     var root = [], stack = [{ children: root }], cursor = 0, nodeCount = 0, match;
     var tokenRe = /<%([_=-]?)([\s\S]*?)([_-]?)%>/g;
@@ -14898,44 +15125,75 @@ function parseDeclarativeTemplateSubset(text) {
         var marker = match[1];
         var body = String(match[2] || '').replace(/[_-]\s*$/, '').trim();
         var interpolation = body.match(/^(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\1\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\3\s*\})?\s*\)$/i);
+        var identInterp = body.match(/^[A-Za-z_$][\w$]*$/);
         var getwiMatch = body.match(/^(?:await\s+)?getwi\s*\(\s*(?:(?:null|undefined|''|"")\s*,\s*)?(["'])([^"']+)\1\s*(?:,[\s\S]*)?\)$/i);
         if (getwiMatch) {
             if (!append({ type: 'worldinfo', name: getwiMatch[2] })) break;
+        } else if ((marker === '=' || marker === '-') && identInterp && (scriptLocals[identInterp[0]] || locals[identInterp[0]])) {
+            if (!append({ type: 'local', name: identInterp[0] })) break;
         } else if ((marker === '=' || marker === '-' || interpolation) && interpolation) {
             if (!append({ type: 'value', path: interpolation[2], fallback: interpolation[4] || '' })) break;
         } else {
-            var condition = body.match(/^if\s*\(([\s\S]+)\)\s*\{?\s*$/i);
-            if (condition) {
-                if (stack.length >= 9) {
-                    fail('template-depth-limit', '模板条件嵌套超过 8 层', body);
-                    break;
-                }
-                var ifNode = { type: 'if', condition: condition[1].trim(), consequent: [], alternate: [] };
-                if (!append(ifNode)) break;
-                stack.push({ node: ifNode, children: ifNode.consequent, inElse: false });
-            } else if (/^\}?\s*else\s*\{?\s*$/i.test(body)) {
-                if (stack.length === 1 || stack[stack.length - 1].inElse) {
-                    fail('template-unmatched-else', '模板包含无法匹配的 else', body);
-                    break;
-                }
-                stack[stack.length - 1].children = stack[stack.length - 1].node.alternate;
-                stack[stack.length - 1].inElse = true;
-            } else if (/^\}?\s*$/.test(body)) {
-                if (stack.length === 1) {
-                    fail('template-unmatched-close', '模板包含无法匹配的结束标记', body);
-                    break;
-                }
-                stack.pop();
+            var parsedLocals = (marker === '' || marker === '_') ? parseDeclarativeScriptLocals(body) : null;
+            if (parsedLocals) {
+                Object.keys(parsedLocals).forEach(function(name) { scriptLocals[name] = parsedLocals[name]; });
             } else {
-                fail('template-expression-unsupported', '声明式模板不支持该表达式', body);
-                break;
+                var condition = body.match(/^if\s*\(([\s\S]+)\)\s*\{?\s*$/i);
+                var elseIf = body.match(/^\}?\s*else\s+if\s*\(([\s\S]+)\)\s*\{?\s*$/i);
+                function allowedTemplateCondition(expr) {
+                    expr = String(expr || '').trim();
+                    if (/^(!\s*)?[A-Za-z_$][\w$]*\s*(===|!==|==|!=)\s*(['"])[^'"]*\3$/.test(expr)) return true;
+                    if (/^(!\s*)?(?:getvar|get_message_variable)\s*\(/i.test(expr)) return true;
+                    return false;
+                }
+                if (condition) {
+                    if (!allowedTemplateCondition(condition[1])) {
+                        fail('template-expression-unsupported', '声明式模板不支持该表达式', body);
+                        break;
+                    }
+                    if (stack.length >= 9) {
+                        fail('template-depth-limit', '模板条件嵌套超过 8 层', body);
+                        break;
+                    }
+                    var ifNode = { type: 'if', condition: condition[1].trim(), consequent: [], alternate: [] };
+                    if (!append(ifNode)) break;
+                    stack.push({ node: ifNode, children: ifNode.consequent, inElse: false });
+                } else if (elseIf) {
+                    if (!allowedTemplateCondition(elseIf[1])) {
+                        fail('template-expression-unsupported', '声明式模板不支持该表达式', body);
+                        break;
+                    }
+                    if (stack.length === 1) {
+                        fail('template-unmatched-else', '模板包含无法匹配的 else if', body);
+                        break;
+                    }
+                    var nested = { type: 'if', condition: elseIf[1].trim(), consequent: [], alternate: [] };
+                    stack[stack.length - 1].node.alternate.push(nested);
+                    stack[stack.length - 1] = { node: nested, children: nested.consequent, inElse: false };
+                } else if (/^\}?\s*else\s*\{?\s*$/i.test(body)) {
+                    if (stack.length === 1 || stack[stack.length - 1].inElse) {
+                        fail('template-unmatched-else', '模板包含无法匹配的 else', body);
+                        break;
+                    }
+                    stack[stack.length - 1].children = stack[stack.length - 1].node.alternate;
+                    stack[stack.length - 1].inElse = true;
+                } else if (/^\}?\s*$/.test(body)) {
+                    if (stack.length === 1) {
+                        fail('template-unmatched-close', '模板包含无法匹配的结束标记', body);
+                        break;
+                    }
+                    stack.pop();
+                } else {
+                    fail('template-expression-unsupported', '声明式模板不支持该表达式', body);
+                    break;
+                }
             }
         }
         cursor = tokenRe.lastIndex;
     }
     if (!diagnostics.length && cursor < source.length) append({ type: 'text', value: source.slice(cursor) });
     if (!diagnostics.length && stack.length !== 1) fail('template-unclosed-if', '模板条件块未闭合');
-    return { supported: diagnostics.length === 0, nodes: diagnostics.length ? [] : root, diagnostics: diagnostics };
+    return { supported: diagnostics.length === 0, nodes: diagnostics.length ? [] : root, diagnostics: diagnostics, locals: scriptLocals };
 }
 
 function lookupMvuTemplateValue(data, path) {
@@ -14948,8 +15206,16 @@ function lookupMvuTemplateValue(data, path) {
     return undefined;
 }
 
-function evaluateDeclarativeTemplateCondition(expression, data) {
-    var match = String(expression || '').trim().match(/^(!\s*)?(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*(?:(===|!==|==|!=|>=|<=|>|<)\s*([\s\S]+))?$/i);
+function evaluateDeclarativeTemplateCondition(expression, data, localValues) {
+    var expr = String(expression || '').trim();
+    var identCmp = expr.match(/^(!\s*)?([A-Za-z_$][\w$]*)\s*(===|!==|==|!=)\s*(['"])([^'"]*)\4\s*$/);
+    if (identCmp && localValues && Object.prototype.hasOwnProperty.call(localValues, identCmp[2])) {
+        var identLeft = localValues[identCmp[2]];
+        var identEq = identCmp[3] === '===' || identCmp[3] === '==';
+        var identValue = identEq ? identLeft === identCmp[5] : identLeft !== identCmp[5];
+        return { supported: true, value: identCmp[1] ? !identValue : identValue };
+    }
+    var match = expr.match(/^(!\s*)?(?:getvar|get_message_variable)\(\s*(["'])([^"']+)\2\s*(?:,\s*\{\s*defaults?\s*:\s*(["'])([^"']*)\4\s*\})?\s*\)\s*(?:(===|!==|==|!=|>=|<=|>|<)\s*([\s\S]+))?$/i);
     if (!match) return { supported: false, value: false };
     var left = lookupMvuTemplateValue(data, match[3]);
     if (typeof left === 'undefined' && match[5] != null && match[5] !== '') left = match[5];
@@ -14976,6 +15242,7 @@ function renderDeclarativeTemplateSubset(text, data, options) {
     if (!parsed.supported) return { output: source, supported: false, diagnostics: parsed.diagnostics };
     var diagnostics = [];
     var conv = options && options.conv;
+    var localValues = resolveDeclarativeTemplateLocals(parsed.locals, current);
     function serialize(path, fallback) {
         var value = lookupMvuTemplateValue(current, String(path || '').trim());
         if (typeof value === 'undefined') {
@@ -14987,15 +15254,22 @@ function renderDeclarativeTemplateSubset(text, data, options) {
         if (typeof value === 'number' || typeof value === 'boolean') return String(value);
         try { return JSON.stringify(value); } catch (_) { return ''; }
     }
+    function serializeLocal(name) {
+        if (!Object.prototype.hasOwnProperty.call(localValues, name)) return '';
+        var value = localValues[name];
+        if (value == null) return '';
+        return String(value);
+    }
     function renderNodes(nodes) {
         var output = '';
         for (var i = 0; i < nodes.length; i++) {
             var node = nodes[i];
             if (node.type === 'text') output += node.value;
             else if (node.type === 'value') output += serialize(node.path, node.fallback);
+            else if (node.type === 'local') output += serializeLocal(node.name);
             else if (node.type === 'worldinfo') output += typeof lookupWorldInfoEntryContent === 'function' ? lookupWorldInfoEntryContent(conv, node.name) : '';
             else if (node.type === 'if') {
-                var condition = evaluateDeclarativeTemplateCondition(node.condition, current);
+                var condition = evaluateDeclarativeTemplateCondition(node.condition, current, localValues);
                 if (!condition.supported) {
                     diagnostics.push({ level: 'unsupported', code: 'template-condition-unsupported', message: '声明式模板不支持该条件', snippet: node.condition.slice(0, 160) });
                     return '';
@@ -15614,9 +15888,9 @@ function extractMvuZodObjectDefaults(source, openIndex) {
         }
         skipValue();
         var valueText = source.slice(valueStart, i);
-        var defaultMatch = valueText.match(/\.default\s*\(\s*([\s\S]+)\s*\)\s*(?:;|\.|$)/);
+        var defaultMatch = valueText.match(/\.(?:default|prefault)\s*\(\s*([\s\S]+)\s*\)\s*(?:;|\.|$)/);
         if (!defaultMatch) {
-            defaultMatch = valueText.match(/\.default\s*\(([\s\S]*)\)/);
+            defaultMatch = valueText.match(/\.(?:default|prefault)\s*\(([\s\S]*)\)/);
         }
         if (defaultMatch) {
             var literal = parseMvuZodDefaultLiteral(defaultMatch[1]);
@@ -15664,6 +15938,7 @@ function buildMvuInitialData(conv) {
         var content = unwrapMvuInitVarPayload(row.entry.content || '');
         var blocks = extractMvuTaggedBlocks(content, 'initvar');
         var payload = blocks.length ? blocks.map(unwrapMvuInitVarPayload).join('\n') : content;
+        if (!String(payload || '').trim()) return;
         mergeParsedMvuInit(
             data,
             parseMvuStructuredText(payload),
@@ -29252,10 +29527,11 @@ var frontendEventNames = {
     GENERATION_ENDED: 'GENERATION_ENDED'
 };
 var FRONTEND_L1_ABI_VERSION = 'opentavern-l1-bundled-compat@1';
-var FRONTEND_L2_ABI_VERSION = 'opentavern-l2-pinned-thirdparty@1';
+var FRONTEND_L2_ABI_VERSION = 'opentavern-l2-pinned-thirdparty@2';
 var FRONTEND_L2_MAX_MODULES = 48;
-var FRONTEND_L2_MAX_MODULE_BYTES = 1024 * 1024;
-var FRONTEND_L2_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+var FRONTEND_L2_MAX_MODULE_BYTES = 3 * 1024 * 1024;
+var FRONTEND_L2_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+var FRONTEND_L2_MAX_CARD_SCRIPT_BYTES = 8 * 1024 * 1024;
 var FRONTEND_L2_MAX_CARD_SCRIPTS = 32;
 var FRONTEND_L2_LEXER_BYTES = 20560;
 var FRONTEND_L2_LEXER_SHA256 = '11c73b8379b531f2b77ffd89c75ca720ecf7059ab15bdc71da66ee22f3fc9ae7';
@@ -29320,6 +29596,7 @@ var frontendRpcCapabilityMap = Object.freeze({
     getChatMessages: ['chat.read'],
     getCurrentMessageId: ['message.current.read'],
     getLastMessageId: ['chat.read'],
+    getLastMessageIndex: ['chat.read'],
     getCharacter: ['character.read'],
     getTheme: ['theme.read'],
     getVariables: ['variables.read'],
@@ -29364,7 +29641,7 @@ var frontendCapabilityLabels = Object.freeze({
     'display.refresh': '请求宿主重渲染消息',
     'display.format': '请求宿主格式化显示文本',
     'input.write': '把选项文本写入聊天输入框（默认不自动发送）',
-    'media.remote': '加载远程 HTTPS 图片与字体（无脚本、无 fetch）',
+    'media.remote': '加载远程 HTTPS 图片与字体（只加载媒体，不会让脚本 fetch 聊天；默认关闭）',
     'generate.trigger': '允许选项按钮直接发送并触发生成',
     'runtime.networked': '通过独立运行时访问已确认的 HTTPS 站点'
 });
@@ -29768,34 +30045,61 @@ function seedConversationTavernHelperVariables(conv) {
     });
 }
 
-function getFrontendPinnedCardScripts(character) {
-    var scripts = getCharacterTavernHelperScriptRecords(character);
+function frontendScriptByteLength(text) {
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(String(text || '')).byteLength;
+    return unescape(encodeURIComponent(String(text || ''))).length;
+}
+
+function formatFrontendMib(bytes) {
+    return (Number(bytes || 0) / (1024 * 1024)).toFixed(0) + ' MiB';
+}
+
+function selectFrontendPinnedCardScripts(character) {
+    var scripts = typeof getCharacterTavernHelperScriptRecords === 'function'
+        ? getCharacterTavernHelperScriptRecords(character)
+        : [];
     var totalBytes = 0;
     var selected = [];
-    var encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-    function byteLength(text) {
-        if (encoder) return encoder.encode(text).byteLength;
-        return unescape(encodeURIComponent(text)).length;
-    }
+    var skipped = [];
+    var perScriptLimit = typeof FRONTEND_L2_MAX_MODULE_BYTES === 'number' ? FRONTEND_L2_MAX_MODULE_BYTES : 3 * 1024 * 1024;
+    var totalLimit = typeof FRONTEND_L2_MAX_CARD_SCRIPT_BYTES === 'number'
+        ? FRONTEND_L2_MAX_CARD_SCRIPT_BYTES
+        : (typeof FRONTEND_L2_MAX_TOTAL_BYTES === 'number' ? FRONTEND_L2_MAX_TOTAL_BYTES : 8 * 1024 * 1024);
+    var countLimit = typeof FRONTEND_L2_MAX_CARD_SCRIPTS === 'number' ? FRONTEND_L2_MAX_CARD_SCRIPTS : 32;
     scripts.forEach(function(script, index) {
         if (!isPlainObject(script) || script.enabled === false) return;
         if (String(script.type || 'script') !== 'script') return;
         var source = String(script.content || '').trim();
         if (!source) return;
-        if (isHostProtocolTavernHelperScript(script)) return;
+        if (typeof isHostProtocolTavernHelperScript === 'function' && isHostProtocolTavernHelperScript(script)) return;
         if (/HTML_B64/.test(source) && /CHARACTER_MESSAGE_RENDERED/.test(source)) return;
-        if (selected.length >= FRONTEND_L2_MAX_CARD_SCRIPTS) return;
-        var bytes = byteLength(source);
-        if (bytes > FRONTEND_L2_MAX_MODULE_BYTES) return;
-        if (totalBytes + bytes > FRONTEND_L2_MAX_MODULE_BYTES) return;
+        var name = String(script.name || ('Script ' + (index + 1)));
+        var bytes = frontendScriptByteLength(source);
+        if (selected.length >= countLimit) {
+            skipped.push({ id: String(script.id || ('script-' + index)), name: name, bytes: bytes, reason: 'count' });
+            return;
+        }
+        if (bytes > perScriptLimit) {
+            skipped.push({ id: String(script.id || ('script-' + index)), name: name, bytes: bytes, reason: 'script-size' });
+            return;
+        }
+        if (totalBytes + bytes > totalLimit) {
+            skipped.push({ id: String(script.id || ('script-' + index)), name: name, bytes: bytes, reason: 'total-size' });
+            return;
+        }
         totalBytes += bytes;
         selected.push({
             id: String(script.id || ('script-' + index)),
-            name: String(script.name || ('Script ' + (selected.length + 1))),
-            source: source
+            name: name,
+            source: source,
+            bytes: bytes
         });
     });
-    return selected;
+    return { selected: selected, skipped: skipped, totalBytes: totalBytes };
+}
+
+function getFrontendPinnedCardScripts(character) {
+    return selectFrontendPinnedCardScripts(character).selected;
 }
 
 function collectFrontendInlineModuleSources(source) {
@@ -29880,9 +30184,9 @@ async function fetchFrontendPinnedModule(url) {
         var response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
         if (!response.ok) throw new Error('HTTP ' + response.status);
         var declaredLength = Number(response.headers.get('content-length'));
-        if (declaredLength > FRONTEND_L2_MAX_MODULE_BYTES) throw new Error('模块超过单文件 1 MiB 上限');
+        if (declaredLength > FRONTEND_L2_MAX_MODULE_BYTES) throw new Error('模块超过单文件 ' + formatFrontendMib(FRONTEND_L2_MAX_MODULE_BYTES) + ' 上限');
         var bytes = await response.arrayBuffer();
-        if (!bytes.byteLength || bytes.byteLength > FRONTEND_L2_MAX_MODULE_BYTES) throw new Error('模块为空或超过单文件 1 MiB 上限');
+        if (!bytes.byteLength || bytes.byteLength > FRONTEND_L2_MAX_MODULE_BYTES) throw new Error('模块为空或超过单文件 ' + formatFrontendMib(FRONTEND_L2_MAX_MODULE_BYTES) + ' 上限');
         return {
             url: url,
             source: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
@@ -29933,7 +30237,7 @@ async function downloadFrontendPinnedClosure(entry) {
         if (Object.keys(records).length >= FRONTEND_L2_MAX_MODULES) throw new Error('L2 依赖闭包超过 ' + FRONTEND_L2_MAX_MODULES + ' 个模块');
         var fetched = await fetchFrontendPinnedModule(request.url);
         totalBytes += fetched.bytes;
-        if (totalBytes > FRONTEND_L2_MAX_TOTAL_BYTES) throw new Error('L2 依赖闭包超过 4 MiB 总量上限');
+        if (totalBytes > FRONTEND_L2_MAX_TOTAL_BYTES) throw new Error('L2 依赖闭包超过 ' + formatFrontendMib(FRONTEND_L2_MAX_TOTAL_BYTES) + ' 总量上限');
         var references = [];
         var rewrittenSource = fetched.source;
         if (request.mode !== 'html') {
@@ -30559,7 +30863,7 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
         'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
         'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3")handleHostData(data);});' +
         'function resize(){var h=Math.max(document.documentElement.scrollHeight||0,document.body&&document.body.scrollHeight||0);sendHost({type:"ot-frontend-resize",token:token,height:h});}' +
-        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);},createChatMessages:function(list){list=Array.isArray(list)?list:[];var text=list.map(function(item){return item&&(item.message||item.content)||"";}).filter(Boolean).join("\\n");return call("setInputText",[text]);}};' +
+        'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getLastMessageIndex:function(){return call("getLastMessageIndex");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);},createChatMessages:function(list){list=Array.isArray(list)?list:[];var text=list.map(function(item){return item&&(item.message||item.content)||"";}).filter(Boolean).join("\\n");return call("setInputText",[text]);}};' +
         'window.TavernHelper=window.OpenTavernFrontend;window.TH=window.TavernHelper;' +
         'window.Mvu={getMvuData:function(){requireCapability("variables.read");return variables;},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},patch:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update",SINGLE_VARIABLE_UPDATED:"mag_variable_updated"}};window.MVU=window.Mvu;' +
         'window.eventOn=window.OpenTavernFrontend.eventOn;window.eventOnce=window.OpenTavernFrontend.eventOnce;window.eventEmit=window.OpenTavernFrontend.eventEmit;' +
@@ -30744,7 +31048,7 @@ function buildFrontendFrameDocument(source, token, messageId, variables, bundled
 }
 
 function frontendTrustKey(entry) {
-    return (entry.characterName || 'unknown') + ':' + entry.sourceHash + ':' + hashFrontendText(entry.pinnedCardScriptsCanonical || '[]');
+    return (entry.characterName || 'unknown') + ':' + (entry.abiVersion || FRONTEND_L2_ABI_VERSION) + ':' + entry.sourceHash + ':' + hashFrontendText(entry.pinnedCardScriptsCanonical || '[]');
 }
 
 function createFrontendFrameToken() {
@@ -30760,8 +31064,16 @@ function renderFrontendFramePlaceholder(source, context, options) {
     var sourceHash = hashFrontendText(source);
     var token = createFrontendFrameToken();
     var character = context && context.character;
-    var pinnedCardScripts = [], pinnedScriptError = '';
-    try { pinnedCardScripts = getFrontendPinnedCardScripts(character); }
+    var pinnedCardScripts = [], skippedPinnedScripts = [], pinnedScriptError = '';
+    try {
+        if (typeof selectFrontendPinnedCardScripts === 'function') {
+            var pinSelection = selectFrontendPinnedCardScripts(character);
+            pinnedCardScripts = pinSelection.selected || [];
+            skippedPinnedScripts = pinSelection.skipped || [];
+        } else {
+            pinnedCardScripts = getFrontendPinnedCardScripts(character);
+        }
+    }
     catch (error) { pinnedScriptError = error && error.message || String(error); }
     var regexRemoteHtmlUrls = typeof collectCharacterRegexRemoteHtmlUrls === 'function'
         ? collectCharacterRegexRemoteHtmlUrls(character)
@@ -30780,6 +31092,7 @@ function renderFrontendFramePlaceholder(source, context, options) {
         token: token,
         source: resolvedSource,
         sourceHash: sourceHash,
+        abiVersion: FRONTEND_L2_ABI_VERSION,
         autorun: autorun,
         characterName: character && character.name ? String(character.name) : 'unknown',
         convId: context && context.conv && context.conv.id ? context.conv.id : '',
@@ -30787,6 +31100,7 @@ function renderFrontendFramePlaceholder(source, context, options) {
         domains: extractFrontendNetworkDomains(resolvedSource),
         pinnedCardScripts: pinnedCardScripts,
         pinnedCardScriptsCanonical: pinnedCardScriptsCanonical,
+        skippedPinnedScripts: skippedPinnedScripts,
         pinnedScriptError: pinnedScriptError,
         regexRemoteHtmlUrls: regexRemoteHtmlUrls,
         hasPinnedCandidates: pinnedCardScripts.length > 0 || regexRemoteHtmlUrls.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(resolvedSource),
@@ -30806,7 +31120,7 @@ function renderFrontendFramePlaceholder(source, context, options) {
     return '<div class="ot-frontend-frame ot-frontend-frame-placeholder" data-ot-frontend-token="' + escapeHtml(token) + '">' +
         '<div class="ot-frontend-meta">' +
             '<div class="ot-frontend-meta-title">此消息包含卡片前端</div>' +
-            '<div class="ot-frontend-meta-sub">默认已阻止。点下面按钮后才会显示状态栏和选项。</div>' +
+            '<div class="ot-frontend-meta-sub">默认已阻止。点下面按钮后才会在消息 iframe overlay 中显示状态栏和选项（不是 SillyTavern 主页面）。</div>' +
             '<div class="ot-frontend-meta-details">卡片：<code>' + escapeHtml(entry.characterName) + '</code> · 内容哈希：<code>' + sourceHash + '</code><br>引用域名：' + escapeHtml(domains) + '</div>' +
         '</div>' +
         '<button type="button" class="ot-frontend-trust-btn" data-action="frontend-trust" data-frontend-token="' + escapeHtml(token) + '">允许此卡片运行</button>' +
@@ -30994,6 +31308,11 @@ function handleFrontendRpc(event, entry, data) {
         case 'getLastMessageId': {
             var chatMessages = getFrontendRpcMessages(entry, { limit: 1 });
             result = chatMessages.length ? chatMessages[chatMessages.length - 1].id : null;
+            break;
+        }
+        case 'getLastMessageIndex': {
+            var indexedMessages = getFrontendRpcMessages(entry, {});
+            result = indexedMessages.length ? indexedMessages.length - 1 : 0;
             break;
         }
         case 'getCharacter': result = context.character ? { name: context.character.name || '', avatar: context.character.avatar || '', description: context.character.description || '' } : null; break;
@@ -31317,6 +31636,14 @@ async function requestFrontendPinnedApproval(entry, includeVariableWrite) {
         details.push({
             level: 'warning',
             text: '检测到 fetch 或远程 import。L2 运行期断网，这些调用会失败，不会假装成功。Web 桌面可改用 L3 并勾选出站站点；Android/WebView 最高只允许 L2。'
+        });
+    }
+    if (entry.skippedPinnedScripts && entry.skippedPinnedScripts.length) {
+        details.push({
+            level: 'warning',
+            text: '以下脚本因体积或数量上限未钉死，不会执行：' + entry.skippedPinnedScripts.map(function(row) {
+                return String(row.name || '') + '（' + row.reason + ', ' + Number(row.bytes || 0).toLocaleString('zh-CN') + ' B）';
+            }).join('；')
         });
     }
     details.push({
@@ -34137,8 +34464,12 @@ function bindEvents() {
             let attachedPreview = null;
 
             if (lowerName.endsWith('.png')) {
-                // Capture PNG art as a compressed JPEG cover (raw data URLs OOM mobile WebViews).
-                json = await extractCharaFromPng(file);
+                if (file.size > 10 * 1024 * 1024) {
+                    dom.importStatus.textContent = 'Reading large PNG…';
+                }
+                json = await extractCharaFromPng(file, function(status) {
+                    if (dom.importStatus) dom.importStatus.textContent = status || 'Reading PNG…';
+                });
                 try {
                     if (file.size > IMAGE_IMPORT_MAX_FILE_BYTES) {
                         console.warn('[Import] PNG card image exceeds size cap; skipping embedded preview art');

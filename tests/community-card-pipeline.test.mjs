@@ -44,7 +44,9 @@ const context = {
     MVU_CHECKPOINT_INTERVAL: 100,
     MVU_MAX_DATA_BYTES: 1024 * 1024,
     FRONTEND_L2_MAX_CARD_SCRIPTS: 32,
-    FRONTEND_L2_MAX_MODULE_BYTES: 1024 * 1024,
+    FRONTEND_L2_MAX_MODULE_BYTES: 3 * 1024 * 1024,
+    FRONTEND_L2_MAX_CARD_SCRIPT_BYTES: 8 * 1024 * 1024,
+    FRONTEND_L2_MAX_TOTAL_BYTES: 8 * 1024 * 1024,
     window: {
         JSON5: { parse: text => JSON.parse(text) },
         jsyaml: {
@@ -102,6 +104,8 @@ vm.runInContext('var WI_POS = { BEFORE_CHAR: 0, AFTER_CHAR: 1, BEFORE_EX: 2, AFT
     'collectMvuWorldBookEntries',
     'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
+    'listCharacterGreetingSources',
+    'extractNonEmptyInitVarBlocks',
     'collectMvuGreetingInitVarTexts',
     'extractMvuTaggedBlocks',
     'stripMvuControlBlocks',
@@ -109,6 +113,8 @@ vm.runInContext('var WI_POS = { BEFORE_CHAR: 0, AFTER_CHAR: 1, BEFORE_EX: 2, AFT
     'unwrapDeclarativeTemplateIife',
     'rewriteDeclarativeLodashGet',
     'canonicalizeDeclarativeTemplateSource',
+    'parseDeclarativeScriptLocals',
+    'resolveDeclarativeTemplateLocals',
     'parseDeclarativeTemplateSubset',
     'lookupMvuTemplateValue',
     'evaluateDeclarativeTemplateCondition',
@@ -129,6 +135,9 @@ vm.runInContext('var WI_POS = { BEFORE_CHAR: 0, AFTER_CHAR: 1, BEFORE_EX: 2, AFT
     'getMvuRuntimeState',
     'invalidateMvuRuntime',
     'getActiveMvuMessageContent',
+    'frontendScriptByteLength',
+    'formatFrontendMib',
+    'selectFrontendPinnedCardScripts',
     'getFrontendPinnedCardScripts',
     'describeFrontendPinnedScriptRequirements',
     'persistSillyTavernMacroEnv'

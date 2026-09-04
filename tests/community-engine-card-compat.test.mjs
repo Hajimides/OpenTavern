@@ -80,7 +80,9 @@ const context = {
     REGEX_SOURCE_PLACEMENTS,
     normalizeRegexSourcePlacement,
     FRONTEND_L2_MAX_CARD_SCRIPTS: 32,
-    FRONTEND_L2_MAX_MODULE_BYTES: 1024 * 1024,
+    FRONTEND_L2_MAX_MODULE_BYTES: 3 * 1024 * 1024,
+    FRONTEND_L2_MAX_CARD_SCRIPT_BYTES: 8 * 1024 * 1024,
+    FRONTEND_L2_MAX_TOTAL_BYTES: 8 * 1024 * 1024,
     CHARACTER_CARD_V3_SPEC: 'chara_card_v3',
     MVU_STATE_VERSION: 1,
     window: {
@@ -173,12 +175,18 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'applyMvuContent',
     'tavernHelperScriptDedupeKey',
     'getCharacterTavernHelperScriptRecords',
+    'frontendScriptByteLength',
+    'formatFrontendMib',
+    'selectFrontendPinnedCardScripts',
     'getFrontendPinnedCardScripts',
     'parseFrontendSlashSetvar',
     'writeFrontendSlashVar',
     'coerceSillyTavernVarNumber'
 ].forEach(name => {
     vm.runInContext(extractFunction(name), context);
+});
+['inflatePngZlibBytes', 'decodePngTextPayload'].forEach(name => {
+    try { vm.runInContext(extractFunction(name), context); } catch (_) {}
 });
 {
     const start = source.indexOf('async function extractCharaFromPng(');
@@ -426,7 +434,7 @@ const oversizeCharacter = {
                 type: 'script',
                 enabled: true,
                 name: 'huge-local',
-                content: 'console.log("local");\n' + 'x'.repeat(1.2 * 1024 * 1024)
+                content: 'console.log("local");\n' + 'x'.repeat(3.2 * 1024 * 1024)
             }, {
                 type: 'script',
                 enabled: true,
@@ -437,9 +445,29 @@ const oversizeCharacter = {
     }
 };
 assert.doesNotThrow(() => context.getFrontendPinnedCardScripts(oversizeCharacter));
-const pinnedNames = context.getFrontendPinnedCardScripts(oversizeCharacter).map(script => script.name);
+const pinSelection = context.selectFrontendPinnedCardScripts(oversizeCharacter);
+const pinnedNames = pinSelection.selected.map(script => script.name);
 assert.equal(pinnedNames.length, 1);
 assert.equal(pinnedNames[0], 'keep');
+assert.equal(pinSelection.skipped.length, 1);
+assert.equal(pinSelection.skipped[0].name, 'huge-local');
+assert.equal(pinSelection.skipped[0].reason, 'script-size');
+
+const sevenHundred = 'y'.repeat(700 * 1024);
+const twinCharacter = {
+    name: 'Twin',
+    extensions: {
+        tavern_helper: {
+            scripts: [
+                { type: 'script', enabled: true, name: 'a', content: sevenHundred + 'A' },
+                { type: 'script', enabled: true, name: 'b', content: sevenHundred + 'B' }
+            ]
+        }
+    }
+};
+const twins = context.selectFrontendPinnedCardScripts(twinCharacter);
+assert.equal(twins.selected.map(script => script.name).join(','), 'a,b');
+assert.equal(twins.skipped.length, 0);
 
 const loadUrl = "https://testingcf.jsdelivr.net/gh/example/status.html";
 const loadStub = "```\n<body>\n<script>\n$('body').load('" + loadUrl + "')\n</script>\n</body>\n```";

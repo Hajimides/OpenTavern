@@ -7,6 +7,8 @@
         allowedParentOrigins: Object.freeze([
             'https://opentavern.pages.dev',
             'https://hajimides.github.io',
+            'https://www.opentavern.app',
+            'https://opentavern.app',
             'http://127.0.0.1:8765',
             'http://localhost:8765'
         ]),

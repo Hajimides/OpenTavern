@@ -55,7 +55,7 @@ assert.match(source, /data-action="frontend-trust"/);
 assert.match(source, /class="ot-frontend-trust-btn"/);
 assert.doesNotMatch(source, /class="msg-action-btn ot-frontend-trust-btn"/);
 assert.match(source, /\.ot-frontend-frame-placeholder \.ot-frontend-trust-btn[\s\S]*width:\s*100%/);
-assert.match(source, /点下面按钮后才会显示状态栏和选项/);
+assert.match(source, /点下面按钮后才会在消息 iframe overlay 中显示状态栏和选项/);
 assert.match(source, /window\.addEventListener\('message', handleFrontendRuntimeMessage\)/);
 assert.match(source, /getVariables:function\(messageId\)/);
 assert.match(source, /replaceMvuData:function\(value\)/);
