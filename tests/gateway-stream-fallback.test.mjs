@@ -86,6 +86,7 @@ assert.match(chatFn, /settings\.streamEnabled !== false/);
 assert.match(chatFn, /stream: useStream/);
 assert.match(chatFn, /startNonStreamRequest/);
 assert.match(chatFn, /formatApiHttpErrorMessage/);
+assert.match(chatFn, /applyReasoningEffortToPayload\(payload, settings, requestOptions\)/);
 assert.doesNotMatch(chatFn, /explicitStream === false \? false : true/);
 assert.match(source, /api_error_gateway_html/);
 
