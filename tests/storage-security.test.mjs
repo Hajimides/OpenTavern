@@ -110,10 +110,37 @@ const convList = source.slice(convListStart, convListEnd);
 assert.match(convList, /escapeHtml\(charName/);
 assert.match(convList, /safeId = escapeHtml\(id\)/);
 
-const importStart = source.indexOf('function importConversations(file)');
+const importStart = source.indexOf('async function importConversations(file)');
 const importEnd = source.indexOf('function renderConversationList()', importStart);
 const importSource = source.slice(importStart, importEnd);
 assert.match(importSource, /ensureSafeStorageId\(conv\.id\)/);
+assert.match(importSource, /shouldRejectOversizedConversationImport/);
 assert.match(importSource, /rejectOversizedImportFile/);
+
+vm.runInContext('var IMPORT_JSON_MAX_BYTES = 50 * 1024 * 1024; var IMPORT_JSON_TYPE_PEEK_BYTES = 8 * 1024;', context);
+vm.runInContext(extractFunction('looksLikeOpenTavernFullExport'), context);
+assert.equal(context.looksLikeOpenTavernFullExport('{\n  "version": 4,\n  "type": "opentavern-full-export"\n}'), true);
+assert.equal(context.looksLikeOpenTavernFullExport('{"version":4,"type":"opentavern-full-export","conversations":[]}'), true);
+assert.equal(context.looksLikeOpenTavernFullExport('{"type":"opentavern-export"}'), false);
+assert.equal(context.looksLikeOpenTavernFullExport(''), false);
+
+const peekStart = source.indexOf('function peekImportFileText(file, maxBytes)');
+const rejectGateEnd = source.indexOf('async function importConversations(file)');
+assert.ok(peekStart >= 0 && rejectGateEnd > peekStart, 'Missing full-export import size gate');
+vm.runInContext(source.slice(peekStart, rejectGateEnd), context);
+
+function fakeImportFile(header, size) {
+    return {
+        size,
+        slice() {
+            return { text: async () => header };
+        }
+    };
+}
+
+const oversize = (50 * 1024 * 1024) + 1;
+assert.equal(await context.shouldRejectOversizedConversationImport(fakeImportFile('{"type":"opentavern-full-export"}', oversize)), false);
+assert.equal(await context.shouldRejectOversizedConversationImport(fakeImportFile('{"type":"opentavern-export"}', oversize)), true);
+assert.equal(await context.shouldRejectOversizedConversationImport(fakeImportFile('{"type":"opentavern-full-export"}', 1024)), false);
 
 console.log('storage-security: all assertions passed');

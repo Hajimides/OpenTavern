@@ -8249,6 +8249,7 @@ var LOCAL_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024;
 var OPFS_AUTO_MIRROR_MAX_BYTES = 8 * 1024 * 1024;
 var OPFS_AUTO_MIRROR_INTERVAL_MS = 30 * 60 * 1000;
 var IMPORT_JSON_MAX_BYTES = 50 * 1024 * 1024;
+var IMPORT_JSON_TYPE_PEEK_BYTES = 8 * 1024;
 
 function isDerivedPersistenceKey(key) {
     return key === 'mvuSnapshot' || key === 'mvuSwipeSnapshots' || key === '_mvuRuntime' || key === 'streamingDraft';
@@ -27846,8 +27847,36 @@ function rejectOversizedImportFile(file) {
     return false;
 }
 
-function importConversations(file) {
-    if (rejectOversizedImportFile(file)) return;
+function looksLikeOpenTavernFullExport(text) {
+    return /"type"\s*:\s*"opentavern-full-export"/.test(String(text || ''));
+}
+
+function peekImportFileText(file, maxBytes) {
+    var blob = file.slice(0, maxBytes);
+    if (typeof blob.text === 'function') return blob.text();
+    return new Promise(function(resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function() { resolve(reader.result || ''); };
+        reader.onerror = function() { reject(reader.error); };
+        reader.readAsText(blob);
+    });
+}
+
+async function shouldRejectOversizedConversationImport(file) {
+    if (!file || typeof file.size !== 'number' || file.size <= IMPORT_JSON_MAX_BYTES) return false;
+    try {
+        var header = await peekImportFileText(file, IMPORT_JSON_TYPE_PEEK_BYTES);
+        if (looksLikeOpenTavernFullExport(header)) return false;
+    } catch (_) {}
+    return true;
+}
+
+async function importConversations(file) {
+    if (!file) return;
+    if (await shouldRejectOversizedConversationImport(file)) {
+        rejectOversizedImportFile(file);
+        return;
+    }
     var reader = new FileReader();
     reader.onload = function(ev) {
         try {
