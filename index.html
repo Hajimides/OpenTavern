@@ -5809,6 +5809,7 @@ var i18n = {
         settings_st_preset_tokens_column: '代币',
         settings_st_preset_native_structure: '内置提示结构',
         settings_st_preset_enabled: '已启用',
+        settings_st_preset_card_system_fallback: '角色卡系统提示词仍会注入',
         settings_st_preset_dynamic_slot: '动态内容',
         settings_st_preset_edit: '编辑提示词',
         settings_st_preset_move_up: '上移',
@@ -6511,6 +6512,7 @@ var i18n = {
         settings_st_preset_tokens_column: '代幣',
         settings_st_preset_native_structure: '內建提示結構',
         settings_st_preset_enabled: '已啟用',
+        settings_st_preset_card_system_fallback: '角色卡系統提示詞仍會注入',
         settings_st_preset_dynamic_slot: '動態內容',
         settings_st_preset_edit: '編輯提示詞',
         settings_st_preset_move_up: '上移',
@@ -7166,6 +7168,7 @@ var i18n = {
         settings_st_preset_tokens_column: 'Tokens',
         settings_st_preset_native_structure: 'Built-in prompt structure',
         settings_st_preset_enabled: 'enabled',
+        settings_st_preset_card_system_fallback: 'Character system prompt still injected',
         settings_st_preset_dynamic_slot: 'Dynamic content',
         settings_st_preset_edit: 'Edit prompt',
         settings_st_preset_move_up: 'Move up',
@@ -13699,6 +13702,46 @@ function getSillyTavernPresetPromptContent(identifier) {
     return '';
 }
 
+function resolveSillyTavernCharacterFieldOwner(conv, character) {
+    if (character) return character;
+    if (!conv && typeof getActiveConv === 'function') conv = getActiveConv();
+    if (!conv) return null;
+    if (typeof isGroupChat === 'function' && isGroupChat(conv) && typeof getCurrentSpeakerCharacter === 'function') {
+        return getCurrentSpeakerCharacter(conv) || conv.character || null;
+    }
+    return conv.character || null;
+}
+
+// SillyTavern: {{charPrompt}} / {{charJailbreak}} are character-card fields, not preset Main/PHI content.
+function resolveSillyTavernCharacterPromptText(kind, conv, character) {
+    var owner = resolveSillyTavernCharacterFieldOwner(conv, character);
+    var jailbreak = String(kind || '').toLowerCase();
+    if (jailbreak === 'jailbreak' || jailbreak === 'charjailbreak' || jailbreak === 'charinstruction') {
+        if (typeof getEffectivePostHistoryInstructions === 'function') {
+            return String(getEffectivePostHistoryInstructions(owner) || '');
+        }
+        return String((owner && owner.post_history_instructions) || '');
+    }
+    if (typeof getEffectiveSystemPrompt === 'function') {
+        return String(getEffectiveSystemPrompt(owner) || '');
+    }
+    return String((owner && owner.system_prompt) || '');
+}
+
+function isSillyTavernMainPromptOrderEnabled(preset) {
+    var order = preset && Array.isArray(preset.promptOrder) ? preset.promptOrder : [];
+    if (!order.length) return true;
+    var item = order.find(function(entry) {
+        return normalizeSillyTavernMarkerId(entry && entry.identifier) === 'main';
+    });
+    if (!item || item.enabled === false) return false;
+    var prompt = (preset.prompts || []).find(function(p) {
+        return normalizeSillyTavernMarkerId(p && (p.identifier || p.id)) === 'main';
+    });
+    if (prompt && prompt.enabled === false) return false;
+    return true;
+}
+
 var ST_MACRO_MAX_TEXT = 500000;
 var ST_MACRO_MAX_DEPTH = 8;
 var ST_MACRO_MAX_STEPS = 20000;
@@ -13877,8 +13920,8 @@ function resolveSillyTavernMacro(body, env, options) {
         return new Array(Math.min(32, count) + 1).join('\n');
     }
     if (name === 'noop' || name === 'trim') return '';
-    if (name === 'charprompt') return getSillyTavernPresetPromptContent('main');
-    if (name === 'charjailbreak' || name === 'charinstruction') return getSillyTavernPresetPromptContent('jailbreak');
+    if (name === 'charprompt') return resolveSillyTavernCharacterPromptText('prompt', env.conv);
+    if (name === 'charjailbreak' || name === 'charinstruction') return resolveSillyTavernCharacterPromptText('jailbreak', env.conv);
     if (name === 'lastusermessage') return env.lastUserMessage || '';
     if (name === 'lastcharmessage') return env.lastCharMessage || '';
     if (name === 'lastmessage') return env.lastMessage || '';
@@ -13989,12 +14032,14 @@ function replacePlaceholders(text, charName, userName, extras) {
     var persona = extras.persona;
     if (persona == null && state && state.settings) persona = state.settings.userDescription || '';
     var original = extras.original == null ? '' : String(extras.original);
+    var conv = extras.conv;
+    if (!conv && typeof getActiveConv === 'function') conv = getActiveConv();
     var charPrompt = extras.charPrompt;
     var charJailbreak = extras.charJailbreak;
-    if (charPrompt == null) charPrompt = getSillyTavernPresetPromptContent('main');
-    if (charJailbreak == null) charJailbreak = getSillyTavernPresetPromptContent('jailbreak');
+    if (charPrompt == null) charPrompt = resolveSillyTavernCharacterPromptText('prompt', conv, extras.character);
+    if (charJailbreak == null) charJailbreak = resolveSillyTavernCharacterPromptText('jailbreak', conv, extras.character);
     if (!extras.skipStMacros && typeof evaluateSillyTavernMacros === 'function' && typeof sillyTavernMacroOpenToken === 'function' && text.indexOf(sillyTavernMacroOpenToken()) !== -1) {
-        var macroEnv = extras.macroEnv || createSillyTavernMacroEnv(extras.conv, {
+        var macroEnv = extras.macroEnv || createSillyTavernMacroEnv(conv, {
             charName: charName,
             userName: userName,
             persona: persona,
@@ -14017,8 +14062,6 @@ function replacePlaceholders(text, charName, userName, extras) {
         .replace(/\{\{char\}\}/gi, charName || '')
         .replace(/\{\{user\}\}/gi, userName || 'User');
     if (typeof replaceMvuPromptMacros === 'function') {
-        var conv = extras.conv;
-        if (!conv && typeof getActiveConv === 'function') conv = getActiveConv();
         replaced = replaceMvuPromptMacros(replaced, conv);
     }
     return replaced;
@@ -16267,7 +16310,7 @@ function joinGroupCharacterCardFields(conv, fieldName) {
         var text = getCharacterCardText(c, fieldName);
         if (!text) return;
         var name = (c && c.name) || 'Assistant';
-        text = replacePlaceholders(text, name, userName);
+        text = replacePlaceholders(text, name, userName, { conv: conv, character: c });
         parts.push(members.length > 1 ? ('=== ' + name + ' ===\n' + text) : text);
     });
     return parts.join('\n\n');
@@ -16716,6 +16759,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
 
     var messages = [];
     var inChat = [];
+    var mainSlotUsed = false;
     var env = context && context.macroEnv
         ? context.macroEnv
         : createSillyTavernMacroEnv(context && context.conv, {
@@ -16747,6 +16791,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
         if (placement === 'in_chat') {
             var inChatContent = '';
             if (markerId === 'main') {
+                mainSlotUsed = true;
                 inChatContent = resolveSillyTavernOverridablePrompt(
                     prompt && prompt.content,
                     getEffectiveSystemPromptForConversation(context.conv),
@@ -16776,6 +16821,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
         }
 
         if (markerId === 'main') {
+            mainSlotUsed = true;
             addMessage(
                 prompt && prompt.role || 'system',
                 resolveSillyTavernOverridablePrompt(
@@ -16850,6 +16896,22 @@ function buildSillyTavernOrderedPromptMessages(context) {
             addMessage(merged.role || prompt.role || 'system', prompt.content, { _stSource: prompt.identifier || prompt.id });
         }
     });
+
+    if (!mainSlotUsed) {
+        var fallbackSystem = typeof getEffectiveSystemPromptForConversation === 'function'
+            ? getEffectiveSystemPromptForConversation(context && context.conv)
+            : '';
+        if (String(fallbackSystem || '').trim()) {
+            var fallbackContent = applySillyTavernPromptMacros(fallbackSystem, env).trim();
+            if (fallbackContent) {
+                messages.unshift({
+                    role: 'system',
+                    content: fallbackContent,
+                    _stSource: 'characterSystemPrompt'
+                });
+            }
+        }
+    }
 
     inChat.sort(compareSillyTavernInChatEntries);
     persistSillyTavernMacroEnv(env);
@@ -27317,6 +27379,9 @@ function renderSillyTavernPresetSettings() {
     }
     if (preset.ignoredSamplerKeys && preset.ignoredSamplerKeys.length) {
         sourceLabel += ' · ' + t('settings_st_preset_ignored_params');
+    }
+    if (preset.promptOrder.length > 0 && typeof isSillyTavernMainPromptOrderEnabled === 'function' && !isSillyTavernMainPromptOrderEnabled(preset)) {
+        sourceLabel += ' · ' + t('settings_st_preset_card_system_fallback');
     }
     dom.stPresetStatus.textContent = sourceLabel + ' · ' + enabledCount + ' / ' + rows.length + ' ' + t('settings_st_preset_enabled');
     if (dom.stPresetExportBtn) dom.stPresetExportBtn.disabled = preset.prompts.length === 0;

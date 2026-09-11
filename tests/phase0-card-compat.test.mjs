@@ -52,6 +52,8 @@ vm.createContext(context);
     'importCharacterCard',
     'normalizeSillyTavernMarkerId',
     'getSillyTavernPresetPromptContent',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
     'sillyTavernMacroOpenToken',
     'sillyTavernMacroCloseToken',
     'replacePlaceholders',

@@ -60,6 +60,8 @@ vm.runInContext(source.slice(placementStart, placementEnd), vmContext);
     'sillyTavernMacroCloseToken',
     'replacePlaceholders',
     'getSillyTavernPresetPromptContent',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
     'getEnabledRegexScripts',
     'applyRegexScripts',
     'stripMvuControlBlocks',

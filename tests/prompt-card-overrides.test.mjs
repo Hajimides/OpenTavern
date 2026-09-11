@@ -68,6 +68,8 @@ vm.createContext(context);
 [
     'sillyTavernMacroOpenToken',
     'sillyTavernMacroCloseToken',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
     'replacePlaceholders',
     'getCharacterCardText',
     'joinGroupCharacterCardFields',

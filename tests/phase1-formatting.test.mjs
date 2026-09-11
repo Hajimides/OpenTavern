@@ -55,6 +55,8 @@ vm.runInContext(source.slice(placementStart, placementEnd), context);
     'expandRegexReplacement',
     'normalizeSillyTavernMarkerId',
     'getSillyTavernPresetPromptContent',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
     'sillyTavernMacroOpenToken',
     'sillyTavernMacroCloseToken',
     'replacePlaceholders',

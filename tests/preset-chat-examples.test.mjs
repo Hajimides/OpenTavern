@@ -87,6 +87,8 @@ vm.createContext(context);
     'applySillyTavernPromptMacros',
     'replacePlaceholders',
     'getSillyTavernPresetPromptContent',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
     'defaultSillyTavernPreset',
     'normalizePromptRole',
     'normalizeSillyTavernMarkerId',

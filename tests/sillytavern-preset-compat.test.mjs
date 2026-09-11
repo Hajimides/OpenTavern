@@ -111,6 +111,16 @@ const context = {
         return character && character[field] ? String(character[field]) : '';
     },
     joinGroupCharacterCardFields() { return ''; },
+    getEffectiveSystemPrompt(character) {
+        const custom = String(state.settings.systemPrompt || '').trim();
+        if (custom) return custom;
+        return character && character.system_prompt ? String(character.system_prompt) : '';
+    },
+    getEffectivePostHistoryInstructions(character) {
+        const custom = String(state.settings.postHistoryInstructions || '').trim();
+        if (custom) return custom;
+        return character && character.post_history_instructions ? String(character.post_history_instructions) : '';
+    },
     getEffectiveSystemPromptForConversation(conv) {
         const custom = String(state.settings.systemPrompt || '').trim();
         if (custom) return custom;
@@ -159,6 +169,10 @@ vm.createContext(context);
     'applySillyTavernPromptMacros',
     'replacePlaceholders',
     'getSillyTavernPresetPromptContent',
+    'resolveSillyTavernCharacterFieldOwner',
+    'resolveSillyTavernCharacterPromptText',
+    'isSillyTavernMainPromptOrderEnabled',
+    'buildRegexScriptPattern',
     'defaultSillyTavernPreset',
     'normalizePromptRole',
     'normalizeSillyTavernMarkerId',
@@ -341,7 +355,9 @@ const nsfwPreset = {
     promptOrderGroups: []
 };
 result = assemble(nsfwPreset);
-assert.equal(result.messages[0].content, 'Auxiliary style');
+assert.equal(result.messages.some(m => m.content === 'Auxiliary style'), true);
+assert.equal(result.messages[0]._stSource, 'characterSystemPrompt');
+assert.match(result.messages[0].content, /Card system/);
 
 const triggerPreset = {
     name: 'trigger',
@@ -387,5 +403,62 @@ result = assemble(varPreset);
 assert.equal(result.messages.some(m => /\{\{setvar::/.test(m.content || '')), false);
 assert.equal(result.messages.find(m => m._stSource === 'jailbreak').content, 'Card PHI Voice: Noir');
 assert.equal(result.messages.some(m => m.content === 'Noir'), false);
+
+const hijackedMainPreset = {
+    name: 'hijacked-main',
+    prompts: [
+        {
+            id: 'main',
+            identifier: 'main',
+            name: '➡️扩写/转述输入',
+            role: 'user',
+            content: '你需注意，本轮回复是完整扩写任务。',
+            marker: false,
+            forbid_overrides: true,
+            enabled: false,
+            order: 0
+        },
+        { id: 'charDescription', identifier: 'charDescription', role: 'system', content: '', marker: true, enabled: true, order: 1 },
+        { id: 'chatHistory', identifier: 'chatHistory', role: 'system', content: '', marker: true, enabled: true, order: 2 }
+    ],
+    promptOrder: [
+        { identifier: 'main', enabled: false, order: 0 },
+        { identifier: 'charDescription', enabled: true, order: 1 },
+        { identifier: 'chatHistory', enabled: true, order: 2 }
+    ],
+    promptOrderGroups: []
+};
+assert.equal(context.isSillyTavernMainPromptOrderEnabled(hijackedMainPreset), false);
+result = assemble(hijackedMainPreset);
+const fallbackSystem = result.messages.find(m => m._stSource === 'characterSystemPrompt');
+assert.ok(fallbackSystem, 'disabled main must still inject the character system prompt');
+assert.equal(fallbackSystem.role, 'system');
+assert.match(fallbackSystem.content, /Card system/);
+assert.equal(result.messages.some(m => String(m.content || '').includes('完整扩写任务')), false);
+assert.equal(result.messages[0]._stSource, 'characterSystemPrompt');
+assert.equal(result.messages.some(m => m.content === 'A detective'), true);
+
+const wrapPattern = context.buildRegexScriptPattern('^([\\s\\S]*)$');
+assert.equal('hello'.replace(wrapPattern, '<最新互动>\n$1\n</最新互动>'), '<最新互动>\nhello\n</最新互动>');
+assert.equal(fallbackSystem.content.includes('<最新互动>'), false);
+
+const charMacros = context.replacePlaceholders(
+    'P={{charPrompt}} J={{charJailbreak}}',
+    'Bob',
+    'Tester',
+    {
+        conv: { character: { name: 'Bob', system_prompt: 'Stay in character.', post_history_instructions: 'Keep secrets.' } },
+        skipStMacros: true
+    }
+);
+assert.equal(charMacros, 'P=Stay in character. J=Keep secrets.');
+assert.equal(
+    context.replacePlaceholders('{{charPrompt}}', 'Alice', 'Tester', { conv: { character: alice }, skipStMacros: true }),
+    alice.system_prompt
+);
+assert.notEqual(
+    context.replacePlaceholders('{{charPrompt}}', 'Alice', 'Tester', { conv: { character: alice }, skipStMacros: true }),
+    context.getSillyTavernPresetPromptContent('main')
+);
 
 console.log('sillytavern-preset-compat: all assertions passed');
