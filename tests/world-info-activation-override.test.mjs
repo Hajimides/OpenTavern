@@ -124,6 +124,30 @@ context._activeConv = conv;
 const def = context.getActivatedWorldInfo(conv);
 assert.deepEqual(activatedUids(def), [2], 'default activates only the constant entry when keywords miss');
 
+const delayBook = {
+    id: 'wb-delay',
+    entries: {
+        '10': { uid: 10, key: [], constant: true, selective: false, disable: false, content: 'Always on', order: 90 },
+        '11': { uid: 11, key: ['dragon'], constant: false, selective: true, disable: false, delayUntilRecursion: true, content: 'Recursed dragon', order: 80 }
+    }
+};
+context.state.worldBooks['wb-delay'] = delayBook;
+const delayConv = makeConv();
+delayConv.worldBookIds = ['wb-delay'];
+delayConv.messages = [{ role: 'user', content: 'hello dragon' }];
+delayConv._wiCache = null;
+context._activeConv = delayConv;
+const delayMiss = context.getActivatedWorldInfo(delayConv);
+assert.deepEqual(activatedUids(delayMiss), [10], 'delayUntilRecursion skips the first scan even when keys match chat text');
+
+delayConv._wiCache = null;
+delayBook.entries['10'].content = 'Always on dragon';
+const delayHit = context.getActivatedWorldInfo(delayConv);
+assert.deepEqual(activatedUids(delayHit), [10, 11], 'delayUntilRecursion activates when a prior entry content matches its keys');
+
+context._activeConv = conv;
+context.state.worldBooks = { wb1: makeBook() };
+
 conv.worldInfoActivationOverride = 'constant';
 const forced = context.getActivatedWorldInfo(conv);
 assert.deepEqual(activatedUids(forced), [1, 2], 'constant override activates enabled keyword entries without a key hit');

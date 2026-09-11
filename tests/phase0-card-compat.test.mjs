@@ -48,6 +48,12 @@ vm.createContext(context);
     'cloneJsonData',
     'isPlainObject',
     'cloneStringArray',
+    'defaultAuthorsNote',
+    'mapSillyTavernNotePosition',
+    'mapSillyTavernNoteRole',
+    'normalizeAuthorsNote',
+    'normalizeCharacterDepthPrompt',
+    'getCharacterDepthPrompt',
     'resolveCharacterCardPayload',
     'importCharacterCard',
     'normalizeSillyTavernMarkerId',
@@ -69,9 +75,12 @@ assert.deepEqual(imported.extensions, fixture.data.extensions);
 assert.deepEqual(imported.alternate_greetings, fixture.data.alternate_greetings);
 assert.deepEqual(imported.group_only_greetings, fixture.data.group_only_greetings);
 assert.deepEqual(imported.assets, fixture.data.assets);
+assert.equal(imported.depth_prompt.prompt, 'Keep the lantern lit.');
+assert.equal(imported.depth_prompt.depth, 3);
+assert.equal(imported.depth_prompt.role, 'system');
 
 imported.description = 'Edited description';
-const exported = context.buildCharacterCardForExport({ character: imported });
+const exported = JSON.parse(JSON.stringify(context.buildCharacterCardForExport({ character: imported })));
 assert.equal(exported.spec, 'chara_card_v3');
 assert.equal(exported.spec_version, '3.0');
 assert.equal(exported.data.description, 'Edited description');
@@ -81,6 +90,7 @@ assert.deepEqual(exported.data.extensions, fixture.data.extensions);
 assert.deepEqual(exported.data.character_book, fixture.data.character_book);
 assert.deepEqual(exported.data.alternate_greetings, fixture.data.alternate_greetings);
 assert.deepEqual(exported.data.group_only_greetings, fixture.data.group_only_greetings);
+assert.deepEqual(exported.data.extensions.depth_prompt, fixture.data.extensions.depth_prompt);
 
 const singleGreeting = context.createGreetingMessage(imported, false);
 assert.equal(singleGreeting.content, 'Hello Tester, I am Phase Zero.');

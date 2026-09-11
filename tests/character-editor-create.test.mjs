@@ -91,6 +91,14 @@ const context = {
     isPlainObject(value) {
         return !!value && typeof value === 'object' && !Array.isArray(value);
     },
+    mapSillyTavernNoteRole(value) {
+        var raw = String(value == null ? 'system' : value).toLowerCase();
+        if (raw === 'user' || raw === 'assistant') return raw;
+        return 'system';
+    },
+    getCharacterDepthPrompt(character) {
+        return character && character.depth_prompt ? character.depth_prompt : null;
+    },
     cloneJsonData(value) {
         return JSON.parse(JSON.stringify(value));
     },
@@ -119,6 +127,14 @@ context.dom = {
     charEditSystemPrompt: field(),
     charEditPostHistory: field(),
     charEditCreatorNotes: field(),
+    charEditGreetingsList: {
+        innerHTML: '',
+        querySelectorAll() { return []; },
+        appendChild() {}
+    },
+    charEditDepthPrompt: field(),
+    charEditDepthPromptDepth: field('4'),
+    charEditDepthPromptRole: field('system'),
     charEditRegexEnabled: field('', { checked: true, disabled: false }),
     charEditRegexPromptEnabled: field('', { checked: true, disabled: false }),
     charEditorModal: {
@@ -134,6 +150,9 @@ context.dom = {
 vm.createContext(context);
 [
     'parseCharacterEditorTags',
+    'collectCharacterEditorGreetings',
+    'renderCharacterEditorGreetings',
+    'collectCharacterEditorDepthPrompt',
     'fillCharacterEditorForm',
     'setCharEditorTitle',
     'openCharacterEditor',

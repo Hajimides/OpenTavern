@@ -375,6 +375,12 @@ body.has-custom-background #backgroundImportBtn {
 .msg-actions { display: flex; gap: 4px; margin-top: 6px; opacity: 0; transition: opacity 0.2s ease; }
 .msg-swipe-controls { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; }
 .msg-swipe-count { min-width: 2.5em; text-align: center; font-size: 10px; color: rgb(161 161 170); }
+.char-greeting-row { display: flex; align-items: flex-start; gap: 8px; }
+.char-greeting-row textarea { flex: 1; min-height: 4.5rem; }
+.char-greeting-row__del { flex-shrink: 0; width: 28px; height: 28px; margin-top: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04); color: #a1a1aa; }
+.char-greeting-row__del:hover { border-color: rgba(248,113,113,0.3); background: rgba(248,113,113,0.1); color: #f87171; }
+#authorsNoteDialog { width: min(92vw, 34rem); max-height: min(88dvh, 40rem); padding: 0; border: 0; background: transparent; }
+#authorsNoteDialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(8px); }
 .msg-wrapper:hover .msg-actions { opacity: 1; }
 .msg-user .msg-actions { justify-content: flex-end; }
 .msg-bubble p { margin: 0 0 0.65em; }
@@ -3206,6 +3212,45 @@ body.theme-momotalk .continue-btn:hover {
             <div>
                 <div class="flex items-center justify-between gap-3 mb-2">
                     <div class="min-w-0 flex-1">
+                        <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_authors_note_label">默认 Author's Note</label>
+                        <p class="text-[10px] text-zinc-600 mt-0.5 break-words" data-i18n="settings_authors_note_hint">没有为当前对话单独填写时使用这段。世界书「Author's Note 顶/底」会包在这段外面。</p>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                        <input type="checkbox" id="authorsNoteEnabled" class="sr-only peer" checked>
+                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                    </label>
+                </div>
+                <textarea id="authorsNoteText" rows="4" class="w-full px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-y" data-i18n-placeholder="settings_authors_note_placeholder"></textarea>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-2">
+                    <div>
+                        <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_position">位置</label>
+                        <select id="authorsNotePosition" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="before" data-i18n="authors_note_position_before">历史前</option>
+                            <option value="after" data-i18n="authors_note_position_after">历史后</option>
+                            <option value="depth" data-i18n="authors_note_position_depth">@ Depth</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_depth">深度</label>
+                        <input id="authorsNoteDepth" type="number" min="0" step="1" value="4" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_role">角色</label>
+                        <select id="authorsNoteRole" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="system">system</option>
+                            <option value="user">user</option>
+                            <option value="assistant">assistant</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="mt-2">
+                    <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_interval">插入间隔（1=每轮）</label>
+                    <input id="authorsNoteInterval" type="number" min="1" step="1" value="1" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                </div>
+            </div>
+            <div>
+                <div class="flex items-center justify-between gap-3 mb-2">
+                    <div class="min-w-0 flex-1">
                         <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_two_stage_label">两阶段生成</label>
                         <p class="text-[10px] text-zinc-600 mt-0.5 break-words" data-i18n="settings_two_stage_hint">第一阶段专注正文；第二阶段独立生成选项与小提示。</p>
                     </div>
@@ -3902,6 +3947,14 @@ body.theme-momotalk .continue-btn:hover {
                 <textarea id="charEditFirstMes" rows="4" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none"></textarea>
             </div>
             <div>
+                <div class="flex items-center justify-between gap-2">
+                    <label class="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="char_editor_alternate_greetings">备用开场白</label>
+                    <button type="button" id="charEditGreetingAddBtn" class="px-2.5 py-1 text-[11px] rounded-lg bg-white/5 hover:bg-amber-500/20 text-amber-300 border border-white/10 transition-colors" data-i18n="char_editor_alternate_greetings_add">+ 添加</button>
+                </div>
+                <p class="text-[10px] text-zinc-500 mt-1 leading-relaxed" data-i18n="char_editor_alternate_greetings_hint">默认开场白在上方。这里是可滑动切换的额外开场，会写入 alternate_greetings。</p>
+                <div id="charEditGreetingsList" class="mt-2 space-y-2"></div>
+            </div>
+            <div>
                 <label class="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="char_editor_mes_example">Example Messages</label>
                 <textarea id="charEditMesExample" rows="4" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none"></textarea>
             </div>
@@ -3916,6 +3969,25 @@ body.theme-momotalk .continue-btn:hover {
             <div>
                 <label class="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="char_editor_creator_notes">Creator Notes</label>
                 <textarea id="charEditCreatorNotes" rows="2" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none"></textarea>
+            </div>
+            <div>
+                <label class="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="char_editor_depth_prompt">Depth Prompt（角色笔记 @ Depth）</label>
+                <p class="text-[10px] text-zinc-500 mt-1 leading-relaxed" data-i18n="char_editor_depth_prompt_hint">注入到聊天记录指定深度，对应角色卡 extensions.depth_prompt。</p>
+                <textarea id="charEditDepthPrompt" rows="3" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-y"></textarea>
+                <div class="grid grid-cols-2 gap-3 mt-2">
+                    <div>
+                        <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="char_editor_depth_prompt_depth">深度</label>
+                        <input id="charEditDepthPromptDepth" type="number" min="0" step="1" value="4" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="char_editor_depth_prompt_role">角色</label>
+                        <select id="charEditDepthPromptRole" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="system">system</option>
+                            <option value="user">user</option>
+                            <option value="assistant">assistant</option>
+                        </select>
+                    </div>
+                </div>
             </div>
             <div class="glass rounded-2xl border border-white/10 p-3 space-y-2">
                 <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
@@ -4277,6 +4349,55 @@ body.theme-momotalk .continue-btn:hover {
         </div>
     </div>
 </div>
+
+<dialog id="authorsNoteDialog" closedby="any" aria-labelledby="authorsNoteDialogTitle">
+    <div class="relative glass rounded-t-3xl sm:rounded-3xl w-full p-4 sm:p-5 shadow-2xl border border-white/10">
+        <div class="flex items-start justify-between gap-3 mb-2">
+            <div class="min-w-0">
+                <h2 id="authorsNoteDialogTitle" class="text-base sm:text-lg font-bold text-zinc-100" data-i18n="authors_note_dialog_title">Author's Note</h2>
+                <p id="authorsNoteDialogHint" class="text-[11px] sm:text-xs text-zinc-500 mt-1 leading-relaxed" data-i18n="authors_note_dialog_hint">只影响当前对话。留空则回退到设置里的默认 Author's Note。</p>
+            </div>
+            <form method="dialog">
+                <button id="authorsNoteDialogCloseBtn" type="submit" class="w-8 h-8 rounded-full glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors text-xl leading-none" data-i18n-aria-label="authors_note_close" aria-label="关闭">&times;</button>
+            </form>
+        </div>
+        <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none mb-3">
+            <input type="checkbox" id="chatAuthorsNoteEnabled" class="accent-amber-500 w-3.5 h-3.5 flex-shrink-0" checked>
+            <span data-i18n="authors_note_enabled">启用</span>
+        </label>
+        <textarea id="chatAuthorsNoteText" rows="6" class="w-full px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-y" data-i18n-placeholder="authors_note_placeholder"></textarea>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+            <div>
+                <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_position">位置</label>
+                <select id="chatAuthorsNotePosition" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    <option value="before" data-i18n="authors_note_position_before">历史前</option>
+                    <option value="after" data-i18n="authors_note_position_after">历史后</option>
+                    <option value="depth" data-i18n="authors_note_position_depth">@ Depth</option>
+                </select>
+            </div>
+            <div>
+                <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_depth">深度</label>
+                <input id="chatAuthorsNoteDepth" type="number" min="0" step="1" value="4" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+            </div>
+            <div>
+                <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_role">角色</label>
+                <select id="chatAuthorsNoteRole" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    <option value="system">system</option>
+                    <option value="user">user</option>
+                    <option value="assistant">assistant</option>
+                </select>
+            </div>
+        </div>
+        <div class="mt-3">
+            <label class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider" data-i18n="authors_note_interval">插入间隔（1=每轮）</label>
+            <input id="chatAuthorsNoteInterval" type="number" min="1" step="1" value="1" class="w-full mt-1 px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+        </div>
+        <div class="mt-4 pt-3 border-t border-white/10 flex flex-wrap items-center justify-end gap-2">
+            <button type="button" id="authorsNoteResetBtn" class="px-3 py-2 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-zinc-300" data-i18n="authors_note_reset">恢复默认</button>
+            <button type="button" id="authorsNoteSaveBtn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-black" data-i18n="authors_note_save">保存到本对话</button>
+        </div>
+    </div>
+</dialog>
 
 <dialog id="wiActivationOverrideDialog" closedby="any" aria-labelledby="wiActivationOverrideTitle">
     <div class="relative glass rounded-t-3xl sm:rounded-3xl w-full p-4 sm:p-5 shadow-2xl border border-white/10">
@@ -4729,6 +4850,13 @@ body.theme-momotalk .continue-btn:hover {
                 <button id="worldBookBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="world_book_btn">管理</button>
             </div>
 
+            <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
+                <span class="text-zinc-400 flex-shrink-0 text-[10px] font-semibold uppercase tracking-wider">AN</span>
+                <span class="flex-1 text-zinc-300 truncate" data-i18n="authors_note">Author's Note</span>
+                <span id="authorsNoteStatus" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0 hidden"></span>
+                <button type="button" id="authorsNoteBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="authors_note_btn">编辑</button>
+            </div>
+
             <!-- (Public library button removed; search and public cards now integrated in main homepage library with tabs) -->
         </div>
         <div id="convList" class="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
@@ -4748,7 +4876,7 @@ body.theme-momotalk .continue-btn:hover {
                 </button>
             </div>
         </div>
-        <input type="file" id="convImportFile" accept=".json" class="hidden">
+        <input type="file" id="convImportFile" accept=".json,.jsonl,application/json,text/plain" class="hidden">
         <input type="file" id="wiImportFile" accept=".json" class="hidden">
     </aside>
 
@@ -4933,6 +5061,14 @@ body.theme-momotalk .continue-btn:hover {
                           class="flex-1 px-4 py-3 glass rounded-2xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none transition-all min-h-[44px]"
                           data-i18n-placeholder="input_placeholder"
                           disabled></textarea>
+                <button id="impersonateBtn"
+                        class="flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
+                        data-i18n-title="impersonate_title"
+                        data-i18n-aria-label="impersonate_title"
+                        title="扮演"
+                        aria-label="扮演">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                </button>
                 <button id="comfyGenerateBtn"
                         class="hidden flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
                         data-i18n-title="comfy_generate_title"
@@ -5889,16 +6025,40 @@ var i18n = {
         char_delete_confirm_library: '确定从角色库彻底删除「{name}」？已有对话不会受影响。',
         conv_export_title: '导出此对话',
         conv_export_all_title: '导出全部对话',
-        conv_import_title: '导入对话',
+        conv_import_title: '导入对话（JSON / SillyTavern .jsonl）',
         conv_export_all_btn: '全部导出',
         conv_import_btn: '导入',
         export_failed: '导出失败',
         export_android_hint: '导出已触发。若未出现系统分享面板，请到「下载」文件夹查看，或更新 APK。',
-        import_conv_error: '无效的对话导出文件。',
+        import_conv_error: '无效的对话导出文件。需要 OpenTavern JSON 备份或 SillyTavern .jsonl 聊天记录。',
         import_file_too_large: '导入文件过大（上限 50MB）。',
         import_conv_success: '已导入',
         import_conv_success_suffix: '个对话。',
         import_conv_duplicate: '（已跳过重复）',
+        import_conv_jsonl_success: '已导入 SillyTavern 聊天：',
+        authors_note: "Author's Note",
+        authors_note_btn: '编辑',
+        authors_note_dialog_title: "Author's Note",
+        authors_note_dialog_hint: '只影响当前对话。留空则回退到设置里的默认 Author\'s Note。',
+        authors_note_placeholder: '写入本对话的 Author\'s Note…',
+        authors_note_enabled: '启用',
+        authors_note_position: '位置',
+        authors_note_position_before: '历史前',
+        authors_note_position_after: '历史后',
+        authors_note_position_depth: '@ Depth',
+        authors_note_depth: '深度',
+        authors_note_role: '角色',
+        authors_note_interval: '插入间隔（1=每轮）',
+        authors_note_reset: '恢复默认',
+        authors_note_save: '保存到本对话',
+        authors_note_close: '关闭',
+        authors_note_status_custom: '本对话',
+        authors_note_status_default: '默认',
+        settings_authors_note_label: "默认 Author's Note",
+        settings_authors_note_hint: '没有为当前对话单独填写时使用这段。世界书「Author\'s Note 顶/底」会包在这段外面。',
+        settings_authors_note_placeholder: '默认 Author\'s Note（所有对话可回退到这里）',
+        impersonate_title: '扮演（以你的口吻生成）',
+        impersonate_empty: '扮演没有生成内容。',
         summary_btn: '总结',
         summary_title: '对话总结',
         summary_auto_label: '启用自动总结',
@@ -5994,6 +6154,14 @@ var i18n = {
         char_editor_post_history: '历史后指令',
         char_editor_tags: '标签（逗号分隔）',
         char_editor_creator_notes: '作者备注',
+        char_editor_alternate_greetings: '备用开场白',
+        char_editor_alternate_greetings_add: '+ 添加',
+        char_editor_alternate_greetings_hint: '默认开场白在上方。这里是可滑动切换的额外开场，会写入 alternate_greetings。',
+        char_editor_alternate_greetings_delete: '删除备用开场',
+        char_editor_depth_prompt: 'Depth Prompt（角色笔记 @ Depth）',
+        char_editor_depth_prompt_hint: '注入到聊天记录指定深度，对应角色卡 extensions.depth_prompt。',
+        char_editor_depth_prompt_depth: '深度',
+        char_editor_depth_prompt_role: '角色',
         char_editor_save: '保存',
         char_editor_cancel: '取消',
         char_create_new: '创建新角色',
@@ -6592,16 +6760,40 @@ var i18n = {
         char_delete_confirm_library: '確定從角色庫徹底刪除「{name}」？已有對話不會受影響。',
         conv_export_title: '匯出此對話',
         conv_export_all_title: '匯出全部對話',
-        conv_import_title: '匯入對話',
+        conv_import_title: '匯入對話（JSON / SillyTavern .jsonl）',
         conv_export_all_btn: '全部匯出',
         conv_import_btn: '匯入',
         export_failed: '匯出失敗',
         export_android_hint: '匯出已觸發。若未出現系統分享面板，請到「下載」資料夾查看，或更新 APK。',
-        import_conv_error: '無效的對話匯出檔案。',
+        import_conv_error: '無效的對話匯出檔案。需要 OpenTavern JSON 備份或 SillyTavern .jsonl 聊天記錄。',
         import_file_too_large: '匯入檔案過大（上限 50MB）。',
         import_conv_success: '已匯入',
         import_conv_success_suffix: '個對話。',
         import_conv_duplicate: '（已跳過重複）',
+        import_conv_jsonl_success: '已匯入 SillyTavern 聊天：',
+        authors_note: "Author's Note",
+        authors_note_btn: '編輯',
+        authors_note_dialog_title: "Author's Note",
+        authors_note_dialog_hint: '只影響目前對話。留空則回退到設定裡的預設 Author\'s Note。',
+        authors_note_placeholder: '寫入本對話的 Author\'s Note…',
+        authors_note_enabled: '啟用',
+        authors_note_position: '位置',
+        authors_note_position_before: '歷史前',
+        authors_note_position_after: '歷史後',
+        authors_note_position_depth: '@ Depth',
+        authors_note_depth: '深度',
+        authors_note_role: '角色',
+        authors_note_interval: '插入間隔（1=每輪）',
+        authors_note_reset: '恢復預設',
+        authors_note_save: '儲存到本對話',
+        authors_note_close: '關閉',
+        authors_note_status_custom: '本對話',
+        authors_note_status_default: '預設',
+        settings_authors_note_label: "預設 Author's Note",
+        settings_authors_note_hint: '沒有為目前對話單獨填寫時使用這段。世界書「Author\'s Note 頂/底」會包在這段外面。',
+        settings_authors_note_placeholder: '預設 Author\'s Note（所有對話可回退到這裡）',
+        impersonate_title: '扮演（以你的口吻生成）',
+        impersonate_empty: '扮演沒有生成內容。',
         summary_btn: '總結',
         summary_title: '對話總結',
         summary_auto_label: '啟用自動總結',
@@ -6697,6 +6889,14 @@ var i18n = {
         char_editor_post_history: '歷史後指令',
         char_editor_tags: '標籤（逗號分隔）',
         char_editor_creator_notes: '作者備註',
+        char_editor_alternate_greetings: '備用開場白',
+        char_editor_alternate_greetings_add: '+ 新增',
+        char_editor_alternate_greetings_hint: '預設開場白在上方。這裡是可滑動切換的額外開場，會寫入 alternate_greetings。',
+        char_editor_alternate_greetings_delete: '刪除備用開場',
+        char_editor_depth_prompt: 'Depth Prompt（角色筆記 @ Depth）',
+        char_editor_depth_prompt_hint: '注入到聊天記錄指定深度，對應角色卡 extensions.depth_prompt。',
+        char_editor_depth_prompt_depth: '深度',
+        char_editor_depth_prompt_role: '角色',
         char_editor_save: '儲存',
         char_editor_cancel: '取消',
         char_create_new: '创建新角色',
@@ -7248,16 +7448,40 @@ var i18n = {
         char_delete_confirm_library: 'Delete "{name}" from character library? Existing chats will not be affected.',
         conv_export_title: 'Export this conversation',
         conv_export_all_title: 'Export all conversations',
-        conv_import_title: 'Import conversations',
+        conv_import_title: 'Import chats (JSON / SillyTavern .jsonl)',
         conv_export_all_btn: 'Export All',
         conv_import_btn: 'Import',
         export_failed: 'Export failed',
         export_android_hint: 'Export triggered. If no share sheet appears, check the Downloads folder or update the APK.',
-        import_conv_error: 'Invalid conversation export file.',
+        import_conv_error: 'Invalid conversation export. Expected an OpenTavern JSON backup or a SillyTavern .jsonl chat log.',
         import_file_too_large: 'Import file is too large (50MB limit).',
         import_conv_success: 'Imported ',
         import_conv_success_suffix: ' conversation(s).',
         import_conv_duplicate: ' (duplicates skipped)',
+        import_conv_jsonl_success: 'Imported SillyTavern chat: ',
+        authors_note: "Author's Note",
+        authors_note_btn: 'Edit',
+        authors_note_dialog_title: "Author's Note",
+        authors_note_dialog_hint: 'Applies to this chat only. Leave empty to fall back to the default Author\'s Note in Settings.',
+        authors_note_placeholder: 'Write this chat\'s Author\'s Note…',
+        authors_note_enabled: 'Enabled',
+        authors_note_position: 'Position',
+        authors_note_position_before: 'Before history',
+        authors_note_position_after: 'After history',
+        authors_note_position_depth: '@ Depth',
+        authors_note_depth: 'Depth',
+        authors_note_role: 'Role',
+        authors_note_interval: 'Interval (1 = every turn)',
+        authors_note_reset: 'Use default',
+        authors_note_save: 'Save for this chat',
+        authors_note_close: 'Close',
+        authors_note_status_custom: 'Chat',
+        authors_note_status_default: 'Default',
+        settings_authors_note_label: "Default Author's Note",
+        settings_authors_note_hint: 'Used when the current chat has no Author\'s Note of its own. World Info Top/Bottom of Author\'s Note wrap this block.',
+        settings_authors_note_placeholder: 'Default Author\'s Note for chats that do not override it',
+        impersonate_title: 'Impersonate (write as you)',
+        impersonate_empty: 'Impersonate produced no text.',
         summary_btn: 'Summarize',
         summary_title: 'Chat Summary',
         summary_auto_label: 'Enable Auto-Summarize',
@@ -7353,6 +7577,14 @@ var i18n = {
         char_editor_post_history: 'Post-History Instructions',
         char_editor_tags: 'Tags (comma separated)',
         char_editor_creator_notes: 'Creator Notes',
+        char_editor_alternate_greetings: 'Alternate greetings',
+        char_editor_alternate_greetings_add: '+ Add',
+        char_editor_alternate_greetings_hint: 'The default greeting is above. These extra openings become swipeable alternate_greetings.',
+        char_editor_alternate_greetings_delete: 'Remove greeting',
+        char_editor_depth_prompt: 'Depth Prompt (character note @ depth)',
+        char_editor_depth_prompt_hint: 'Injected at the chosen chat depth. Saved as extensions.depth_prompt.',
+        char_editor_depth_prompt_depth: 'Depth',
+        char_editor_depth_prompt_role: 'Role',
         char_editor_save: 'Save',
         char_editor_cancel: 'Cancel',
         char_create_new: 'New Character',
@@ -10419,6 +10651,109 @@ function createReactiveStore(initialState) {
     };
 }
 
+function defaultAuthorsNote() {
+    return {
+        text: '',
+        position: 'after',
+        depth: 4,
+        role: 'system',
+        interval: 1,
+        enabled: true
+    };
+}
+
+function mapSillyTavernNotePosition(value) {
+    if (value == null || value === '') return 'after';
+    if (typeof value === 'number') {
+        if (value === 0 || value === 2) return value === 0 ? 'before' : 'depth';
+        return 'after';
+    }
+    var raw = String(value).toLowerCase().replace(/[_-\s]/g, '');
+    if (raw === '0' || raw === 'before' || raw === 'beforeprompt' || raw === 'beforehistory') return 'before';
+    if (raw === '2' || raw === 'depth' || raw === 'atdepth' || raw === 'inchat') return 'depth';
+    return 'after';
+}
+
+function mapSillyTavernNoteRole(value) {
+    if (typeof value === 'number') {
+        if (value === 1) return 'user';
+        if (value === 2) return 'assistant';
+        return 'system';
+    }
+    var raw = String(value == null ? 'system' : value).toLowerCase();
+    if (raw === 'user' || raw === 'assistant') return raw;
+    return 'system';
+}
+
+function normalizeAuthorsNote(raw) {
+    var note = defaultAuthorsNote();
+    if (!raw || typeof raw !== 'object') return note;
+    note.text = String(raw.text || raw.note_prompt || raw.prompt || '');
+    note.position = mapSillyTavernNotePosition(raw.position != null ? raw.position : raw.note_position);
+    var depth = parseInt(raw.depth != null ? raw.depth : raw.note_depth, 10);
+    note.depth = Number.isFinite(depth) && depth >= 0 ? depth : 4;
+    note.role = mapSillyTavernNoteRole(raw.role != null ? raw.role : raw.note_role);
+    var interval = parseInt(raw.interval != null ? raw.interval : raw.note_interval, 10);
+    note.interval = Number.isFinite(interval) && interval >= 1 ? interval : 1;
+    note.enabled = raw.enabled !== false;
+    return note;
+}
+
+function ensureAuthorsNoteSettings() {
+    if (!state || !state.settings) return defaultAuthorsNote();
+    state.settings.authorsNote = normalizeAuthorsNote(state.settings.authorsNote);
+    return state.settings.authorsNote;
+}
+
+function getChatAuthorsNote(conv) {
+    if (!conv || conv.authorsNote == null || typeof conv.authorsNote !== 'object') return null;
+    return normalizeAuthorsNote(conv.authorsNote);
+}
+
+function getEffectiveAuthorsNote(conv) {
+    var chatNote = getChatAuthorsNote(conv);
+    if (chatNote) return chatNote;
+    return ensureAuthorsNoteSettings();
+}
+
+function shouldInsertAuthorsNote(conv, note) {
+    if (!note || note.enabled === false) return false;
+    var interval = parseInt(note.interval, 10);
+    if (!Number.isFinite(interval) || interval <= 1) return true;
+    var count = typeof getConversationMessageCount === 'function' ? getConversationMessageCount(conv) : ((conv && conv.messages) || []).length;
+    if (count <= 0) return true;
+    return (count % interval) === 0;
+}
+
+function normalizeCharacterDepthPrompt(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var prompt = String(raw.prompt || raw.text || raw.content || '').trim();
+    if (!prompt) return null;
+    var depth = parseInt(raw.depth, 10);
+    if (!Number.isFinite(depth) || depth < 0) depth = 4;
+    return {
+        prompt: prompt,
+        depth: depth,
+        role: mapSillyTavernNoteRole(raw.role)
+    };
+}
+
+function getCharacterDepthPrompt(character) {
+    if (!character) return null;
+    var fromField = normalizeCharacterDepthPrompt(character.depth_prompt);
+    if (fromField) return fromField;
+    if (character.extensions && typeof character.extensions === 'object') {
+        return normalizeCharacterDepthPrompt(character.extensions.depth_prompt);
+    }
+    return null;
+}
+
+function depthPromptToInjection(character) {
+    var dp = getCharacterDepthPrompt(character);
+    if (!dp) return null;
+    return { content: dp.prompt, depth: dp.depth, role: dp.role };
+}
+
 // ==================== Default State ====================
 function defaultSettings() {
     return {
@@ -10447,6 +10782,7 @@ function defaultSettings() {
         userName: 'User',
         systemPrompt: '',
         postHistoryInstructions: '',
+        authorsNote: defaultAuthorsNote(),
         twoStageEnabled: false,
         twoStageTemperature: 0.3,
         twoStageTopP: 0.85,
@@ -11599,7 +11935,8 @@ function defaultConversation() {
 
         created: Date.now(),
         updated: Date.now(),
-        userPersonaId: (state && state.settings && state.settings.activeUserPersonaId) || ''
+        userPersonaId: (state && state.settings && state.settings.activeUserPersonaId) || '',
+        authorsNote: null
     };
 }
 
@@ -13140,6 +13477,7 @@ async function initState() {
             persistState(true);
         }
     }
+    if (typeof ensureAuthorsNoteSettings === 'function') ensureAuthorsNoteSettings();
     if (typeof state.settings.postHistoryInstructions !== 'string') {
         state.settings.postHistoryInstructions = '';
     }
@@ -13464,6 +13802,9 @@ function importCharacterCard(jsonData) {
         group_only_greetings: cloneStringArray(data.group_only_greetings, 'group_only_greetings'),
         assets: Array.isArray(data.assets) ? cloneJsonData(data.assets) : [],
         extensions: isPlainObject(data.extensions) ? cloneJsonData(data.extensions) : {},
+        depth_prompt: normalizeCharacterDepthPrompt(
+            data.depth_prompt || (isPlainObject(data.extensions) ? data.extensions.depth_prompt : null)
+        ),
         rawCard: cloneJsonData(payload.root),
         _cardVersion: payload.detectedVersion
     };
@@ -13929,6 +14270,24 @@ function resolveSillyTavernMacro(body, env, options) {
         var history = env.historyMessages || env.history || [];
         return history.length ? String(history.length - 1) : '0';
     }
+    if (name === 'authorsnote') {
+        var liveNote = typeof getEffectiveAuthorsNote === 'function' ? getEffectiveAuthorsNote(env.conv) : null;
+        return liveNote && liveNote.enabled !== false ? String(liveNote.text || '') : '';
+    }
+    if (name === 'defaultauthorsnote') {
+        var defaultNote = typeof ensureAuthorsNoteSettings === 'function' ? ensureAuthorsNoteSettings() : null;
+        return defaultNote && defaultNote.enabled !== false ? String(defaultNote.text || '') : '';
+    }
+    if (name === 'charauthorsnote') {
+        var charAn = env.conv && env.conv.character && env.conv.character.authorsNote;
+        return charAn ? String(charAn) : '';
+    }
+    if (name === 'chardepthprompt') {
+        var depthPrompt = typeof getCharacterDepthPrompt === 'function'
+            ? getCharacterDepthPrompt(env.conv && env.conv.character)
+            : null;
+        return depthPrompt ? String(depthPrompt.prompt || '') : '';
+    }
 
     if (name === 'getvar') {
         return lookupSillyTavernGetvar(args[0] || rest, env);
@@ -14059,6 +14418,18 @@ function replacePlaceholders(text, charName, userName, extras) {
         .replace(/\{\{\s*trim\s*\}\}/gi, '')
         .replace(/\{\{\s*charPrompt\s*\}\}/gi, charPrompt == null ? '' : String(charPrompt))
         .replace(/\{\{\s*charJailbreak\s*\}\}/gi, charJailbreak == null ? '' : String(charJailbreak))
+        .replace(/\{\{\s*authorsNote\s*\}\}/gi, (function() {
+            var note = typeof getEffectiveAuthorsNote === 'function' ? getEffectiveAuthorsNote(conv) : null;
+            return note && note.enabled !== false ? String(note.text || '') : '';
+        })())
+        .replace(/\{\{\s*defaultAuthorsNote\s*\}\}/gi, (function() {
+            var note = typeof ensureAuthorsNoteSettings === 'function' ? ensureAuthorsNoteSettings() : null;
+            return note && note.enabled !== false ? String(note.text || '') : '';
+        })())
+        .replace(/\{\{\s*charDepthPrompt\s*\}\}/gi, (function() {
+            var dp = typeof getCharacterDepthPrompt === 'function' ? getCharacterDepthPrompt(extras.character || (conv && conv.character)) : null;
+            return dp ? String(dp.prompt || '') : '';
+        })())
         .replace(/\{\{char\}\}/gi, charName || '')
         .replace(/\{\{user\}\}/gi, userName || 'User');
     if (typeof replaceMvuPromptMacros === 'function') {
@@ -16528,21 +16899,11 @@ function injectWorldInfoIntoSystem(systemParts, wiByPos, charName, userName) {
     var after = joinEntries(wiByPos[WI_POS.AFTER_CHAR] || []);
     var beforeEx = joinEntries(wiByPos[WI_POS.BEFORE_EX] || []);
     var afterEx = joinEntries(wiByPos[WI_POS.AFTER_EX] || []);
-    var topAN = joinEntries(wiByPos[WI_POS.TOP_AN] || []);
-    var botAN = joinEntries(wiByPos[WI_POS.BOTTOM_AN] || []);
-
     if (before) systemParts.unshift(before);
     if (after) systemParts.push(after);
 
     if (beforeEx) systemParts.push('Example context (lore):\n' + beforeEx);
     if (afterEx) systemParts.push('Example context (lore):\n' + afterEx);
-
-    if (topAN || botAN) {
-        var an = [];
-        if (topAN) an.push(topAN);
-        if (botAN) an.push(botAN);
-        systemParts.push("[Author's Note / World Lore]\n" + an.join('\n'));
-    }
 
     return systemParts;
 }
@@ -16645,6 +17006,11 @@ function buildSecondStageContextPrompt(conv, worldInfoByPos, focusSpeakerName) {
         var currentChar = isGroup ? (forcedSpeaker || conv._nextGroupSpeaker || getCurrentSpeakerCharacter(conv)) : conv.character;
         var activeCharName = currentChar ? currentChar.name : (conv.character ? conv.character.name : 'Assistant');
         parts = injectWorldInfoIntoSystem(parts, worldInfoByPos, activeCharName, userName);
+        if (typeof planAuthorsNoteInsertion === 'function') {
+            var secondAn = planAuthorsNoteInsertion(conv, worldInfoByPos, activeCharName, userName);
+            var secondAnText = secondAn.before || secondAn.after || (secondAn.depth && secondAn.depth.content) || '';
+            if (secondAnText) parts.push(secondAnText);
+        }
     }
 
     return parts.join('\n\n').trim();
@@ -16655,6 +17021,48 @@ function joinSillyTavernWorldInfoEntries(entries, charName, userName) {
     return entries.map(function(entry) {
         return String(entry && entry.content || '');
     }).filter(function(content) { return String(content || '').trim(); }).join('\n\n');
+}
+
+function composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv) {
+    var top = joinSillyTavernWorldInfoEntries((wiByPos && wiByPos[WI_POS.TOP_AN]) || [], charName, userName);
+    var bottom = joinSillyTavernWorldInfoEntries((wiByPos && wiByPos[WI_POS.BOTTOM_AN]) || [], charName, userName);
+    var text = '';
+    if (note && note.enabled !== false && shouldInsertAuthorsNote(conv, note)) {
+        text = String(note.text || '').trim();
+        if (text) {
+            if (typeof applySillyTavernPromptMacros === 'function') {
+                var env = createSillyTavernMacroEnv(conv, { charName: charName, userName: userName, persist: true });
+                text = String(applySillyTavernPromptMacros(text, env) || '').trim();
+                persistSillyTavernMacroEnv(env);
+            } else if (typeof replacePlaceholders === 'function') {
+                text = String(replacePlaceholders(text, charName, userName, { conv: conv }) || '').trim();
+            }
+        }
+    }
+    var parts = [];
+    if (top) parts.push(top);
+    if (text) parts.push(text);
+    if (bottom) parts.push(bottom);
+    return parts.join('\n\n').trim();
+}
+
+function planAuthorsNoteInsertion(conv, wiByPos, charName, userName) {
+    var note = typeof getEffectiveAuthorsNote === 'function' ? getEffectiveAuthorsNote(conv) : null;
+    var block = composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv);
+    var plan = { before: '', after: '', depth: null };
+    if (!block) return plan;
+    var position = note && note.enabled !== false ? (note.position || 'after') : 'after';
+    if (position === 'before') plan.before = block;
+    else if (position === 'depth' && note && String(note.text || '').trim()) {
+        plan.depth = {
+            content: block,
+            depth: note.depth,
+            role: note.role || 'system'
+        };
+    } else {
+        plan.after = block;
+    }
+    return plan;
 }
 
 function applySillyTavernPromptFormat(format, placeholder, content) {
@@ -16864,10 +17272,16 @@ function buildSillyTavernOrderedPromptMessages(context) {
             return;
         }
         if (markerId === 'chathistory') {
-            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.TOP_AN] || [], context.charName, context.userName), { _stSource: 'authorNoteTop' });
+            var anPlan = typeof planAuthorsNoteInsertion === 'function'
+                ? planAuthorsNoteInsertion(context.conv, context.wiByPos, context.charName, context.userName)
+                : { before: '', after: joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.TOP_AN] || [], context.charName, context.userName) +
+                    ((context.wiByPos[WI_POS.TOP_AN] && context.wiByPos[WI_POS.BOTTOM_AN]) ? '\n\n' : '') +
+                    joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BOTTOM_AN] || [], context.charName, context.userName), depth: null };
+            if (anPlan.before) addMessage('system', anPlan.before, { _stSource: 'authorsNote' });
             (context.summaryMessages || []).forEach(function(message) { messages.push(Object.assign({}, message)); });
             (context.historyMessages || []).forEach(function(message) { messages.push(Object.assign({}, message)); });
-            addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BOTTOM_AN] || [], context.charName, context.userName), { _stSource: 'authorNoteBottom' });
+            if (anPlan.after) addMessage('system', anPlan.after, { _stSource: 'authorsNote' });
+            if (anPlan.depth) context.anDepthEntry = anPlan.depth;
             if (context.isGroup && preset.groupNudgePrompt && String(preset.groupNudgePrompt).trim()) {
                 addMessage('system', preset.groupNudgePrompt, { _stSource: 'groupNudge' });
             }
@@ -16915,7 +17329,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
 
     inChat.sort(compareSillyTavernInChatEntries);
     persistSillyTavernMacroEnv(env);
-    return { messages: messages, inChat: inChat, macroEnv: env };
+    return { messages: messages, inChat: inChat, macroEnv: env, anDepthEntry: context.anDepthEntry || null };
 }
 
 function compareSillyTavernInChatEntries(a, b) {
@@ -17068,6 +17482,7 @@ function buildMessagesForAPI(generationType) {
     var preset = ensureSillyTavernPresetSettings();
     var apiMessages = [];
     var presetInChat = [];
+    var anDepthEntry = null;
 
     var macroEnv = createSillyTavernMacroEnv(conv, {
         charName: charName,
@@ -17091,24 +17506,31 @@ function buildMessagesForAPI(generationType) {
         apiMessages = assembledPreset.messages;
         presetInChat = assembledPreset.inChat;
         if (assembledPreset.macroEnv) macroEnv = assembledPreset.macroEnv;
+        anDepthEntry = assembledPreset.anDepthEntry || null;
     } else {
         // No imported Prompt Manager order: preserve OpenTavern's native assembly.
         var systemContent = isGroup
             ? buildGroupSystemPrompt(conv, wiByPos)
             : buildSystemPrompt(conv.character, wiByPos);
         var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName, macroEnv);
+        var anPlan = typeof planAuthorsNoteInsertion === 'function'
+            ? planAuthorsNoteInsertion(conv, wiByPos, charName, userName)
+            : { before: '', after: '', depth: null };
 
         if (systemContent) apiMessages.push({ role: 'system', content: systemContent });
         apiMessages = apiMessages.concat(presetBuckets.beforeHistory.map(function(message) {
             return { role: message.role, content: message.content };
         }));
+        if (anPlan.before) apiMessages.push({ role: 'system', content: anPlan.before });
         apiMessages = apiMessages.concat(summaryMessages);
         apiMessages = apiMessages.concat(historyMessages);
+        if (anPlan.after) apiMessages.push({ role: 'system', content: anPlan.after });
         if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) apiMessages.push(postHistoryMsg);
         apiMessages = apiMessages.concat(presetBuckets.afterHistory.map(function(message) {
             return { role: message.role, content: message.content };
         }));
         presetInChat = presetBuckets.inChat;
+        anDepthEntry = anPlan.depth || null;
     }
 
     // 群组模式下，消息里的 speaker 信息由渲染层处理，这里不需要额外改动 prompt 里的 role 名称
@@ -17118,6 +17540,9 @@ function buildMessagesForAPI(generationType) {
     var depthEntries = wiByPos[WI_POS.AT_DEPTH] || [];
     insertMessagesAtDepth(apiMessages, depthEntries, charName, userName, macroEnv);
     insertMessagesAtDepth(apiMessages, presetInChat, charName, userName, macroEnv);
+    if (anDepthEntry) insertMessagesAtDepth(apiMessages, [anDepthEntry], charName, userName, macroEnv);
+    var characterDepthPrompt = typeof depthPromptToInjection === 'function' ? depthPromptToInjection(currentChar) : null;
+    if (characterDepthPrompt) insertMessagesAtDepth(apiMessages, [characterDepthPrompt], charName, userName, macroEnv);
 
     // === Outlet Support ===
     // Resolve {{outlet::Name}} in all messages（在克隆对象上操作，不会污染原始存储）
@@ -18951,10 +19376,11 @@ function buildScanText(conv, depth, entry) {
             out.push('Scenario: ' + (c.scenario || ''));
         }
         if (entry.matchPersonaDescription) {
-            // For now we don't have a separate persona system, skip or use settings
+            out.push('PersonaDescription: ' + ((state && state.settings && state.settings.userDescription) || ''));
         }
         if (entry.matchCharacterDepthPrompt) {
-            out.push("Character's Note: " + getEffectivePostHistoryInstructions(c));
+            var depthPrompt = typeof getCharacterDepthPrompt === 'function' ? getCharacterDepthPrompt(c) : null;
+            out.push("Character's Note: " + (depthPrompt ? depthPrompt.prompt : ''));
         }
         if (entry.matchCreatorNotes) {
             out.push('Creator Notes: ' + (c.creator_notes || ''));
@@ -19178,6 +19604,7 @@ function getActivatedWorldInfo(conv) {
 
     for (var i = 0; i < all.length; i++) {
         var e = all[i];
+        if (e.delayUntilRecursion && override !== 'constant') continue;
         var cs = e.caseSensitive === true;
         var ww = e.matchWholeWords === true;
 
@@ -19195,18 +19622,21 @@ function getActivatedWorldInfo(conv) {
         }
     }
 
-    // One level recursion via content mention
-    // Mark recursive entries so they have lower priority in budget allocation
+    // One level recursion via content mention.
+    // delayUntilRecursion entries skip the first scan and only fire here.
     var rec = [];
     activated.forEach(function(act) {
         if (act.preventRecursion) return;
         all.forEach(function(cand) {
             if (cand.disable || activated.indexOf(cand) > -1 || rec.indexOf(cand) > -1) return;
-            if (cand.excludeRecursion) return;
-            var keysJoined = (cand.key || []).join(' ').toLowerCase();
-            if (act.content && act.content.toLowerCase().indexOf(keysJoined) !== -1) {
+            if (cand.excludeRecursion && !cand.delayUntilRecursion) return;
+            var recCs = cand.caseSensitive === true;
+            var recWw = cand.matchWholeWords === true;
+            var recHit = entryMatchesKeys(cand, String(act.content || ''), recCs, recWw);
+            var recSec = entryMatchesSecondary(cand, String(act.content || ''), recCs);
+            if (recHit && recSec) {
                 if (passesCharacterFilter(cand, charName, charTags) && passesProbability(cand)) {
-                    cand.isRecursive = true;   // mark for budget priority
+                    cand.isRecursive = true;
                     rec.push(cand);
                 }
             }
@@ -26504,6 +26934,7 @@ async function loadConversation(id) {
     if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
 
     persistState();
+    if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
 
     // 显式通知 activeConvId 变更
     requestRender('activeConvId');
@@ -26551,14 +26982,14 @@ var dom = {};
 function cacheDom() {
     var ids = [
         'sidebar','convList','noConvHint','chatTopBar','charAvatar','chatTitle','chatSubtitle',
-        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','mentionBtn','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
+        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','impersonateBtn','mentionBtn','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
         'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
-        'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','userDescription',
+        'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','authorsNoteEnabled','authorsNoteText','authorsNotePosition','authorsNoteDepth','authorsNoteRole','authorsNoteInterval','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','userDescription',
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
@@ -26571,8 +27002,12 @@ function cacheDom() {
         'charManageBtn','charEditBtn','charExportBtn','charRemoveBtn',
         'charEditorModal','charEditorBackdrop','charEditorCloseBtn','charEditorCancelBtn','charEditorSaveBtn',
         'charEditName','charEditTags','charEditDescription','charEditPersonality','charEditScenario',
-        'charEditFirstMes','charEditMesExample','charEditSystemPrompt','charEditPostHistory','charEditCreatorNotes',
+        'charEditFirstMes','charEditGreetingsList','charEditGreetingAddBtn','charEditMesExample','charEditSystemPrompt','charEditPostHistory','charEditCreatorNotes',
+        'charEditDepthPrompt','charEditDepthPromptDepth','charEditDepthPromptRole',
         'charEditRegexEnabled','charEditRegexPromptEnabled',
+        'authorsNoteBtn','authorsNoteStatus','authorsNoteDialog','authorsNoteDialogCloseBtn','authorsNoteDialogHint',
+        'chatAuthorsNoteEnabled','chatAuthorsNoteText','chatAuthorsNotePosition','chatAuthorsNoteDepth','chatAuthorsNoteRole','chatAuthorsNoteInterval',
+        'authorsNoteResetBtn','authorsNoteSaveBtn',
         'summarizeBtn','summarizeModal','summarizeBackdrop','summarizeTurns',
         'summarizeStatus','summarizeCancelBtn','summarizeConfirmBtn',
         // 保留旧引用（即使 modal 已删除）避免其他地方报错
@@ -27916,6 +28351,123 @@ function looksLikeOpenTavernFullExport(text) {
     return /"type"\s*:\s*"opentavern-full-export"/.test(String(text || ''));
 }
 
+function looksLikeSillyTavernJsonl(text, fileName) {
+    if (fileName && /\.jsonl$/i.test(String(fileName))) return true;
+    var first = String(text || '').split(/\r?\n/).find(function(line) { return String(line || '').trim(); });
+    if (!first) return false;
+    try {
+        var obj = JSON.parse(first);
+    } catch (e) {
+        return false;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    if (obj.type === 'opentavern-full-export' || obj.type === 'opentavern-export') return false;
+    if (typeof obj.mes === 'string' || obj.is_user != null || obj.character_name) return true;
+    return false;
+}
+
+function parseSillyTavernJsonl(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    var header = null;
+    var records = [];
+    lines.forEach(function(line) {
+        var trimmed = String(line || '').trim();
+        if (!trimmed) return;
+        var obj;
+        try { obj = JSON.parse(trimmed); } catch (e) { return; }
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+        if (!header && obj.character_name && typeof obj.mes !== 'string' && obj.is_user == null) {
+            header = obj;
+            return;
+        }
+        records.push(obj);
+        if (!header && (obj.character_name || obj.user_name) && typeof obj.mes !== 'string') header = obj;
+    });
+    if (!header) header = {};
+    return { header: header, records: records };
+}
+
+function convertSillyTavernJsonlToConversation(parsed, options) {
+    options = options || {};
+    parsed = parsed || { header: {}, records: [] };
+    var header = parsed.header || {};
+    var conv = defaultConversation();
+    conv.id = makeId();
+    var charName = String(header.character_name || options.characterName || '').trim();
+    var userName = String(header.user_name || '').trim();
+    var meta = header.chat_metadata && typeof header.chat_metadata === 'object' ? header.chat_metadata : {};
+    if (meta.note_prompt || meta.note_position != null || meta.note_depth != null) {
+        conv.authorsNote = normalizeAuthorsNote({
+            text: meta.note_prompt,
+            position: meta.note_position,
+            depth: meta.note_depth,
+            role: meta.note_role,
+            interval: meta.note_interval,
+            enabled: true
+        });
+    }
+    var libraryChar = null;
+    if (charName && state && state.characters) {
+        libraryChar = state.characters[charName.toLowerCase()] || null;
+    }
+    conv.character = libraryChar ? cloneJsonData(libraryChar) : (charName ? { name: charName } : null);
+    conv.title = charName || t('new_chat_title');
+    conv.messages = [];
+    (parsed.records || []).forEach(function(row) {
+        if (!row || typeof row !== 'object') return;
+        var mes = row.mes != null ? String(row.mes) : '';
+        if (row.is_system) {
+            conv.messages.push(ensureMessageIdentity({ role: 'system', content: mes }));
+            return;
+        }
+        var isUser = row.is_user === true || (typeof row.is_user === 'string' && row.is_user === 'true');
+        var msg = {
+            role: isUser ? 'user' : 'assistant',
+            content: mes,
+            speaker: isUser ? (userName || undefined) : (row.name || charName || undefined)
+        };
+        if (!isUser && Array.isArray(row.swipes) && row.swipes.length > 1) {
+            msg.swipes = row.swipes.map(function(item) { return String(item == null ? '' : item); });
+            var swipeId = parseInt(row.swipe_id, 10);
+            msg.swipe_id = Number.isInteger(swipeId) && swipeId >= 0 && swipeId < msg.swipes.length ? swipeId : 0;
+            if (!msg.content) msg.content = msg.swipes[msg.swipe_id] || '';
+        }
+        if (row.extra && typeof row.extra === 'object') {
+            var cot = row.extra.reasoning || row.extra.reasoning_content || row.extra.cot;
+            if (cot) msg.cot = String(cot);
+        }
+        conv.messages.push(ensureMessageIdentity(msg));
+    });
+    conv.created = Date.now();
+    conv.updated = Date.now();
+    return conv;
+}
+
+function importSillyTavernJsonlText(text, fileName) {
+    var parsed = parseSillyTavernJsonl(text);
+    if (!parsed.records.length && !(parsed.header && parsed.header.character_name)) {
+        throw new Error('empty');
+    }
+    var conv = convertSillyTavernJsonlToConversation(parsed, { fileName: fileName });
+    normalizeConversation(conv);
+    if (state.conversations[conv.id]) conv.id = makeId();
+    state.conversations[conv.id] = conv;
+    if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
+    if (conv.character && conv.character.name && typeof migrateCharactersToRegistry === 'function') {
+        migrateCharactersToRegistry([conv]);
+    } else if (conv.character && conv.character.name) {
+        if (!state.characters) state.characters = {};
+        var key = conv.character.name.trim().toLowerCase();
+        if (!state.characters[key]) state.characters[key] = cloneJsonData(conv.character);
+    }
+    state.activeConvId = conv.id;
+    persistState(true);
+    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+    if (typeof requestRender === 'function') requestRender('activeConvId');
+    if (typeof switchView === 'function') switchView('chat');
+    return conv;
+}
+
 function peekImportFileText(file, maxBytes) {
     var blob = file.slice(0, maxBytes);
     if (typeof blob.text === 'function') return blob.text();
@@ -27945,7 +28497,13 @@ async function importConversations(file) {
     var reader = new FileReader();
     reader.onload = function(ev) {
         try {
-            var data = JSON.parse(ev.target.result);
+            var rawText = ev.target.result;
+            if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
+                var importedChat = importSillyTavernJsonlText(rawText, file && file.name);
+                alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
+                return;
+            }
+            var data = JSON.parse(rawText);
             if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
 
             // 支持旧格式 (type: opentavern-export) 和新完整格式 (type: opentavern-full-export)
@@ -28679,6 +29237,59 @@ function parseCharacterEditorTags() {
     return tagsRaw ? tagsRaw.split(',').map(function(tag) { return tag.trim(); }).filter(Boolean) : [];
 }
 
+function collectCharacterEditorGreetings() {
+    var container = dom.charEditGreetingsList;
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    var rows = container.querySelectorAll('textarea[data-greeting-index]');
+    var out = [];
+    for (var i = 0; i < rows.length; i++) {
+        var value = String(rows[i].value || '').trim();
+        if (value) out.push(String(rows[i].value || ''));
+    }
+    return out;
+}
+
+function renderCharacterEditorGreetings(list) {
+    var container = dom.charEditGreetingsList;
+    if (!container) return;
+    var greetings = Array.isArray(list) ? list.slice() : [];
+    container.innerHTML = '';
+    if (typeof document === 'undefined' || !document.createElement) return;
+    greetings.forEach(function(text, index) {
+        var row = document.createElement('div');
+        row.className = 'char-greeting-row';
+        var ta = document.createElement('textarea');
+        ta.setAttribute('data-greeting-index', String(index));
+        ta.rows = 3;
+        ta.className = 'w-full px-3 py-2 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-y';
+        ta.value = text == null ? '' : String(text);
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'char-greeting-row__del';
+        del.setAttribute('data-greeting-remove', String(index));
+        del.setAttribute('aria-label', t('char_editor_alternate_greetings_delete'));
+        del.title = t('char_editor_alternate_greetings_delete');
+        del.textContent = '×';
+        del.addEventListener('click', function() {
+            var current = collectCharacterEditorGreetings();
+            current.splice(index, 1);
+            renderCharacterEditorGreetings(current);
+        });
+        row.appendChild(ta);
+        row.appendChild(del);
+        container.appendChild(row);
+    });
+}
+
+function collectCharacterEditorDepthPrompt() {
+    var text = dom.charEditDepthPrompt ? String(dom.charEditDepthPrompt.value || '').trim() : '';
+    if (!text) return null;
+    var depth = parseInt(dom.charEditDepthPromptDepth && dom.charEditDepthPromptDepth.value, 10);
+    if (!Number.isFinite(depth) || depth < 0) depth = 4;
+    var role = mapSillyTavernNoteRole(dom.charEditDepthPromptRole && dom.charEditDepthPromptRole.value);
+    return { prompt: String(dom.charEditDepthPrompt.value || ''), depth: depth, role: role };
+}
+
 function fillCharacterEditorForm(c) {
     var empty = !c;
     if (dom.charEditName) dom.charEditName.value = empty ? '' : (c.name || '');
@@ -28691,6 +29302,11 @@ function fillCharacterEditorForm(c) {
     if (dom.charEditSystemPrompt) dom.charEditSystemPrompt.value = empty ? '' : (c.system_prompt || '');
     if (dom.charEditPostHistory) dom.charEditPostHistory.value = empty ? '' : (c.post_history_instructions || '');
     if (dom.charEditCreatorNotes) dom.charEditCreatorNotes.value = empty ? '' : (c.creator_notes || '');
+    renderCharacterEditorGreetings(empty ? [] : (Array.isArray(c.alternate_greetings) ? c.alternate_greetings : []));
+    var depthPrompt = empty ? null : getCharacterDepthPrompt(c);
+    if (dom.charEditDepthPrompt) dom.charEditDepthPrompt.value = depthPrompt ? (depthPrompt.prompt || '') : '';
+    if (dom.charEditDepthPromptDepth) dom.charEditDepthPromptDepth.value = depthPrompt ? depthPrompt.depth : 4;
+    if (dom.charEditDepthPromptRole) dom.charEditDepthPromptRole.value = depthPrompt ? depthPrompt.role : 'system';
     if (dom.charEditRegexEnabled) {
         dom.charEditRegexEnabled.checked = !!(c && c.regexScriptsEnabled === true);
         dom.charEditRegexEnabled.disabled = !(c && typeof characterHasRegexScripts === 'function' && characterHasRegexScripts(c));
@@ -28737,6 +29353,10 @@ function openCharacterEditor(options) {
 
 function buildCharacterFromEditorForm(previous) {
     var base = previous && typeof previous === 'object' ? previous : {};
+    var extensions = isPlainObject(base.extensions) ? cloneJsonData(base.extensions) : {};
+    var depthPrompt = collectCharacterEditorDepthPrompt();
+    if (depthPrompt) extensions.depth_prompt = { prompt: depthPrompt.prompt, depth: depthPrompt.depth, role: depthPrompt.role };
+    else if (extensions && Object.prototype.hasOwnProperty.call(extensions, 'depth_prompt')) delete extensions.depth_prompt;
     return Object.assign({}, base, {
         name: ((dom.charEditName && dom.charEditName.value) || '').trim() || 'Unnamed',
         description: (dom.charEditDescription && dom.charEditDescription.value) || '',
@@ -28748,9 +29368,10 @@ function buildCharacterFromEditorForm(previous) {
         post_history_instructions: (dom.charEditPostHistory && dom.charEditPostHistory.value) || '',
         creator_notes: (dom.charEditCreatorNotes && dom.charEditCreatorNotes.value) || '',
         tags: parseCharacterEditorTags(),
-        alternate_greetings: Array.isArray(base.alternate_greetings) ? base.alternate_greetings.slice() : [],
+        alternate_greetings: collectCharacterEditorGreetings(),
         group_only_greetings: Array.isArray(base.group_only_greetings) ? base.group_only_greetings.slice() : [],
-        extensions: isPlainObject(base.extensions) ? cloneJsonData(base.extensions) : {},
+        depth_prompt: depthPrompt,
+        extensions: extensions,
         rawCard: base.rawCard ? cloneJsonData(base.rawCard) : null,
         regexScriptsEnabled: !!(dom.charEditRegexEnabled && dom.charEditRegexEnabled.checked),
         regexScriptsPromptEnabled: !!(dom.charEditRegexPromptEnabled && dom.charEditRegexPromptEnabled.checked)
@@ -28770,12 +29391,116 @@ function closeCharacterEditor() {
     if (dom.charEditorModal) dom.charEditorModal.classList.add('hidden');
 }
 
+function fillAuthorsNoteFields(prefix, note) {
+    note = normalizeAuthorsNote(note);
+    var enabled = document.getElementById(prefix + 'Enabled') || (prefix === 'authorsNote' ? dom.authorsNoteEnabled : dom.chatAuthorsNoteEnabled);
+    var text = document.getElementById(prefix + 'Text') || (prefix === 'authorsNote' ? dom.authorsNoteText : dom.chatAuthorsNoteText);
+    var position = document.getElementById(prefix + 'Position') || (prefix === 'authorsNote' ? dom.authorsNotePosition : dom.chatAuthorsNotePosition);
+    var depth = document.getElementById(prefix + 'Depth') || (prefix === 'authorsNote' ? dom.authorsNoteDepth : dom.chatAuthorsNoteDepth);
+    var role = document.getElementById(prefix + 'Role') || (prefix === 'authorsNote' ? dom.authorsNoteRole : dom.chatAuthorsNoteRole);
+    var interval = document.getElementById(prefix + 'Interval') || (prefix === 'authorsNote' ? dom.authorsNoteInterval : dom.chatAuthorsNoteInterval);
+    if (enabled) enabled.checked = note.enabled !== false;
+    if (text) text.value = note.text || '';
+    if (position) position.value = note.position || 'after';
+    if (depth) depth.value = note.depth;
+    if (role) role.value = note.role || 'system';
+    if (interval) interval.value = note.interval;
+}
+
+function readAuthorsNoteFields(prefix) {
+    var enabled = document.getElementById(prefix + 'Enabled');
+    var text = document.getElementById(prefix + 'Text');
+    var position = document.getElementById(prefix + 'Position');
+    var depth = document.getElementById(prefix + 'Depth');
+    var role = document.getElementById(prefix + 'Role');
+    var interval = document.getElementById(prefix + 'Interval');
+    return normalizeAuthorsNote({
+        enabled: enabled ? !!enabled.checked : true,
+        text: text ? text.value : '',
+        position: position ? position.value : 'after',
+        depth: depth ? depth.value : 4,
+        role: role ? role.value : 'system',
+        interval: interval ? interval.value : 1
+    });
+}
+
+function fillSettingsAuthorsNoteForm() {
+    fillAuthorsNoteFields('authorsNote', ensureAuthorsNoteSettings());
+}
+
+function readSettingsAuthorsNoteForm() {
+    if (!state.settings) return;
+    state.settings.authorsNote = readAuthorsNoteFields('authorsNote');
+}
+
+function renderAuthorsNoteStatus() {
+    var el = dom.authorsNoteStatus;
+    if (!el) return;
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var custom = !!(conv && conv.authorsNote);
+    el.classList.remove('hidden');
+    el.textContent = custom ? t('authors_note_status_custom') : t('authors_note_status_default');
+}
+
+function openAuthorsNoteDialog() {
+    var conv = getActiveConv();
+    if (!conv) {
+        if (typeof newConversation === 'function') newConversation();
+        conv = getActiveConv();
+    }
+    if (!conv) return;
+    var note = getChatAuthorsNote(conv) || ensureAuthorsNoteSettings();
+    fillAuthorsNoteFields('chatAuthorsNote', note);
+    if (dom.authorsNoteDialogHint) {
+        dom.authorsNoteDialogHint.textContent = conv.authorsNote
+            ? t('authors_note_dialog_hint')
+            : t('authors_note_dialog_hint');
+    }
+    var dialog = dom.authorsNoteDialog;
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else {
+        dialog.setAttribute('open', '');
+        dialog.classList.add('is-fallback-open');
+    }
+}
+
+function closeAuthorsNoteDialog() {
+    var dialog = dom.authorsNoteDialog;
+    if (!dialog) return;
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else {
+        dialog.removeAttribute('open');
+        dialog.classList.remove('is-fallback-open');
+    }
+}
+
+function saveAuthorsNoteFromDialog() {
+    var conv = getActiveConv();
+    if (!conv) return;
+    conv.authorsNote = readAuthorsNoteFields('chatAuthorsNote');
+    conv.updated = Date.now();
+    if (conv._wiCache) conv._wiCache = null;
+    persistState();
+    renderAuthorsNoteStatus();
+    closeAuthorsNoteDialog();
+}
+
+function resetAuthorsNoteToDefault() {
+    var conv = getActiveConv();
+    if (!conv) return;
+    delete conv.authorsNote;
+    conv.updated = Date.now();
+    if (conv._wiCache) conv._wiCache = null;
+    persistState();
+    fillAuthorsNoteFields('chatAuthorsNote', ensureAuthorsNoteSettings());
+    renderAuthorsNoteStatus();
+}
+
 async function saveCharacterEdits() {
     if (charEditorMode === 'create') {
         var created = buildCharacterFromEditorForm({});
-        created.alternate_greetings = [];
         created.group_only_greetings = [];
-        created.extensions = {};
         created.rawCard = null;
         created.regexScriptsEnabled = false;
         created.regexScriptsPromptEnabled = false;
@@ -28859,6 +29584,13 @@ function buildCharacterCardForExport(conv) {
     data.group_only_greetings = Array.isArray(c.group_only_greetings) ? c.group_only_greetings.slice() : [];
     if (Array.isArray(c.assets)) data.assets = cloneJsonData(c.assets);
     data.extensions = isPlainObject(c.extensions) ? cloneJsonData(c.extensions) : (isPlainObject(data.extensions) ? data.extensions : {});
+    var exportedDepth = getCharacterDepthPrompt(c);
+    if (exportedDepth) {
+        if (!isPlainObject(data.extensions)) data.extensions = {};
+        data.extensions.depth_prompt = { prompt: exportedDepth.prompt, depth: exportedDepth.depth, role: exportedDepth.role };
+    } else if (isPlainObject(data.extensions) && Object.prototype.hasOwnProperty.call(data.extensions, 'depth_prompt')) {
+        delete data.extensions.depth_prompt;
+    }
 
     var characterBook = getCharacterBookForExport(conv);
     if (characterBook) {
@@ -28908,6 +29640,10 @@ function updateInputState() {
     var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating;
     dom.messageInput.disabled = !canSend || state.isGenerating;
     dom.sendBtn.disabled = !canSend || state.isGenerating;
+    if (dom.impersonateBtn) {
+        dom.impersonateBtn.disabled = !canSend || state.isGenerating;
+        dom.impersonateBtn.classList.toggle('hidden', state.isGenerating);
+    }
     if (dom.charManageBtn) {
         dom.charManageBtn.disabled = state.isGenerating;
         dom.charManageBtn.classList.toggle('opacity-40', state.isGenerating);
@@ -33344,6 +34080,107 @@ function editMessage(actualIdx, triggerBtn) {
     ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
+function getImpersonationInstructionText() {
+    var preset = typeof ensureSillyTavernPresetSettings === 'function' ? ensureSillyTavernPresetSettings() : null;
+    var custom = preset && String(preset.impersonationPrompt || '').trim();
+    if (custom) return custom;
+    var lang = (state.settings && state.settings.lang) || 'zh-CN';
+    if (lang === 'en') {
+        return '[Write {{user}}\'s next message from {{user}}\'s point of view, using the chat history as a style guide. Do not write as {{char}} or the system. Output only {{user}}\'s message.]';
+    }
+    if (lang === 'zh-TW') {
+        return '[請以 {{user}} 的視角寫出下一則訊息，風格需符合目前對話。不要寫成 {{char}} 或系統。只輸出 {{user}} 的內容。]';
+    }
+    return '[请以 {{user}} 的视角写出下一则消息，风格需符合当前对话。不要写成 {{char}} 或系统。只输出 {{user}} 的内容。]';
+}
+
+function buildMessagesForImpersonate(hint) {
+    var messages = buildMessagesForAPI('impersonate');
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var character = conv && (typeof isGroupChat === 'function' && isGroupChat(conv)
+        ? (typeof getCurrentSpeakerCharacter === 'function' ? getCurrentSpeakerCharacter(conv) : conv.character)
+        : conv.character);
+    var charName = character && character.name ? character.name : 'Assistant';
+    var userName = (state && state.settings && state.settings.userName) || 'User';
+    var instruction = replacePlaceholders(getImpersonationInstructionText(), charName, userName, { conv: conv });
+    if (hint && String(hint).trim()) {
+        instruction += '\n\n' + (state.settings.lang === 'en'
+            ? 'Optional hint from the user (do not copy verbatim unless it already reads as {{user}}):\n'
+            : (state.settings.lang === 'zh-TW' ? '使用者提示（不要原樣照抄，除非它已經是 {{user}} 的口吻）：\n' : '用户提示（不要原样照抄，除非它已经是 {{user}} 的口吻）：\n')) + String(hint).trim();
+        instruction = replacePlaceholders(instruction, charName, userName, { conv: conv });
+    }
+    messages.push({ role: 'system', content: instruction });
+    return messages;
+}
+
+function impersonateUser() {
+    if (state.isGenerating) return;
+    var conv = getActiveConv();
+    if (!conv) return;
+    var hint = dom.messageInput ? String(dom.messageInput.value || '').trim() : '';
+    state.isGenerating = true;
+    appStore.notify('isGenerating');
+    if (typeof emitTavernEvent === 'function') {
+        emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id, type: 'impersonate' });
+    }
+
+    var start = function() {
+        var messages;
+        try {
+            messages = buildMessagesForImpersonate(hint);
+        } catch (err) {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            updateInputState();
+            alert('Error: ' + (err.message || err));
+            return;
+        }
+        streamChatWithMessages(
+            messages,
+            function onToken(token, fullContent) {
+                if (!dom.messageInput) return;
+                dom.messageInput.value = fullContent || '';
+                dom.messageInput.style.height = 'auto';
+                dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
+            },
+            function onComplete(fullContent) {
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                if (dom.messageInput) {
+                    var text = String(fullContent || '').trim();
+                    if (!text) text = hint;
+                    dom.messageInput.value = text;
+                    dom.messageInput.style.height = 'auto';
+                    dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
+                    try { dom.messageInput.focus(); } catch (_) {}
+                }
+                if (typeof emitTavernEvent === 'function') {
+                    emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: conv.id, type: 'impersonate' });
+                }
+                updateInputState();
+            },
+            function onError(err) {
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                updateInputState();
+                alert('Error: ' + (err.message || err));
+            }
+        );
+        updateInputState();
+    };
+
+    if (isWebLLMBackend()) {
+        ensureWebLLMEngine(getWebLLMModelId()).then(start).catch(function(e) {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            updateInputState();
+            alert('Error: ' + (e.message || e));
+        });
+    } else {
+        start();
+    }
+}
+
 // ==================== Send Message ====================
 function sendMessage() {
     if (state.isGenerating) return;
@@ -33451,6 +34288,7 @@ function bindEvents() {
     }
 
     dom.sendBtn.addEventListener('click', sendMessage);
+    if (dom.impersonateBtn) dom.impersonateBtn.addEventListener('click', impersonateUser);
     if (dom.charManageBtn) {
         dom.charManageBtn.addEventListener('click', showConversationCharactersManager);
     }
@@ -33676,6 +34514,30 @@ function bindEvents() {
             if (!this.checked) dom.charEditRegexPromptEnabled.checked = false;
         });
     }
+    if (dom.charEditGreetingAddBtn) {
+        dom.charEditGreetingAddBtn.addEventListener('click', function() {
+            var current = collectCharacterEditorGreetings();
+            current.push('');
+            renderCharacterEditorGreetings(current);
+            var list = dom.charEditGreetingsList;
+            if (list) {
+                var areas = list.querySelectorAll('textarea');
+                var last = areas[areas.length - 1];
+                if (last && typeof last.focus === 'function') last.focus();
+            }
+        });
+    }
+    if (dom.authorsNoteBtn) dom.authorsNoteBtn.addEventListener('click', openAuthorsNoteDialog);
+    if (dom.authorsNoteDialogCloseBtn) {
+        dom.authorsNoteDialogCloseBtn.addEventListener('click', function(e) {
+            if (!dom.authorsNoteDialog || typeof dom.authorsNoteDialog.close !== 'function' || !dom.authorsNoteDialog.open) {
+                e.preventDefault();
+                closeAuthorsNoteDialog();
+            }
+        });
+    }
+    if (dom.authorsNoteSaveBtn) dom.authorsNoteSaveBtn.addEventListener('click', saveAuthorsNoteFromDialog);
+    if (dom.authorsNoteResetBtn) dom.authorsNoteResetBtn.addEventListener('click', resetAuthorsNoteToDefault);
 
     // Conversation export all
     dom.exportAllBtn.addEventListener('click', exportAllConversations);
@@ -33942,6 +34804,7 @@ function bindEvents() {
         dom.userName.value = state.settings.userName;
         dom.systemPrompt.value = state.settings.systemPrompt;
         if (dom.postHistoryInstructions) dom.postHistoryInstructions.value = state.settings.postHistoryInstructions || '';
+        if (typeof fillSettingsAuthorsNoteForm === 'function') fillSettingsAuthorsNoteForm();
         if (dom.twoStageEnabled) dom.twoStageEnabled.checked = !!state.settings.twoStageEnabled;
         if (dom.twoStageTemperature) dom.twoStageTemperature.value = state.settings.twoStageTemperature;
         if (dom.twoStageTempVal) dom.twoStageTempVal.textContent = state.settings.twoStageTemperature;
@@ -34349,6 +35212,7 @@ function bindEvents() {
         state.settings.userName = dom.userName.value.trim() || 'User';
         state.settings.systemPrompt = dom.systemPrompt.value.trim();
         if (dom.postHistoryInstructions) state.settings.postHistoryInstructions = dom.postHistoryInstructions.value.trim();
+        if (typeof readSettingsAuthorsNoteForm === 'function') readSettingsAuthorsNoteForm();
         if (dom.twoStageEnabled) state.settings.twoStageEnabled = !!dom.twoStageEnabled.checked;
         if (dom.twoStageTemperature) state.settings.twoStageTemperature = Number.isFinite(parseFloat(dom.twoStageTemperature.value)) ? parseFloat(dom.twoStageTemperature.value) : 0.3;
         if (dom.twoStageTopP) state.settings.twoStageTopP = Number.isFinite(parseFloat(dom.twoStageTopP.value)) ? parseFloat(dom.twoStageTopP.value) : 0.85;
@@ -35164,6 +36028,7 @@ async function init() {
         dom.messageInput.disabled = false;
         dom.sendBtn.disabled = false;
     }
+    if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
 
     // Migrate empty active conversation with character's first_mes
     var conv = getActiveConv();

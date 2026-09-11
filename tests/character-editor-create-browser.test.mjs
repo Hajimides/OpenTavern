@@ -71,7 +71,14 @@ try {
     await page.locator('#myCardsGrid').getByText('导入角色卡', { exact: true }).click();
     await page.locator('#importModal:not(.hidden)').waitFor({ timeout: 8000 });
     await page.locator('#importFileInput').setInputFiles(path.join(root, 'tests', 'fixtures', 'phase0-card-v3.json'));
-    await dismissGlassDialogs(page, 4);
+    await page.waitForFunction(() => {
+        const grid = document.getElementById('myCardsGrid');
+        const dialog = document.getElementById('appDialogModal');
+        const hasCard = !!(grid && /Phase Zero/.test(grid.textContent || ''));
+        const dialogOpen = !!(dialog && !dialog.classList.contains('hidden'));
+        return hasCard || dialogOpen;
+    }, null, { timeout: 15000 });
+    await dismissGlassDialogs(page, 6);
 
     await page.locator('#myCardsGrid').getByText('Phase Zero', { exact: false }).first().waitFor({ state: 'visible', timeout: 15000 });
 
@@ -102,6 +109,8 @@ try {
     assert.equal(fieldValues.systemPrompt, '', 'Create mode must not preload system prompt');
     assert.equal(fieldValues.postHistory, '', 'Create mode must not preload post-history');
     assert.equal(fieldValues.creatorNotes, '', 'Create mode must not preload creator notes');
+    assert.equal(await page.locator('#charEditGreetingsList textarea').count(), 0, 'Create mode must start with no alternate greetings');
+    assert.equal(await page.locator('#charEditDepthPrompt').inputValue(), '');
     assert.match(fieldValues.title, /创建新角色|New Character/);
 
     await page.fill('#charEditName', 'Blank Hero');
@@ -119,6 +128,8 @@ try {
     await page.locator('#charEditorModal:not(.hidden)').waitFor({ timeout: 8000 });
     assert.equal(await page.locator('#charEditName').inputValue(), 'Phase Zero');
     assert.equal(await page.locator('#charEditDescription').inputValue(), 'Original description');
+    assert.equal(await page.locator('#charEditGreetingsList textarea').count(), 2);
+    assert.equal(await page.locator('#charEditDepthPrompt').inputValue(), 'Keep the lantern lit.');
     assert.match(await page.locator('#charEditorModal h2').innerText(), /编辑角色卡|Edit Character Card/);
 
     console.log('character-editor-create-browser: all assertions passed');
