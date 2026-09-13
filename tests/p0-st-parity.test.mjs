@@ -140,6 +140,9 @@ assert.match(instruction, /\{\{user\}\}/);
 assert.match(instruction, /\{\{char\}\}/);
 
 assert.match(source, /id="impersonateBtn"/);
+assert.match(source, /id="showImpersonateBtn"/);
+assert.match(source, /showImpersonateBtn:\s*false/);
+assert.match(source, /impersonateBtn\.classList\.toggle\('hidden', !showImpersonate \|\| state\.isGenerating\)/);
 assert.match(source, /id="authorsNoteDialog"/);
 assert.match(source, /id="charEditGreetingsList"/);
 assert.match(source, /id="charEditDepthPrompt"/);
