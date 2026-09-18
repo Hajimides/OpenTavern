@@ -3338,6 +3338,23 @@ body.theme-momotalk .continue-btn:hover {
                         <option value="max" data-i18n="settings_reasoning_effort_max">max</option>
                     </select>
                 </div>
+                <div class="flex items-center justify-between gap-3 mt-3">
+                    <div class="min-w-0 flex-1">
+                        <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_thinking_label">发送 thinking</label>
+                        <p class="text-[10px] text-zinc-600 mt-0.5 break-words" data-i18n="settings_thinking_hint">开启后会在聊天和总结请求中附带 thinking: { type: "enabled" / "disabled" }。不支持该字段的接口可能忽略或报错。</p>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                        <input type="checkbox" id="thinkingEnabled" class="sr-only peer">
+                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                    </label>
+                </div>
+                <div id="thinkingDetails" class="settings-detail-region hidden">
+                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" for="thinkingType" data-i18n="settings_thinking_type">思考类型</label>
+                    <select id="thinkingType" class="w-full mt-1.5 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                        <option value="enabled" data-i18n="settings_thinking_type_enabled" selected>enabled</option>
+                        <option value="disabled" data-i18n="settings_thinking_type_disabled">disabled</option>
+                    </select>
+                </div>
             </div>
             <div class="st-preset-manager" aria-labelledby="stPresetManagerTitle">
                 <div class="st-preset-manager__head">
@@ -3438,7 +3455,16 @@ body.theme-momotalk .continue-btn:hover {
                     <input id="summaryMaxWords" type="number" min="0" max="10000" step="50" value="0" class="w-24 px-2 py-1.5 glass rounded-lg text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
                     <span class="text-xs text-zinc-500">字</span>
                 </div>
-                <p class="mt-1 text-[10px] text-zinc-500">0为不限制（内部请求约6k token输出预算）。设置数值时会在总结提示末尾追加字数约束。若填写自定义总结提示词，将覆盖内置基础提示词。过长片段仍可能受模型输出上限影响，建议搭配阈值使用或选支持长输出的模型。</p>
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_summary_max_words_hint">0为不限制（内部请求 32768 token 输出预算）。设置数值时会在总结提示末尾追加字数约束。若填写自定义总结提示词，将覆盖内置基础提示词。过长片段仍可能受模型输出上限影响，建议搭配阈值使用或选支持长输出的模型。</p>
+            </div>
+
+            <div class="mt-3">
+                <div class="flex items-center justify-between mb-1">
+                    <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_summary_temperature">总结 Temperature</label>
+                    <span id="summaryTempVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0.3</span>
+                </div>
+                <input type="range" id="summaryTemperature" min="0" max="2" step="0.05" value="0.3" class="w-full">
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_summary_temperature_hint">只影响总结请求。默认 0.3，偏低更稳定；调高更有变化，也可能偏离结构。</p>
             </div>
 
             <div class="mt-3">
@@ -5942,6 +5968,11 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_thinking_label: '发送 thinking',
+        settings_thinking_hint: '开启后会在聊天和总结请求中附带 thinking: { type: "enabled" / "disabled" }。不支持该字段的接口可能忽略或报错。',
+        settings_thinking_type: '思考类型',
+        settings_thinking_type_enabled: 'enabled',
+        settings_thinking_type_disabled: 'disabled',
         cot_block_title: '思考过程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二阶段',
@@ -6125,6 +6156,9 @@ var i18n = {
         summary_truncated_warning: '【注意：总结因模型输出上限或输入过长被截断。建议：1) 调高“总结字数限制” 2) 使用支持长输出的模型（如 deepseek-chat） 3) 手动总结时减小轮数/范围】',
         settings_summary_threshold: '自动总结触发阈值（对话气泡数）',
         settings_summary_max_words: '总结字数限制（0为不限制）',
+        settings_summary_max_words_hint: '0为不限制（内部请求 32768 token 输出预算）。设置数值时会在总结提示末尾追加字数约束。若填写自定义总结提示词，将覆盖内置基础提示词。过长片段仍可能受模型输出上限影响，建议搭配阈值使用或选支持长输出的模型。',
+        settings_summary_temperature: '总结 Temperature',
+        settings_summary_temperature_hint: '只影响总结请求。默认 0.3，偏低更稳定；调高更有变化，也可能偏离结构。',
         settings_summary_prompt_style: '总结提示词模式',
         summary_prompt_style_standard: '标准',
         summary_prompt_style_relaxed: '宽松',
@@ -6683,6 +6717,11 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_thinking_label: '傳送 thinking',
+        settings_thinking_hint: '開啟後會在聊天和總結請求中附帶 thinking: { type: "enabled" / "disabled" }。不支援該欄位的介面可能忽略或報錯。',
+        settings_thinking_type: '思考類型',
+        settings_thinking_type_enabled: 'enabled',
+        settings_thinking_type_disabled: 'disabled',
         cot_block_title: '思考過程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二階段',
@@ -6866,6 +6905,9 @@ var i18n = {
         summary_truncated_warning: '【注意：總結因模型輸出上限或輸入過長被截斷。建議：1) 調高「總結字數限制」 2) 使用支援長輸出的模型（如 deepseek-chat） 3) 手動總結時減小輪數/範圍】',
         settings_summary_threshold: '自動總結觸發閾值（對話氣泡數）',
         settings_summary_max_words: '總結字數限制（0為不限制）',
+        settings_summary_max_words_hint: '0為不限制（內部請求 32768 token 輸出預算）。設定數值時會在總結提示末尾追加字數約束。若填寫自訂總結提示詞，將覆蓋內建基礎提示詞。過長片段仍可能受模型輸出上限影響，建議搭配閾值使用或選支援長輸出的模型。',
+        settings_summary_temperature: '總結 Temperature',
+        settings_summary_temperature_hint: '只影響總結請求。預設 0.3，偏低更穩定；調高更有變化，也可能偏離結構。',
         settings_summary_prompt_style: '總結提示詞模式',
         summary_prompt_style_standard: '標準',
         summary_prompt_style_relaxed: '寬鬆',
@@ -7377,6 +7419,11 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_thinking_label: 'Send thinking',
+        settings_thinking_hint: 'When enabled, chat and summary requests include thinking: { type: "enabled" / "disabled" }. Some APIs may ignore the field or reject it.',
+        settings_thinking_type: 'Thinking type',
+        settings_thinking_type_enabled: 'enabled',
+        settings_thinking_type_disabled: 'disabled',
         cot_block_title: 'Thinking',
         prompt_stage_main: 'Main',
         prompt_stage_second: 'Stage Two',
@@ -7560,6 +7607,9 @@ var i18n = {
         summary_truncated_warning: '[Note: Summary truncated due to model output cap or very long input. Suggestions: 1) Raise "Summary word limit" 2) Use a model good at long outputs (e.g. deepseek-chat) 3) For manual summary, reduce turns/range]',
         settings_summary_threshold: 'Auto-Summarize Trigger Threshold (chat bubbles)',
         settings_summary_max_words: 'Summary Word Count Limit (0 = unlimited)',
+        settings_summary_max_words_hint: '0 = unlimited (internal request uses a 32768-token output budget). A numeric limit is appended to the summary prompt. A custom summary prompt overrides the built-in one. Very long segments may still hit the model output cap; use the threshold or a long-output model.',
+        settings_summary_temperature: 'Summary Temperature',
+        settings_summary_temperature_hint: 'Applies only to summary requests. Default 0.3 is more stable; higher values vary more and may drift from the required format.',
         settings_summary_prompt_style: 'Summary prompt style',
         summary_prompt_style_standard: 'Standard',
         summary_prompt_style_relaxed: 'Relaxed',
@@ -10839,6 +10889,8 @@ function defaultSettings() {
         showCotEnabled: true,
         reasoningEffortEnabled: false,
         reasoningEffort: 'medium',
+        thinkingEnabled: false,
+        thinkingType: 'enabled',
         cotMode: 'auto',
         userDescription: '',
         userPersonas: [],
@@ -10851,6 +10903,7 @@ function defaultSettings() {
         autoSummarizeOnReply: false,
         summaryThreshold: 12,
         summaryMaxWords: 0,
+        summaryTemperature: 0.3,
         summaryPrompt: '',
         summaryPromptStyle: 'relaxed',
         // World Info (World Book) budget control — default off (opt-in)
@@ -13537,6 +13590,7 @@ async function initState() {
         state.settings.showCotEnabled = true;
     }
     if (typeof ensureReasoningEffortSettings === 'function') ensureReasoningEffortSettings();
+    if (typeof ensureThinkingSettings === 'function') ensureThinkingSettings();
     if (typeof ensureUserPersonas === 'function') {
         var hadUserPersonas = Array.isArray(state.settings.userPersonas) && state.settings.userPersonas.length > 0;
         ensureUserPersonas();
@@ -13555,6 +13609,7 @@ async function initState() {
         state.settings.summaryPrompt = '';
     }
     state.settings.summaryPromptStyle = normalizeSummaryPromptStyle(state.settings.summaryPromptStyle);
+    if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
 
     // 启动时应用已保存的界面主题
     if (typeof applyUiTheme === 'function') {
@@ -20970,6 +21025,41 @@ function applyReasoningEffortToPayload(payload, settings, requestOptions) {
     return payload;
 }
 
+function normalizeThinkingType(value) {
+    var v = String(value || '').trim().toLowerCase();
+    return v === 'disabled' ? 'disabled' : 'enabled';
+}
+
+function ensureThinkingSettings() {
+    if (!state.settings) state.settings = defaultSettings();
+    if (typeof state.settings.thinkingEnabled !== 'boolean') {
+        state.settings.thinkingEnabled = false;
+    }
+    state.settings.thinkingType = normalizeThinkingType(state.settings.thinkingType);
+    return state.settings;
+}
+
+function resolveThinkingTypeForRequest(settings, requestOptions) {
+    settings = settings || {};
+    requestOptions = requestOptions || {};
+    var enabled = requestOptions.thinkingEnabled != null
+        ? !!requestOptions.thinkingEnabled
+        : !!settings.thinkingEnabled;
+    if (!enabled) return '';
+    if (requestOptions.thinkingType != null && String(requestOptions.thinkingType).trim() !== '') {
+        return normalizeThinkingType(requestOptions.thinkingType);
+    }
+    return normalizeThinkingType(settings.thinkingType);
+}
+
+function applyThinkingToPayload(payload, settings, requestOptions) {
+    if (!payload || typeof payload !== 'object') return payload;
+    var type = resolveThinkingTypeForRequest(settings, requestOptions);
+    if (type) payload.thinking = { type: type };
+    else delete payload.thinking;
+    return payload;
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
     var preset = ensureSillyTavernPresetSettings();
@@ -21019,6 +21109,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         stream: useStream
     };
     applyReasoningEffortToPayload(payload, settings, requestOptions);
+    applyThinkingToPayload(payload, settings, requestOptions);
     function applyStreamPayloadFlags(streamOn) {
         payload.stream = !!streamOn;
         if (payload.stream && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
@@ -23095,6 +23186,30 @@ function setSummaryPromptStyle(style, persistNow) {
     if (persistNow && typeof persistState === 'function') persistState(true);
 }
 
+function resolveSummaryMaxTokens(settings) {
+    settings = settings || {};
+    var maxWords = parseInt(settings.summaryMaxWords, 10) || 0;
+    if (maxWords > 0) {
+        var tokens = Math.max(1536, Math.ceil(maxWords * 1.8) + 256);
+        return tokens > 32768 ? 32768 : tokens;
+    }
+    return 32768;
+}
+
+function normalizeSummaryTemperature(value) {
+    var n = typeof value === 'number' ? value : parseFloat(value);
+    if (!Number.isFinite(n)) return 0.3;
+    if (n < 0) return 0;
+    if (n > 2) return 2;
+    return n;
+}
+
+function ensureSummaryRequestSettings() {
+    if (!state.settings) state.settings = defaultSettings();
+    state.settings.summaryTemperature = normalizeSummaryTemperature(state.settings.summaryTemperature);
+    return state.settings;
+}
+
 function generateSummary(messages, callback) {
     var settings = state.settings;
 
@@ -23111,20 +23226,8 @@ function generateSummary(messages, callback) {
 
     var lang = settings.lang || 'zh-CN';
     var summaryPrompt = buildSummarySystemPrompt(settings);
-    var maxWords = parseInt(settings.summaryMaxWords) || 0;
-
-    // 【关键修复 - 总结截断】动态 max_tokens 预算
-    // - 用户设 0（无限制）时，以前硬编码 1024 导致即使“无限制”也极易被截断。
-    // - 现在无限制给 6144 token 宽裕预算（现代兼容模型如 DeepSeek 通常支持 4k~8k+ 输出）。
-    // - 有限制时更慷慨估算（1.8x + 余量），上限放宽到 8192。
-    // - 宽松模式保留原 jailbreak 风格提示词；标准模式使用不含越狱前缀的内置提示词。
-    var effectiveMaxTokens;
-    if (maxWords > 0) {
-        effectiveMaxTokens = Math.max(1536, Math.ceil(maxWords * 1.8) + 256);
-        if (effectiveMaxTokens > 32768) effectiveMaxTokens = 32768;
-    } else {
-        effectiveMaxTokens = 6144; // 无限制时的默认高预算，足以容纳完整5段结构总结
-    }
+    var effectiveMaxTokens = resolveSummaryMaxTokens(settings);
+    var summaryTemperature = normalizeSummaryTemperature(settings.summaryTemperature);
 
     var transcript = messages.map(function(m, i) {
         var label = m.role === 'user'
@@ -23153,13 +23256,14 @@ function generateSummary(messages, callback) {
         model: model,
         messages: summaryMessages,
         max_tokens: effectiveMaxTokens,
-        temperature: 0.3,
+        temperature: summaryTemperature,
         stream: true
     };
     if (!shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)) {
         summaryPayload.stream_options = { include_usage: true };
     }
     applyReasoningEffortToPayload(summaryPayload, settings);
+    applyThinkingToPayload(summaryPayload, settings);
 
     function requestSummary(payload) {
         return fetch(endpoint, {
@@ -23195,10 +23299,11 @@ function generateSummary(messages, callback) {
                 model: model,
                 messages: summaryMessages,
                 max_tokens: effectiveMaxTokens,
-                temperature: 0.3,
+                temperature: summaryTemperature,
                 stream: false
             };
             applyReasoningEffortToPayload(fallback, settings);
+            applyThinkingToPayload(fallback, settings);
             return requestSummary(fallback);
         }
         throw err;
@@ -27351,7 +27456,7 @@ function cacheDom() {
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
-        'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','authorsNoteEnabled','authorsNoteText','authorsNotePosition','authorsNoteDepth','authorsNoteRole','authorsNoteInterval','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','userDescription',
+        'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','authorsNoteEnabled','authorsNoteText','authorsNotePosition','authorsNoteDepth','authorsNoteRole','authorsNoteInterval','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','thinkingEnabled','thinkingType','userDescription',
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
@@ -27380,7 +27485,7 @@ function cacheDom() {
         'modeRecentBtn','modeRangeBtn','modeRecentPanel','modeRangePanel',
         'summaryRecentTurns','rangeStart','rangeEnd','previewRangeBtn','rangePreview',
         'summaryGenerateBtn','summaryManagerStatus',
-        'summaryEnabled', 'summaryThreshold', 'summaryThresholdVal', 'summaryThresholdWarning', 'summaryMaxWords', 'summaryPrompt',
+        'summaryEnabled', 'summaryThreshold', 'summaryThresholdVal', 'summaryThresholdWarning', 'summaryMaxWords', 'summaryTemperature', 'summaryTempVal', 'summaryPrompt',
         'summaryPromptStyleStandard', 'summaryPromptStyleRelaxed',
         'mgrSummaryPromptStyleStandard', 'mgrSummaryPromptStyleRelaxed',
         'hamburgerBtn','sidebarCloseBtn','sidebarBackdrop','libraryHamburgerBtn',
@@ -27527,11 +27632,13 @@ function ensureSillyTavernPresetSettings() {
     if (typeof state.settings.requestCotEnabled !== 'boolean') state.settings.requestCotEnabled = true;
     if (typeof state.settings.showCotEnabled !== 'boolean') state.settings.showCotEnabled = true;
     if (typeof ensureReasoningEffortSettings === 'function') ensureReasoningEffortSettings();
+    if (typeof ensureThinkingSettings === 'function') ensureThinkingSettings();
     if (typeof state.settings.ollamaCompatMode !== 'boolean') state.settings.ollamaCompatMode = false;
     if (typeof state.settings.postHistoryInstructions !== 'string') state.settings.postHistoryInstructions = '';
     if (typeof state.settings.twoStagePostHistoryInstructions !== 'string') state.settings.twoStagePostHistoryInstructions = '';
     if (typeof state.settings.summaryPrompt !== 'string') state.settings.summaryPrompt = '';
     state.settings.summaryPromptStyle = normalizeSummaryPromptStyle(state.settings.summaryPromptStyle);
+    if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
     if (!state.settings.sillyTavernPreset || typeof state.settings.sillyTavernPreset !== 'object') {
         state.settings.sillyTavernPreset = defaultSillyTavernPreset();
     }
@@ -34996,7 +35103,8 @@ function bindEvents() {
             [dom.twoStageEnabled, document.getElementById('twoStageSettingsDetails')],
             [dom.comfyEnabled, document.getElementById('comfySettingsDetails')],
             [dom.streamTextAnimEnabled, document.getElementById('streamTextAnimDetails')],
-            [dom.reasoningEffortEnabled, document.getElementById('reasoningEffortDetails')]
+            [dom.reasoningEffortEnabled, document.getElementById('reasoningEffortDetails')],
+            [dom.thinkingEnabled, document.getElementById('thinkingDetails')]
         ];
         pairs.forEach(function(pair) {
             if (!pair[0] || !pair[1]) return;
@@ -35197,8 +35305,11 @@ function bindEvents() {
         if (dom.requestCotEnabled) dom.requestCotEnabled.checked = state.settings.requestCotEnabled !== false;
         if (dom.showCotEnabled) dom.showCotEnabled.checked = state.settings.showCotEnabled !== false;
         if (typeof ensureReasoningEffortSettings === 'function') ensureReasoningEffortSettings();
+        if (typeof ensureThinkingSettings === 'function') ensureThinkingSettings();
         if (dom.reasoningEffortEnabled) dom.reasoningEffortEnabled.checked = !!state.settings.reasoningEffortEnabled;
         if (dom.reasoningEffort) dom.reasoningEffort.value = normalizeReasoningEffortLevel(state.settings.reasoningEffort);
+        if (dom.thinkingEnabled) dom.thinkingEnabled.checked = !!state.settings.thinkingEnabled;
+        if (dom.thinkingType) dom.thinkingType.value = normalizeThinkingType(state.settings.thinkingType);
         if (dom.restoreTwoStagePromptBtn && dom.twoStageSystemPrompt) {
             dom.restoreTwoStagePromptBtn.onclick = function() {
                 dom.twoStageSystemPrompt.value = DEFAULT_TWO_STAGE_PROMPT;
@@ -35237,6 +35348,11 @@ function bindEvents() {
             dom.summaryMaxWords.addEventListener('input', function() {
                 state.settings.summaryMaxWords = parseInt(this.value) || 0;
             });
+        }
+        if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
+        if (dom.summaryTemperature) {
+            dom.summaryTemperature.value = state.settings.summaryTemperature;
+            if (dom.summaryTempVal) dom.summaryTempVal.textContent = state.settings.summaryTemperature;
         }
         if (dom.summaryPrompt) dom.summaryPrompt.value = state.settings.summaryPrompt || '';
         applySummaryPromptStyleUi(state.settings.summaryPromptStyle);
@@ -35610,6 +35726,8 @@ function bindEvents() {
         if (dom.showCotEnabled) state.settings.showCotEnabled = !!dom.showCotEnabled.checked;
         if (dom.reasoningEffortEnabled) state.settings.reasoningEffortEnabled = !!dom.reasoningEffortEnabled.checked;
         if (dom.reasoningEffort) state.settings.reasoningEffort = normalizeReasoningEffortLevel(dom.reasoningEffort.value);
+        if (dom.thinkingEnabled) state.settings.thinkingEnabled = !!dom.thinkingEnabled.checked;
+        if (dom.thinkingType) state.settings.thinkingType = normalizeThinkingType(dom.thinkingType.value);
         if (dom.userDescription) state.settings.userDescription = dom.userDescription.value.trim();
         if (typeof getActiveUserPersona === 'function') {
             var closingPersona = getActiveUserPersona();
@@ -35626,6 +35744,9 @@ function bindEvents() {
         }
         if (dom.summaryMaxWords) {
             state.settings.summaryMaxWords = parseInt(dom.summaryMaxWords.value) || 0;
+        }
+        if (dom.summaryTemperature) {
+            state.settings.summaryTemperature = normalizeSummaryTemperature(dom.summaryTemperature.value);
         }
         if (dom.summaryPrompt) state.settings.summaryPrompt = dom.summaryPrompt.value.trim();
         state.settings.summaryPromptStyle = normalizeSummaryPromptStyle(state.settings.summaryPromptStyle);
@@ -35785,7 +35906,7 @@ function bindEvents() {
     if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
     if (typeof bindUserPersonaControls === 'function') bindUserPersonaControls();
     if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
-    [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled, dom.reasoningEffortEnabled].forEach(function(toggle) {
+    [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled, dom.reasoningEffortEnabled, dom.thinkingEnabled].forEach(function(toggle) {
         if (toggle) toggle.addEventListener('change', syncExpandableSettingDetails);
     });
     if (dom.streamTextAnimEffect) dom.streamTextAnimEffect.addEventListener('change', syncStreamTextAnimParamVisibility);
@@ -36265,6 +36386,12 @@ function bindEvents() {
 
     // Summary threshold slider in settings
     bindSlider(dom.summaryThreshold, dom.summaryThresholdVal);
+    if (dom.summaryTemperature && dom.summaryTempVal) {
+        bindSlider(dom.summaryTemperature, dom.summaryTempVal);
+        dom.summaryTemperature.addEventListener('input', function() {
+            state.settings.summaryTemperature = normalizeSummaryTemperature(this.value);
+        });
+    }
     updateSummaryThresholdWarning();
 
     // Summarization API section toggle helper
