@@ -193,6 +193,43 @@ body {
 #appDialogActions {
     flex-shrink: 0;
 }
+#appDialogInput {
+    min-width: 0;
+}
+.chat-title-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    max-width: 100%;
+}
+.chat-title-btn:hover,
+.chat-title-btn:focus-visible {
+    color: #fcd34d;
+    outline: none;
+}
+.world-book-move-btn {
+    width: 1.5rem;
+    height: 1.5rem;
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 0.375rem;
+    font-size: 10px;
+    line-height: 1;
+    color: #a1a1aa;
+    background: rgba(255,255,255,0.06);
+}
+.world-book-move-btn:hover {
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.15);
+}
+.world-book-move-btn:disabled {
+    opacity: 0.28;
+    pointer-events: none;
+}
 
 #shaderCanvas { position:fixed; inset:0; z-index:0; pointer-events:none; width:100%; height:100%; }
 #vignetteOverlay {
@@ -365,6 +402,18 @@ body.has-custom-background #backgroundImportBtn {
 .msg-attachments { display: grid; gap: 8px; margin-top: 10px; white-space: normal; }
 .msg-attachment-image { display: block; width: min(100%, 420px); max-height: 520px; object-fit: contain; border-radius: 14px; border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.18); }
 .msg-attachment-caption { font-size: 10px; line-height: 1.35; color: rgba(161,161,170,0.9); white-space: normal; word-break: break-word; }
+.composer-image-preview { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 8px; padding: 0 2px; }
+.composer-image-preview[hidden] { display: none !important; }
+.composer-image-thumb { position: relative; flex: 0 0 auto; width: 56px; height: 56px; border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.18); }
+.composer-image-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer-image-thumb-remove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 999px; border: 0; background: rgba(0,0,0,0.65); color: #fff; font-size: 12px; line-height: 18px; padding: 0; cursor: pointer; }
+.composer-plus-menu { position: fixed; z-index: 80; min-width: 176px; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.composer-plus-menu[hidden] { display: none !important; }
+.composer-plus-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; color: #e4e4e7; font-size: 13px; cursor: pointer; }
+.composer-plus-menu-item:hover, .composer-plus-menu-item:focus { background: rgba(255,255,255,0.08); outline: none; }
+.composer-plus-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.composer-plus-menu-item[hidden] { display: none !important; }
+.ot-composer.composer-drag-over { outline: 1px dashed rgba(245,158,11,0.55); outline-offset: -4px; }
 .msg-cot { margin-bottom: 6px; border: 1px solid rgba(213,108,78,0.24); border-radius: 14px; overflow: hidden; background: rgba(213,108,78,0.07); color: #d4d4d8; font-size: 0.78rem; line-height: 1.6; }
 .msg-cot summary { cursor: pointer; padding: 7px 10px; color: #D56C4E; font-weight: 600; user-select: none; list-style-position: inside; }
 .msg-cot-content { padding: 0 10px 10px; white-space: pre-wrap; word-break: break-word; color: #a1a1aa; }
@@ -2070,9 +2119,9 @@ body.theme-new-dark #mentionPill { background-color: rgba(var(--ot-brand-rgb),0.
 body.theme-new-light #mentionPillClear,
 body.theme-new-dark #mentionPillClear { color: var(--ot-brand) !important; }
 
-/* @ mention button hover */
-body.theme-new-light #mentionBtn:hover,
-body.theme-new-dark #mentionBtn:hover { color: var(--ot-brand) !important; }
+/* Composer + menu button hover */
+body.theme-new-light #composerPlusBtn:hover,
+body.theme-new-dark #composerPlusBtn:hover { color: var(--ot-brand) !important; }
 
 /* ComfyUI image button hover */
 body.theme-new-light #comfyGenerateBtn:hover,
@@ -3667,17 +3716,6 @@ body.theme-momotalk .continue-btn:hover {
             <hr class="border-white/5">
             <div class="flex items-center justify-between">
                 <div>
-                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_show_impersonate_btn_label">显示扮演按钮</label>
-                    <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_show_impersonate_btn_hint">启用后在发送按钮左侧显示「扮演」按钮，按 impersonate 类型用提示词（含预设里的 impersonation_prompt）以你的口吻生成一条用户消息。默认关闭。</p>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
-                    <input type="checkbox" id="showImpersonateBtn" class="sr-only peer">
-                    <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
-                </label>
-            </div>
-            <hr class="border-white/5">
-            <div class="flex items-center justify-between">
-                <div>
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_submit_cmd_enter_label">需要 Cmd+Enter 来提交</label>
                     <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_submit_cmd_enter_hint">启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。</p>
                 </div>
@@ -3904,6 +3942,7 @@ body.theme-momotalk .continue-btn:hover {
                 <div class="min-w-0 flex-1">
                     <h2 id="appDialogTitle" class="text-lg font-bold text-zinc-100">提示</h2>
                     <div id="appDialogMessage" class="mt-2 text-sm text-zinc-300 leading-relaxed whitespace-pre-line break-words"></div>
+                    <input id="appDialogInput" type="text" class="hidden mt-3 w-full px-3 py-2 text-sm glass rounded-xl text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-amber-500/40" maxlength="80" autocomplete="off">
                     <div id="appDialogDetails" class="hidden mt-3 space-y-2"></div>
                     <div id="appDialogCheckboxes" class="hidden mt-4 space-y-3"></div>
                 </div>
@@ -5021,7 +5060,7 @@ body.theme-momotalk .continue-btn:hover {
                 </button>
                 <div id="charAvatar" class="w-9 h-9 rounded-xl bg-white/5 flex items-center justify-center text-zinc-500 text-[10px] font-semibold uppercase flex-shrink-0">Chat</div>
                 <div class="min-w-0">
-                    <h3 id="chatTitle" class="text-sm font-semibold text-zinc-200 truncate" data-i18n="new_chat_title">New Chat</h3>
+                    <button type="button" id="chatTitle" class="chat-title-btn text-sm font-semibold text-zinc-200 truncate text-left max-w-full" data-i18n="new_chat_title" data-i18n-title="rename_conversation_aria">New Chat</button>
                     <p id="chatSubtitle" class="text-[10px] text-zinc-500 truncate" data-i18n="no_character">No character loaded</p>
                 </div>
             </div>
@@ -5092,16 +5131,22 @@ body.theme-momotalk .continue-btn:hover {
                 </div>
                 <span id="tokenMax" class="text-[10px] text-zinc-500">max 10</span>
             </div>
+            <div id="composerImagePreview" class="composer-image-preview" hidden></div>
             <div class="flex items-center gap-2 sm:gap-2.5">
-                <!-- @ 按钮移到左侧，与输入框高度对齐（手机端优化） -->
-                <button id="mentionBtn"
-                        class="flex-shrink-0 w-11 h-11 rounded-xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all flex items-center justify-center text-xl font-bold touch-manipulation"
-                        data-i18n-title="mention_button_title"
-                        aria-label="Mention Character">
-                    @
+                <button id="composerPlusBtn" type="button"
+                        class="flex-shrink-0 w-11 h-11 rounded-xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all flex items-center justify-center touch-manipulation"
+                        data-i18n-title="composer_plus_title"
+                        data-i18n-aria-label="composer_plus_title"
+                        title="添加"
+                        aria-label="添加"
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        aria-controls="composerPlusMenu">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 </button>
+                <input id="composerImageInput" type="file" accept="image/*" multiple class="hidden">
 
-                <!-- @ 指定气泡（非编辑态）：点击@按钮选择后在此显示角色名 + 关闭按钮，只指定一个角色 -->
+                <!-- @ 指定气泡（非编辑态）：点击菜单指定后在此显示角色名 + 关闭按钮，只指定一个角色 -->
                 <div id="mentionPill"
                      class="hidden flex-shrink-0 items-center gap-0.5 px-1.5 py-0.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-medium max-w-[82px] sm:max-w-[105px] overflow-hidden cursor-pointer min-w-0">
                     <span id="mentionPillName" class="truncate select-none min-w-0"></span>
@@ -5115,14 +5160,6 @@ body.theme-momotalk .continue-btn:hover {
                           class="flex-1 px-4 py-3 glass rounded-2xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none transition-all min-h-[44px]"
                           data-i18n-placeholder="input_placeholder"
                           disabled></textarea>
-                <button id="impersonateBtn"
-                        class="hidden flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 flex items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
-                        data-i18n-title="impersonate_title"
-                        data-i18n-aria-label="impersonate_title"
-                        title="扮演"
-                        aria-label="扮演">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                </button>
                 <button id="comfyGenerateBtn"
                         class="hidden flex-shrink-0 w-11 h-11 rounded-2xl glass text-zinc-400 hover:text-amber-300 hover:bg-white/10 active:bg-white/15 transition-all duration-200 items-center justify-center disabled:opacity-30 disabled:cursor-not-allowed"
                         data-i18n-title="comfy_generate_title"
@@ -5138,6 +5175,11 @@ body.theme-momotalk .continue-btn:hover {
                         class="flex-shrink-0 w-11 h-11 rounded-2xl glass text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-all duration-200 flex items-center justify-center hidden">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
                 </button>
+            </div>
+            <div id="composerPlusMenu" class="composer-plus-menu glass rounded-2xl shadow-2xl border border-white/10" role="menu" hidden>
+                <button type="button" id="composerPlusUploadItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_upload">上传图片</button>
+                <button type="button" id="composerPlusMentionItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_mention" hidden>指定角色 @</button>
+                <button type="button" id="composerPlusImpersonateItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_impersonate">扮演</button>
             </div>
         </div>
         </div> <!-- end chatView -->
@@ -5206,6 +5248,7 @@ const WEBLLM_MODEL_INFO = {
 
 const nativeAlert = window.alert ? window.alert.bind(window) : null;
 const nativeConfirm = window.confirm ? window.confirm.bind(window) : null;
+const nativePrompt = window.prompt ? window.prompt.bind(window) : null;
 let _appDialogQueue = Promise.resolve();
 let webgpuLastDeviceReport = null;
 
@@ -5215,6 +5258,15 @@ function showGlassDialog(options) {
         return new Promise(function(resolve) {
             const modal = document.getElementById('appDialogModal');
             if (!modal) {
+                if (options.returnInput) {
+                    if (nativePrompt) {
+                        var prompted = nativePrompt(String(options.message || ''), String((options.input && options.input.value) || ''));
+                        resolve(prompted == null ? null : prompted);
+                        return;
+                    }
+                    resolve(null);
+                    return;
+                }
                 var fallbackAccepted = true;
                 if (options.showCancel && nativeConfirm) fallbackAccepted = nativeConfirm(String(options.message || ''));
                 else if (nativeAlert) nativeAlert(String(options.message || ''));
@@ -5227,15 +5279,30 @@ function showGlassDialog(options) {
             const backdrop = document.getElementById('appDialogBackdrop');
             const titleEl = document.getElementById('appDialogTitle');
             const messageEl = document.getElementById('appDialogMessage');
+            const inputEl = document.getElementById('appDialogInput');
             const detailsEl = document.getElementById('appDialogDetails');
             const checkboxesEl = document.getElementById('appDialogCheckboxes');
             const iconEl = document.getElementById('appDialogIcon');
             const cancelBtn = document.getElementById('appDialogCancelBtn');
             const okBtn = document.getElementById('appDialogOkBtn');
             const showCancel = !!options.showCancel;
+            const inputOptions = options.input && typeof options.input === 'object' ? options.input : null;
 
             if (titleEl) titleEl.textContent = options.title || (showCancel ? '\u8bf7\u786e\u8ba4' : '\u63d0\u793a');
             if (messageEl) messageEl.textContent = String(options.message || '');
+            if (inputEl) {
+                if (inputOptions || options.returnInput) {
+                    inputEl.classList.remove('hidden');
+                    inputEl.value = inputOptions && inputOptions.value != null ? String(inputOptions.value) : '';
+                    inputEl.placeholder = (inputOptions && inputOptions.placeholder) || '';
+                    var maxLen = parseInt(inputOptions && inputOptions.maxLength, 10);
+                    inputEl.maxLength = Number.isFinite(maxLen) && maxLen > 0 ? maxLen : 80;
+                } else {
+                    inputEl.classList.add('hidden');
+                    inputEl.value = '';
+                    inputEl.placeholder = '';
+                }
+            }
             if (detailsEl) {
                 detailsEl.textContent = '';
                 var details = Array.isArray(options.details) ? options.details : [];
@@ -5298,6 +5365,16 @@ function showGlassDialog(options) {
                 if (okBtn) okBtn.onclick = null;
                 if (backdrop) backdrop.onclick = null;
                 document.removeEventListener('keydown', onKeyDown, true);
+                var inputValue = inputEl ? inputEl.value : '';
+                if (inputEl) {
+                    inputEl.classList.add('hidden');
+                    inputEl.value = '';
+                    inputEl.placeholder = '';
+                }
+                if (options.returnInput) {
+                    resolve(value ? inputValue : null);
+                    return;
+                }
                 if (!options.returnDetails) {
                     resolve(value);
                     return;
@@ -5313,7 +5390,14 @@ function showGlassDialog(options) {
                 });
             }
             function onKeyDown(ev) {
-                if (ev.key === 'Escape') cleanup(showCancel ? false : true);
+                if (ev.key === 'Escape') {
+                    cleanup(showCancel ? false : true);
+                    return;
+                }
+                if (ev.key === 'Enter' && (options.returnInput || inputOptions) && inputEl && !inputEl.classList.contains('hidden')) {
+                    ev.preventDefault();
+                    cleanup(true);
+                }
             }
 
             if (cancelBtn) cancelBtn.onclick = function() { cleanup(false); };
@@ -5321,7 +5405,16 @@ function showGlassDialog(options) {
             if (backdrop) backdrop.onclick = function() { cleanup(showCancel ? false : true); };
             document.addEventListener('keydown', onKeyDown, true);
             modal.classList.remove('hidden');
-            setTimeout(function() { try { (showCancel && cancelBtn ? cancelBtn : okBtn).focus(); } catch (_) {} }, 0);
+            setTimeout(function() {
+                try {
+                    if ((options.returnInput || inputOptions) && inputEl && !inputEl.classList.contains('hidden')) {
+                        inputEl.focus();
+                        inputEl.select();
+                        return;
+                    }
+                    (showCancel && cancelBtn ? cancelBtn : okBtn).focus();
+                } catch (_) {}
+            }, 0);
         });
     };
     const next = _appDialogQueue.then(run, run);
@@ -5336,6 +5429,12 @@ function showGlassAlert(message, options) {
 
 function showGlassConfirm(message, options) {
     options = Object.assign({ showCancel: true }, options || {}, { message: message });
+    return showGlassDialog(options);
+}
+
+function showGlassPrompt(message, options) {
+    options = Object.assign({ showCancel: true, returnInput: true }, options || {}, { message: message });
+    if (!options.input || typeof options.input !== 'object') options.input = {};
     return showGlassDialog(options);
 }
 
@@ -5477,6 +5576,7 @@ async function withHighPerformanceWebGPUAdapterRequest(fn) {
 
 window.showGlassAlert = showGlassAlert;
 window.showGlassConfirm = showGlassConfirm;
+window.showGlassPrompt = showGlassPrompt;
 window.detectCurrentWebGPUDevice = detectCurrentWebGPUDevice;
 window.alert = function(message) { showGlassAlert(message); };
 
@@ -6083,6 +6183,7 @@ var i18n = {
         char_delete_from_library: '从角色库删除',
         char_delete_confirm_library: '确定从角色库彻底删除「{name}」？已有对话不会受影响。',
         conv_export_title: '导出此对话',
+        conv_rename_title: '重命名此对话',
         conv_export_all_title: '导出全部对话',
         conv_import_title: '导入对话（JSON / SillyTavern .jsonl）',
         conv_export_all_btn: '全部导出',
@@ -6118,6 +6219,17 @@ var i18n = {
         settings_authors_note_placeholder: '默认 Author\'s Note（所有对话可回退到这里）',
         impersonate_title: '扮演（以你的口吻生成）',
         impersonate_empty: '扮演没有生成内容。',
+        composer_plus_title: '添加',
+        composer_plus_upload: '上传图片',
+        composer_plus_mention: '指定角色 @',
+        composer_plus_impersonate: '扮演',
+        composer_image_only_title: '图片',
+        composer_image_remove: '移除图片',
+        composer_image_too_many: '每条消息最多添加 4 张图片。',
+        composer_image_too_large: '图片太大（上限 15MB）。',
+        composer_image_unsupported: '不支持的图片格式。',
+        composer_image_failed: '无法读取这张图片。',
+        composer_image_source_user: '图片',
         summary_btn: '总结',
         summary_title: '对话总结',
         summary_auto_label: '启用自动总结',
@@ -6195,6 +6307,12 @@ var i18n = {
         no_api_error: '请先在设置中配置 API 端点和密钥。',
         generation_abort_confirm: '正在生成回复，是否中止并切换？',
         delete_confirm: '确定删除此对话？此操作不可撤销。',
+        rename_conversation_title: '重命名对话',
+        rename_conversation_hint: '为这条对话起一个容易区分的名字。',
+        rename_conversation_placeholder: '对话名称',
+        rename_conversation_ok: '保存',
+        rename_conversation_empty: '名称不能为空。',
+        rename_conversation_aria: '重命名当前对话',
         nothing_to_archive: '没有可存档的内容，请先发送消息。',
         chat_with: '与 ',
         chat_title_default: '对话 ',
@@ -6330,8 +6448,6 @@ var i18n = {
         settings_show_reply_avatar_hint: '启用后在助手消息气泡上方显示角色小头像（头像在左、名字在右，与导航栏相同图片）；无图片时显示名称首字母。默认关闭。',
         settings_show_msg_token_usage_label: '显示消息 Token 统计',
         settings_show_msg_token_usage_hint: '启用后在助手气泡下方显示本轮输入/输出 Token 与生成速度。仅控制界面显示；有 API 数据时仍会写入消息，旧消息无数据则不显示。默认关闭。',
-        settings_show_impersonate_btn_label: '显示扮演按钮',
-        settings_show_impersonate_btn_hint: '启用后在发送按钮左侧显示「扮演」按钮，按 impersonate 类型用提示词（含预设里的 impersonation_prompt）以你的口吻生成一条用户消息。默认关闭。',
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 来提交',
         settings_submit_cmd_enter_hint: '启用后，按 Cmd+Enter（或 Ctrl+Enter）提交消息；单独按 Enter 会换行。默认开启。',
         settings_stream_enabled_label: '启用串流',
@@ -6453,6 +6569,8 @@ var i18n = {
         world_book_back_to_entries: '← 返回条目列表',
         world_book_link_to_current: '关联到当前对话',
         world_book_unlink: '取消关联',
+        world_book_move_up: '上移',
+        world_book_move_down: '下移',
         world_book_linked: '已关联',
         world_book_select_or_create: '请选择或新建一个世界书',
         world_book_no_books_hint: '暂无世界书，点击右上角“+ 新建世界书”创建',
@@ -6832,6 +6950,7 @@ var i18n = {
         char_delete_from_library: '從角色庫刪除',
         char_delete_confirm_library: '確定從角色庫徹底刪除「{name}」？已有對話不會受影響。',
         conv_export_title: '匯出此對話',
+        conv_rename_title: '重新命名此對話',
         conv_export_all_title: '匯出全部對話',
         conv_import_title: '匯入對話（JSON / SillyTavern .jsonl）',
         conv_export_all_btn: '全部匯出',
@@ -6867,6 +6986,17 @@ var i18n = {
         settings_authors_note_placeholder: '預設 Author\'s Note（所有對話可回退到這裡）',
         impersonate_title: '扮演（以你的口吻生成）',
         impersonate_empty: '扮演沒有生成內容。',
+        composer_plus_title: '新增',
+        composer_plus_upload: '上傳圖片',
+        composer_plus_mention: '指定角色 @',
+        composer_plus_impersonate: '扮演',
+        composer_image_only_title: '圖片',
+        composer_image_remove: '移除圖片',
+        composer_image_too_many: '每則訊息最多新增 4 張圖片。',
+        composer_image_too_large: '圖片太大（上限 15MB）。',
+        composer_image_unsupported: '不支援的圖片格式。',
+        composer_image_failed: '無法讀取這張圖片。',
+        composer_image_source_user: '圖片',
         summary_btn: '總結',
         summary_title: '對話總結',
         summary_auto_label: '啟用自動總結',
@@ -6944,6 +7074,12 @@ var i18n = {
         no_api_error: '請先在設定中設定 API 端點和金鑰。',
         generation_abort_confirm: '正在生成回覆，是否中止並切換？',
         delete_confirm: '確定刪除此對話？此操作無法復原。',
+        rename_conversation_title: '重新命名對話',
+        rename_conversation_hint: '為這條對話起一個容易區分的名字。',
+        rename_conversation_placeholder: '對話名稱',
+        rename_conversation_ok: '儲存',
+        rename_conversation_empty: '名稱不能為空。',
+        rename_conversation_aria: '重新命名目前對話',
         nothing_to_archive: '沒有可存檔的內容，請先傳送訊息。',
         chat_with: '與 ',
         chat_title_default: '對話 ',
@@ -7079,8 +7215,6 @@ var i18n = {
         settings_show_reply_avatar_hint: '啟用後在助手訊息氣泡上方顯示角色小頭像（頭像在左、名字在右，與導覽列相同圖片）；無圖片時顯示名稱首字母。預設關閉。',
         settings_show_msg_token_usage_label: '顯示訊息 Token 統計',
         settings_show_msg_token_usage_hint: '啟用後在助手氣泡下方顯示本輪輸入/輸出 Token 與生成速度。僅控制介面顯示；有 API 資料時仍會寫入訊息，舊訊息無資料則不顯示。預設關閉。',
-        settings_show_impersonate_btn_label: '顯示扮演按鈕',
-        settings_show_impersonate_btn_hint: '啟用後在傳送按鈕左側顯示「扮演」按鈕，依 impersonate 類型用提示詞（含預設裡的 impersonation_prompt）以你的口吻產生一則使用者訊息。預設關閉。',
         settings_submit_cmd_enter_label: '需要 Cmd+Enter 來提交',
         settings_submit_cmd_enter_hint: '啟用後，按 Cmd+Enter（或 Ctrl+Enter）提交訊息；單獨按 Enter 會換行。預設開啟。',
         settings_stream_enabled_label: '啟用串流',
@@ -7202,6 +7336,8 @@ var i18n = {
         world_book_back_to_entries: '← 返回條目列表',
         world_book_link_to_current: '關聯到目前對話',
         world_book_unlink: '取消關聯',
+        world_book_move_up: '上移',
+        world_book_move_down: '下移',
         world_book_linked: '已關聯',
         world_book_select_or_create: '請選擇或新建一個世界書',
         world_book_no_books_hint: '暫無世界書，點擊右上角“+ 新建世界書”建立',
@@ -7534,6 +7670,7 @@ var i18n = {
         char_delete_from_library: 'Delete from library',
         char_delete_confirm_library: 'Delete "{name}" from character library? Existing chats will not be affected.',
         conv_export_title: 'Export this conversation',
+        conv_rename_title: 'Rename this conversation',
         conv_export_all_title: 'Export all conversations',
         conv_import_title: 'Import chats (JSON / SillyTavern .jsonl)',
         conv_export_all_btn: 'Export All',
@@ -7569,6 +7706,17 @@ var i18n = {
         settings_authors_note_placeholder: 'Default Author\'s Note for chats that do not override it',
         impersonate_title: 'Impersonate (write as you)',
         impersonate_empty: 'Impersonate produced no text.',
+        composer_plus_title: 'Add',
+        composer_plus_upload: 'Upload image',
+        composer_plus_mention: 'Mention character @',
+        composer_plus_impersonate: 'Impersonate',
+        composer_image_only_title: 'Image',
+        composer_image_remove: 'Remove image',
+        composer_image_too_many: 'You can attach up to 4 images per message.',
+        composer_image_too_large: 'That image is too large (15MB limit).',
+        composer_image_unsupported: 'Unsupported image format.',
+        composer_image_failed: 'Could not read that image.',
+        composer_image_source_user: 'Image',
         summary_btn: 'Summarize',
         summary_title: 'Chat Summary',
         summary_auto_label: 'Enable Auto-Summarize',
@@ -7646,6 +7794,12 @@ var i18n = {
         no_api_error: 'Please configure API Endpoint and API Key in Settings.',
         generation_abort_confirm: 'A response is being generated. Abort and switch?',
         delete_confirm: 'Delete this conversation? This cannot be undone.',
+        rename_conversation_title: 'Rename conversation',
+        rename_conversation_hint: 'Give this chat a name you can tell apart from others on the same card.',
+        rename_conversation_placeholder: 'Conversation name',
+        rename_conversation_ok: 'Save',
+        rename_conversation_empty: 'Name cannot be empty.',
+        rename_conversation_aria: 'Rename current conversation',
         nothing_to_archive: 'Nothing to archive. Send a message first.',
         chat_with: 'Chat with ',
         chat_title_default: 'Chat ',
@@ -7781,8 +7935,6 @@ var i18n = {
         settings_show_reply_avatar_hint: 'When enabled, show a small character avatar above assistant bubbles (avatar left, name right; same image as the top bar). Falls back to the name initial if no image. Off by default.',
         settings_show_msg_token_usage_label: 'Show message token stats',
         settings_show_msg_token_usage_hint: 'When enabled, show prompt/completion tokens and generation speed under assistant bubbles. Display only — usage is still stored when the API provides it; older messages without data stay hidden. Off by default.',
-        settings_show_impersonate_btn_label: 'Show impersonate button',
-        settings_show_impersonate_btn_hint: 'When enabled, show an Impersonate button left of Send. It writes a user message in your voice using the impersonate prompt (including the preset impersonation_prompt). Off by default.',
         settings_submit_cmd_enter_label: 'Require Cmd+Enter to send',
         settings_submit_cmd_enter_hint: 'When enabled, press Cmd+Enter (or Ctrl+Enter) to send; Enter inserts a new line. On by default.',
         settings_stream_enabled_label: 'Enable streaming',
@@ -7904,6 +8056,8 @@ var i18n = {
         world_book_back_to_entries: '← Back to Entries',
         world_book_link_to_current: 'Link to Current Conversation',
         world_book_unlink: 'Unlink',
+        world_book_move_up: 'Move up',
+        world_book_move_down: 'Move down',
         world_book_linked: 'Linked',
         world_book_select_or_create: 'Select or create a world book',
         world_book_no_books_hint: 'No world books yet. Click "+ New World Book" in the top right to create one.',
@@ -8680,6 +8834,15 @@ function sanitizeLoadedSnapshot(data) {
             changed = true;
         }
     }
+    if (Array.isArray(data.worldBookOrder)) {
+        var nextWbOrder = data.worldBookOrder.map(function(id) {
+            return isSafeStorageId(id) ? id : null;
+        }).filter(Boolean);
+        if (nextWbOrder.length !== data.worldBookOrder.length || nextWbOrder.some(function(id, i) { return id !== data.worldBookOrder[i]; })) {
+            data.worldBookOrder = nextWbOrder;
+            changed = true;
+        }
+    }
     if (data.activeConvId) {
         if (idMap[data.activeConvId]) {
             data.activeConvId = idMap[data.activeConvId];
@@ -8788,6 +8951,84 @@ function cacheUiTheme(theme) {
 function isPlaceholderConversationTitle(title) {
     const normalized = String(title || '').trim().toLowerCase();
     return !normalized || normalized === 'new chat' || normalized === '新对话' || normalized === '新對話';
+}
+
+var CONVERSATION_TITLE_MAX_LEN = 80;
+
+function getChatWithPrefixes() {
+    var prefixes = ['与 ', '與 ', 'Chat with '];
+    try {
+        if (typeof t === 'function') {
+            var live = t('chat_with');
+            if (live && prefixes.indexOf(live) === -1) prefixes.unshift(live);
+        }
+    } catch (_) {}
+    return prefixes;
+}
+
+function isDefaultCharacterChatTitle(title, characterName) {
+    var text = String(title || '').trim();
+    if (!text) return false;
+    var prefixes = getChatWithPrefixes();
+    if (characterName) {
+        return prefixes.some(function(prefix) { return text === prefix + characterName; });
+    }
+    return prefixes.some(function(prefix) { return text.indexOf(prefix) === 0 && text.length > prefix.length; });
+}
+
+function isAutoManagedConversationTitle(conv) {
+    if (!conv || conv.titleCustom) return false;
+    if (isPlaceholderConversationTitle(conv.title)) return true;
+    var charName = conv.character && conv.character.name;
+    return isDefaultCharacterChatTitle(conv.title, charName);
+}
+
+function normalizeConversationTitle(raw) {
+    var title = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    if (!title) return '';
+    if (title.length > CONVERSATION_TITLE_MAX_LEN) title = title.slice(0, CONVERSATION_TITLE_MAX_LEN);
+    return title;
+}
+
+function applyConversationTitle(conv, title, options) {
+    options = options || {};
+    var next = normalizeConversationTitle(title);
+    if (!conv || !next) return false;
+    conv.title = next;
+    if (options.custom) conv.titleCustom = true;
+    else if (options.custom === false) conv.titleCustom = false;
+    return true;
+}
+
+function renameConversation(id, title) {
+    var conv = (state && state.conversations) ? state.conversations[id] : null;
+    if (!conv) return false;
+    if (!applyConversationTitle(conv, title, { custom: true })) return false;
+    conv.updated = Date.now();
+    if (typeof persistState === 'function') persistState();
+    if (typeof renderConversationList === 'function') renderConversationList();
+    if (typeof renderTopBar === 'function') renderTopBar();
+    return true;
+}
+
+async function promptRenameConversation(id) {
+    var conv = (state && state.conversations) ? state.conversations[id] : null;
+    if (!conv) return false;
+    var next = await showGlassPrompt(t('rename_conversation_hint'), {
+        title: t('rename_conversation_title'),
+        okText: t('rename_conversation_ok'),
+        input: {
+            value: conv.title || '',
+            placeholder: t('rename_conversation_placeholder'),
+            maxLength: CONVERSATION_TITLE_MAX_LEN
+        }
+    });
+    if (next == null) return false;
+    if (!renameConversation(id, next)) {
+        try { alert(t('rename_conversation_empty')); } catch (_) {}
+        return false;
+    }
+    return true;
 }
 
 function isPlaceholderConversation(conv) {
@@ -9133,6 +9374,7 @@ const OPFSStorage = {
                             characters: {},
                             worldBooks: {},
                             conversationOrder: [],
+                            worldBookOrder: [],
                             activeConvId: null,
                             settings: {}
                         }));
@@ -9883,6 +10125,7 @@ var StorageService = {
                 settings: state ? getSafeSettingsForPersist() : {},
                 conversations: state ? state.conversations : {},
                 conversationOrder: state ? state.conversationOrder : [],
+                worldBookOrder: state ? (state.worldBookOrder || []) : [],
                 activeConvId: state ? state.activeConvId : null,
                 worldBooks: state ? (state.worldBooks || {}) : {},
                 characters: state ? (state.characters || {}) : {},
@@ -9976,6 +10219,7 @@ var StorageService = {
             lastSaved: Date.now(),
             conversations: {},
             conversationOrder: [],
+            worldBookOrder: [],
             activeConvId: null,
             worldBooks: {},
             characters: {},
@@ -10393,6 +10637,7 @@ async function readLegacyIndexedDB() {
                             conversations,
                             worldBooks,
                             conversationOrder: (meta && meta.conversationOrder) || [],
+                            worldBookOrder: (meta && meta.worldBookOrder) || [],
                             activeConvId: (meta && meta.activeConvId) || null,
                             characters: (meta && meta.characters) || {},
                             charactersMigrated: !!(meta && meta.charactersMigrated),
@@ -10582,10 +10827,12 @@ async function restoreFromStorageCandidate(candidate) {
         }
         if (data.conversations) state.conversations = data.conversations;
         if (data.conversationOrder) state.conversationOrder = data.conversationOrder;
+        if (Array.isArray(data.worldBookOrder)) state.worldBookOrder = data.worldBookOrder;
         if (data.activeConvId && state.conversations[data.activeConvId]) {
             state.activeConvId = data.activeConvId;
         }
         if (data.worldBooks) state.worldBooks = data.worldBooks;
+        if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
         if (data.characters) state.characters = data.characters;
         if (typeof data.charactersMigrated !== 'undefined') {
             state._charactersMigrated = !!data.charactersMigrated;
@@ -10597,6 +10844,7 @@ async function restoreFromStorageCandidate(candidate) {
             settings: getSafeSettingsForPersist(),
             conversations: state.conversations,
             conversationOrder: state.conversationOrder,
+            worldBookOrder: state.worldBookOrder || [],
             activeConvId: state.activeConvId,
             worldBooks: state.worldBooks || {},
             characters: state.characters || {},
@@ -10924,9 +11172,6 @@ function defaultSettings() {
 
         // 助手气泡下方显示本轮 token 统计（仅控制显示层；usage 有则始终写入消息，默认关闭）
         showMsgTokenUsage: false,
-
-        // 输入栏「扮演」按钮（默认关闭，按需在设置中显示）
-        showImpersonateBtn: false,
 
         // 需要 Cmd/Ctrl+Enter 提交消息；Enter 仅换行（默认开启）
         submitWithCmdEnter: true,
@@ -11932,6 +12177,105 @@ function shouldUseOllamaCompat(endpoint) {
     return !!settings.ollamaCompatMode || isLikelyOllamaEndpoint(endpoint);
 }
 
+function getMessagePlainText(content) {
+    if (content == null) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+        return content.map(function(part) {
+            if (part == null) return '';
+            if (typeof part === 'string') return part;
+            if (typeof part.text === 'string') return part.text;
+            return '';
+        }).join('');
+    }
+    return String(content);
+}
+
+function messageContentHasVisibleText(content) {
+    return !!String(getMessagePlainText(content) || '').trim();
+}
+
+function messageHasUserVisionImage(msg) {
+    if (!msg || !Array.isArray(msg.attachments)) return false;
+    return msg.attachments.some(function(att) {
+        return att && att.type === 'image' && att.source === 'user' && (att.dataUrl || att.url);
+    });
+}
+
+function getUserVisionAttachments(msg) {
+    if (!msg || !Array.isArray(msg.attachments)) return [];
+    return msg.attachments.filter(function(att) {
+        return att && att.type === 'image' && att.source === 'user' && (att.dataUrl || att.url);
+    });
+}
+
+function buildMultimodalUserContent(text, images) {
+    var parts = [];
+    var trimmed = text == null ? '' : String(text);
+    if (String(trimmed).trim()) parts.push({ type: 'text', text: trimmed });
+    (images || []).forEach(function(att) {
+        var url = att && (att.dataUrl || att.url);
+        if (!url) return;
+        parts.push({ type: 'image_url', image_url: { url: String(url) } });
+    });
+    if (!parts.length) return trimmed;
+    if (parts[0].type !== 'text') parts.unshift({ type: 'text', text: ' ' });
+    return parts;
+}
+
+function flattenMultimodalContentToText(content, imagePlaceholder) {
+    if (!Array.isArray(content)) return content == null ? '' : String(content);
+    var text = getMessagePlainText(content);
+    var hasImage = content.some(function(part) {
+        return part && part.type === 'image_url';
+    });
+    if (hasImage) {
+        var marker = imagePlaceholder == null ? '[image]' : String(imagePlaceholder);
+        text = String(text || '').trim();
+        text = text ? (text + '\n' + marker) : marker;
+    }
+    return text;
+}
+
+function flattenMultimodalMessagesForTextBackend(messages) {
+    var marker = (typeof t === 'function') ? t('composer_image_source_user') : '[image]';
+    return (messages || []).map(function(message) {
+        if (!message) return message;
+        if (!Array.isArray(message.content)) return message;
+        return Object.assign({}, message, {
+            content: flattenMultimodalContentToText(message.content, marker)
+        });
+    }).filter(function(message) {
+        return message && String(message.content || '').trim();
+    });
+}
+
+function applyUserImagesToApiMessages(apiMessages, maxImages) {
+    if (!Array.isArray(apiMessages) || apiMessages.length === 0) return apiMessages || [];
+    var cap = typeof maxImages === 'number' && maxImages > 0 ? maxImages : 4;
+    var slots = [];
+    apiMessages.forEach(function(message, index) {
+        var images = message && message._userImages;
+        if (!Array.isArray(images) || images.length === 0) return;
+        images.forEach(function(att) {
+            slots.push({ index: index, att: att });
+        });
+    });
+    var keep = {};
+    slots.slice(-cap).forEach(function(slot) {
+        if (!keep[slot.index]) keep[slot.index] = [];
+        keep[slot.index].push(slot.att);
+    });
+    return apiMessages.map(function(message, index) {
+        if (!message) return message;
+        var images = keep[index];
+        var next = Object.assign({}, message);
+        delete next._userImages;
+        if (images && images.length) next.content = buildMultimodalUserContent(next.content, images);
+        return next;
+    });
+}
+
 function normalizeMessagesForOllamaCompatibility(messages) {
     if (!Array.isArray(messages) || messages.length === 0) return messages || [];
 
@@ -11942,8 +12286,8 @@ function normalizeMessagesForOllamaCompatibility(messages) {
     messages.forEach(function(msg) {
         if (!msg) return;
         var role = normalizePromptRole(msg.role || 'user');
-        var content = msg.content == null ? '' : String(msg.content);
-        if (!content.trim()) return;
+        var content = flattenMultimodalContentToText(msg.content, typeof t === 'function' ? t('composer_image_source_user') : '[image]');
+        if (!String(content || '').trim()) return;
 
         if (role === 'system' && msg._isDialogueExample) {
             normalized.push({ role: role, content: content, _isDialogueExample: true });
@@ -11992,18 +12336,34 @@ function squashConsecutiveSystemMessages(messages) {
     if (!Array.isArray(messages) || messages.length === 0) return messages || [];
     return messages.reduce(function(result, rawMessage) {
         if (!rawMessage) return result;
+        var isArrayContent = Array.isArray(rawMessage.content);
+        var content = isArrayContent
+            ? rawMessage.content
+            : (rawMessage.content == null ? '' : String(rawMessage.content));
+        if (isArrayContent) {
+            var hasPayload = content.some(function(part) {
+                if (!part) return false;
+                if (part.type === 'image_url' && part.image_url && part.image_url.url) return true;
+                if (part.type === 'text') return !!String(part.text || '').trim();
+                return false;
+            });
+            if (!hasPayload) return result;
+        } else if (!String(content).trim()) {
+            return result;
+        }
         var message = Object.assign({}, rawMessage, {
             role: normalizePromptRole(rawMessage.role || 'user'),
-            content: rawMessage.content == null ? '' : String(rawMessage.content)
+            content: content
         });
-        if (!message.content.trim()) return result;
 
         var previous = result[result.length - 1];
-        var canMerge = message.role === 'system'
+        var canMerge = !isArrayContent
+            && message.role === 'system'
             && !message._isDialogueExample
             && previous
             && previous.role === 'system'
-            && !previous._isDialogueExample;
+            && !previous._isDialogueExample
+            && typeof previous.content === 'string';
         if (canMerge) previous.content += '\n\n' + message.content;
         else result.push(message);
         return result;
@@ -12012,11 +12372,34 @@ function squashConsecutiveSystemMessages(messages) {
 
 function stripInternalMessageMetadata(messages) {
     return (messages || []).map(function(message) {
+        var role = normalizePromptRole(message && message.role || 'user');
+        var content = message && message.content;
+        if (Array.isArray(content)) {
+            var parts = content.map(function(part) {
+                if (!part || typeof part !== 'object') return null;
+                if (part.type === 'text') return { type: 'text', text: String(part.text || '') };
+                if (part.type === 'image_url' && part.image_url && part.image_url.url) {
+                    return { type: 'image_url', image_url: { url: String(part.image_url.url) } };
+                }
+                return null;
+            }).filter(Boolean);
+            return { role: role, content: parts };
+        }
         return {
-            role: normalizePromptRole(message && message.role || 'user'),
-            content: message && message.content != null ? String(message.content) : ''
+            role: role,
+            content: content != null ? String(content) : ''
         };
-    }).filter(function(message) { return message.content.trim(); });
+    }).filter(function(message) {
+        if (Array.isArray(message.content)) {
+            return message.content.some(function(part) {
+                if (!part) return false;
+                if (part.type === 'image_url') return !!(part.image_url && part.image_url.url);
+                if (part.type === 'text') return !!String(part.text || '').trim();
+                return false;
+            });
+        }
+        return !!String(message.content || '').trim();
+    });
 }
 
 function defaultConversation() {
@@ -12024,6 +12407,7 @@ function defaultConversation() {
         schemaVersion: CONVERSATION_SCHEMA_VERSION,
         id: makeId(),
         title: 'New Chat',
+        titleCustom: false,
         character: null,          // 单角色模式（向后兼容）
         messages: [],
         summaries: [],
@@ -13220,6 +13604,7 @@ var appStore = createReactiveStore({
     settings: defaultSettings(),
     conversations: {},
     conversationOrder: [],
+    worldBookOrder: [],
     activeConvId: null,
     worldBooks: {},           // Phase 2+: 全局可复用世界书 { [id]: WorldBook }
     characters: {},           // 全局角色卡库（解决编辑不传播 + 无法删除的问题）
@@ -13477,12 +13862,14 @@ async function initState() {
         }
         if (saved.conversations) state.conversations = saved.conversations;
         if (saved.conversationOrder) state.conversationOrder = saved.conversationOrder;
+        if (Array.isArray(saved.worldBookOrder)) state.worldBookOrder = saved.worldBookOrder;
         if (saved.activeConvId && state.conversations[saved.activeConvId]) {
             state.activeConvId = saved.activeConvId;
         }
         if (saved.worldBooks) {
             state.worldBooks = saved.worldBooks;
         }
+        if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
         if (saved.characters) {
             state.characters = saved.characters;
         }
@@ -13550,10 +13937,6 @@ async function initState() {
     // 旧存档无此字段时默认关闭（仅显示层；消息上的 usage 字段保持兼容）
     if (typeof state.settings.showMsgTokenUsage !== 'boolean') {
         state.settings.showMsgTokenUsage = false;
-    }
-    // 旧存档无此字段时默认关闭：输入栏不显示扮演按钮
-    if (typeof state.settings.showImpersonateBtn !== 'boolean') {
-        state.settings.showImpersonateBtn = false;
     }
     // 旧存档无此字段时默认开启：Cmd/Ctrl+Enter 提交，Enter 换行
     if (typeof state.settings.submitWithCmdEnter !== 'boolean') {
@@ -13692,6 +14075,7 @@ function persistState(immediate) {
         settings: getSafeSettingsForPersist(),
         conversations: state.conversations,
         conversationOrder: state.conversationOrder,
+        worldBookOrder: state.worldBookOrder || [],
         activeConvId: state.activeConvId,
         worldBooks: state.worldBooks || {},   // Phase 2: persist global world books
         characters: state.characters || {},   // 全局角色卡库
@@ -14120,6 +14504,9 @@ function dismissCharacterWorldBook(character, wbId) {
 function forgetWorldBook(wbId) {
     if (!wbId || !state.worldBooks || !state.worldBooks[wbId]) return false;
     delete state.worldBooks[wbId];
+    if (Array.isArray(state.worldBookOrder)) {
+        state.worldBookOrder = state.worldBookOrder.filter(function(id) { return id !== wbId; });
+    }
     Object.values(state.conversations || {}).forEach(function(conv) {
         if (!conv || !Array.isArray(conv.worldBookIds)) return;
         conv.worldBookIds = conv.worldBookIds.filter(function(id) { return id !== wbId; });
@@ -14248,6 +14635,52 @@ function linkConversationCharacterWorldBooks(conv) {
         });
     }
     return primary;
+}
+
+/**
+ * Attach a newly imported character to a chat without inheriting the previous
+ * conversation's world-book links. If the current chat already has messages,
+ * start a new conversation (the old chat keeps its own books).
+ */
+function attachImportedCharacterToChat(character) {
+    var conv = getActiveConv();
+    if (!conv) {
+        newConversation();
+        conv = getActiveConv();
+    }
+
+    var hasMsgs = !!(conv && conv.messages && conv.messages.some(function(m) { return m.role !== 'system'; }));
+    if (hasMsgs) {
+        saveCurrentConversation();
+        var newConv = defaultConversation();
+        state.conversations[newConv.id] = newConv;
+        state.conversationOrder.unshift(newConv.id);
+        state.activeConvId = newConv.id;
+        conv = newConv;
+    }
+
+    conv.character = conversationCharacterFromRegistry(character);
+    if (isAutoManagedConversationTitle(conv)) {
+        conv.title = t('chat_with') + character.name;
+    }
+    conv.messages = [];
+    conv.worldBookIds = [];
+    conv.worldInfo = null;
+    currentCharacterName = character.name;
+
+    var embeddedBook = null;
+    try {
+        embeddedBook = linkConversationCharacterWorldBooks(conv);
+    } catch (e) {
+        console.warn('导入角色卡内嵌世界书失败（不影响角色导入）:', e);
+    }
+    applyPreferredWorldInfoActivationOverride(conv);
+
+    var greetingMessage = createGreetingMessage(character, false);
+    if (greetingMessage) conv.messages.push(greetingMessage);
+
+    conv.updated = Date.now();
+    return { conv: conv, embeddedBook: embeddedBook };
 }
 
 /**
@@ -14415,7 +14848,9 @@ function createSillyTavernMacroEnv(conv, extras) {
     var lastMessage = '';
     history.forEach(function(msg) {
         if (!msg) return;
-        var content = String(msg.content || '');
+        var content = typeof getMessagePlainText === 'function'
+            ? getMessagePlainText(msg.content)
+            : String(msg.content == null ? '' : msg.content);
         if (!content) return;
         lastMessage = content;
         var role = String(msg.role || '').toLowerCase();
@@ -17759,7 +18194,7 @@ function buildMessagesForAPI(generationType) {
     // 注意：coveredEnd 的索引空间包含所有非 system 消息（含第二阶段），因此先按该空间切片，
     // 再剔除 stage==='second'，避免选项/提示 XML 污染主生成 history。
     var regularMsgs = conv.messages.filter(function(m) {
-        return m.role !== 'system' && String(m.content || '').trim();
+        return m && m.role !== 'system' && (String(m.content || '').trim() || messageHasUserVisionImage(m));
     });
     var lastCovered = -1;
     if (conv.summaries && conv.summaries.length > 0) {
@@ -17782,7 +18217,12 @@ function buildMessagesForAPI(generationType) {
 
     // 关键修复：必须深拷贝消息对象，防止后续 Outlet 替换污染原始 conv.messages
     var historyMessages = regularMsgs.map(function(m) {
-        return { role: m.role, content: m.content };
+        var copy = { role: m.role, content: m.content };
+        if (String(m.role || '').toLowerCase() === 'user') {
+            var images = getUserVisionAttachments(m);
+            if (images.length) copy._userImages = images;
+        }
+        return copy;
     });
     var postHistoryMsg = buildPostHistoryInstructionsMessage(conv);
     var preset = ensureSillyTavernPresetSettings();
@@ -17854,7 +18294,7 @@ function buildMessagesForAPI(generationType) {
     // Resolve {{outlet::Name}} in all messages（在克隆对象上操作，不会污染原始存储）
     if (Object.keys(wiOutlets).length > 0) {
         apiMessages.forEach(function(msg) {
-            if (msg.content && msg.content.includes('{{outlet::')) {
+            if (msg.content && typeof msg.content === 'string' && msg.content.includes('{{outlet::')) {
                 msg.content = msg.content.replace(/\{\{outlet::([^}]+)\}\}/gi, function(match, outletName) {
                     var name = outletName.trim();
                     var entries = wiOutlets[name];
@@ -17880,8 +18320,9 @@ function buildMessagesForAPI(generationType) {
 
     apiMessages = apiMessages.map(function(m, index) {
         var formattedContent = m.content;
+        if (typeof formattedContent !== 'string') formattedContent = getMessagePlainText(formattedContent);
         if (Object.prototype.hasOwnProperty.call(promptDepths, index)) {
-            formattedContent = formatMessage(m.content, {
+            formattedContent = formatMessage(formattedContent, {
                 conv: conv,
                 character: isGroup ? getCurrentSpeakerCharacter(conv) : conv.character,
                 forPrompt: true,
@@ -17899,6 +18340,7 @@ function buildMessagesForAPI(generationType) {
             })
         };
         if (m._isDialogueExample) message._isDialogueExample = true;
+        if (m._userImages && m._userImages.length) message._userImages = m._userImages;
         return message;
     });
 
@@ -17909,7 +18351,7 @@ function buildMessagesForAPI(generationType) {
             content: applySillyTavernPromptMacros(preset.assistantPrefill, macroEnv)
         });
     }
-    return apiMessages;
+    return applyUserImagesToApiMessages(apiMessages, 4);
 }
 
 function getContinueInstructionText() {
@@ -18409,6 +18851,64 @@ function getWorldBook(wbId) {
     return state.worldBooks[wbId];
 }
 
+function ensureWorldBookOrder() {
+    if (!state.worldBooks || typeof state.worldBooks !== 'object') state.worldBooks = {};
+    var existing = Array.isArray(state.worldBookOrder) ? state.worldBookOrder : [];
+    var seen = Object.create(null);
+    var next = [];
+    existing.forEach(function(id) {
+        if (!id || seen[id] || !state.worldBooks[id]) return;
+        seen[id] = true;
+        next.push(id);
+    });
+    Object.keys(state.worldBooks).forEach(function(id) {
+        if (!id || seen[id] || !state.worldBooks[id]) return;
+        seen[id] = true;
+        next.push(id);
+    });
+    state.worldBookOrder = next;
+    return next;
+}
+
+function moveWorldBookInOrder(id, delta, options) {
+    options = options || {};
+    var order = ensureWorldBookOrder();
+    var filtered = Array.isArray(options.filteredIds)
+        ? options.filteredIds.filter(function(item) { return order.indexOf(item) !== -1; })
+        : order.slice();
+    var from = filtered.indexOf(id);
+    if (from < 0) return false;
+    var to = from + (delta | 0);
+    if (to < 0 || to >= filtered.length) return false;
+    var moved = filtered.slice();
+    var swap = moved[from];
+    moved[from] = moved[to];
+    moved[to] = swap;
+    if (!Array.isArray(options.filteredIds)) {
+        state.worldBookOrder = moved;
+        return true;
+    }
+    var mi = 0;
+    state.worldBookOrder = order.map(function(existingId) {
+        if (filtered.indexOf(existingId) === -1) return existingId;
+        return moved[mi++];
+    });
+    return true;
+}
+
+function getOrderedWorldBooks(filter) {
+    var order = ensureWorldBookOrder();
+    var needle = filter ? String(filter).toLowerCase() : '';
+    var books = [];
+    for (var i = 0; i < order.length; i++) {
+        var wb = state.worldBooks[order[i]];
+        if (!wb) continue;
+        if (needle && String(wb.name || '').toLowerCase().indexOf(needle) === -1) continue;
+        books.push(wb);
+    }
+    return books;
+}
+
 // Phase 2: Create a brand new global world book
 function createNewWorldBook(name) {
     if (!state.worldBooks) state.worldBooks = {};
@@ -18419,6 +18919,9 @@ function createNewWorldBook(name) {
         entries: {},
         created: Date.now()
     };
+    if (!Array.isArray(state.worldBookOrder)) state.worldBookOrder = [];
+    state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
+    state.worldBookOrder.unshift(id);
     return state.worldBooks[id];
 }
 
@@ -19306,14 +19809,7 @@ function renderWorldBookList(filter) {
 
     if (!state.worldBooks) state.worldBooks = {};
 
-    var books = Object.values(state.worldBooks);
-
-    if (filter) {
-        var f = filter.toLowerCase();
-        books = books.filter(function(wb) {
-            return (wb.name || '').toLowerCase().indexOf(f) !== -1;
-        });
-    }
+    var books = getOrderedWorldBooks(filter);
 
     if (books.length === 0) {
         var empty = document.createElement('div');
@@ -19328,7 +19824,8 @@ function renderWorldBookList(filter) {
     var currentConv = getActiveConv();
     var linkedIds = (currentConv && currentConv.worldBookIds) ? currentConv.worldBookIds : [];
 
-    books.forEach(function(wb) {
+    var visibleIds = books.map(function(item) { return item.id; });
+    books.forEach(function(wb, index) {
         var isActive = wiState.currentWorldBookId === wb.id;
         var isLinked = linkedIds.includes(wb.id);
 
@@ -19343,6 +19840,8 @@ function renderWorldBookList(filter) {
                     <div class="text-[10px] text-zinc-400">${Object.keys(wb.entries || {}).length} 条目</div>
                 </div>
                 <div class="flex items-center gap-1 flex-shrink-0">
+                    <button type="button" class="world-book-move-btn world-book-up-btn" ${index === 0 ? 'disabled' : ''} title="${t('world_book_move_up') || '上移'}" aria-label="${t('world_book_move_up') || '上移'}">↑</button>
+                    <button type="button" class="world-book-move-btn world-book-down-btn" ${index === books.length - 1 ? 'disabled' : ''} title="${t('world_book_move_down') || '下移'}" aria-label="${t('world_book_move_down') || '下移'}">↓</button>
                     ${isLinked ? `
                         <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400">已关联</span>
                         <button class="world-book-unlink-btn opacity-0 group-hover:opacity-100 px-1.5 py-0 text-[10px] rounded bg-red-500/10 text-red-400 hover:bg-red-500/20" title="${t('world_book_unlink') || '取消关联'}">取消</button>
@@ -19352,9 +19851,9 @@ function renderWorldBookList(filter) {
             </div>
         `;
 
-        // Click row to open the book (but not on the delete button)
+        // Click row to open the book (but not on the delete / reorder buttons)
         row.addEventListener('click', function(e) {
-            if (e.target.closest('.world-book-del-btn')) return; // let delete handler take it
+            if (e.target.closest('.world-book-del-btn') || e.target.closest('.world-book-move-btn') || e.target.closest('.world-book-unlink-btn')) return;
             wiState.currentWorldBookId = wb.id;
             wiState.viewMode = 'entries';
             wiState.selectedUid = null;
@@ -19363,6 +19862,26 @@ function renderWorldBookList(filter) {
             renderWIEntryList(dom.wiSearch.value.trim());
             updateWorldBookModalHeader();
         });
+
+        function persistWorldBookOrderAndRefresh() {
+            persistState(true);
+            var f = (dom.wiSearch && dom.wiSearch.value) ? dom.wiSearch.value.trim() : '';
+            renderWorldBookList(f);
+        }
+        var upBtn = row.querySelector('.world-book-up-btn');
+        if (upBtn) {
+            upBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                if (moveWorldBookInOrder(wb.id, -1, { filteredIds: visibleIds })) persistWorldBookOrderAndRefresh();
+            });
+        }
+        var downBtn = row.querySelector('.world-book-down-btn');
+        if (downBtn) {
+            downBtn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                if (moveWorldBookInOrder(wb.id, 1, { filteredIds: visibleIds })) persistWorldBookOrderAndRefresh();
+            });
+        }
 
         // Delete button handler
         var delBtn = row.querySelector('.world-book-del-btn');
@@ -21067,7 +21586,13 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         messages = squashConsecutiveSystemMessages(messages);
     }
     if (isWebLLMBackend()) {
-        streamChatWebLLMWithMessages(stripInternalMessageMetadata(messages), onToken, onComplete, onError, requestOptions);
+        streamChatWebLLMWithMessages(
+            flattenMultimodalMessagesForTextBackend(stripInternalMessageMetadata(messages)),
+            onToken,
+            onComplete,
+            onError,
+            requestOptions
+        );
         return;
     }
     if (!settings.apiEndpoint || !settings.apiKey) {
@@ -23085,7 +23610,7 @@ function saveCurrentConversation() {
     var hasMessages = conv.messages.some(function(m) { return m.role !== 'system'; });
     if (!hasMessages) return;
     conv.updated = Date.now();
-    if (conv.title === t('title_new_chat_match')) {
+    if (isAutoManagedConversationTitle(conv) && isPlaceholderConversationTitle(conv.title)) {
         var firstUser = conv.messages.find(function(m) { return m.role === 'user'; });
         if (firstUser) {
             conv.title = firstUser.content.slice(0, 50) + (firstUser.content.length > 50 ? '...' : '');
@@ -27449,7 +27974,7 @@ var dom = {};
 function cacheDom() {
     var ids = [
         'sidebar','convList','noConvHint','chatTopBar','charAvatar','chatTitle','chatSubtitle',
-        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','impersonateBtn','mentionBtn','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
+        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
         'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
@@ -27509,7 +28034,7 @@ function cacheDom() {
         'wiImportFile',
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
-        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage','showImpersonateBtn','submitWithCmdEnter',
+        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
         'streamEnabled',
         'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
         'streamTextAnimDuration','streamTextAnimDurationVal',
@@ -28677,6 +29202,7 @@ function exportAllConversations() {
         settings: getSafeSettingsForPersist(),
         conversations: convs,
         conversationOrder: state.conversationOrder || [],
+        worldBookOrder: state.worldBookOrder || [],
         characters: state.characters || {},          // 全局卡片库
         worldBooks: state.worldBooks || {},
         charactersMigrated: !!state._charactersMigrated
@@ -29068,11 +29594,22 @@ async function importConversations(file) {
                 // 同时恢复 worldBooks 如果有
                 if (data.worldBooks && typeof data.worldBooks === 'object') {
                     if (!state.worldBooks) state.worldBooks = {};
+                    var importedBookIds = [];
                     Object.keys(data.worldBooks).forEach(function(wbId) {
                         if (!state.worldBooks[wbId]) {
                             state.worldBooks[wbId] = JSON.parse(JSON.stringify(data.worldBooks[wbId]));
+                            importedBookIds.push(wbId);
                         }
                     });
+                    var importedOrder = Array.isArray(data.worldBookOrder)
+                        ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
+                        : importedBookIds;
+                    if (!Array.isArray(state.worldBookOrder)) state.worldBookOrder = [];
+                    importedOrder.slice().reverse().forEach(function(id) {
+                        state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
+                        state.worldBookOrder.unshift(id);
+                    });
+                    if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
                 }
 
                 persistState(true);
@@ -29147,6 +29684,7 @@ function renderConversationList() {
         html += '<p class="text-xs font-medium text-zinc-300 truncate">' + escapeHtml(title) + '</p>';
         html += '<p class="text-[10px] text-zinc-500 truncate">' + escapeHtml(charName || t('no_character')) + ' &middot; ' + escapeHtml(date) + '</p>';
         html += '</div>';
+        html += '<button class="conv-rename-btn flex-shrink-0 w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-300 hover:bg-amber-500/10 transition-all text-[11px] opacity-80 md:opacity-0 md:group-hover:opacity-100" data-rename-id="' + safeId + '" title="' + t('conv_rename_title') + '" aria-label="' + t('conv_rename_title') + '">&#9998;</button>';
         html += '<button class="conv-export-btn flex-shrink-0 w-5 h-5 rounded-lg flex items-center justify-center text-zinc-600 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all text-[10px] opacity-0 group-hover:opacity-100" data-exp-id="' + id + '" title="' + t('conv_export_title') + '">&#128229;</button>';
         html += '<button class="conv-delete-btn flex-shrink-0 w-5 h-5 rounded-lg flex items-center justify-center text-zinc-600 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs opacity-0 group-hover:opacity-100" data-del-id="' + id + '" title="Delete">&times;</button>';
         html += '</div>';
@@ -29163,6 +29701,13 @@ function renderConversationList() {
             e.stopPropagation();
             var id = el.getAttribute('data-del-id');
             if (id) deleteConversation(id);
+        });
+    });
+    dom.convList.querySelectorAll('.conv-rename-btn').forEach(function(el) {
+        el.addEventListener('click', function(e) {
+            e.stopPropagation();
+            var id = el.getAttribute('data-rename-id');
+            if (id) promptRenameConversation(id);
         });
     });
     dom.convList.querySelectorAll('.conv-export-btn').forEach(function(el) {
@@ -29667,8 +30212,9 @@ async function removeCharacter() {
     if (!await showGlassConfirm(t('char_remove_confirm'), { title: '\u79fb\u9664\u89d2\u8272\u5361', danger: true, okText: '\u79fb\u9664' })) return;
     var conv = getActiveConv();
     if (!conv) return;
+    var shouldResetTitle = isAutoManagedConversationTitle(conv);
     conv.character = null;
-    if (conv.title.indexOf(t('chat_with')) === 0) {
+    if (shouldResetTitle) {
         conv.title = t('new_chat_title');
     }
     conv.updated = Date.now();
@@ -29995,6 +30541,7 @@ async function saveCharacterEdits() {
     if (!character.regexScriptsEnabled) character.regexScriptsPromptEnabled = false;
 
     var wasNew = !conv.character || !conv.character.name || conv.character.name === 'Unnamed';
+    var canAutoTitle = isAutoManagedConversationTitle(conv) || (wasNew && !conv.titleCustom);
     conv.character = character;
 
     upsertCharacterInLibrary(character);
@@ -30004,7 +30551,7 @@ async function saveCharacterEdits() {
         if (greetingMessage) conv.messages.push(greetingMessage);
     }
 
-    if (conv.title === t('title_new_chat_match') || conv.title === t('new_chat_title') || (wasNew && conv.title.indexOf(t('chat_with')) === 0)) {
+    if (canAutoTitle) {
         conv.title = t('chat_with') + character.name;
     }
     conv.updated = Date.now();
@@ -30126,11 +30673,10 @@ function updateInputState() {
     var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating;
     dom.messageInput.disabled = !canSend || state.isGenerating;
     dom.sendBtn.disabled = !canSend || state.isGenerating;
-    if (dom.impersonateBtn) {
-        var showImpersonate = !!(state.settings && state.settings.showImpersonateBtn);
-        dom.impersonateBtn.disabled = !canSend || state.isGenerating || !showImpersonate;
-        dom.impersonateBtn.classList.toggle('hidden', !showImpersonate || state.isGenerating);
+    if (dom.composerPlusBtn) {
+        dom.composerPlusBtn.disabled = !!state.isGenerating;
     }
+    if (state.isGenerating && typeof closeComposerPlusMenu === 'function') closeComposerPlusMenu();
     if (dom.charManageBtn) {
         dom.charManageBtn.disabled = state.isGenerating;
         dom.charManageBtn.classList.toggle('opacity-40', state.isGenerating);
@@ -33395,7 +33941,9 @@ function renderMessageAttachments(msg) {
         if (!att || att.type !== 'image') return;
         var src = att.dataUrl || att.url || '';
         if (!src) return;
-        var label = att.source === 'comfyui' ? 'ComfyUI' : (att.source || 'Image');
+        var label = att.source === 'comfyui'
+            ? 'ComfyUI'
+            : (att.name || (typeof t === 'function' ? t('composer_image_source_user') : (att.source || 'Image')));
         var prompt = att.prompt ? String(att.prompt) : '';
         html += '<figure>';
         html += '<img class="msg-attachment-image" src="' + escapeHtml(src) + '" alt="' + escapeHtml(label) + '" loading="lazy">';
@@ -34600,8 +35148,371 @@ function buildMessagesForImpersonate(hint) {
     return messages;
 }
 
+var COMPOSER_IMAGE_MAX_COUNT = 4;
+var COMPOSER_IMAGE_MAX_SOURCE_BYTES = 15 * 1024 * 1024;
+var COMPOSER_IMAGE_MAX_EDGE = 1280;
+var COMPOSER_IMAGE_JPEG_QUALITY = 0.85;
+var pendingComposerImages = [];
+var composerPlusMenuOpen = false;
+
+function notifyComposerNotice(message) {
+    if (typeof showGlassAlert === 'function') {
+        showGlassAlert(message);
+        return;
+    }
+    alert(message);
+}
+
+function isComposerPlusMenuOpen() {
+    return !!composerPlusMenuOpen && !!(dom.composerPlusMenu && !dom.composerPlusMenu.hidden);
+}
+
+function closeComposerPlusMenu() {
+    composerPlusMenuOpen = false;
+    if (dom.composerPlusMenu) {
+        dom.composerPlusMenu.hidden = true;
+        dom.composerPlusMenu.style.left = '';
+        dom.composerPlusMenu.style.top = '';
+    }
+    if (dom.composerPlusBtn) dom.composerPlusBtn.setAttribute('aria-expanded', 'false');
+}
+
+function syncComposerPlusMenuItems() {
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var inGroup = typeof isGroupChat === 'function' && isGroupChat(conv);
+    if (dom.composerPlusMentionItem) {
+        dom.composerPlusMentionItem.hidden = !inGroup;
+        dom.composerPlusMentionItem.disabled = !inGroup;
+    }
+    var useLocal = typeof isWebLLMBackend === 'function' && isWebLLMBackend();
+    var hasApiKey = !!(state.settings && state.settings.apiKey && state.settings.apiEndpoint);
+    var canSend = useLocal || hasApiKey;
+    if (dom.composerPlusImpersonateItem) {
+        dom.composerPlusImpersonateItem.disabled = !canSend || !!state.isGenerating;
+    }
+    if (dom.composerPlusUploadItem) {
+        dom.composerPlusUploadItem.disabled = !!state.isGenerating;
+    }
+}
+
+function positionComposerPlusMenu() {
+    var btn = dom.composerPlusBtn;
+    var menu = dom.composerPlusMenu;
+    if (!btn || !menu || menu.hidden) return;
+    var rect = btn.getBoundingClientRect();
+    var menuRect = menu.getBoundingClientRect();
+    var width = menuRect.width || 176;
+    var height = menuRect.height || 120;
+    var left = rect.left;
+    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+    var top = rect.top - height - 8;
+    if (top < 8) top = Math.min(window.innerHeight - height - 8, rect.bottom + 8);
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(Math.max(8, top)) + 'px';
+}
+
+function openComposerPlusMenu() {
+    if (!dom.composerPlusMenu || !dom.composerPlusBtn || state.isGenerating) return;
+    syncComposerPlusMenuItems();
+    composerPlusMenuOpen = true;
+    dom.composerPlusMenu.hidden = false;
+    dom.composerPlusBtn.setAttribute('aria-expanded', 'true');
+    positionComposerPlusMenu();
+}
+
+function toggleComposerPlusMenu() {
+    if (isComposerPlusMenuOpen()) closeComposerPlusMenu();
+    else openComposerPlusMenu();
+}
+
+function renderComposerImagePreview() {
+    var host = dom.composerImagePreview;
+    if (!host) return;
+    host.innerHTML = '';
+    if (!pendingComposerImages.length) {
+        host.hidden = true;
+        return;
+    }
+    host.hidden = false;
+    pendingComposerImages.forEach(function(item) {
+        var wrap = document.createElement('div');
+        wrap.className = 'composer-image-thumb';
+        var img = document.createElement('img');
+        img.src = item.dataUrl;
+        img.alt = item.name || (typeof t === 'function' ? t('composer_image_source_user') : 'image');
+        wrap.appendChild(img);
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'composer-image-thumb-remove';
+        remove.setAttribute('data-image-id', item.id);
+        remove.setAttribute('aria-label', typeof t === 'function' ? t('composer_image_remove') : 'Remove');
+        remove.textContent = '×';
+        wrap.appendChild(remove);
+        host.appendChild(wrap);
+    });
+}
+
+function clearPendingComposerImages() {
+    pendingComposerImages = [];
+    renderComposerImagePreview();
+}
+
+function takePendingComposerAttachments() {
+    var attachments = pendingComposerImages.map(function(item) {
+        return {
+            type: 'image',
+            source: 'user',
+            mime: item.mime || 'image/jpeg',
+            dataUrl: item.dataUrl,
+            name: item.name || '',
+            createdAt: item.createdAt || Date.now()
+        };
+    });
+    clearPendingComposerImages();
+    return attachments;
+}
+
+function isComposerImageFile(file) {
+    if (!file) return false;
+    var type = String(file.type || '').toLowerCase();
+    if (type.indexOf('image/') === 0) return true;
+    return /\.(jpe?g|png|webp|gif|bmp)$/i.test(String(file.name || ''));
+}
+
+function loadImageElementFromUrl(url) {
+    return new Promise(function(resolve, reject) {
+        var image = new Image();
+        image.onload = function() { resolve(image); };
+        image.onerror = function() { reject(new Error('image')); };
+        image.src = url;
+    });
+}
+
+function compressComposerImageBlob(blob, fileName) {
+    return new Promise(function(resolve, reject) {
+        if (!blob) {
+            reject(new Error('empty'));
+            return;
+        }
+        if (blob.size > COMPOSER_IMAGE_MAX_SOURCE_BYTES) {
+            reject(new Error('too-large'));
+            return;
+        }
+        var objectUrl = '';
+        var finish = function(err, value) {
+            if (objectUrl) {
+                try { URL.revokeObjectURL(objectUrl); } catch (e) {}
+            }
+            if (err) reject(err);
+            else resolve(value);
+        };
+        var run = function(bitmapOrImage, width, height) {
+            try {
+                var scale = Math.min(1, COMPOSER_IMAGE_MAX_EDGE / Math.max(width, height, 1));
+                var w = Math.max(1, Math.round(width * scale));
+                var h = Math.max(1, Math.round(height * scale));
+                var canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                var ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    finish(new Error('canvas'));
+                    return;
+                }
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(bitmapOrImage, 0, 0, w, h);
+                if (bitmapOrImage && typeof bitmapOrImage.close === 'function') {
+                    try { bitmapOrImage.close(); } catch (e) {}
+                }
+                var dataUrl = canvas.toDataURL('image/jpeg', COMPOSER_IMAGE_JPEG_QUALITY);
+                finish(null, {
+                    id: makeId(),
+                    mime: 'image/jpeg',
+                    dataUrl: dataUrl,
+                    name: String(fileName || 'image.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+                    createdAt: Date.now()
+                });
+            } catch (err) {
+                finish(err);
+            }
+        };
+        if (typeof createImageBitmap === 'function') {
+            createImageBitmap(blob).then(function(bitmap) {
+                run(bitmap, bitmap.width, bitmap.height);
+            }).catch(function() {
+                objectUrl = URL.createObjectURL(blob);
+                loadImageElementFromUrl(objectUrl).then(function(image) {
+                    run(image, image.naturalWidth || image.width, image.naturalHeight || image.height);
+                }).catch(function() { finish(new Error('decode')); });
+            });
+            return;
+        }
+        objectUrl = URL.createObjectURL(blob);
+        loadImageElementFromUrl(objectUrl).then(function(image) {
+            run(image, image.naturalWidth || image.width, image.naturalHeight || image.height);
+        }).catch(function() { finish(new Error('decode')); });
+    });
+}
+
+function addComposerImageItem(item) {
+    if (!item || !item.dataUrl) return false;
+    if (pendingComposerImages.length >= COMPOSER_IMAGE_MAX_COUNT) {
+        notifyComposerNotice(t('composer_image_too_many'));
+        return false;
+    }
+    pendingComposerImages.push(item);
+    renderComposerImagePreview();
+    return true;
+}
+
+function addComposerImageFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []).filter(Boolean);
+    if (!files.length) return Promise.resolve();
+    var remaining = COMPOSER_IMAGE_MAX_COUNT - pendingComposerImages.length;
+    if (remaining <= 0) {
+        notifyComposerNotice(t('composer_image_too_many'));
+        return Promise.resolve();
+    }
+    var selected = files.slice(0, remaining);
+    if (files.length > remaining) notifyComposerNotice(t('composer_image_too_many'));
+    return selected.reduce(function(chain, file) {
+        return chain.then(function() {
+            if (!isComposerImageFile(file)) {
+                notifyComposerNotice(t('composer_image_unsupported'));
+                return;
+            }
+            if (file.size > COMPOSER_IMAGE_MAX_SOURCE_BYTES) {
+                notifyComposerNotice(t('composer_image_too_large'));
+                return;
+            }
+            return compressComposerImageBlob(file, file.name).then(function(item) {
+                addComposerImageItem(item);
+            }).catch(function(err) {
+                if (err && err.message === 'too-large') notifyComposerNotice(t('composer_image_too_large'));
+                else notifyComposerNotice(t('composer_image_failed'));
+            });
+        });
+    }, Promise.resolve());
+}
+
+function openComposerImagePicker() {
+    if (!dom.composerImageInput || state.isGenerating) return;
+    dom.composerImageInput.value = '';
+    dom.composerImageInput.click();
+}
+
+function bindComposerPlusMenuEvents() {
+    if (dom.composerPlusBtn) {
+        dom.composerPlusBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleComposerPlusMenu();
+        });
+    }
+    if (dom.composerPlusUploadItem) {
+        dom.composerPlusUploadItem.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeComposerPlusMenu();
+            openComposerImagePicker();
+        });
+    }
+    if (dom.composerPlusMentionItem) {
+        dom.composerPlusMentionItem.addEventListener('click', function(e) {
+            e.preventDefault();
+            closeComposerPlusMenu();
+            var conv = getActiveConv();
+            if (!isGroupChat(conv)) return;
+            showGroupMentionPanel(conv);
+        });
+    }
+    if (dom.composerPlusImpersonateItem) {
+        dom.composerPlusImpersonateItem.addEventListener('click', function(e) {
+            e.preventDefault();
+            closeComposerPlusMenu();
+            impersonateUser();
+        });
+    }
+    if (dom.composerImageInput) {
+        dom.composerImageInput.addEventListener('change', function() {
+            addComposerImageFiles(dom.composerImageInput.files).finally(function() {
+                if (dom.composerImageInput) dom.composerImageInput.value = '';
+            });
+        });
+    }
+    if (dom.composerImagePreview) {
+        dom.composerImagePreview.addEventListener('click', function(e) {
+            var btn = e.target && e.target.closest ? e.target.closest('[data-image-id]') : null;
+            if (!btn) return;
+            var id = btn.getAttribute('data-image-id');
+            pendingComposerImages = pendingComposerImages.filter(function(item) { return item.id !== id; });
+            renderComposerImagePreview();
+        });
+    }
+    document.addEventListener('mousedown', function(e) {
+        if (!isComposerPlusMenuOpen()) return;
+        var target = e.target;
+        if (dom.composerPlusMenu && dom.composerPlusMenu.contains(target)) return;
+        if (dom.composerPlusBtn && dom.composerPlusBtn.contains(target)) return;
+        closeComposerPlusMenu();
+    });
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && isComposerPlusMenuOpen()) closeComposerPlusMenu();
+    });
+    window.addEventListener('resize', function() {
+        if (isComposerPlusMenuOpen()) positionComposerPlusMenu();
+    });
+    var composer = document.querySelector('#chatView .ot-composer');
+    if (composer) {
+        composer.addEventListener('dragover', function(e) {
+            if (!e.dataTransfer) return;
+            var types = e.dataTransfer.types;
+            var hasFiles = false;
+            if (types) {
+                if (typeof types.contains === 'function') hasFiles = types.contains('Files');
+                else if (typeof types.indexOf === 'function') hasFiles = types.indexOf('Files') !== -1;
+                else hasFiles = Array.prototype.indexOf.call(types, 'Files') !== -1;
+            }
+            if (hasFiles) {
+                e.preventDefault();
+                composer.classList.add('composer-drag-over');
+            }
+        });
+        composer.addEventListener('dragleave', function() {
+            composer.classList.remove('composer-drag-over');
+        });
+        composer.addEventListener('drop', function(e) {
+            composer.classList.remove('composer-drag-over');
+            if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+            e.preventDefault();
+            addComposerImageFiles(e.dataTransfer.files);
+        });
+    }
+    if (dom.messageInput) {
+        dom.messageInput.addEventListener('paste', function(e) {
+            var clipboard = e.clipboardData;
+            if (!clipboard) return;
+            var files = [];
+            if (clipboard.files && clipboard.files.length) {
+                files = Array.prototype.slice.call(clipboard.files);
+            } else if (clipboard.items) {
+                Array.prototype.forEach.call(clipboard.items, function(item) {
+                    if (item && item.kind === 'file' && item.type && item.type.indexOf('image/') === 0) {
+                        var file = item.getAsFile();
+                        if (file) files.push(file);
+                    }
+                });
+            }
+            files = files.filter(isComposerImageFile);
+            if (!files.length) return;
+            e.preventDefault();
+            addComposerImageFiles(files);
+        });
+    }
+}
+
 function impersonateUser() {
-    if (!(state.settings && state.settings.showImpersonateBtn)) return;
     if (state.isGenerating) return;
     var conv = getActiveConv();
     if (!conv) return;
@@ -34673,25 +35584,31 @@ function impersonateUser() {
 function sendMessage() {
     if (state.isGenerating) return;
     var text = dom.messageInput.value.trim();
-    if (!text) return;
+    if (!text && !pendingComposerImages.length) return;
     var conv = getActiveConv();
     if (!conv) return;
     ensureMvuConversation(conv);
+    closeComposerPlusMenu();
 
     var userCreatedAt = Date.now();
-    conv.messages.push({
+    var attachments = takePendingComposerAttachments();
+    var userMsg = {
         role: 'user',
         content: text,
         id: makeId(),
         createdAt: userCreatedAt,
         userVersions: [{ id: makeId(), content: text, createdAt: userCreatedAt }],
         activeUserVersion: 0
-    });
+    };
+    if (attachments.length) userMsg.attachments = attachments;
+    conv.messages.push(userMsg);
     if (conv.mvu) rebuildMvuSnapshots(conv);
     conv.updated = Date.now();
     conv._wiBudgetWarning = false; // clear previous budget warning on new turn
-    if (conv.title === t('title_new_chat_match')) {
-        conv.title = text.slice(0, 50) + (text.length > 50 ? '...' : '');
+    if (isAutoManagedConversationTitle(conv) && isPlaceholderConversationTitle(conv.title)) {
+        conv.title = text
+            ? (text.slice(0, 50) + (text.length > 50 ? '...' : ''))
+            : t('composer_image_only_title');
     }
 
     // ===== 群组聊天 @ 指定功能（新气泡 UI，优先使用点击指定的角色，只允许一个） =====
@@ -34702,7 +35619,7 @@ function sendMessage() {
             // 优先使用左侧气泡指定的角色（点击选择的结果）
             mentioned = pendingGroupMention;
             clearPendingGroupMention(); // 用过即清除
-        } else {
+        } else if (text) {
             // 兜底：支持用户手动在输入框里输入 @名字 的旧方式
             mentioned = parseGroupMention(text, conv);
         }
@@ -34776,7 +35693,6 @@ function bindEvents() {
     }
 
     dom.sendBtn.addEventListener('click', sendMessage);
-    if (dom.impersonateBtn) dom.impersonateBtn.addEventListener('click', impersonateUser);
     if (dom.charManageBtn) {
         dom.charManageBtn.addEventListener('click', showConversationCharactersManager);
     }
@@ -34803,17 +35719,7 @@ function bindEvents() {
         this.style.height = Math.min(this.scrollHeight, 160) + 'px';
     });
 
-    // @ 提及按钮（群组聊天专用）→ 打开角色选择面板
-    if (dom.mentionBtn) {
-        dom.mentionBtn.addEventListener('click', function() {
-            const conv = getActiveConv();
-            if (!isGroupChat(conv)) {
-                alert(t('group_mention_no_group'));
-                return;
-            }
-            showGroupMentionPanel(conv);
-        });
-    }
+    bindComposerPlusMenuEvents();
 
     // @ 指定气泡的清除按钮（只指定一个角色，点 × 即可移除）
     if (dom.mentionPillClear) {
@@ -34844,6 +35750,12 @@ function bindEvents() {
             } else {
                 showNewChatCharacterPicker();
             }
+        });
+    }
+    if (dom.chatTitle) {
+        dom.chatTitle.addEventListener('click', function() {
+            var conv = getActiveConv();
+            if (conv) promptRenameConversation(conv.id);
         });
     }
     dom.archiveBtn.addEventListener('click', archiveCurrentConversation);
@@ -35382,11 +36294,6 @@ function bindEvents() {
             dom.showMsgTokenUsage.checked = !!state.settings.showMsgTokenUsage;
         }
 
-        // 输入栏扮演按钮（默认关闭）
-        if (dom.showImpersonateBtn) {
-            dom.showImpersonateBtn.checked = !!state.settings.showImpersonateBtn;
-        }
-
         // Cmd/Ctrl+Enter 提交（默认开启）
         if (dom.submitWithCmdEnter) {
             dom.submitWithCmdEnter.checked = state.settings.submitWithCmdEnter !== false;
@@ -35771,11 +36678,6 @@ function bindEvents() {
         var prevShowMsgTokenUsage = !!state.settings.showMsgTokenUsage;
         state.settings.showMsgTokenUsage = dom.showMsgTokenUsage ? !!dom.showMsgTokenUsage.checked : false;
 
-        // 输入栏扮演按钮（默认关闭）
-        state.settings.showImpersonateBtn = dom.showImpersonateBtn
-            ? !!dom.showImpersonateBtn.checked
-            : false;
-
         // Cmd/Ctrl+Enter 提交；Enter 换行（默认开启）
         state.settings.submitWithCmdEnter = dom.submitWithCmdEnter
             ? !!dom.submitWithCmdEnter.checked
@@ -36095,29 +36997,6 @@ function bindEvents() {
             if (attachedPreview) {
                 character.previewImage = attachedPreview;
             }
-            var conv = getActiveConv();
-            if (!conv) { newConversation(); conv = getActiveConv(); }
-
-            var hasMsgs = conv.messages.some(function(m) { return m.role !== 'system'; });
-            if (hasMsgs) {
-                saveCurrentConversation();
-                // 捕获旧对话的世界书（legacy + 新 global）
-                var oldWorldInfo = conv.worldInfo ? JSON.parse(JSON.stringify(conv.worldInfo)) : null;
-                var oldWorldBookIds = Array.isArray(conv.worldBookIds) ? conv.worldBookIds.slice() : [];
-
-                var newConv = defaultConversation();
-                state.conversations[newConv.id] = newConv;
-                state.conversationOrder.unshift(newConv.id);
-                state.activeConvId = newConv.id;
-                conv = newConv;
-
-                if (oldWorldInfo) {
-                    conv.worldInfo = oldWorldInfo;
-                }
-                if (oldWorldBookIds.length > 0) {
-                    conv.worldBookIds = oldWorldBookIds;
-                }
-            }
 
             // 注册到全局角色库：同名自动覆盖旧卡，并同步所有相关对话中的角色数据
             // （封面 data URL 只保留在 registry；对话侧用精简副本）
@@ -36129,25 +37008,8 @@ function bindEvents() {
                 syncCharacterPreviewImage(character, character.previewImage);
             }
 
-            conv.character = conversationCharacterFromRegistry(character);
-            conv.title = t('chat_with') + character.name;
-            conv.messages = [];
-
-            currentCharacterName = character.name;
-
-            // ===== 自动导入角色卡内嵌的 character_book（支持 v1/v2/v3）并关联到当前对话 =====
-            var embeddedBook = null;
-            try {
-                embeddedBook = linkConversationCharacterWorldBooks(conv);
-            } catch (e) {
-                console.warn('导入角色卡内嵌世界书失败（不影响角色导入）:', e);
-            }
-            applyPreferredWorldInfoActivationOverride(conv);
-
-            var greetingMessage = createGreetingMessage(character, false);
-            if (greetingMessage) conv.messages.push(greetingMessage);
-
-            conv.updated = Date.now();
+            var attached = attachImportedCharacterToChat(character);
+            var embeddedBook = attached.embeddedBook;
             persistState();
 
             // 让卡片库（如果可见或稍后返回）立刻看到新导入的卡；解决“导入后需刷新页面才显示”的问题

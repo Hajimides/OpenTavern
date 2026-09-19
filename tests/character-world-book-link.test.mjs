@@ -28,8 +28,17 @@ function extractFunction(name) {
     throw new Error('Unclosed function ' + name);
 }
 
+let idSeq = 0;
 const context = {
-    state: { worldBooks: {}, characters: {}, conversations: {} },
+    state: {
+        worldBooks: {},
+        worldBookOrder: [],
+        characters: {},
+        conversations: {},
+        conversationOrder: [],
+        activeConvId: null,
+        settings: {}
+    },
     console,
     WI_POS: {
         BEFORE_CHAR: 0, AFTER_CHAR: 1,
@@ -41,6 +50,20 @@ const context = {
     Math,
     JSON,
     structuredClone,
+    CONVERSATION_SCHEMA_VERSION: 2,
+    currentCharacterName: null,
+    makeId: function() { return 'id-' + (++idSeq); },
+    t: function(key) { return key; },
+    isAutoManagedConversationTitle: function() { return true; },
+    saveCurrentConversation: function() {},
+    applyPreferredWorldInfoActivationOverride: function() {},
+    createGreetingMessage: function(character) {
+        if (!character || !character.first_mes) return null;
+        return { role: 'assistant', content: String(character.first_mes) };
+    },
+    newConversation: function() {
+        throw new Error('newConversation should not run when an active conversation exists');
+    },
     getCharacterDepthPrompt: function() { return null; }
 };
 vm.createContext(context);
@@ -72,6 +95,10 @@ vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
     'linkConversationToCharacterWorldBook',
     'linkCharacterExtraWorldBooksToConversation',
     'linkConversationCharacterWorldBooks',
+    'getActiveConv',
+    'defaultConversation',
+    'conversationCharacterFromRegistry',
+    'attachImportedCharacterToChat',
     'registerImportedCharacter',
     'entriesToSTFormat',
     'worldInfoToCharacterBook',
@@ -254,5 +281,113 @@ assert.equal(nativeMulti.characterBook.name, '本地规则');
 assert.equal(nativeMulti.characterBook.entries.some(function(e) { return e.content === 'persona extra'; }), false);
 assert.equal(nativeMulti.extraBooks.length, 1);
 assert.equal(nativeMulti.extraBooks[0].name, '人设补充');
+
+function bookIds(conv) {
+    return JSON.parse(JSON.stringify((conv && conv.worldBookIds) || []));
+}
+
+function bookNames(conv) {
+    return bookIds(conv).map(function(id) {
+        const book = context.state.worldBooks[id];
+        return book ? String(book.name || '') : String(id);
+    });
+}
+
+function cardWithBook(name, bookName, content, options) {
+    options = options || {};
+    const book = {
+        name: bookName,
+        entries: [
+            { id: 1, keys: [name], content: content, enabled: true }
+        ]
+    };
+    const data = { name: name, character_book: book };
+    if (options.extras) {
+        data.extensions = { opentavern: { world_books: options.extras } };
+    }
+    const character = {
+        name: name,
+        first_mes: Object.prototype.hasOwnProperty.call(options, 'first_mes') ? options.first_mes : ('Hello from ' + name),
+        character_book: book,
+        rawCard: { data: data },
+        extensions: data.extensions || {}
+    };
+    if (options.noBook) {
+        delete character.character_book;
+        delete character.rawCard.data.character_book;
+    }
+    return character;
+}
+
+function resetImportState() {
+    context.state.worldBooks = {};
+    context.state.worldBookOrder = [];
+    context.state.characters = {};
+    const conv = context.defaultConversation();
+    context.state.conversations = {};
+    context.state.conversations[conv.id] = conv;
+    context.state.conversationOrder = [conv.id];
+    context.state.activeConvId = conv.id;
+    context.currentCharacterName = null;
+    return conv;
+}
+
+resetImportState();
+const importA = context.registerImportedCharacter(cardWithBook('Alice', 'Alice World', 'alice-only lore'));
+const firstImport = context.attachImportedCharacterToChat(importA.character);
+const firstConvId = firstImport.conv.id;
+const firstBookIds = bookIds(firstImport.conv);
+assert.equal(firstBookIds.length, 1, 'first import binds the card book');
+assert.deepEqual(bookNames(firstImport.conv), ['Alice World']);
+assert.equal(firstImport.conv.messages.length, 1, 'greeting makes the first chat non-empty');
+
+const importB = context.registerImportedCharacter(cardWithBook('Bob', 'Bob World', 'bob-only lore'));
+const secondImport = context.attachImportedCharacterToChat(importB.character);
+assert.notEqual(secondImport.conv.id, firstConvId, 'importing into a chat with messages starts a new conversation');
+assert.deepEqual(bookNames(secondImport.conv), ['Bob World'], 'new chat must bind only the new card book');
+assert.equal(bookIds(secondImport.conv).includes(firstBookIds[0]), false, 'previous card book must not stay linked');
+assert.deepEqual(bookNames(context.state.conversations[firstConvId]), ['Alice World'], 'old chat keeps its own book');
+assert.equal(Object.keys(context.state.worldBooks).length, 2, 'both books remain globally');
+assert.equal(secondImport.conv.worldInfo, null, 'legacy worldInfo is not copied onto the new chat');
+
+resetImportState();
+const emptyA = context.registerImportedCharacter(cardWithBook('Alice', 'Alice World', 'alice-only lore', { first_mes: '' }));
+const emptyFirst = context.attachImportedCharacterToChat(emptyA.character);
+assert.equal(emptyFirst.conv.messages.length, 0, 'no greeting leaves the chat empty');
+const emptyFirstId = emptyFirst.conv.id;
+const emptyFirstBook = bookIds(emptyFirst.conv)[0];
+const emptyB = context.registerImportedCharacter(cardWithBook('Bob', 'Bob World', 'bob-only lore', { first_mes: '' }));
+const emptySecond = context.attachImportedCharacterToChat(emptyB.character);
+assert.equal(emptySecond.conv.id, emptyFirstId, 'empty chat is reused');
+assert.deepEqual(bookNames(emptySecond.conv), ['Bob World'], 'reused empty chat drops the previous card book');
+assert.equal(bookIds(emptySecond.conv).includes(emptyFirstBook), false);
+assert.equal(Object.keys(context.state.worldBooks).length, 2, 'reused chat does not delete the previous global book');
+
+resetImportState();
+context.attachImportedCharacterToChat(
+    context.registerImportedCharacter(cardWithBook('Alice', 'Alice World', 'alice-only lore')).character
+);
+const extraSpec = {
+    name: 'Combat Rules',
+    entries: [{ id: 2, keys: ['fight'], content: 'only extra combat', enabled: true }]
+};
+const extraB = context.registerImportedCharacter(cardWithBook('Bob', 'Bob World', 'bob-only lore', { extras: [extraSpec] }));
+const extraImport = context.attachImportedCharacterToChat(extraB.character);
+assert.deepEqual(bookNames(extraImport.conv), ['Bob World', 'Combat Rules'], 'OpenTavern extras still link on the new card');
+assert.equal(bookNames(extraImport.conv).includes('Alice World'), false, 'previous card book is not kept as an extra');
+
+resetImportState();
+context.attachImportedCharacterToChat(
+    context.registerImportedCharacter(cardWithBook('Alice', 'Alice World', 'alice-only lore')).character
+);
+const bare = {
+    name: 'Bare Hero',
+    first_mes: 'Hi bare',
+    rawCard: { data: { name: 'Bare Hero' } },
+    extensions: {}
+};
+const bareImport = context.attachImportedCharacterToChat(context.registerImportedCharacter(bare).character);
+assert.deepEqual(bookIds(bareImport.conv), [], 'a card with no world book must not inherit previous links');
+assert.equal(Object.keys(context.state.worldBooks).length, 1, 'previous global book is kept');
 
 console.log('character-world-book-link: all assertions passed');
