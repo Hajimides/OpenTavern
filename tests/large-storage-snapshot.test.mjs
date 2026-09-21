@@ -74,6 +74,7 @@ assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.ind
 assert.doesNotMatch(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /OPFSStorage\.clear/);
 assert.match(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /inspectExistingSnapshots/);
 assert.match(source.slice(source.indexOf('async _saveAllNow'), source.indexOf('_handleQuotaExceeded')), /_tryWriteLiteSnapshot/);
+assert.match(source, /shouldPromoteFallbackToCanonical/);
 assert.doesNotMatch(source.slice(source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)'), source.indexOf('_tryWriteLiteSnapshot(data)')), /removeItem\(STORAGE_KEY\)/);
 assert.match(source, /STORAGE_LITE_KEY/);
 assert.match(source, /prepareLiteRecoverySnapshot/);

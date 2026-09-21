@@ -6587,7 +6587,13 @@ var i18n = {
         storage_hint_ls: '当前使用 localStorage 应急存储，仅支持小型快照。',
         storage_hint_opfs: 'IndexedDB 保存主数据；小型快照会定期镜像到 OPFS / localStorage。大存档会另存一份不含图片的文字应急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久存储。大约 7 天无交互可能清站，请加入主屏幕或定期导出备份。',
-        storage_hint_uncertain: '未能读取已有存档，已拒绝把空快照写回存储。请先导出备份再继续。',
+        storage_hint_uncertain: '未能读取 IndexedDB 主存档。当前可能是过期应急副本，已禁止保存以免覆盖。请先导出备份，或扫描存储后端。',
+        storage_uncertain_export: '导出备份',
+        storage_uncertain_scan: '扫描存储',
+        storage_uncertain_promote: '用应急副本作为主存档',
+        storage_uncertain_promote_title: '用应急副本覆盖主存档',
+        storage_uncertain_promote_confirm: '确定把当前显示的应急副本写入主存档吗？如果 IndexedDB 里还有更新的对话，它们会被这份副本覆盖。请先导出备份。',
+        storage_uncertain_promote_fail: '写入主存档失败',
         clear_opfs_data: '清除所有用户数据（OPFS + localStorage 快照，含 WebLLM 缓存）',
         storage_usage_calculating: '计算中...',
         storage_high_warning: '存储空间紧张，建议尽快备份！',
@@ -7363,7 +7369,13 @@ var i18n = {
         storage_hint_ls: '目前使用 localStorage 緊急儲存，僅支援小型快照。',
         storage_hint_opfs: 'IndexedDB 儲存主要資料；小型快照會定期鏡像至 OPFS / localStorage。大型存檔會另存一份不含圖片的文字應急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久儲存。約 7 天無互動可能清除網站資料，請加入主畫面或定期匯出備份。',
-        storage_hint_uncertain: '無法讀取既有存檔，已拒絕將空快照寫回儲存。請先匯出備份再繼續。',
+        storage_hint_uncertain: '無法讀取 IndexedDB 主存檔。目前可能是過期應急副本，已禁止儲存以免覆蓋。請先匯出備份，或掃描儲存後端。',
+        storage_uncertain_export: '匯出備份',
+        storage_uncertain_scan: '掃描儲存',
+        storage_uncertain_promote: '用應急副本作為主存檔',
+        storage_uncertain_promote_title: '用應急副本覆蓋主存檔',
+        storage_uncertain_promote_confirm: '確定要把目前顯示的應急副本寫入主存檔嗎？如果 IndexedDB 裡還有更新的對話，它們會被這份副本覆蓋。請先匯出備份。',
+        storage_uncertain_promote_fail: '寫入主存檔失敗',
         clear_opfs_data: '清除所有用戶資料（OPFS + localStorage 快照，含 WebLLM 快取）',
         storage_usage_calculating: '計算中...',
         storage_high_warning: '儲存空間緊張，建議盡快備份！',
@@ -8092,7 +8104,13 @@ var i18n = {
         storage_hint_ls: 'Using localStorage emergency storage for small snapshots only.',
         storage_hint_opfs: 'IndexedDB stores primary data; small snapshots are mirrored periodically to OPFS / localStorage. Large archives also keep an image-stripped text emergency copy.',
         storage_hint_unpersisted: 'Safari has not granted persistent storage. About 7 days without interaction may clear site data. Add to Home Screen or export backups regularly.',
-        storage_hint_uncertain: 'Could not read the existing archive; empty snapshot writes are blocked. Export a backup before continuing.',
+        storage_hint_uncertain: 'Could not read the IndexedDB archive. What you see may be a stale emergency copy. Saving is blocked so it cannot overwrite newer data. Export a backup or scan storage backends first.',
+        storage_uncertain_export: 'Export backup',
+        storage_uncertain_scan: 'Scan storage',
+        storage_uncertain_promote: 'Use emergency copy as archive',
+        storage_uncertain_promote_title: 'Overwrite the main archive',
+        storage_uncertain_promote_confirm: 'Write the currently displayed emergency copy into the main archive? If IndexedDB still has newer chats, they will be overwritten. Export a backup first.',
+        storage_uncertain_promote_fail: 'Could not write the main archive',
         clear_opfs_data: 'Clear ALL user data (OPFS + localStorage snapshot, incl. WebLLM)',
         storage_usage_calculating: 'Calculating...',
         storage_high_warning: 'Storage space is tight. Please back up soon!',
@@ -9167,17 +9185,61 @@ function summarizeStorageInspection(results) {
     var substantial = false;
     var uncertain = false;
     var sawRead = false;
+    var canonicalError = false;
+    var canonicalRead = false;
+    var canonicalSubstantial = false;
     results.forEach(function(item) {
         if (!item) return;
+        var isCanonical = item.backend === 'idb';
         if (item.error) {
             uncertain = true;
+            if (isCanonical) canonicalError = true;
             return;
         }
         sawRead = true;
-        if (item.data && snapshotHasSubstantialUserData(item.data)) substantial = true;
+        if (isCanonical) canonicalRead = true;
+        if (item.data && snapshotHasSubstantialUserData(item.data)) {
+            substantial = true;
+            if (isCanonical) canonicalSubstantial = true;
+        }
     });
-    var status = substantial ? 'hydrated' : (uncertain ? 'uncertain' : (sawRead ? 'empty' : 'uncertain'));
-    return { substantial: substantial, status: status, backends: results };
+    var canonicalEmpty = canonicalRead && !canonicalSubstantial;
+    var status;
+    if (canonicalError) {
+        status = 'uncertain';
+    } else if (canonicalSubstantial || (substantial && canonicalEmpty) || (substantial && !canonicalRead && !canonicalError)) {
+        status = 'hydrated';
+    } else if (uncertain) {
+        status = 'uncertain';
+    } else if (sawRead) {
+        status = 'empty';
+    } else {
+        status = 'uncertain';
+    }
+    return {
+        substantial: substantial,
+        status: status,
+        canonicalError: canonicalError,
+        canonicalEmpty: canonicalEmpty,
+        canonicalRead: canonicalRead,
+        canonicalSubstantial: canonicalSubstantial,
+        backends: results
+    };
+}
+
+function shouldArmStorageSaves(inspection) {
+    if (!inspection) return false;
+    if (inspection.canonicalError) return false;
+    if (inspection.status === 'uncertain') return false;
+    return true;
+}
+
+function shouldPromoteFallbackToCanonical(pickedBackend, inspection) {
+    if (!pickedBackend || pickedBackend === 'idb') return false;
+    if (!inspection || !inspection.substantial) return false;
+    if (inspection.canonicalError) return false;
+    if (inspection.status === 'uncertain') return false;
+    return true;
 }
 
 function shouldRefuseEmptySnapshotWrite(incoming, inspection, options) {
@@ -9610,6 +9672,8 @@ var StorageService = {
     _lastOpfsMirrorAt: 0,
     _savePromise: null,
     _pendingSaveData: null,
+    _pendingSaveForce: false,
+    _lastInspection: null,
     _suspendSaves: false,
     _storageGeneration: 0,
 
@@ -9848,6 +9912,8 @@ var StorageService = {
             }
         } catch (e) {
             this._idbFailed = true;
+            this._idbAvailable = false;
+            this._idbReadFailed = true;
             this._idbFailureReason = e && e.message ? e.message : String(e);
             this._primaryBackend = 'localStorage';
             console.warn('[Storage] IndexedDB unavailable; localStorage is the emergency primary:', e && e.message);
@@ -9941,12 +10007,13 @@ var StorageService = {
         this._idbReadFailed = false;
         this._opfsReadFailed = false;
 
-        if (this._idbAvailable) {
+        if (this._idbAvailable || (typeof indexedDB !== 'undefined')) {
             try {
                 const data = await IDBStorage.loadAll({ fresh: true, throwOnError: true, retries: idbRetries });
                 this._idbFailed = false;
                 this._idbFailureReason = null;
                 this._idbAvailable = true;
+                this._idbReadFailed = false;
                 inspectionResults.push({ backend: 'idb', data: data || null });
                 if (this._isUsableSnapshot(data)) candidates.push({ backend: 'idb', data });
             } catch (e) {
@@ -10008,8 +10075,9 @@ var StorageService = {
         }
 
         const inspection = summarizeStorageInspection(inspectionResults);
+        this._lastInspection = inspection;
         this._loadStatus = inspection.status;
-        if (inspection.substantial) this._loadStatus = 'hydrated';
+        this._savesArmed = typeof shouldArmStorageSaves === 'function' ? shouldArmStorageSaves(inspection) : inspection.status !== 'uncertain';
 
         const picked = pickBestStorageSnapshot(candidates);
         if (picked && picked.backend !== 'idb') {
@@ -10020,7 +10088,8 @@ var StorageService = {
             this._loadedHadUserData = false;
             this._lastLoadedBackend = null;
             this._lastUsedBackend = this.getBackend();
-            console.log('[Storage] No usable snapshot; loadStatus=', this._loadStatus);
+            this._needsRecoveryPersist = false;
+            console.log('[Storage] No usable snapshot; loadStatus=', this._loadStatus, 'savesArmed=', this._savesArmed);
             return null;
         }
 
@@ -10030,12 +10099,14 @@ var StorageService = {
             ? IDBStorage._lastStoredBytes
             : (picked.backend === 'opfs' && OPFSStorage._lastStoredBytes ? OPFSStorage._lastStoredBytes : 0);
         this._loadedHadUserData = snapshotHasSubstantialUserData(picked.data);
-        if (this._loadedHadUserData) this._loadStatus = 'hydrated';
-        this._needsCompactionPersist = !!(compacted || sanitized);
-        this._needsRecoveryPersist = picked.backend !== 'idb' && this._loadedHadUserData;
+        if (this._loadedHadUserData && this._loadStatus !== 'uncertain') this._loadStatus = 'hydrated';
+        this._needsCompactionPersist = !!(compacted || sanitized) && this._savesArmed;
+        this._needsRecoveryPersist = this._loadedHadUserData && typeof shouldPromoteFallbackToCanonical === 'function'
+            ? shouldPromoteFallbackToCanonical(picked.backend, inspection)
+            : false;
         this._lastLoadedBackend = picked.backend;
         this._lastUsedBackend = this.getBackend();
-        console.log('[Storage] Loaded snapshot from', picked.backend, 'canonical backend=', this.getBackend(), 'substantial=', this._loadedHadUserData, 'loadStatus=', this._loadStatus);
+        console.log('[Storage] Loaded snapshot from', picked.backend, 'canonical backend=', this.getBackend(), 'substantial=', this._loadedHadUserData, 'loadStatus=', this._loadStatus, 'savesArmed=', this._savesArmed);
         return picked.data;
     },
 
@@ -10043,15 +10114,23 @@ var StorageService = {
         return isDangerouslyEmptySnapshot(data);
     },
 
-    async saveAll(data) {
+    async saveAll(data, options) {
+        options = options || {};
         if (this._suspendSaves) return;
+        if (this._savesArmed === false && !options.force) {
+            console.warn('[Storage] saveAll skipped until startup hydration finishes');
+            return;
+        }
         this._pendingSaveData = data;
+        this._pendingSaveForce = !!options.force;
         if (this._savePromise) return this._savePromise;
         this._savePromise = (async () => {
             while (this._pendingSaveData) {
                 const next = this._pendingSaveData;
+                const nextForce = this._pendingSaveForce;
                 this._pendingSaveData = null;
-                await this._saveAllNow(next);
+                this._pendingSaveForce = false;
+                await this._saveAllNow(next, { force: nextForce });
             }
         })();
         try {
@@ -10061,7 +10140,8 @@ var StorageService = {
         }
     },
 
-    async _saveAllNow(data) {
+    async _saveAllNow(data, options) {
+        options = options || {};
         const saveGeneration = this._storageGeneration;
         const prepared = preparePersistableSnapshot(data);
         data = prepared.data;
@@ -10903,7 +10983,9 @@ async function restoreFromStorageCandidate(candidate) {
         };
 
         if (typeof StorageService !== 'undefined' && typeof StorageService.saveAll === 'function') {
-            await StorageService.saveAll(dataToSave);
+            StorageService._savesArmed = true;
+            StorageService._loadStatus = 'hydrated';
+            await StorageService.saveAll(dataToSave, { force: true });
         } else {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
         }
@@ -14106,11 +14188,16 @@ async function initState() {
     }
 
     if (typeof StorageService !== 'undefined' && StorageService) {
-        if (StorageService._loadStatus === 'uncertain') {
+        var startupInspection = StorageService._lastInspection;
+        if (typeof shouldArmStorageSaves === 'function' && startupInspection) {
+            StorageService._savesArmed = shouldArmStorageSaves(startupInspection);
+        } else if (StorageService._loadStatus === 'uncertain' || StorageService._loadStatus === 'pending') {
             StorageService._savesArmed = false;
-            console.warn('[Storage] Startup load uncertain; empty snapshot writes stay blocked');
         } else {
             StorageService._savesArmed = true;
+        }
+        if (!StorageService._savesArmed) {
+            console.warn('[Storage] Startup load uncertain; snapshot writes stay blocked');
         }
     }
 }
@@ -14140,10 +14227,8 @@ function persistState(immediate) {
     if (dataToSave && !dataToSave.lastSaved) dataToSave.lastSaved = rawToSave.lastSaved;
 
     if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
-        if (typeof isDangerouslyEmptySnapshot === 'function' && isDangerouslyEmptySnapshot(dataToSave)) {
-            console.warn('[Storage] persist skipped until startup hydration finishes');
-            return Promise.resolve(false);
-        }
+        console.warn('[Storage] persist skipped until startup hydration finishes');
+        return Promise.resolve(false);
     }
 
     const doPersist = async () => {
@@ -14179,6 +14264,88 @@ function persistState(immediate) {
         _persistTimeout = null;
     }, 450);  // 【Storage Fix】轻微加强 debounce
     return Promise.resolve();
+}
+
+function openStorageRecoverySettings() {
+    try { localStorage.setItem('opentavern-settings-tab', 'interface'); } catch (_) {}
+    var btn = document.getElementById('topSettingsBtn') || document.getElementById('sidebarSettingsBtn');
+    if (btn) btn.click();
+    setTimeout(function() {
+        var scan = document.getElementById('scanStorageBtn');
+        if (scan) scan.click();
+    }, 250);
+}
+
+async function promoteDisplayedSnapshotToCanonical() {
+    if (typeof showGlassConfirm !== 'function') return false;
+    var confirmed = await showGlassConfirm(t('storage_uncertain_promote_confirm'), {
+        title: t('storage_uncertain_promote_title'),
+        danger: true,
+        okText: t('storage_uncertain_promote')
+    });
+    if (!confirmed) return false;
+    try {
+        if (typeof StorageService === 'undefined' || !StorageService) return false;
+        StorageService._savesArmed = true;
+        StorageService._loadStatus = 'hydrated';
+        var saved = typeof persistState === 'function' && await persistState(true) === true;
+        if (!saved && typeof StorageService.saveAll === 'function') {
+            await StorageService.saveAll({
+                stateSchemaVersion: STATE_SCHEMA_VERSION,
+                messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+                settings: typeof getSafeSettingsForPersist === 'function' ? getSafeSettingsForPersist() : (state.settings || {}),
+                conversations: state.conversations,
+                conversationOrder: state.conversationOrder,
+                worldBookOrder: state.worldBookOrder || [],
+                activeConvId: state.activeConvId,
+                worldBooks: state.worldBooks || {},
+                characters: state.characters || {},
+                charactersMigrated: !!state._charactersMigrated,
+                lastSaved: Date.now()
+            }, { force: true });
+        }
+        location.reload();
+        return true;
+    } catch (error) {
+        try { alert(t('storage_uncertain_promote_fail') + ': ' + (error && error.message ? error.message : error)); } catch (_) {}
+        return false;
+    }
+}
+
+function showUncertainStorageBanner() {
+    if (typeof StorageService === 'undefined' || !StorageService || StorageService._loadStatus !== 'uncertain') return;
+    if (document.getElementById('ot-storage-uncertain-banner')) return;
+    var bar = document.createElement('div');
+    bar.id = 'ot-storage-uncertain-banner';
+    bar.setAttribute('role', 'alert');
+    bar.style.cssText = 'position:fixed;left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));z-index:100000;background:rgba(127,29,29,0.96);color:#fecaca;padding:10px 12px;border-radius:12px;font-size:12px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,0.35);max-width:720px;margin:0 auto;';
+    var text = document.createElement('p');
+    text.style.cssText = 'margin:0 0 8px;';
+    text.textContent = t('storage_hint_uncertain');
+    var actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+    function addBtn(label, onClick, emphasize) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.style.cssText = emphasize
+            ? 'border:1px solid rgba(254,202,202,0.5);background:#fff;color:#7f1d1d;border-radius:8px;padding:4px 10px;font-size:11px;cursor:pointer;'
+            : 'border:1px solid rgba(254,202,202,0.35);background:transparent;color:#fecaca;border-radius:8px;padding:4px 10px;font-size:11px;cursor:pointer;';
+        btn.addEventListener('click', onClick);
+        actions.appendChild(btn);
+    }
+    addBtn(t('storage_uncertain_export'), function() {
+        if (typeof exportAllConversations === 'function') exportAllConversations();
+    }, true);
+    addBtn(t('storage_uncertain_scan'), function() {
+        openStorageRecoverySettings();
+    }, false);
+    addBtn(t('storage_uncertain_promote'), function() {
+        promoteDisplayedSnapshotToCanonical();
+    }, false);
+    bar.appendChild(text);
+    bar.appendChild(actions);
+    document.body.appendChild(bar);
 }
 
 function getActiveConv() {
@@ -37488,6 +37655,7 @@ async function init() {
 
     applyTranslations();
     renderAll();
+    if (typeof showUncertainStorageBanner === 'function') showUncertainStorageBanner();
 
     if (StorageService && StorageService._savesArmed && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
         const compactPersistedData = function() {

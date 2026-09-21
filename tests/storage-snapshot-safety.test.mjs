@@ -37,6 +37,8 @@ vm.createContext(context);
     'stripHeavyPersistedDataUrls',
     'prepareLiteRecoverySnapshot',
     'summarizeStorageInspection',
+    'shouldArmStorageSaves',
+    'shouldPromoteFallbackToCanonical',
     'shouldRefuseEmptySnapshotWrite',
     'pickBestStorageSnapshot'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
@@ -143,8 +145,21 @@ const inspectionHydrated = context.summarizeStorageInspection([
     { backend: 'idb', error: true },
     { backend: 'localStorage', data: olderRealData }
 ]);
-assert.equal(inspectionHydrated.status, 'hydrated');
+assert.equal(inspectionHydrated.status, 'uncertain', 'an IndexedDB read error must stay uncertain even if a fallback has real data');
 assert.equal(inspectionHydrated.substantial, true);
+assert.equal(inspectionHydrated.canonicalError, true);
+assert.equal(context.shouldArmStorageSaves(inspectionHydrated), false);
+assert.equal(context.shouldPromoteFallbackToCanonical('localStorage', inspectionHydrated), false);
+
+const idbEmptyLsReal = context.summarizeStorageInspection([
+    { backend: 'idb', data: null },
+    { backend: 'localStorage', data: olderRealData }
+]);
+assert.equal(idbEmptyLsReal.status, 'hydrated');
+assert.equal(idbEmptyLsReal.canonicalEmpty, true);
+assert.equal(context.shouldArmStorageSaves(idbEmptyLsReal), true);
+assert.equal(context.shouldPromoteFallbackToCanonical('localStorage', idbEmptyLsReal), true);
+assert.equal(context.shouldPromoteFallbackToCanonical('idb', idbEmptyLsReal), false);
 
 const inspectionUncertain = context.summarizeStorageInspection([
     { backend: 'idb', error: true },
@@ -190,13 +205,21 @@ assert.match(loadSource, /pickBestStorageSnapshot/);
 assert.match(loadSource, /sanitizeLoadedSnapshot/);
 assert.match(loadSource, /_needsRecoveryPersist/);
 assert.match(loadSource, /_loadStatus/);
+assert.match(loadSource, /shouldPromoteFallbackToCanonical/);
+assert.match(loadSource, /shouldArmStorageSaves/);
+assert.doesNotMatch(loadSource, /_needsRecoveryPersist = picked\.backend !== 'idb' && this\._loadedHadUserData/);
+assert.match(loadSource, /this\._idbAvailable \|\| \(typeof indexedDB !== 'undefined'\)/);
 
-const saveStart = source.indexOf('async _saveAllNow(data)');
+const saveStart = source.indexOf('async _saveAllNow(data');
 const saveEnd = source.indexOf('_handleQuotaExceeded(err, dataSnapshot)', saveStart);
 const saveSource = source.slice(saveStart, saveEnd);
 assert.match(saveSource, /inspectExistingSnapshots/);
 assert.match(saveSource, /shouldRefuseEmptySnapshotWrite/);
 assert.match(saveSource, /_tryWriteLiteSnapshot/);
+const saveAllStart = source.indexOf('async saveAll(data');
+assert.match(source.slice(saveAllStart, saveStart), /_savesArmed === false && !options\.force/);
+assert.match(source, /saveAll\(dataToSave, \{ force: true \}\)/);
+assert.match(source, /showUncertainStorageBanner/);
 
 const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)');
 const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data)', lsWriteStart);
@@ -205,7 +228,8 @@ assert.doesNotMatch(source.slice(lsWriteStart, lsWriteEnd), /removeItem\(STORAGE
 
 const persistSource = extractFunction('persistState');
 assert.match(persistSource, /preparePersistableSnapshot/);
-assert.match(persistSource, /_savesArmed/);
+assert.match(persistSource, /_savesArmed === false/);
+assert.doesNotMatch(persistSource, /isDangerouslyEmptySnapshot\(dataToSave\)/, 'disarmed persist must skip every snapshot, not only empty ones');
 
 const initStateStart = source.indexOf('async function initState()');
 const initStateEnd = source.indexOf('function persistState(', initStateStart);
@@ -213,6 +237,7 @@ const initStateSource = source.slice(initStateStart, initStateEnd);
 assert.match(initStateSource, /snapshotHasSubstantialUserData\(state\)/);
 assert.match(initStateSource, /_savesArmed = true/);
 assert.match(initStateSource, /_loadStatus === 'uncertain'/);
+assert.match(initStateSource, /shouldArmStorageSaves/);
 assert.doesNotMatch(initStateSource, /if \(!hadUserPersonas && typeof persistState === 'function'\) persistState\(true\);/);
 
 const pageHideStart = source.indexOf('_installPageHideHandler()');

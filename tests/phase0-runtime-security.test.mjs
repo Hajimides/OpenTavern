@@ -130,7 +130,10 @@ assert.match(mainActivitySource, /removeJavascriptInterface\("CapacitorCookiesAn
 assert.match(mainActivitySource, /removeJavascriptInterface\("CapacitorHttpAndroidInterface"\)/);
 assert.match(mainActivitySource, /removeJavascriptInterface\("androidBridge"\)/);
 assert.match(mainActivitySource, /reloadAfterBridgeHardening\(\)/);
-assert.match(mainActivitySource, /webView\.post\(webView::reload\)/);
+assert.match(mainActivitySource, /webView\.stopLoading\(\)/);
+assert.match(mainActivitySource, /webView\.loadUrl\(url\)/);
+assert.match(mainActivitySource, /APP_ORIGIN/);
+assert.doesNotMatch(mainActivitySource, /webView\.post\(webView::reload\)/);
 assert.doesNotMatch(nativeBridgeSource, /@JavascriptInterface/);
 assert.match(nativeBridgeSource, /ACTION_CREATE_DOCUMENT/);
 assert.match(nativeBridgeSource, /void finishExport\(/);

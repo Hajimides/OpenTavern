@@ -100,9 +100,21 @@ public class MainActivity extends BridgeActivity {
         if (webView == null) {
             return;
         }
-        // BridgeActivity starts navigation inside super.onCreate(). Reload once
-        // so the first interactive document is created after interface hardening.
-        webView.post(webView::reload);
+        // BridgeActivity starts navigation inside super.onCreate(). Load the app
+        // URL once after interface hardening so the first interactive document
+        // never finishes JS storage init on a half-hardened WebView.
+        webView.post(() -> {
+            webView.stopLoading();
+            String url = bridge.getAppUrl();
+            if (url == null || url.isEmpty()) {
+                url = bridge.getLocalUrl();
+            }
+            if (url != null && (url.equals(APP_ORIGIN) || url.startsWith(APP_ORIGIN + "/"))) {
+                webView.loadUrl(url);
+                return;
+            }
+            webView.reload();
+        });
     }
 
     private void handleNativeBridgeMessage(
