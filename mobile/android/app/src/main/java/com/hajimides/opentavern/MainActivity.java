@@ -1,10 +1,13 @@
 package com.hajimides.opentavern;
 
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
@@ -28,6 +31,12 @@ public class MainActivity extends BridgeActivity {
     private static final String APP_ORIGIN = "https://localhost";
     private LocalProxyServer proxyServer;
     private OtAndroidBridge nativeBridge;
+    private final ActivityResultLauncher<Intent> saveDocumentLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (nativeBridge != null) {
+                    nativeBridge.onSaveDocumentResult(result.getResultCode(), result.getData());
+                }
+            });
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -72,7 +81,7 @@ public class MainActivity extends BridgeActivity {
                 Log.w(TAG, "Origin-scoped native bridge unavailable; native export disabled");
                 return;
             }
-            nativeBridge = new OtAndroidBridge(this);
+            nativeBridge = new OtAndroidBridge(this, intent -> saveDocumentLauncher.launch(intent));
             WebViewCompat.addWebMessageListener(
                     webView,
                     "OpenTavernNativeTransport",
@@ -103,22 +112,28 @@ public class MainActivity extends BridgeActivity {
             boolean isMainFrame,
             JavaScriptReplyProxy replyProxy
     ) {
-        if (!isMainFrame || !isTrustedAppOrigin(sourceOrigin)) {
-            Log.w(TAG, "Rejected native bridge call outside the trusted main frame");
-            return;
-        }
-
         String requestId = "";
         try {
             JSONObject request = new JSONObject(message.getData());
             requestId = request.optString("id", "");
+            if (!isMainFrame || !isTrustedAppOrigin(sourceOrigin)) {
+                Log.w(TAG, "Rejected native bridge call outside the trusted main frame");
+                postNativeBridgeResponse(replyProxy, requestId, false, null, "Native bridge request rejected");
+                return;
+            }
+            if (nativeBridge == null) {
+                postNativeBridgeResponse(replyProxy, requestId, false, null, "Native export bridge unavailable");
+                return;
+            }
+
             String action = request.optString("action", "");
             JSONArray args = request.optJSONArray("args");
             if (args == null) {
                 args = new JSONArray();
             }
 
-            Object result;
+            boolean respondNow = true;
+            Object result = JSONObject.NULL;
             switch (action) {
                 case "beginExport":
                     result = nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""));
@@ -127,7 +142,19 @@ public class MainActivity extends BridgeActivity {
                     result = nativeBridge.appendExportChunk(args.optString(0, ""), args.optString(1, ""));
                     break;
                 case "finishExport":
-                    result = nativeBridge.finishExport(args.optString(0, ""));
+                    respondNow = false;
+                    final String finishRequestId = requestId;
+                    nativeBridge.finishExport(args.optString(0, ""), new OtAndroidBridge.ResultCallback() {
+                        @Override
+                        public void onSuccess(JSONObject finishResult) {
+                            postNativeBridgeResponse(replyProxy, finishRequestId, true, finishResult, null);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            postNativeBridgeResponse(replyProxy, finishRequestId, false, null, error);
+                        }
+                    });
                     break;
                 case "cancelExport":
                     nativeBridge.cancelExport(args.optString(0, ""));
@@ -136,7 +163,9 @@ public class MainActivity extends BridgeActivity {
                 default:
                     throw new IllegalArgumentException("Unsupported native bridge action");
             }
-            postNativeBridgeResponse(replyProxy, requestId, true, result, null);
+            if (respondNow) {
+                postNativeBridgeResponse(replyProxy, requestId, true, result, null);
+            }
         } catch (Exception e) {
             Log.e(TAG, "Native bridge request failed", e);
             postNativeBridgeResponse(replyProxy, requestId, false, null, "Native bridge request failed");
@@ -144,10 +173,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     private boolean isTrustedAppOrigin(Uri sourceOrigin) {
-        return sourceOrigin != null
-                && "https".equalsIgnoreCase(sourceOrigin.getScheme())
-                && "localhost".equalsIgnoreCase(sourceOrigin.getHost())
-                && sourceOrigin.getPort() == -1;
+        if (sourceOrigin == null) {
+            return false;
+        }
+        if (!"https".equalsIgnoreCase(sourceOrigin.getScheme())) {
+            return false;
+        }
+        if (!"localhost".equalsIgnoreCase(sourceOrigin.getHost())) {
+            return false;
+        }
+        int port = sourceOrigin.getPort();
+        return port == -1 || port == 443;
     }
 
     private void postNativeBridgeResponse(
@@ -175,6 +211,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         stopProxy();
+        if (nativeBridge != null) {
+            nativeBridge.shutdown();
+        }
         super.onDestroy();
     }
 

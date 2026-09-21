@@ -132,8 +132,13 @@ assert.match(mainActivitySource, /removeJavascriptInterface\("androidBridge"\)/)
 assert.match(mainActivitySource, /reloadAfterBridgeHardening\(\)/);
 assert.match(mainActivitySource, /webView\.post\(webView::reload\)/);
 assert.doesNotMatch(nativeBridgeSource, /@JavascriptInterface/);
+assert.match(nativeBridgeSource, /ACTION_CREATE_DOCUMENT/);
+assert.match(nativeBridgeSource, /void finishExport\(/);
+assert.match(mainActivitySource, /Native bridge request rejected/);
+assert.match(mainActivitySource, /port == 443/);
 assert.match(androidBootstrapSource, /window\.OpenTavernNativeTransport/);
 assert.match(androidBootstrapSource, /window\.OpenTavernNative = Object\.freeze/);
+assert.match(androidBootstrapSource, /timeoutMsForAction/);
 
 const transportCalls = [];
 const transport = {

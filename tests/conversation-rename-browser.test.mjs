@@ -173,6 +173,21 @@ try {
         await createSecondChatWithCurrent(page);
         await openSidebarIfNeeded(page);
 
+        const idleOps = await page.evaluate(() => {
+            const item = document.querySelector('#convList .conv-item');
+            if (!item) throw new Error('missing conv-item');
+            const rename = item.querySelector('.conv-rename-btn');
+            const exp = item.querySelector('.conv-export-btn');
+            const del = item.querySelector('.conv-delete-btn');
+            return {
+                rename: getComputedStyle(rename).opacity,
+                export: getComputedStyle(exp).opacity,
+                del: getComputedStyle(del).opacity
+            };
+        });
+        assert.equal(idleOps.rename, idleOps.export, label + ': rename idle opacity should match export');
+        assert.equal(idleOps.rename, idleOps.del, label + ': rename idle opacity should match delete');
+
         const before = await convTitles(page);
         assert.ok(before.length >= 2, label + ' should have two chats for the same card');
         assert.equal(new Set(before).size, 1, label + ' default titles for the same card should match');

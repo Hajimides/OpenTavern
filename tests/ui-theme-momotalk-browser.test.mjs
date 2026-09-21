@@ -108,6 +108,119 @@ async function readTheme(page) {
     });
 }
 
+function parseCssColor(str) {
+    const value = String(str || '').trim();
+    if (!value) return null;
+    if (value[0] === '#') {
+        const hex = value.slice(1);
+        const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+        if (full.length < 6) return null;
+        return [
+            parseInt(full.slice(0, 2), 16),
+            parseInt(full.slice(2, 4), 16),
+            parseInt(full.slice(4, 6), 16),
+            1
+        ];
+    }
+    const match = value.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?/i);
+    if (!match) return null;
+    return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+}
+
+function colorsClose(a, b, tol) {
+    if (!a || !b) return false;
+    const limit = tol == null ? 2 : tol;
+    return Math.abs(a[0] - b[0]) <= limit
+        && Math.abs(a[1] - b[1]) <= limit
+        && Math.abs(a[2] - b[2]) <= limit;
+}
+
+async function ensureBlankChat(page) {
+    const chatVisible = await page.locator('#chatView:not(.hidden)').isVisible().catch(() => false);
+    if (chatVisible) return;
+    await page.evaluate(() => {
+        const btn = document.getElementById('newChatBtn');
+        if (!btn) throw new Error('missing newChatBtn');
+        btn.click();
+    });
+    await page.locator('#newChatPickerModal:not(.hidden)').waitFor({ timeout: 8000 });
+    await page.locator('#newChatNoCharacterBtn').click();
+    await page.locator('#chatView:not(.hidden)').waitFor({ timeout: 8000 });
+}
+
+async function ensureWorldBookMoveBtn(page) {
+    await page.evaluate(() => {
+        const btn = document.getElementById('worldBookBtn');
+        if (!btn) throw new Error('missing worldBookBtn');
+        btn.click();
+    });
+    await page.locator('#worldBookModal:not(.hidden)').waitFor({ timeout: 8000 });
+    while (await page.locator('.world-book-up-btn').count() < 2) {
+        await page.locator('#wiNewBookBtn').click();
+        const back = page.locator('#wiEntryList').getByText('返回世界书列表');
+        await back.waitFor({ timeout: 8000 });
+        await back.click();
+        await page.locator('.world-book-up-btn').first().waitFor({ timeout: 8000 });
+    }
+}
+
+async function assertLightSurfaceContrast(page, label) {
+    await ensureBlankChat(page);
+    await page.locator('#composerPlusBtn').click();
+    await page.locator('#composerPlusMenu').waitFor({ state: 'visible', timeout: 4000 });
+    const plusColors = await page.evaluate(() => {
+        const item = document.getElementById('composerPlusUploadItem');
+        const bodyStyles = getComputedStyle(document.body);
+        return {
+            item: item ? getComputedStyle(item).color : '',
+            ink: bodyStyles.getPropertyValue('--ot-ink').trim()
+        };
+    });
+    const plusRgb = parseCssColor(plusColors.item);
+    const inkRgb = parseCssColor(plusColors.ink);
+    assert.ok(plusRgb, label + ': plus menu item has a parsed color');
+    assert.ok(inkRgb, label + ': --ot-ink is parseable');
+    assert.ok(
+        colorsClose(plusRgb, inkRgb, 3),
+        label + ': plus menu text should use --ot-ink (got ' + plusColors.item + ', expected ' + plusColors.ink + ')'
+    );
+    assert.ok(
+        !colorsClose(plusRgb, parseCssColor('#e4e4e7'), 8),
+        label + ': plus menu text must not stay the dark-theme gray'
+    );
+    await page.locator('#composerPlusBtn').click();
+    await page.locator('#composerPlusMenu').waitFor({ state: 'hidden', timeout: 4000 });
+
+    await ensureWorldBookMoveBtn(page);
+    const moveColors = await page.evaluate(() => {
+        const btn = document.querySelector('.world-book-move-btn:not(:disabled)') || document.querySelector('.world-book-move-btn');
+        const bodyStyles = getComputedStyle(document.body);
+        const styles = btn ? getComputedStyle(btn) : null;
+        return {
+            color: styles ? styles.color : '',
+            background: styles ? styles.backgroundColor : '',
+            muted: bodyStyles.getPropertyValue('--ot-ink-muted').trim(),
+            accentSoft: bodyStyles.getPropertyValue('--ot-accent-soft').trim()
+        };
+    });
+    const moveRgb = parseCssColor(moveColors.color);
+    const mutedRgb = parseCssColor(moveColors.muted);
+    const bgRgb = parseCssColor(moveColors.background);
+    const accentRgb = parseCssColor(moveColors.accentSoft);
+    assert.ok(moveRgb, label + ': world-book move button has a parsed color');
+    assert.ok(
+        colorsClose(moveRgb, mutedRgb, 3),
+        label + ': world-book move color should use --ot-ink-muted (got ' + moveColors.color + ', expected ' + moveColors.muted + ')'
+    );
+    assert.ok(bgRgb, label + ': world-book move button has a parsed background');
+    assert.ok(
+        bgRgb[3] >= 0.9 && colorsClose(bgRgb, accentRgb, 8),
+        label + ': world-book move background should be opaque --ot-accent-soft (got ' + moveColors.background + ', expected ' + moveColors.accentSoft + ')'
+    );
+    await page.locator('#wiCloseBtn').click();
+    await page.locator('#worldBookModal').waitFor({ state: 'hidden', timeout: 8000 });
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
     const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -131,6 +244,14 @@ try {
 
     const optionLabel = await desktop.locator('#uiTheme option[value="momotalk"]').innerText();
     assert.match(optionLabel, /桃信|MomoTalk/);
+    await assertLightSurfaceContrast(desktop, 'momotalk desktop');
+
+    await chooseTheme(desktop, 'new-light');
+    const newLight = await readTheme(desktop);
+    assert.match(newLight.className, /theme-new-light/);
+    assert.doesNotMatch(newLight.className, /theme-momotalk|theme-new-dark/);
+    assert.equal(newLight.cached, 'new-light');
+    await assertLightSurfaceContrast(desktop, 'new-light desktop');
 
     await chooseTheme(desktop, 'new-dark');
     const workspace = await readTheme(desktop);
@@ -145,8 +266,16 @@ try {
     assert.equal(classic.cached, 'classic');
 
     await chooseTheme(desktop, 'momotalk');
+    // closeSettings() debounces persistState by 450ms; wait for that snapshot
+    // so reload does not hydrate the previous theme over the cache key.
+    await desktop.waitForTimeout(1200);
+    const storageReady = desktop.waitForEvent('console', {
+        predicate: (msg) => String(msg.text() || '').includes('[Storage] Final load state after init'),
+        timeout: 20000
+    });
     await desktop.reload({ waitUntil: 'domcontentloaded' });
-    await desktop.waitForFunction(() => typeof window.showGlassConfirm === 'function', null, { timeout: 20000 });
+    await storageReady;
+    await desktop.waitForFunction(() => document.body.classList.contains('theme-momotalk'), null, { timeout: 20000 });
     const reloaded = await readTheme(desktop);
     assert.match(reloaded.className, /theme-momotalk/);
     assert.match(reloaded.className, /theme-new-light/);
@@ -166,6 +295,7 @@ try {
     assert.match(mobileTheme.className, /theme-momotalk/);
     assert.equal(mobileTheme.brand.toLowerCase(), '#fb90a4');
     assert.match(mobileTheme.sendBg, /rgb\(\s*251,\s*144,\s*164\s*\)/);
+    await assertLightSurfaceContrast(mobile, 'momotalk mobile');
     await mobile.close();
 
     console.log('ui-theme-momotalk-browser: theme switch and bootstrap assertions passed');

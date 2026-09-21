@@ -25,6 +25,10 @@ assert.match(source, /document\.body\.classList\.add\('theme-new-light', 'theme-
 assert.match(source, /classList\.contains\('theme-momotalk'\) \? '#FB90A4' : '#D56C4E'/);
 assert.match(source, /body\.theme-momotalk \.msg-user \.msg-bubble/);
 assert.match(source, /body\.theme-new-light \{\s*[\s\S]*?--ot-brand:\s*#D56C4E;/);
+assert.match(source, /\.composer-plus-menu-item \{[^}]*color:\s*var\(--ot-ink/);
+assert.match(source, /body\.theme-new-light \.composer-plus-menu-item/);
+assert.match(source, /\.world-book-move-btn \{[\s\S]*?color:\s*var\(--ot-ink-muted/);
+assert.match(source, /body\.theme-new-light \.world-book-move-btn/);
 
 assert.doesNotMatch(source, /--ot-banner:/, 'First palette version must not introduce a banner token');
 assert.doesNotMatch(source, /id="libraryTopBar"/);

@@ -26,7 +26,12 @@
 
     var sequence = 0;
     var pending = Object.create(null);
-    var timeoutMs = 30000;
+
+    function timeoutMsForAction(action) {
+      if (action === 'finishExport') return 5 * 60 * 1000;
+      if (action === 'appendExportChunk') return 60 * 1000;
+      return 30 * 1000;
+    }
 
     transport.onmessage = function (event) {
       var response;
@@ -48,8 +53,8 @@
         var id = 'ot-native-' + (++sequence);
         var timer = setTimeout(function () {
           delete pending[id];
-          reject(new Error('Native bridge timeout'));
-        }, timeoutMs);
+          reject(new Error(action === 'finishExport' ? 'Native bridge timeout while saving' : 'Native bridge timeout'));
+        }, timeoutMsForAction(action));
         pending[id] = { resolve: resolve, reject: reject, timer: timer };
         try {
           transport.postMessage(JSON.stringify({ id: id, action: action, args: args || [] }));
