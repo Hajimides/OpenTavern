@@ -94,6 +94,9 @@ try {
             })
         });
     });
+    await page.locator('#onboardingMimoBtn').click();
+    assert.equal(await page.locator('#onboardingApiEndpoint').inputValue(), 'https://api.xiaomimimo.com/v1');
+    assert.equal(await page.locator('#onboardingModelName').inputValue(), 'mimo-v2.6-flash');
     await page.locator('#onboardingZhipuBtn').click();
     assert.equal(await page.locator('#onboardingApiEndpoint').inputValue(), 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
     assert.equal(await page.locator('#onboardingModelName').inputValue(), 'glm-4.7-flash');
