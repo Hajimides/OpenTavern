@@ -12661,13 +12661,16 @@ function registerImportedCharacter(character) {
 
 /**
  * Build a conversation-side character copy that does not embed heavy data-URL covers
- * (those stay only on the registry and are resolved via getLatestCharacterPreviewImage).
+ * or avatars (those stay only on the registry and are resolved via getLatestCharacterPreviewImage).
  */
 function conversationCharacterFromRegistry(character) {
     if (!character) return null;
     var copy = cloneJsonData(character);
     if (copy.previewImage && String(copy.previewImage).indexOf('data:image/') === 0) {
         delete copy.previewImage;
+    }
+    if (copy.avatar && String(copy.avatar).indexOf('data:image/') === 0) {
+        delete copy.avatar;
     }
     return copy;
 }
@@ -30651,6 +30654,14 @@ function openCharacterEditor(options) {
     }
 }
 
+/** Keep library-only cover/avatar when an edit is built from a conversation copy that omits data URLs. */
+function copyMissingCharacterArt(target, source) {
+    if (!target || !source) return target;
+    if (!target.previewImage && source.previewImage) target.previewImage = source.previewImage;
+    if (!target.avatar && source.avatar) target.avatar = source.avatar;
+    return target;
+}
+
 function buildCharacterFromEditorForm(previous) {
     var base = previous && typeof previous === 'object' ? previous : {};
     var extensions = isPlainObject(base.extensions) ? cloneJsonData(base.extensions) : {};
@@ -30816,6 +30827,10 @@ async function saveCharacterEdits() {
 
     var previous = conv.character || {};
     var character = buildCharacterFromEditorForm(previous);
+    var oldKey = getCharacterRegistryKey(previous);
+    if (oldKey && state.characters && state.characters[oldKey]) {
+        copyMissingCharacterArt(character, state.characters[oldKey]);
+    }
 
     if (character.regexScriptsEnabled && character.regexScriptsPrompted !== true) {
         await requestCharacterRegexConsent(character, { enablePrompt: character.regexScriptsPromptEnabled === true });
@@ -30824,7 +30839,7 @@ async function saveCharacterEdits() {
 
     var wasNew = !conv.character || !conv.character.name || conv.character.name === 'Unnamed';
     var canAutoTitle = isAutoManagedConversationTitle(conv) || (wasNew && !conv.titleCustom);
-    conv.character = character;
+    conv.character = conversationCharacterFromRegistry(character) || character;
 
     upsertCharacterInLibrary(character);
 
