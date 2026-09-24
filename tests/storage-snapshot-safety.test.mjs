@@ -40,7 +40,8 @@ vm.createContext(context);
     'shouldArmStorageSaves',
     'shouldPromoteFallbackToCanonical',
     'shouldRefuseEmptySnapshotWrite',
-    'pickBestStorageSnapshot'
+    'pickBestStorageSnapshot',
+    'scrubDisabledSnapshotSecrets'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
 
 const emptyNewChat = {
@@ -243,5 +244,96 @@ assert.doesNotMatch(initStateSource, /if \(!hadUserPersonas && typeof persistSta
 const pageHideStart = source.indexOf('_installPageHideHandler()');
 const pageHideEnd = source.indexOf('_installPersistenceRequest()', pageHideStart);
 assert.match(source.slice(pageHideStart, pageHideEnd), /this\._savesArmed/);
+
+const secretSnap = {
+    lastSaved: 10,
+    settings: {
+        apiKey: 'sk-live',
+        summarizeApiKey: 'sum-live',
+        saveApiKey: true,
+        ttsApiKey: 'tts-live',
+        saveTtsApiKey: true,
+        model: 'keep-model'
+    },
+    conversations: { a: { messages: [{ content: 'hello-secret' }] } }
+};
+assert.equal(context.scrubDisabledSnapshotSecrets(secretSnap, { saveApiKey: false, saveTtsApiKey: true }), true);
+assert.equal(secretSnap.settings.apiKey, '');
+assert.equal(secretSnap.settings.summarizeApiKey, '');
+assert.equal(secretSnap.settings.saveApiKey, false);
+assert.equal(secretSnap.settings.ttsApiKey, 'tts-live');
+assert.equal(secretSnap.settings.saveTtsApiKey, true);
+assert.equal(secretSnap.settings.model, 'keep-model');
+assert.equal(secretSnap.lastSaved, 10);
+assert.equal(secretSnap.conversations.a.messages[0].content, 'hello-secret');
+assert.equal(context.scrubDisabledSnapshotSecrets(secretSnap, { saveApiKey: true, saveTtsApiKey: true }), false);
+assert.equal(context.scrubDisabledSnapshotSecrets(secretSnap, { saveApiKey: false, saveTtsApiKey: false }), true);
+assert.equal(secretSnap.settings.ttsApiKey, '');
+assert.equal(secretSnap.settings.saveTtsApiKey, false);
+
+const olderFallback = {
+    lastSaved: 1000,
+    settings: { apiKey: '', saveApiKey: false },
+    conversations: {
+        real: {
+            id: 'real',
+            title: '与 阿罗娜',
+            character: { id: 'arona', name: '阿罗娜' },
+            messages: [{ role: 'user', content: 'old-body' }]
+        }
+    },
+    characters: {},
+    worldBooks: {}
+};
+const newerCanonical = {
+    lastSaved: 3000,
+    settings: { apiKey: '', saveApiKey: false },
+    conversations: {
+        real: {
+            id: 'real',
+            title: '当前对话',
+            character: { id: 'arona', name: '阿罗娜' },
+            messages: [{ role: 'user', content: 'new-body' }]
+        }
+    },
+    characters: {},
+    worldBooks: {}
+};
+context.scrubDisabledSnapshotSecrets(olderFallback, { saveApiKey: false, saveTtsApiKey: false });
+assert.equal(olderFallback.lastSaved, 1000);
+const pickedAfterScrub = context.pickBestStorageSnapshot([
+    { backend: 'localStorage', data: olderFallback },
+    { backend: 'idb', data: newerCanonical }
+]);
+assert.equal(pickedAfterScrub.backend, 'idb');
+assert.equal(pickedAfterScrub.data.conversations.real.messages[0].content, 'new-body');
+
+const saveBody = source.slice(saveStart, saveEnd);
+const firstAwait = saveBody.indexOf('await ');
+assert.ok(firstAwait > 0, 'save path should await');
+assert.match(saveBody.slice(0, firstAwait), /_opfsMirrorEpoch\s*\+=\s*1/);
+assert.match(saveBody, /scrubFallbackSecrets/);
+assert.match(saveBody, /mirrorEpoch/);
+const mirrorSaveStart = source.indexOf('async saveAll(data, options)');
+const mirrorSaveEnd = source.indexOf('async _doSaveAll(data)', mirrorSaveStart);
+const mirrorSave = source.slice(mirrorSaveStart, mirrorSaveEnd);
+assert.match(mirrorSave, /_writeLock/);
+assert.match(mirrorSave, /opfsMirrorWriteAllowed/);
+assert.match(mirrorSave, /scrubDisabledSnapshotSecrets/);
+const fallbackScrubStart = source.indexOf('async scrubFallbackSecrets(safeSettings)');
+const fallbackScrubEnd = source.indexOf('_isQuotaError(e)', fallbackScrubStart);
+const fallbackScrub = source.slice(fallbackScrubStart, fallbackScrubEnd);
+assert.doesNotMatch(fallbackScrub, /OPFSStorage\.saveAll/);
+assert.doesNotMatch(fallbackScrub, /_doSaveAll/);
+const opfsScrubStart = source.indexOf('async _scrubSnapshotFiles(safeSettings)');
+const opfsScrubEnd = source.indexOf('async clear()', opfsScrubStart);
+const opfsScrub = source.slice(opfsScrubStart, opfsScrubEnd);
+assert.match(opfsScrub, /opfsSecretScrubJobs\(\)/);
+assert.match(opfsScrub, /job\.scratch/);
+assert.doesNotMatch(opfsScrub, /_doSaveAll/);
+assert.doesNotMatch(opfsScrub, /\.saveAll\(/);
+const scrubJobs = extractFunction('opfsSecretScrubJobs');
+assert.match(scrubJobs, /opentavern-data\.json\.scrub/);
+assert.match(scrubJobs, /opentavern-data\.json\.tmp\.scrub/);
 
 console.log('storage-snapshot-safety: all assertions passed');

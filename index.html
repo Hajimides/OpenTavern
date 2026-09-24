@@ -8882,6 +8882,32 @@ function rekeyUnsafeConversationMap(conversations) {
     return changed ? out : conversations;
 }
 
+
+function rekeyUnsafeSummaryIds(conversations) {
+    if (!conversations || typeof conversations !== 'object') return false;
+    var list = Array.isArray(conversations)
+        ? conversations
+        : Object.keys(conversations).map(function(key) { return conversations[key]; });
+    var changed = false;
+    list.forEach(function(conv) {
+        if (!conv || typeof conv !== 'object' || !Array.isArray(conv.summaries)) return;
+        var seen = Object.create(null);
+        conv.summaries.forEach(function(summary) {
+            if (!summary || typeof summary !== 'object') return;
+            var id = summary.id;
+            var next = id;
+            if (!isSafeStorageId(id) || seen[id]) {
+                next = makeId();
+                while (!isSafeStorageId(next) || seen[next]) next = makeId();
+                summary.id = next;
+                changed = true;
+            }
+            seen[next] = true;
+        });
+    });
+    return changed;
+}
+
 function sanitizeLoadedSnapshot(data) {
     if (!data || typeof data !== 'object') return false;
     var changed = stripUnsafePersistenceKeys(data);
@@ -8923,6 +8949,7 @@ function sanitizeLoadedSnapshot(data) {
             changed = true;
         }
     }
+    if (rekeyUnsafeSummaryIds(data.conversations)) changed = true;
     return changed;
 }
 
@@ -9395,8 +9422,22 @@ const OPFSStorage = {
     },
 
     // 【Fix Bug 2】公共入口：通过写锁串行化所有写入，防止并发 writable 冲突
-    async saveAll(data) {
-        const doWrite = () => this._doSaveAll(data);
+    async saveAll(data, options) {
+        options = options || {};
+        const doWrite = () => {
+            var payload = data;
+            if (options.mirrorEpoch != null) {
+                if (!opfsMirrorWriteAllowed(options.mirrorEpoch, StorageService._opfsMirrorEpoch)) return;
+                try {
+                    payload = JSON.parse(JSON.stringify(data));
+                    scrubDisabledSnapshotSecrets(payload, StorageService._latestSafeSettings || {});
+                } catch (e) {
+                    console.warn('[OPFS] delayed mirror skipped:', e && e.message);
+                    return;
+                }
+            }
+            return this._doSaveAll(payload);
+        };
         // 链式排队：等待上一个写入完成（无论成功或失败），然后执行本次写入
         const prev = this._writeLock || Promise.resolve();
         this._writeLock = prev.then(doWrite, doWrite);
@@ -9468,6 +9509,76 @@ const OPFSStorage = {
             };
         } catch (e) {}
         return { backend: 'opfs', used: 0, quota: null };
+    },
+
+
+    async scrubSnapshotFiles(safeSettings) {
+        const doWrite = () => this._scrubSnapshotFiles(safeSettings);
+        const prev = this._writeLock || Promise.resolve();
+        this._writeLock = prev.then(doWrite, doWrite);
+        return this._writeLock;
+    },
+
+    async _scrubSnapshotFiles(safeSettings) {
+        const root = await this._getRoot();
+        const jobs = opfsSecretScrubJobs();
+        var allOk = true;
+        for (var i = 0; i < jobs.length; i++) {
+            var job = jobs[i];
+            var replaced = false;
+            try {
+                var text = '';
+                try {
+                    var handle = await root.getFileHandle(job.name);
+                    var file = await handle.getFile();
+                    text = await file.text();
+                } catch (e) {
+                    if (e && (e.name === 'NotFoundError' || /not found/i.test(e.message || ''))) {
+                        try { await root.removeEntry(job.scratch); } catch (_) {}
+                        continue;
+                    }
+                    throw e;
+                }
+                if (!text) {
+                    try { await root.removeEntry(job.scratch); } catch (_) {}
+                    continue;
+                }
+                var parsed = JSON.parse(text);
+                if (!scrubDisabledSnapshotSecrets(parsed, safeSettings)) {
+                    try { await root.removeEntry(job.scratch); } catch (_) {}
+                    continue;
+                }
+                var serialized = JSON.stringify(parsed);
+                var scratchHandle = await root.getFileHandle(job.scratch, { create: true });
+                var writable = await scratchHandle.createWritable();
+                await writable.write(serialized);
+                await writable.close();
+                var scratchFile = await scratchHandle.getFile();
+                var scratchText = await scratchFile.text();
+                if (scratchText !== serialized) throw new Error('OPFS scrub verification failed');
+                if (typeof scratchHandle.move === 'function') {
+                    try {
+                        await scratchHandle.move(job.name);
+                        replaced = true;
+                    } catch (_) {}
+                }
+                if (!replaced) {
+                    var dest = await root.getFileHandle(job.name, { create: true });
+                    var destWritable = await dest.createWritable();
+                    await destWritable.write(serialized);
+                    await destWritable.close();
+                    try { await root.removeEntry(job.scratch); } catch (_) {}
+                    replaced = true;
+                }
+            } catch (e) {
+                allOk = false;
+                if (!replaced) {
+                    try { await root.removeEntry(job.scratch); } catch (_) {}
+                }
+                console.warn('[OPFS] secret scrub failed:', job.name, e && e.message);
+            }
+        }
+        return allOk;
     },
 
     async clear() {
@@ -9646,6 +9757,182 @@ const IDBStorage = {
     }
 };
 
+
+function scrubDisabledSnapshotSecrets(snapshot, safeSettings) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
+    if (!snapshot.settings || typeof snapshot.settings !== 'object' || Array.isArray(snapshot.settings)) return false;
+    safeSettings = safeSettings || {};
+    var settings = snapshot.settings;
+    var changed = false;
+    if (!safeSettings.saveApiKey) {
+        if (settings.apiKey) { settings.apiKey = ''; changed = true; }
+        if (settings.summarizeApiKey) { settings.summarizeApiKey = ''; changed = true; }
+        if (settings.saveApiKey) { settings.saveApiKey = false; changed = true; }
+    }
+    if (!safeSettings.saveTtsApiKey) {
+        if (settings.ttsApiKey) { settings.ttsApiKey = ''; changed = true; }
+        if (settings.saveTtsApiKey) { settings.saveTtsApiKey = false; changed = true; }
+    }
+    return changed;
+}
+
+function scrubLocalStorageSecrets(safeSettings, storage) {
+    storage = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!storage) return false;
+    var keys = [];
+    try {
+        for (var i = 0; i < storage.length; i++) {
+            var key = storage.key(i);
+            if (key === STORAGE_KEY || key === STORAGE_LITE_KEY || (key && key.indexOf(STORAGE_BACKUP_PREFIX) === 0)) keys.push(key);
+        }
+    } catch (e) {
+        return false;
+    }
+    var ok = true;
+    keys.forEach(function(key) {
+        var raw;
+        try { raw = storage.getItem(key); } catch (e) { ok = false; return; }
+        if (!raw) return;
+        var data;
+        try { data = JSON.parse(raw); } catch (e) { return; }
+        if (!scrubDisabledSnapshotSecrets(data, safeSettings)) return;
+        try { storage.setItem(key, JSON.stringify(data)); } catch (e) { ok = false; }
+    });
+    return ok;
+}
+
+function opfsMirrorWriteAllowed(capturedEpoch, currentEpoch) {
+    return capturedEpoch === currentEpoch;
+}
+
+function opfsSecretScrubJobs() {
+    return [
+        { name: 'opentavern-data.json', scratch: 'opentavern-data.json.scrub' },
+        { name: 'opentavern-data.json.tmp', scratch: 'opentavern-data.json.tmp.scrub' }
+    ];
+}
+
+function applyOpfsSecretScrub(files, safeSettings, options) {
+    options = options || {};
+    files = files || {};
+    var jobs = opfsSecretScrubJobs();
+    var commits = 0;
+    var ok = true;
+    for (var i = 0; i < jobs.length; i++) {
+        if (options.failAfterCommits != null && commits >= options.failAfterCommits) {
+            ok = false;
+            break;
+        }
+        var job = jobs[i];
+        if (!Object.prototype.hasOwnProperty.call(files, job.name) || files[job.name] == null || files[job.name] === '') {
+            if (Object.prototype.hasOwnProperty.call(files, job.scratch)) delete files[job.scratch];
+            continue;
+        }
+        var parsed;
+        try { parsed = JSON.parse(files[job.name]); } catch (e) { ok = false; continue; }
+        if (!parsed || typeof parsed !== 'object') { ok = false; continue; }
+        if (!scrubDisabledSnapshotSecrets(parsed, safeSettings)) {
+            if (Object.prototype.hasOwnProperty.call(files, job.scratch)) delete files[job.scratch];
+            continue;
+        }
+        var serialized;
+        try { serialized = JSON.stringify(parsed); } catch (e) { ok = false; continue; }
+        files[job.scratch] = serialized;
+        if (files[job.scratch] !== serialized) { ok = false; continue; }
+        files[job.name] = serialized;
+        delete files[job.scratch];
+        commits += 1;
+    }
+    return { ok: ok, commits: commits };
+}
+
+function scrubLegacySettingsRecord(safeSettings, indexedDbApi) {
+    return new Promise(function(resolve) {
+        var api = indexedDbApi;
+        if (!api && typeof indexedDB !== 'undefined') api = indexedDB;
+        if (!api || typeof api.open !== 'function') {
+            resolve({ ok: true, skipped: true });
+            return;
+        }
+        var settled = false;
+        function finish(value) {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        }
+        var created = false;
+        var req;
+        try { req = api.open('OpenTavernDB'); }
+        catch (e) { finish({ ok: false, error: e && e.message ? e.message : String(e) }); return; }
+        req.onupgradeneeded = function(ev) {
+            created = true;
+            try { if (req.transaction) req.transaction.abort(); } catch (_) {}
+            try { if (ev && ev.target && ev.target.result) ev.target.result.close(); } catch (_) {}
+            try {
+                var del = api.deleteDatabase('OpenTavernDB');
+                del.onsuccess = del.onerror = del.onblocked = function() { finish({ ok: true, skipped: true }); };
+            } catch (e) {
+                finish({ ok: false });
+            }
+        };
+        req.onerror = function() {
+            if (!created) finish({ ok: false });
+        };
+        req.onsuccess = function(ev) {
+            if (created) return;
+            var db = ev.target.result;
+            var names = db && db.objectStoreNames;
+            if (!names || !names.contains('settings')) {
+                try { db.close(); } catch (_) {}
+                finish({ ok: true, skipped: true });
+                return;
+            }
+            var readTx;
+            try { readTx = db.transaction(['settings'], 'readonly'); }
+            catch (e) {
+                try { db.close(); } catch (_) {}
+                finish({ ok: false });
+                return;
+            }
+            var getReq = readTx.objectStore('settings').get('main');
+            getReq.onerror = function() {
+                try { db.close(); } catch (_) {}
+                finish({ ok: false });
+            };
+            getReq.onsuccess = function() {
+                var settings = getReq.result;
+                if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+                    try { db.close(); } catch (_) {}
+                    finish({ ok: true, skipped: true });
+                    return;
+                }
+                var changed = scrubDisabledSnapshotSecrets({ settings: settings }, safeSettings);
+                if (!changed) {
+                    try { db.close(); } catch (_) {}
+                    finish({ ok: true, changed: false });
+                    return;
+                }
+                var writeTx;
+                try { writeTx = db.transaction(['settings'], 'readwrite'); }
+                catch (e) {
+                    try { db.close(); } catch (_) {}
+                    finish({ ok: false });
+                    return;
+                }
+                writeTx.oncomplete = function() {
+                    try { db.close(); } catch (_) {}
+                    finish({ ok: true, changed: true });
+                };
+                writeTx.onerror = writeTx.onabort = function() {
+                    try { db.close(); } catch (_) {}
+                    finish({ ok: false });
+                };
+                writeTx.objectStore('settings').put(settings, 'main');
+            };
+        };
+    });
+}
+
 // ==================== StorageService (IndexedDB primary + localStorage snapshot + optional OPFS mirror) ====================
 var StorageService = {
     _primaryBackend: 'idb',
@@ -9679,6 +9966,60 @@ var StorageService = {
     _lastInspection: null,
     _suspendSaves: false,
     _storageGeneration: 0,
+    _opfsMirrorEpoch: 0,
+    _fallbackSecretsClean: false,
+    _latestSafeSettings: null,
+
+    _noteSafeSettings(settings) {
+        settings = settings || {};
+        var next = {
+            saveApiKey: !!settings.saveApiKey,
+            saveTtsApiKey: !!settings.saveTtsApiKey
+        };
+        var prev = this._latestSafeSettings;
+        if (prev && ((prev.saveApiKey && !next.saveApiKey) || (prev.saveTtsApiKey && !next.saveTtsApiKey))) {
+            this._fallbackSecretsClean = false;
+        }
+        next.apiKey = next.saveApiKey ? (settings.apiKey || '') : '';
+        next.summarizeApiKey = next.saveApiKey ? (settings.summarizeApiKey || '') : '';
+        next.ttsApiKey = next.saveTtsApiKey ? (settings.ttsApiKey || '') : '';
+        this._latestSafeSettings = next;
+    },
+
+    async scrubFallbackSecrets(safeSettings) {
+        safeSettings = safeSettings || this._latestSafeSettings || {};
+        if (safeSettings.saveApiKey && safeSettings.saveTtsApiKey) {
+            this._fallbackSecretsClean = true;
+            return { clean: true, skipped: true };
+        }
+        if (this._fallbackSecretsClean) return { clean: true, skipped: true };
+        var ok = true;
+        try {
+            if (!scrubLocalStorageSecrets(safeSettings)) ok = false;
+        } catch (e) {
+            ok = false;
+            console.warn('[Storage] localStorage secret scrub failed:', e && e.message);
+        }
+        try {
+            if (typeof OPFSStorage !== 'undefined' && typeof OPFSStorage.scrubSnapshotFiles === 'function') {
+                var opfsOk = await OPFSStorage.scrubSnapshotFiles(safeSettings);
+                if (!opfsOk) ok = false;
+            }
+        } catch (e) {
+            var opfsMsg = e && e.message ? e.message : String(e || '');
+            if (!/file:|unsupported|not supported|insecure|SecurityError|OPFS/i.test(opfsMsg)) ok = false;
+            console.warn('[Storage] OPFS secret scrub failed:', opfsMsg);
+        }
+        try {
+            var legacy = await scrubLegacySettingsRecord(safeSettings);
+            if (legacy && legacy.ok === false) ok = false;
+        } catch (e) {
+            ok = false;
+            console.warn('[Storage] legacy secret scrub failed:', e && e.message);
+        }
+        if (ok) this._fallbackSecretsClean = true;
+        return { clean: ok, skipped: false };
+    },
 
     _isQuotaError(e) {
         if (!e) return false;
@@ -10145,9 +10486,12 @@ var StorageService = {
 
     async _saveAllNow(data, options) {
         options = options || {};
+        this._opfsMirrorEpoch += 1;
+        const mirrorEpoch = this._opfsMirrorEpoch;
         const saveGeneration = this._storageGeneration;
         const prepared = preparePersistableSnapshot(data);
         data = prepared.data;
+        this._noteSafeSettings(data && data.settings);
         const estimatedBytes = prepared.bytes;
         try {
             if (typeof dedupeCharacterPreviewImagesInSnapshot === 'function') {
@@ -10221,8 +10565,8 @@ var StorageService = {
         if (shouldMirror) {
             this._lastOpfsMirrorAt = Date.now();
             const mirror = () => {
-                if (saveGeneration !== this._storageGeneration || this._suspendSaves) return;
-                return OPFSStorage.saveAll(data).catch((e) => {
+                if (mirrorEpoch !== this._opfsMirrorEpoch || saveGeneration !== this._storageGeneration || this._suspendSaves) return;
+                return OPFSStorage.saveAll(data, { mirrorEpoch: mirrorEpoch }).catch((e) => {
                 this._opfsMirrorAvailable = false;
                 this._opfsFailed = true;
                 this._opfsFailureReason = e && e.message ? e.message : String(e);
@@ -10234,6 +10578,11 @@ var StorageService = {
         }
 
         if (savedCanonical) {
+            try {
+                await this.scrubFallbackSecrets(data && data.settings);
+            } catch (scrubErr) {
+                console.warn('[Storage] fallback secret scrub failed:', scrubErr && scrubErr.message);
+            }
             this._loadedHadUserData = snapshotHasSubstantialUserData(data);
             this._needsCompactionPersist = false;
             this._needsRecoveryPersist = false;
@@ -13219,6 +13568,7 @@ function normalizeConversation(conv, options) {
         if (msg && msg.role === 'user') ensureUserVersions(conv, msg);
     });
     pruneConversationFavorites(conv);
+    if (Array.isArray(conv.summaries)) rekeyUnsafeSummaryIds([conv]);
 
     return conv;
 }
@@ -14152,9 +14502,23 @@ async function initState() {
     if (typeof state.settings.saveApiKey === 'undefined') {
         state.settings.saveApiKey = hadApiKey;
     }
+    var hadDisabledSecret = !!(state.settings && (
+        (!state.settings.saveApiKey && (state.settings.apiKey || state.settings.summarizeApiKey)) ||
+        (!state.settings.saveTtsApiKey && state.settings.ttsApiKey)
+    ));
     if (!state.settings.saveApiKey) {
         state.settings.apiKey = '';
         state.settings.summarizeApiKey = '';
+    }
+    if (!state.settings.saveTtsApiKey) {
+        state.settings.ttsApiKey = '';
+    }
+    if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed) {
+        if (hadDisabledSecret && typeof persistState === 'function') {
+            persistState(true);
+        } else if (typeof StorageService.scrubFallbackSecrets === 'function') {
+            StorageService.scrubFallbackSecrets(getSafeSettingsForPersist());
+        }
     }
 
     // === 角色卡全局库迁移（解决编辑不生效 + 无法删除问题） ===
@@ -24276,74 +24640,161 @@ function getActualVisibleCountForSummary() {
     var conv = getActiveConv();
     return getContextBubbleMessages(conv).length;
 }
+function summaryRangeLabel(summary, currentMsgCount, options) {
+    options = options || {};
+    var start = summary && summary.coveredStart;
+    var end = summary && summary.coveredEnd;
+    var compressed = '历史摘要（已压缩）';
+    if (typeof end === 'number' && Number.isFinite(end) && end > currentMsgCount + 50) return compressed;
+    if (typeof start === 'number' && Number.isFinite(start) && typeof end === 'number' && Number.isFinite(end)) {
+        var label = t('summary_covered') + (start + 1) + t('summary_to') + (end + 1) + t('summary_turns_suffix');
+        if (options.legacy && start < 0) label += ' ' + t('summary_covered_legacy');
+        return label;
+    }
+    return compressed;
+}
+
+function summaryPreviewExcerpt(message) {
+    var content = message && message.content;
+    var text = '';
+    if (typeof content === 'string') text = content;
+    else if (typeof flattenMultimodalContentToText === 'function') text = flattenMultimodalContentToText(content, '') || '';
+    else text = content == null ? '' : String(content);
+    text = String(text || '');
+    return text.slice(0, 60) + (text.length > 60 ? '...' : '');
+}
+
+function buildSummaryCard(summary, currentMsgCount, options) {
+    options = options || {};
+    var id = summary && summary.id != null ? String(summary.id) : '';
+    var card = document.createElement('div');
+    card.className = options.cardClass || 'glass rounded-xl p-4 group';
+    card.setAttribute('data-summary-id', id);
+
+    var header = document.createElement('div');
+    header.className = options.headerClass || 'flex items-center justify-between mb-2';
+    var meta = document.createElement('span');
+    meta.className = 'text-[10px] text-zinc-500';
+    var createdAt = summary && summary.created;
+    var date = new Date(createdAt);
+    var dateText = isNaN(date.getTime()) ? '' : date.toLocaleString();
+    var rangeText = summaryRangeLabel(summary, currentMsgCount, options);
+    meta.textContent = dateText ? (dateText + ' \u00b7 ' + rangeText) : rangeText;
+
+    var actions = document.createElement('div');
+    actions.className = 'flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all';
+    var editBtn = document.createElement('button');
+    editBtn.className = 'summary-edit-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 transition-all text-[10px]';
+    editBtn.setAttribute('data-edit-id', id);
+    editBtn.title = t('summary_edit');
+    editBtn.textContent = '\u270e';
+    var delBtn = document.createElement('button');
+    delBtn.className = 'summary-del-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs';
+    delBtn.setAttribute('data-del-id', id);
+    delBtn.title = 'Delete';
+    delBtn.textContent = '\u00d7';
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    header.appendChild(meta);
+    header.appendChild(actions);
+
+    var body = document.createElement('p');
+    body.className = 'text-xs text-zinc-300 leading-relaxed summary-text';
+    body.setAttribute('data-text-id', id);
+    body.textContent = summary && summary.text != null ? String(summary.text) : '';
+    card.appendChild(header);
+    card.appendChild(body);
+    return card;
+}
+
+function fillSummaryList(container, summaries, currentMsgCount, options) {
+    options = options || {};
+    container.textContent = '';
+    if (!summaries || !summaries.length) {
+        var empty = document.createElement('p');
+        empty.className = options.emptyClass || 'text-sm text-zinc-500 text-center py-12';
+        empty.setAttribute('data-i18n', 'summary_no_history');
+        empty.textContent = t('summary_no_history');
+        container.appendChild(empty);
+        return;
+    }
+    for (var i = summaries.length - 1; i >= 0; i--) {
+        container.appendChild(buildSummaryCard(summaries[i], currentMsgCount, options));
+    }
+}
+
+function bindSummaryCardActions(container, options) {
+    options = options || {};
+    container.querySelectorAll('.summary-edit-btn').forEach(function(btn) {
+        btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            editSummary(btn.getAttribute('data-edit-id'));
+        });
+    });
+    container.querySelectorAll('.summary-del-btn').forEach(function(btn) {
+        btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            deleteSummary(btn.getAttribute('data-del-id'));
+            if (options.refreshAfterDelete) setTimeout(renderSummaryManagerList, 50);
+        });
+    });
+}
+
+function findSummaryTextElement(id) {
+    var lists = [dom.summaryManagerList, dom.summaryHistoryList];
+    for (var i = 0; i < lists.length; i++) {
+        var list = lists[i];
+        if (!list) continue;
+        var nodes = list.querySelectorAll('[data-text-id]');
+        for (var j = 0; j < nodes.length; j++) {
+            if (nodes[j].getAttribute('data-text-id') === id) return nodes[j];
+        }
+    }
+    return null;
+}
+
 function renderSummaryHistory() {
     var conv = getActiveConv();
     if (!conv || !dom.summaryHistoryList) return;
     var summaries = conv.summaries || [];
-
-    if (summaries.length === 0) {
-        dom.summaryHistoryList.innerHTML = '<p class="text-sm text-zinc-500 text-center py-12" data-i18n="summary_no_history">' + t('summary_no_history') + '</p>';
-        return;
-    }
-
-    var html = '';
-    var currentMsgCount = conv.messages.filter(function(m){ return m.role !== 'system'; }).length;
-
-    for (var i = summaries.length - 1; i >= 0; i--) {
-        var s = summaries[i];
-        var rangeText;
-
-        if (typeof s.coveredEnd === 'number' && s.coveredEnd > currentMsgCount + 50) {
-            rangeText = '历史摘要（已压缩）';
-        } else {
-            rangeText = t('summary_covered') + (s.coveredStart + 1) + t('summary_to') + (s.coveredEnd + 1) + t('summary_turns_suffix');
-        }
-        var date = new Date(s.created).toLocaleString();
-        html += '<div class="glass rounded-xl p-4 group" data-summary-id="' + s.id + '">';
-        html += '<div class="flex items-center justify-between mb-2">';
-        html += '<span class="text-[10px] text-zinc-500">' + date + ' &middot; ' + rangeText + '</span>';
-        html += '<div class="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all">';
-        html += '<button class="summary-edit-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 transition-all text-[10px]" data-edit-id="' + s.id + '" title="' + t('summary_edit') + '">&#9998;</button>';
-        html += '<button class="summary-del-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs" data-del-id="' + s.id + '" title="Delete">&times;</button>';
-        html += '</div></div>';
-        html += '<p class="text-xs text-zinc-300 leading-relaxed summary-text" data-text-id="' + s.id + '">' + escapeHtml(s.text) + '</p>';
-        html += '</div>';
-    }
-    dom.summaryHistoryList.innerHTML = html;
-
-    // Edit handlers
-    dom.summaryHistoryList.querySelectorAll('.summary-edit-btn').forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            var id = btn.getAttribute('data-edit-id');
-            editSummary(id);
-        });
+    var currentMsgCount = (conv.messages || []).filter(function(m) { return m.role !== 'system'; }).length;
+    fillSummaryList(dom.summaryHistoryList, summaries, currentMsgCount, {
+        emptyClass: 'text-sm text-zinc-500 text-center py-12',
+        cardClass: 'glass rounded-xl p-4 group',
+        headerClass: 'flex items-center justify-between mb-2'
     });
-    // Delete handlers
-    dom.summaryHistoryList.querySelectorAll('.summary-del-btn').forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            var id = btn.getAttribute('data-del-id');
-            deleteSummary(id);
-        });
+    if (summaries.length) bindSummaryCardActions(dom.summaryHistoryList);
+}
+
+function renderSummaryManagerList() {
+    var conv = getActiveConv();
+    if (!conv || !dom.summaryManagerList) return;
+    var summaries = conv.summaries || [];
+    var currentMsgCount = (conv.messages || []).filter(function(m) { return m.role !== 'system'; }).length;
+    fillSummaryList(dom.summaryManagerList, summaries, currentMsgCount, {
+        emptyClass: 'text-sm text-zinc-500 text-center py-8',
+        cardClass: 'glass rounded-xl p-3 group',
+        headerClass: 'flex items-center justify-between mb-1.5',
+        legacy: true
     });
+    if (summaries.length) bindSummaryCardActions(dom.summaryManagerList, { refreshAfterDelete: true });
 }
 
 function editSummary(id) {
     var conv = getActiveConv();
     if (!conv) return;
-    var s = conv.summaries.find(function(s) { return s.id === id; });
+    var s = (conv.summaries || []).find(function(item) { return item.id === id; });
     if (!s) return;
 
-    // 优先在管理器列表中找，其次在旧历史列表中找
-    var textEl = null;
-    if (dom.summaryManagerList) textEl = dom.summaryManagerList.querySelector('[data-text-id="' + id + '"]');
-    if (!textEl && dom.summaryHistoryList) textEl = dom.summaryHistoryList.querySelector('[data-text-id="' + id + '"]');
+    var textEl = findSummaryTextElement(id);
     if (!textEl) return;
 
     var currentText = s.text;
-    textEl.innerHTML = '<textarea class="w-full min-h-[80px] px-3 py-2 glass rounded-xl text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none">' + escapeHtml(currentText) + '</textarea>';
-    var textarea = textEl.querySelector('textarea');
+    textEl.textContent = '';
+    var textarea = document.createElement('textarea');
+    textarea.className = 'w-full min-h-[80px] px-3 py-2 glass rounded-xl text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none';
+    textarea.value = currentText == null ? '' : String(currentText);
+    textEl.appendChild(textarea);
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
 
@@ -24351,7 +24802,7 @@ function editSummary(id) {
         s.text = textarea.value.trim();
         conv.updated = Date.now();
         persistState();
-        if (typeof updateStorageInfo === 'function') updateStorageInfo(); // 【Storage Fix】
+        if (typeof updateStorageInfo === 'function') updateStorageInfo();
         renderSummaryHistory();
         if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) {
             renderSummaryManagerList();
@@ -24372,71 +24823,11 @@ async function deleteSummary(id) {
     conv.updated = Date.now();
     persistState();
     renderSummaryHistory();
-    // 同时刷新管理器列表（如果打开着）
     if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) {
         renderSummaryManagerList();
     }
 }
 
-// ==================== 总结管理器（问题3 完整实现） ====================
-// renderSummaryManagerList：渲染左侧历史列表（与旧 renderSummaryHistory 逻辑类似，但目标容器不同）
-function renderSummaryManagerList() {
-    var conv = getActiveConv();
-    if (!conv || !dom.summaryManagerList) return;
-    var summaries = conv.summaries || [];
-
-    if (summaries.length === 0) {
-        dom.summaryManagerList.innerHTML = '<p class="text-sm text-zinc-500 text-center py-8" data-i18n="summary_no_history">' + t('summary_no_history') + '</p>';
-        return;
-    }
-
-    var html = '';
-    var currentMsgCount = conv.messages.filter(function(m){ return m.role !== 'system'; }).length;
-
-    for (var i = summaries.length - 1; i >= 0; i--) {
-        var s = summaries[i];
-        var rangeText;
-
-        // 裁剪后旧摘要的索引会严重失真，这里做保护性显示
-        if (typeof s.coveredEnd === 'number' && s.coveredEnd > currentMsgCount + 50) {
-            rangeText = '历史摘要（已压缩）';
-        } else {
-            rangeText = t('summary_covered') + (s.coveredStart + 1) + t('summary_to') + (s.coveredEnd + 1) + t('summary_turns_suffix') +
-                        (s.coveredStart < 0 ? ' ' + t('summary_covered_legacy') : '');
-        }
-        var date = new Date(s.created).toLocaleString();
-        html += '<div class="glass rounded-xl p-3 group" data-summary-id="' + s.id + '">';
-        html += '<div class="flex items-center justify-between mb-1.5">';
-        html += '<span class="text-[10px] text-zinc-500">' + date + ' &middot; ' + rangeText + '</span>';
-        html += '<div class="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all">';
-        html += '<button class="summary-edit-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 transition-all text-[10px]" data-edit-id="' + s.id + '" title="' + t('summary_edit') + '">&#9998;</button>';
-        html += '<button class="summary-del-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs" data-del-id="' + s.id + '" title="Delete">&times;</button>';
-        html += '</div></div>';
-        html += '<p class="text-xs text-zinc-300 leading-relaxed summary-text" data-text-id="' + s.id + '">' + escapeHtml(s.text) + '</p>';
-        html += '</div>';
-    }
-    dom.summaryManagerList.innerHTML = html;
-
-    // 绑定编辑/删除（与旧逻辑一致）
-    dom.summaryManagerList.querySelectorAll('.summary-edit-btn').forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            var id = btn.getAttribute('data-edit-id');
-            editSummary(id); // 复用旧的 editSummary（它操作 summaryHistoryList，但我们会让它更健壮）
-        });
-    });
-    dom.summaryManagerList.querySelectorAll('.summary-del-btn').forEach(function(btn) {
-        btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            var id = btn.getAttribute('data-del-id');
-            deleteSummary(id);
-            // 删除后刷新管理器列表
-            setTimeout(renderSummaryManagerList, 50);
-        });
-    });
-}
-
-// 预览自定义范围（实时计算当前 regularMsgs 的切片）
 function previewCustomRange() {
     if (!dom.rangePreview) return;
     var conv = getActiveConv();
@@ -24446,25 +24837,31 @@ function previewCustomRange() {
     var start = parseInt(dom.rangeStart.value) || 1;
     var end = parseInt(dom.rangeEnd.value) || 2;
 
-    // 转成 0-based
     var sIdx = Math.max(0, start - 1);
     var eIdx = Math.min(regularMsgs.length - 1, end - 1);
+    dom.rangePreview.textContent = '';
 
     if (sIdx > eIdx || regularMsgs.length === 0) {
-        dom.rangePreview.innerHTML = '<span class="text-red-400">' + t('summary_range_invalid') + '</span>';
+        var invalid = document.createElement('span');
+        invalid.className = 'text-red-400';
+        invalid.textContent = t('summary_range_invalid');
+        dom.rangePreview.appendChild(invalid);
         return;
     }
 
     var subset = regularMsgs.slice(sIdx, eIdx + 1);
-    var previewText = subset.slice(0, 2).map(function(m) {
-        return (m.role === 'user' ? 'You' : 'Assistant') + ': ' + m.content.slice(0, 60) + (m.content.length > 60 ? '...' : '');
-    }).join('<br>');
-
-    var countStr = t('summary_preview_count').replace('{n}', subset.length);
-    dom.rangePreview.innerHTML = countStr + '<br><span class="opacity-70">' + previewText + '</span>';
+    var count = document.createTextNode(t('summary_preview_count').replace('{n}', String(subset.length)));
+    dom.rangePreview.appendChild(count);
+    subset.slice(0, 2).forEach(function(m) {
+        dom.rangePreview.appendChild(document.createElement('br'));
+        var line = document.createElement('span');
+        line.className = 'opacity-70';
+        var who = m.role === 'user' ? 'You' : 'Assistant';
+        line.textContent = who + ': ' + summaryPreviewExcerpt(m);
+        dom.rangePreview.appendChild(line);
+    });
 }
 
-// 执行生成（根据当前激活的模式）
 function doGenerateSummary() {
     var conv = getActiveConv();
     if (!conv || !dom.summaryGenerateBtn) return;
@@ -24550,7 +24947,7 @@ function openSummaryManager() {
     if (dom.rangeEnd) dom.rangeEnd.value = Math.min(12, regularMsgs.length);
 
     if (dom.summaryManagerStatus) dom.summaryManagerStatus.textContent = '';
-    if (dom.rangePreview) dom.rangePreview.innerHTML = '';
+    if (dom.rangePreview) dom.rangePreview.textContent = '';
     applySummaryPromptStyleUi(state.settings && state.settings.summaryPromptStyle);
 
     renderSummaryManagerList();
@@ -37503,7 +37900,7 @@ function bindEvents() {
             dom.modeRangePanel.classList.add('hidden');
             dom.modeRecentBtn.classList.add('bg-white/10', 'text-zinc-100');
             dom.modeRangeBtn.classList.remove('bg-white/10', 'text-zinc-100');
-            if (dom.rangePreview) dom.rangePreview.innerHTML = '';
+            if (dom.rangePreview) dom.rangePreview.textContent = '';
         });
     }
     if (dom.modeRangeBtn) {

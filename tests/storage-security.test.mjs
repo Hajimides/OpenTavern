@@ -28,8 +28,10 @@ const context = {
     WeakSet,
     JSON,
     Reflect,
+    Number,
     console,
-    makeId: () => 'safeid-' + (++idSeq)
+    makeId: () => 'safeid-' + (++idSeq),
+    t: (key) => key
 };
 vm.createContext(context);
 [
@@ -40,6 +42,8 @@ vm.createContext(context);
     'assignOwnSafe',
     'stripUnsafePersistenceKeys',
     'rekeyUnsafeConversationMap',
+    'rekeyUnsafeSummaryIds',
+    'summaryRangeLabel',
     'sanitizeLoadedSnapshot',
     'cloneForPersistence',
     'preparePersistableSnapshot'
@@ -84,6 +88,58 @@ assert.equal(snapshot.conversations[convIds[0]].id, convIds[0]);
 assert.deepEqual(snapshot.conversationOrder, [convIds[0]]);
 assert.equal(snapshot.activeConvId, convIds[0]);
 assert.equal(context.isUnsafePersistenceKey(convIds[0]), false);
+
+const summaryMap = {
+    ok: {
+        id: 'ok',
+        summaries: [
+            { id: '"><img src=x onerror=alert(1)>', text: 'keep-me', coveredStart: 0, coveredEnd: 1, created: 1 },
+            { id: 'safe-id', text: 'first', coveredStart: 0, coveredEnd: 1 },
+            { id: 'safe-id', text: 'second', coveredStart: 2, coveredEnd: 3 }
+        ]
+    }
+};
+assert.equal(context.rekeyUnsafeSummaryIds(summaryMap), true);
+assert.equal(summaryMap.ok.summaries[0].text, 'keep-me');
+assert.equal(summaryMap.ok.summaries[0].coveredEnd, 1);
+assert.equal(context.isSafeStorageId(summaryMap.ok.summaries[0].id), true);
+assert.equal(summaryMap.ok.summaries[1].id, 'safe-id');
+assert.equal(summaryMap.ok.summaries[1].text, 'first');
+assert.notEqual(summaryMap.ok.summaries[2].id, 'safe-id');
+assert.equal(context.isSafeStorageId(summaryMap.ok.summaries[2].id), true);
+assert.equal(summaryMap.ok.summaries[2].text, 'second');
+
+const summaryArray = [{ id: 'c1', summaries: [{ id: '<script>', text: 'body', coveredStart: 1, coveredEnd: 2 }] }];
+assert.equal(context.rekeyUnsafeSummaryIds(summaryArray), true);
+assert.equal(summaryArray[0].summaries[0].text, 'body');
+assert.equal(context.isSafeStorageId(summaryArray[0].summaries[0].id), true);
+assert.equal(context.rekeyUnsafeSummaryIds(summaryArray), false);
+
+const loadedArray = {
+    conversations: [{ id: 'c1', summaries: [{ id: '<b>', text: 'kept' }] }],
+    conversationOrder: [],
+    worldBookOrder: []
+};
+assert.equal(context.sanitizeLoadedSnapshot(loadedArray), true);
+assert.equal(loadedArray.conversations[0].summaries[0].text, 'kept');
+assert.equal(context.isSafeStorageId(loadedArray.conversations[0].summaries[0].id), true);
+
+assert.equal(context.summaryRangeLabel({ coveredStart: '<img>', coveredEnd: '<img>' }, 4), '历史摘要（已压缩）');
+assert.equal(context.summaryRangeLabel({ coveredStart: 0, coveredEnd: 3 }, 4), 'summary_covered1summary_to4summary_turns_suffix');
+assert.equal(context.summaryRangeLabel({ coveredStart: -2, coveredEnd: 1 }, 4, { legacy: true }), 'summary_covered-1summary_to2summary_turns_suffix summary_covered_legacy');
+
+const summaryRenderStart = source.indexOf('function renderSummaryHistory()');
+const summaryRenderEnd = source.indexOf('function editSummary(', summaryRenderStart);
+const summaryRender = source.slice(summaryRenderStart, summaryRenderEnd);
+assert.doesNotMatch(summaryRender, /data-summary-id="' \+ s\.id/);
+assert.doesNotMatch(summaryRender, /innerHTML/);
+assert.match(summaryRender, /fillSummaryList\(dom\.summaryHistoryList/);
+assert.match(summaryRender, /fillSummaryList\(dom\.summaryManagerList/);
+const previewStart = source.indexOf('function previewCustomRange()');
+const previewEnd = source.indexOf('function doGenerateSummary()', previewStart);
+const previewSource = source.slice(previewStart, previewEnd);
+assert.doesNotMatch(previewSource, /innerHTML/);
+assert.doesNotMatch(previewSource, /m\.content/);
 
 const prepared = context.preparePersistableSnapshot({
     settings: JSON.parse('{"__proto__":{"saveApiKey":true},"model":"x"}'),

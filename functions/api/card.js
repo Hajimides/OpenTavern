@@ -1,3 +1,12 @@
+function normalizeCardListLimit(raw) {
+  if (raw == null) return 30;
+  var text = String(raw).trim();
+  if (!/^[0-9]+$/.test(text)) return 30;
+  var limit = parseInt(text, 10);
+  if (!Number.isFinite(limit) || limit < 1 || limit > 100) return 30;
+  return limit;
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -14,7 +23,7 @@ export async function onRequest(context) {
   // GET /api/cards?search=xxx&tags=温柔,校园
   if (url.pathname === '/api/cards' && request.method === 'GET') {
     const search = url.searchParams.get('search') || '';
-    const limit = parseInt(url.searchParams.get('limit') || '30');
+    const limit = normalizeCardListLimit(url.searchParams.get('limit'));
 
     let query = `
       SELECT id, name, tags, short_description, download_count 
