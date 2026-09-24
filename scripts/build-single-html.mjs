@@ -9,8 +9,8 @@ const start = '<!-- OT_PHASE2_CORE_START -->';
 const end = '<!-- OT_PHASE2_CORE_END -->';
 const functions = [
     'clonePromptValue', 'promptFingerprint', 'worldInfoIdentity',
-    'selectHistoryWindow', 'summaryMessageImages', 'summaryCandidateMessages',
-    'summaryMessageRevision', 'validSummaryCoverage', 'estimatePromptMessage',
+    'selectHistoryWindow', 'selectSummarizedHistoryWindow', 'summaryMessageImages', 'summaryCandidateMessages',
+    'summaryMessageRevision', 'validSummaryCoverage', 'recoverSummaryCoverage', 'estimatePromptMessage',
     'classifyPromptSource', 'analyzePromptMessages', 'checkPromptCapacity', 'createChatCompletionPayload',
     'setChatPayloadStreamMode', 'redactRequestEndpoint',
     'comparePromptMessages'

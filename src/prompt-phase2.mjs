@@ -29,6 +29,22 @@ export function selectHistoryWindow(messages, limit) {
     return list.length > max ? list.slice(list.length - max) : list.slice();
 }
 
+export function selectSummarizedHistoryWindow(messages, limit) {
+    const list = Array.isArray(messages) ? messages : [];
+    const max = Number(limit) || 20;
+    let remaining = max;
+    const selected = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+        const message = list[i];
+        if (message && message._otSource === 'summary') selected.push(message);
+        else if (remaining > 0) {
+            selected.push(message);
+            remaining--;
+        }
+    }
+    return selected.reverse();
+}
+
 function plainMessageText(content) {
     if (content == null) return '';
     if (typeof content === 'string') return content;
@@ -114,6 +130,50 @@ export function validSummaryCoverage(conv) {
         selected.push(item);
     });
     return { summaries: selected, coveredIds };
+}
+
+export function recoverSummaryCoverage(conv) {
+    if (!conv || !Array.isArray(conv.messages) || !Array.isArray(conv.summaries)) return false;
+    const legacyMessages = conv.messages.filter(message => message && message.role !== 'system');
+    const eligibleIds = new Set(summaryCandidateMessages(conv).map(message => message.id));
+    const candidates = [];
+    conv.summaries.forEach((summary, index) => {
+        if (!summary || !String(summary.text || '').trim()) return;
+        if (summary.summaryVersion === 2) {
+            if (summary.status !== 'valid' && summary.status !== 'unverified') return;
+            const candidate = { ...summary, status: 'valid' };
+            if (!validSummaryCoverage({ messages: conv.messages, summaries: [candidate] }).summaries.length) return;
+            candidates.push({ summary, index, ids: candidate.sourceMessages.map(source => source.id) });
+            return;
+        }
+        if (summary.status && summary.status !== 'unverified' && summary.status !== 'valid') return;
+        const start = summary.coveredStart;
+        const end = summary.coveredEnd;
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= legacyMessages.length) return;
+        const covered = legacyMessages.slice(start, end + 1);
+        if (!covered.length || covered.some(message => !message.id || !eligibleIds.has(message.id)) ||
+            new Set(covered.map(message => message.id)).size !== covered.length) return;
+        candidates.push({ summary, index, ids: covered.map(message => message.id), legacy: covered });
+    });
+    candidates.sort((a, b) => (Number(b.summary.created) || 0) - (Number(a.summary.created) || 0) || b.index - a.index);
+    const claimed = new Set();
+    let changed = false;
+    candidates.forEach(item => {
+        const summary = item.summary;
+        if (item.ids.some(id => claimed.has(id))) {
+            if (summary.status !== 'superseded') { summary.status = 'superseded'; changed = true; }
+            return;
+        }
+        item.ids.forEach(id => claimed.add(id));
+        if (item.legacy) {
+            summary.summaryVersion = 2;
+            summary.sourceMessages = item.legacy.map(message => ({ id: message.id, revision: summaryMessageRevision(message) }));
+            summary.legacyRecovered = true;
+            changed = true;
+        }
+        if (summary.status !== 'valid') { summary.status = 'valid'; changed = true; }
+    });
+    return changed;
 }
 
 function estimateTextTokens(value) {

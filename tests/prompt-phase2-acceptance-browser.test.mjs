@@ -141,7 +141,7 @@ const nativeSnapshot = {
                 imageMessage
             ],
             summaries: [
-                summaryFor('sum-one', 'SUM-ONE-第一段摘要', [coveredA1, coveredA2]),
+                { id: 'sum-one', text: 'SUM-ONE-第一段摘要', coveredStart: 2, coveredEnd: 3, created: 1 },
                 summaryFor('sum-two', 'SUM-TWO-第二段摘要', [coveredB1, coveredB2])
             ]
         }),
@@ -419,6 +419,7 @@ try {
         const wide = await readPreview(page);
         assert.match(wide.body, /SUM-ONE-第一段摘要/);
         assert.match(wide.body, /SUM-TWO-第二段摘要/);
+        assert.equal(await page.locator('#tokenCount').innerText(), '5', 'recovered legacy summary lowers the raw-message progress count');
         assert.match(wide.body, /OLD-ZH-被窗口裁掉的中文/);
         assert.match(wide.body, /OLD-EN-dropped english/);
         assert.match(wide.body, new RegExp(keepZh.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -452,7 +453,9 @@ try {
         assert.match(narrow.diag, /2\/\d+ 条进入请求，上限 2 条/);
         assert.match(narrow.body, /KEEP-EN-recent english/);
         assert.match(narrow.body, /KEEP-IMAGE-caption/);
-        assert.doesNotMatch(narrow.body, /KEEP-ZH-最近的中文|SUM-ONE|OLD-ZH|OLD-EN/);
+        assert.match(narrow.body, /SUM-ONE-第一段摘要/);
+        assert.match(narrow.body, /SUM-TWO-第二段摘要/);
+        assert.doesNotMatch(narrow.body, /KEEP-ZH-最近的中文|OLD-ZH|OLD-EN/);
         await openSettings(page, 'conversation');
         await setRange(page, '#contextLength', 20);
         await closeSettings(page);

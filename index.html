@@ -5255,6 +5255,22 @@ function selectHistoryWindow(messages, limit) {
     return list.length > max ? list.slice(list.length - max) : list.slice();
 }
 
+function selectSummarizedHistoryWindow(messages, limit) {
+    const list = Array.isArray(messages) ? messages : [];
+    const max = Number(limit) || 20;
+    let remaining = max;
+    const selected = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+        const message = list[i];
+        if (message && message._otSource === 'summary') selected.push(message);
+        else if (remaining > 0) {
+            selected.push(message);
+            remaining--;
+        }
+    }
+    return selected.reverse();
+}
+
 function plainMessageText(content) {
     if (content == null) return '';
     if (typeof content === 'string') return content;
@@ -5340,6 +5356,50 @@ function validSummaryCoverage(conv) {
         selected.push(item);
     });
     return { summaries: selected, coveredIds };
+}
+
+function recoverSummaryCoverage(conv) {
+    if (!conv || !Array.isArray(conv.messages) || !Array.isArray(conv.summaries)) return false;
+    const legacyMessages = conv.messages.filter(message => message && message.role !== 'system');
+    const eligibleIds = new Set(summaryCandidateMessages(conv).map(message => message.id));
+    const candidates = [];
+    conv.summaries.forEach((summary, index) => {
+        if (!summary || !String(summary.text || '').trim()) return;
+        if (summary.summaryVersion === 2) {
+            if (summary.status !== 'valid' && summary.status !== 'unverified') return;
+            const candidate = { ...summary, status: 'valid' };
+            if (!validSummaryCoverage({ messages: conv.messages, summaries: [candidate] }).summaries.length) return;
+            candidates.push({ summary, index, ids: candidate.sourceMessages.map(source => source.id) });
+            return;
+        }
+        if (summary.status && summary.status !== 'unverified' && summary.status !== 'valid') return;
+        const start = summary.coveredStart;
+        const end = summary.coveredEnd;
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= legacyMessages.length) return;
+        const covered = legacyMessages.slice(start, end + 1);
+        if (!covered.length || covered.some(message => !message.id || !eligibleIds.has(message.id)) ||
+            new Set(covered.map(message => message.id)).size !== covered.length) return;
+        candidates.push({ summary, index, ids: covered.map(message => message.id), legacy: covered });
+    });
+    candidates.sort((a, b) => (Number(b.summary.created) || 0) - (Number(a.summary.created) || 0) || b.index - a.index);
+    const claimed = new Set();
+    let changed = false;
+    candidates.forEach(item => {
+        const summary = item.summary;
+        if (item.ids.some(id => claimed.has(id))) {
+            if (summary.status !== 'superseded') { summary.status = 'superseded'; changed = true; }
+            return;
+        }
+        item.ids.forEach(id => claimed.add(id));
+        if (item.legacy) {
+            summary.summaryVersion = 2;
+            summary.sourceMessages = item.legacy.map(message => ({ id: message.id, revision: summaryMessageRevision(message) }));
+            summary.legacyRecovered = true;
+            changed = true;
+        }
+        if (summary.status !== 'valid') { summary.status = 'valid'; changed = true; }
+    });
+    return changed;
 }
 
 function estimateTextTokens(value) {
@@ -5477,7 +5537,7 @@ function comparePromptMessages(previous, next) {
     }
     return { previousCount: left.length, nextCount: right.length, changedPositions: changed };
 }
-window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages });
+window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages });
 })();
 </script>
 <!-- OT_PHASE2_CORE_END -->
@@ -13855,6 +13915,9 @@ function normalizeConversation(conv, options) {
         conv.summaries.forEach(function(summary) {
             if (summary && !summary.status) summary.status = 'unverified';
         });
+        if (OpenTavernPromptPhase2.recoverSummaryCoverage(conv) && options) {
+            options.summaryCoverageRecovered = true;
+        }
         markStaleSummaries(conv);
     }
 
@@ -14663,7 +14726,8 @@ async function initState() {
     const startupConversation = state.activeConvId && state.conversations
         ? state.conversations[state.activeConvId]
         : null;
-    if (startupConversation) normalizeConversation(startupConversation, { recoverPendingRegeneration: true });
+    const startupNormalization = { recoverPendingRegeneration: true };
+    if (startupConversation) normalizeConversation(startupConversation, startupNormalization);
 
     // Promote any in-flight stream drafts left by a crash/refresh mid-generation.
     try {
@@ -14861,6 +14925,9 @@ async function initState() {
         if (!StorageService._savesArmed) {
             console.warn('[Storage] Startup load uncertain; snapshot writes stay blocked');
         }
+    }
+    if (startupNormalization.summaryCoverageRecovered && StorageService && StorageService._savesArmed) {
+        await persistState(true);
     }
 }
 
@@ -19087,7 +19154,9 @@ function preparePromptAssembly(kind, options) {
         else if (kind === 'impersonate') messages = buildMessagesForImpersonate(options.hint);
         else messages = buildMessagesForAPI(kind || 'normal');
         if (kind !== 'second') {
-            historyAvailable = getSummaryHistoryMessages(getActiveConv()).length;
+            historyAvailable = getSummaryHistoryMessages(getActiveConv()).filter(function(message) {
+                return message._otSource === 'history';
+            }).length;
         }
     } finally {
         state = originalState;
@@ -19165,7 +19234,7 @@ function buildMessagesForAPI(generationType, options) {
     var wiOutlets = formatWorldInfoEntriesForPrompt(wiResult.outlets || {}, currentChar, conv);
     var historyMessages = getSummaryHistoryMessages(conv);
     var maxMsgs = Number(state.settings.contextLength) || 20;
-    historyMessages = OpenTavernPromptPhase2.selectHistoryWindow(historyMessages, maxMsgs);
+    historyMessages = OpenTavernPromptPhase2.selectSummarizedHistoryWindow(historyMessages, maxMsgs);
     var summaryMessages = [];
     var macroHistoryMessages = historyMessages.filter(function(m) {
         return m.role === 'user' || m.role === 'assistant';
@@ -25034,25 +25103,25 @@ function performSummarization(subset, startIdx, endIdx, onDone) {
         if (!err && !getValidSummaryCoverage({ messages: conv.messages, summaries: [{
             text: summaryText, summaryVersion: 2, status: 'valid', sourceMessages: sources
         }] }).summaries.length) err = new Error('Summary source order changed during request');
-        if (!err && meta && (meta.finishReason === 'length' || meta.finishReason === 'max_tokens')) {
+        var finishReason = meta && meta.finishReason != null ? String(meta.finishReason).trim().toLowerCase() : '';
+        if (!err && (finishReason === 'length' || finishReason === 'max_tokens')) {
             err = new Error('Summary was truncated');
         }
-        if (!err && meta && (meta.finishReason === 'content_filter' || meta.finishReason === 'tool_calls' ||
-            meta.finishReason === 'function_call')) err = new Error('Summary did not finish as text');
+        if (!err && ['content_filter', 'tool_calls', 'function_call', 'error', 'failed',
+            'cancelled', 'abort', 'safety', 'blocked', 'refusal'].indexOf(finishReason) !== -1) {
+            err = new Error('Summary did not finish as text');
+        }
         if (!err) {
-            var status = meta && meta.finishReason === 'stop' ? 'valid' : 'unverified';
             if (!Array.isArray(conv.summaries)) conv.summaries = [];
-            if (status === 'valid') {
-                conv.summaries.forEach(function(old) {
-                    if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
-                        old.sourceMessages.some(function(source) {
-                            return sources.some(function(next) { return next.id === source.id; });
-                        })) old.status = 'superseded';
-                });
-            }
+            conv.summaries.forEach(function(old) {
+                if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
+                    old.sourceMessages.some(function(source) {
+                        return sources.some(function(next) { return next.id === source.id; });
+                    })) old.status = 'superseded';
+            });
             conv.summaries.push({
                 id: makeId(), text: String(summaryText).trim(), summaryVersion: 2,
-                status: status, sourceMessages: sources,
+                status: 'valid', sourceMessages: sources,
                 generatedWith: requestConfig,
                 created: Date.now()
             });
@@ -25159,12 +25228,10 @@ function getConversationBubbleMessages(conv) {
 }
 
 function getContextBubbleMessages(conv) {
-    var bubbleMsgs = getSummaryHistoryMessages(conv).filter(function(m) {
+    var max = (state.settings && state.settings.contextLength) || 20;
+    return OpenTavernPromptPhase2.selectSummarizedHistoryWindow(getSummaryHistoryMessages(conv), max).filter(function(m) {
         return m.role === 'user' || m.role === 'assistant';
     });
-    var max = (state.settings && state.settings.contextLength) || 20;
-    if (bubbleMsgs.length > max) bubbleMsgs = bubbleMsgs.slice(bubbleMsgs.length - max);
-    return bubbleMsgs;
 }
 
 /**

@@ -108,6 +108,9 @@ assert.equal(activeConv.summaries.length, 0, 'truncated output cannot cover hist
 context.performSummarization([main[0], main[1]], 0, 1, () => {});
 pending.shift().callback(null, 'filtered partial output', { finishReason: 'content_filter' });
 assert.equal(activeConv.summaries.length, 0, 'filtered output cannot cover history');
+context.performSummarization([main[0], main[1]], 0, 1, () => {});
+pending.shift().callback(null, 'failed partial output', { finishReason: 'ERROR' });
+assert.equal(activeConv.summaries.length, 0, 'explicit provider failure cannot cover history');
 
 context.performSummarization([main[0], main[1]], 0, 1, err => { firstResult = err || null; });
 const firstConv = activeConv;
@@ -122,14 +125,13 @@ activeConv = firstConv;
 context.performSummarization([main[6], main[7]], 3, 4, () => {});
 pending.shift().callback(null, 'uncertain summary', { finishReason: '' });
 const uncertain = firstConv.summaries.at(-1);
-assert.equal(uncertain.status, 'unverified');
-assert.equal(context.getValidSummaryCoverage(firstConv).summaries.length, 1);
+assert.equal(uncertain.status, 'valid', 'missing finish reason is not an explicit failure');
+assert.equal(context.getValidSummaryCoverage(firstConv).summaries.length, 2);
 activeConv = { id: 'second', messages: [message('other', 'user', 'other')], summaries: [] };
 assert.equal(context.confirmSummary(uncertain.id), false, 'confirmation targets the active conversation');
 
 activeConv = firstConv;
-assert.equal(context.confirmSummary(uncertain.id), true, 'user may enable a source-verified uncertain result');
-assert.equal(uncertain.status, 'valid');
+assert.equal(context.confirmSummary(uncertain.id), false, 'an automatically valid summary needs no confirmation');
 context.performSummarization([main[4], main[6]], 2, 3, () => {});
 main[6].content = 'changed during request';
 pending.shift().callback(null, 'stale summary', { finishReason: 'stop' });
@@ -148,6 +150,10 @@ assert.equal(pending.length, 1, 'auto summary uses the same task path');
 pending.shift().callback(null, 'auto summary', { finishReason: 'stop' });
 context.autoSummarize();
 assert.equal(pending.length, 0, 'covered interval is not summarized again');
+activeConv = { id: 'unknown-finish', messages: [message('unknown-u', 'user', 'question'), message('unknown-a', 'assistant', 'answer')], summaries: [] };
+context.performSummarization(activeConv.messages.slice(), 0, 1, () => {});
+pending.shift().callback(null, 'complete response', { finishReason: 'provider_custom' });
+assert.equal(activeConv.summaries[0].status, 'valid', 'an unknown provider finish reason is not an explicit failure');
 activeConv = { id: 'inserted', messages: [message('left', 'user', 'left'), message('right', 'assistant', 'right')], summaries: [] };
 context.performSummarization(activeConv.messages.slice(), 0, 1, () => {});
 activeConv.messages.splice(1, 0, message('insert', 'user', 'inserted during request'));
