@@ -90,6 +90,17 @@ tailwind.config = {
 .h-full { height: 100%; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+#promptViewerDiagnostics {
+    max-height: 180px;
+    max-height: min(25dvh, 180px);
+    min-height: 0;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+}
+#promptViewerContent { min-height: 0; }
+
 *,*::before,*::after { box-sizing:border-box; }
 html {
     position: fixed;
@@ -4004,7 +4015,12 @@ body.theme-momotalk .continue-btn:hover {
             <button id="promptStageMainBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20 transition-all" data-prompt-stage="main" data-i18n="prompt_stage_main">主生成</button>
             <button id="promptStageSecondBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10 hover:bg-white/10 transition-all" data-prompt-stage="second" data-i18n="prompt_stage_second">第二阶段</button>
         </div>
-        <div id="promptViewerDiagnostics" class="mb-2 text-[11px] text-zinc-400 whitespace-pre-wrap"></div>
+        <button id="promptViewerDiagnosticsToggle" type="button" aria-controls="promptViewerDiagnostics" aria-expanded="false" class="w-full mb-2 px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-left text-[11px] text-zinc-400 flex items-center gap-2 flex-shrink-0">
+            <span class="font-semibold text-zinc-300 flex-shrink-0">请求诊断</span>
+            <span id="promptViewerDiagnosticsOverview" class="flex-1 min-w-0 truncate"></span>
+            <span id="promptViewerDiagnosticsChevron" aria-hidden="true">▾</span>
+        </button>
+        <div id="promptViewerDiagnostics" role="region" aria-label="请求诊断详情" class="hidden mb-2 text-[11px] text-zinc-400 whitespace-pre-wrap"></div>
         <pre id="promptViewerContent" class="flex-1 overflow-y-auto glass rounded-2xl p-4 text-xs text-zinc-300 whitespace-pre-wrap font-mono leading-relaxed"></pre>
     </div>
 </div>
@@ -29254,7 +29270,7 @@ function cacheDom() {
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
-        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
+        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','promptViewerDiagnosticsToggle','promptViewerDiagnosticsOverview','promptViewerDiagnosticsChevron','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
         'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','libraryMessageSearchBtn','chatMessageSearchBtn','messageSearchDialog','messageSearchTitle','messageSearchCloseBtn','messageSearchInput','messageSearchMeta','messageSearchEmpty','messageSearchList','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
@@ -38459,17 +38475,35 @@ function bindEvents() {
         return lines.concat(diagnostics.warnings || []).join('\n');
     }
 
+    function setPromptViewerDiagnosticsExpanded(expanded) {
+        dom.promptViewerDiagnostics.classList.toggle('hidden', !expanded);
+        dom.promptViewerDiagnosticsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        dom.promptViewerDiagnosticsChevron.textContent = expanded ? '▴' : '▾';
+    }
+
+    function setPromptViewerDiagnosticsOverview(diagnostics, capacity, fallback) {
+        if (!diagnostics) {
+            dom.promptViewerDiagnosticsOverview.textContent = fallback || '';
+            return;
+        }
+        dom.promptViewerDiagnosticsOverview.textContent =
+            (capacity && capacity.possibleOverflow ? '可能超限 · ' : '') +
+            diagnostics.messageCount + ' 条消息 · 约 ' + diagnostics.estimatedTokens + ' token';
+    }
+
     function refreshPromptViewer() {
         try {
             if (currentPromptViewerMode === 'actual') {
                 var actual = lastActualPromptRequest;
                 if (!actual) {
                     dom.promptViewerDiagnostics.textContent = '本次打开页面后尚无实际请求。';
+                    setPromptViewerDiagnosticsOverview(null, null, '暂无实际请求');
                     dom.promptViewerContent.textContent = '';
                     return;
                 }
                 var actualMessages = actual.payload.messages || [];
                 var actualDiagnostics = OpenTavernPromptPhase2.analyzePromptMessages(actualMessages);
+                setPromptViewerDiagnosticsOverview(actualDiagnostics);
                 var actualHeader = '发送时间：' + new Date(actual.at).toLocaleString() +
                     '；模型：' + (actual.payload.model || '') + '；端点：' + actual.endpoint +
                     '；' + (actual.attempt === 'fallback' ? '非流式降级' : '首次请求');
@@ -38502,21 +38536,27 @@ function bindEvents() {
             }
             dom.promptViewerDiagnostics.textContent = formatPromptDiagnostics(plan.diagnostics, plan.capacity, plan.kind) +
                 '\n此处为下一次请求预览；最终适配后的载荷请查看“上次实际发送”。';
+            setPromptViewerDiagnosticsOverview(plan.diagnostics, plan.capacity);
             dom.promptViewerContent.textContent = formatPromptMessages(plan.messages) || t('no_messages_to_send');
         } catch (err) {
             console.error('showFullPrompt error:', err);
             dom.promptViewerDiagnostics.textContent = '无法生成提示词预览：' + (err.message || err);
+            setPromptViewerDiagnosticsOverview(null, null, '预览失败');
             dom.promptViewerContent.textContent = '';
         }
     }
 
     function showFullPrompt() {
+        setPromptViewerDiagnosticsExpanded(false);
         setPromptStageButtons('main');
         setPromptViewMode('next');
         refreshPromptViewer();
         dom.promptViewerModal.classList.remove('hidden');
     }
     dom.viewPromptBtn.addEventListener('click', showFullPrompt);
+    dom.promptViewerDiagnosticsToggle.addEventListener('click', function() {
+        setPromptViewerDiagnosticsExpanded(dom.promptViewerDiagnostics.classList.contains('hidden'));
+    });
     if (dom.promptViewNextBtn) dom.promptViewNextBtn.addEventListener('click', function() { setPromptViewMode('next'); refreshPromptViewer(); });
     if (dom.promptViewActualBtn) dom.promptViewActualBtn.addEventListener('click', function() { setPromptViewMode('actual'); refreshPromptViewer(); });
     if (dom.promptStageMainBtn) dom.promptStageMainBtn.addEventListener('click', function() {
