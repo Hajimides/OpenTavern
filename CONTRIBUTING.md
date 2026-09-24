@@ -50,6 +50,10 @@ If you want to improve the web app (HTML, JavaScript, UI, features, etc.):
 - Follow existing code style as much as possible.
 - Accepted code contributions are incorporated under the root [LICENSE](LICENSE) via the inbound contribution grant (you are not granting other users a general right to fork-and-modify the whole project).
 
+### Running tests
+
+Use Node `26.8.1` (`.nvmrc`), then run `npm ci` and `npm run test:core`. Run `npm run test:browser:core` for the main browser flows after installing Chromium with `npx playwright install chromium`. Browser tests run serially because they currently use fixed local ports. `npm run test:community` reports optional community samples as skipped when `sqk/` is absent. See the [phase 0 baseline](docs/phase0-test-baseline.md) for the full commands and known fixture limits.
+
 ## Pull Request guidelines
 
 - Keep PRs focused and small when possible.

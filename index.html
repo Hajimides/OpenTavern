@@ -3069,6 +3069,9 @@ body.theme-momotalk .continue-btn:hover {
                 <label class="mt-2.5 block text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_model_manual">Model ID（可手填）</label>
                 <input id="modelName" type="text" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all" placeholder="gpt-4o" autocomplete="off">
                 <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_model_dual_hint">列表选择会写入 Model ID；也可只手填任意模型名</p>
+                <label class="mt-3 block text-xs font-semibold text-zinc-400" data-i18n="settings_context_capacity">模型上下文容量（token，0 = 未知）</label>
+                <input id="promptContextCapacity" type="number" min="0" step="1" value="0" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200">
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_context_capacity_hint">仅在明确知道模型容量时填写；历史消息仍按条数截取。估算可能超限时会阻止发送，不会自动删减消息。</p>
             </div>
             <div class="glass rounded-2xl p-3 border border-white/5">
                 <div class="flex items-center justify-between gap-3">
@@ -3987,16 +3990,21 @@ body.theme-momotalk .continue-btn:hover {
     <div class="absolute inset-0 bg-black/65 backdrop-blur-sm" id="promptViewerBackdrop"></div>
     <div class="relative glass rounded-3xl w-[92%] max-w-2xl p-7 shadow-2xl animate-fade-in max-h-[90vh] flex flex-col">
         <div class="flex items-center justify-between mb-4 flex-shrink-0">
-            <h2 class="text-lg font-bold text-zinc-100" data-i18n="prompt_viewer_title">Full Prompt (sent to API)</h2>
+            <h2 class="text-lg font-bold text-zinc-100" data-i18n="prompt_viewer_title">Prompt viewer</h2>
             <div class="flex items-center gap-2">
                 <button id="copyPromptBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition-all" data-i18n="copy">Copy</button>
                 <button id="promptViewerCloseBtn" class="w-8 h-8 rounded-full glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors">&times;</button>
             </div>
         </div>
+        <div class="flex items-center gap-2 mb-2 flex-shrink-0">
+            <button id="promptViewNextBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20" data-i18n="prompt_view_next">下一次请求预览</button>
+            <button id="promptViewActualBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10" data-i18n="prompt_view_actual">上次实际发送</button>
+        </div>
         <div class="flex items-center gap-2 mb-3 flex-shrink-0">
             <button id="promptStageMainBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20 transition-all" data-prompt-stage="main" data-i18n="prompt_stage_main">主生成</button>
             <button id="promptStageSecondBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10 hover:bg-white/10 transition-all" data-prompt-stage="second" data-i18n="prompt_stage_second">第二阶段</button>
         </div>
+        <div id="promptViewerDiagnostics" class="mb-2 text-[11px] text-zinc-400 whitespace-pre-wrap"></div>
         <pre id="promptViewerContent" class="flex-1 overflow-y-auto glass rounded-2xl p-4 text-xs text-zinc-300 whitespace-pre-wrap font-mono leading-relaxed"></pre>
     </div>
 </div>
@@ -5212,6 +5220,267 @@ body.theme-momotalk .continue-btn:hover {
     </div>
 </div> <!-- end main content -->
 
+<!-- OT_PHASE2_CORE_START -->
+<script id="ot-phase2-core">
+(function() {
+'use strict';
+/** @typedef {{role: string, content: string | Array<unknown>, _otSource?: string}} PromptMessage */
+/** @typedef {{id: string, messages: Array<PromptMessage>, summaries?: Array<unknown>, stLocalVars?: Record<string, unknown>, _wiTimedEffects?: Record<string, unknown>}} PromptConversation */
+/** @typedef {{id: string, text: string, status: string, sourceMessages?: Array<{id: string, revision: string}>}} PromptSummary */
+/** @typedef {{name: string, description?: string, personality?: string, scenario?: string}} CharacterCard */
+/** @typedef {{uid: string | number, content: string, key?: Array<string>}} WorldInfoEntry */
+/** @typedef {{model: string, messages: Array<PromptMessage>, max_tokens?: number, stream?: boolean}} ChatCompletionPayload */
+
+function clonePromptValue(value) {
+    return value == null ? value : JSON.parse(JSON.stringify(value));
+}
+
+function promptFingerprint(value) {
+    const text = JSON.stringify(value);
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+}
+
+function worldInfoIdentity(namespace, uid) {
+    return JSON.stringify([String(namespace), String(uid)]);
+}
+
+function selectHistoryWindow(messages, limit) {
+    const list = Array.isArray(messages) ? messages : [];
+    const max = Number(limit) || 20;
+    return list.length > max ? list.slice(list.length - max) : list.slice();
+}
+
+function plainMessageText(content) {
+    if (content == null) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.map(part => {
+        if (part == null) return '';
+        if (typeof part === 'string') return part;
+        return typeof part.text === 'string' ? part.text : '';
+    }).join('');
+    return String(content);
+}
+
+function summaryMessageImages(message) {
+    if (!message) return [];
+    const images = Array.isArray(message.attachments) ? message.attachments.filter(att =>
+        att && att.type === 'image' && (att.dataUrl || att.url)) : [];
+    if (Array.isArray(message.content)) message.content.forEach(part => {
+        const image = part && part.type === 'image_url' && part.image_url;
+        const url = typeof image === 'string' ? image : image && image.url;
+        if (url) images.push({ type: 'image', source: 'user', url });
+    });
+    return images;
+}
+
+function summaryCandidateMessages(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return [];
+    return conv.messages.filter(message => {
+        if (!message || (message.role !== 'user' && message.role !== 'assistant') || message.stage === 'second') return false;
+        if (summaryMessageImages(message).length) return false;
+        return !!String(plainMessageText(message.content) || '').trim();
+    });
+}
+
+function summaryMessageRevision(message) {
+    const value = JSON.stringify([
+        message.role, message.stage || '', plainMessageText(message.content),
+        message.speaker || '', message.activeUserVersion, message.activeResponseVersion,
+        message.swipe_id, message.editedAt || 0, message.summaryRevision || 0,
+        message.attachments || []
+    ]);
+    let hashA = 2166136261;
+    let hashB = 5381;
+    for (let i = 0; i < value.length; i++) {
+        hashA = Math.imul(hashA ^ value.charCodeAt(i), 16777619);
+        hashB = Math.imul(hashB, 33) ^ value.charCodeAt(i);
+    }
+    return value.length + ':' + (hashA >>> 0).toString(16) + ':' + (hashB >>> 0).toString(16);
+}
+
+function validSummaryCoverage(conv) {
+    const candidates = summaryCandidateMessages(conv);
+    const byId = new Map();
+    const positions = new Map();
+    candidates.forEach(message => byId.set(message.id, message));
+    (conv.messages || []).forEach((message, index) => { if (message && message.id) positions.set(message.id, index); });
+    const valid = [];
+    (conv.summaries || []).forEach(summary => {
+        if (!summary || summary.status !== 'valid' || summary.summaryVersion !== 2 ||
+            !Array.isArray(summary.sourceMessages) || !summary.sourceMessages.length ||
+            !String(summary.text || '').trim()) return;
+        const ids = new Set();
+        const ordered = [];
+        for (const source of summary.sourceMessages) {
+            const message = source && byId.get(source.id);
+            if (!message || ids.has(source.id) || summaryMessageRevision(message) !== source.revision) return;
+            ids.add(source.id);
+            ordered.push(positions.get(source.id));
+        }
+        for (let i = 1; i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) return;
+        if (candidates.some(message => {
+            const position = positions.get(message.id);
+            return position > ordered[0] && position < ordered[ordered.length - 1] && !ids.has(message.id);
+        })) return;
+        if ((conv.messages || []).slice(ordered[0], ordered[ordered.length - 1] + 1).some(message =>
+            summaryMessageImages(message).length > 0)) return;
+        valid.push({ summary, ids, first: ordered[0], last: ordered[ordered.length - 1] });
+    });
+    valid.sort((a, b) => a.first - b.first);
+    const coveredIds = new Set();
+    const selected = [];
+    valid.forEach(item => {
+        if (Array.from(item.ids).some(id => coveredIds.has(id))) return;
+        item.ids.forEach(id => coveredIds.add(id));
+        selected.push(item);
+    });
+    return { summaries: selected, coveredIds };
+}
+
+function estimateTextTokens(value) {
+    const text = String(value == null ? '' : value);
+    if (!text) return 0;
+    // A deliberately conservative diagnostic estimate, never a tokenizer result.
+    const bytes = new TextEncoder().encode(text).length;
+    return Math.ceil(bytes / 2);
+}
+
+function estimatePromptMessage(message) {
+    let textTokens = 0;
+    let imageCount = 0;
+    const content = message && message.content;
+    if (Array.isArray(content)) {
+        for (const part of content) {
+            if (typeof part === 'string') textTokens += estimateTextTokens(part);
+            else if (part && typeof part.text === 'string') textTokens += estimateTextTokens(part.text);
+            else if (part && (part.type === 'image_url' || part.image_url)) imageCount++;
+        }
+    } else {
+        textTokens = estimateTextTokens(content);
+    }
+    if (Array.isArray(message && message._userImages)) imageCount += message._userImages.length;
+    return {
+        estimatedTokens: textTokens + 8 + imageCount * 1024,
+        imageCount,
+        // Image cost depends on the provider and image processing mode.
+        uncertainImageCost: imageCount > 0
+    };
+}
+
+function classifyPromptSource(value) {
+    const source = String(value || 'other');
+    if (source === 'character/worldInfo') return source;
+    if (/^worldInfo/i.test(source)) return 'worldInfo';
+    if (/^(char|persona|scenario)/i.test(source)) return 'character';
+    if (/^(history|secondStageHistory|firstStageOutput)$/.test(source)) return 'history';
+    if (source === 'summary') return source;
+    if (/^(depthInjection|characterDepth)$/.test(source)) return 'depthInjection';
+    if (/^(preset|main|jailbreak|nsfw|auxiliaryprompt|dialogueExamples)$/i.test(source)) return 'preset';
+    return source;
+}
+
+function analyzePromptMessages(messages, options = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const sources = {};
+    const fragments = [];
+    let estimatedTokens = 0;
+    let imageCount = 0;
+    list.forEach((message, index) => {
+        const sourceDetail = String(message && message._otSource || 'other');
+        const source = classifyPromptSource(sourceDetail);
+        const cost = estimatePromptMessage(message);
+        estimatedTokens += cost.estimatedTokens;
+        imageCount += cost.imageCount;
+        if (!sources[source]) sources[source] = { messages: 0, estimatedTokens: 0 };
+        sources[source].messages++;
+        sources[source].estimatedTokens += cost.estimatedTokens;
+        fragments.push({
+            index, source, sourceDetail, role: String(message && message.role || ''),
+            estimatedTokens: cost.estimatedTokens, imageCount: cost.imageCount
+        });
+    });
+    const contextLength = Number(options.contextLength) || 0;
+    const historyAvailable = Number(options.historyAvailable) || 0;
+    const historyIncluded = Number(options.historyIncluded) || 0;
+    return {
+        fragments, sources, estimatedTokens, imageCount,
+        messageCount: list.length,
+        historyWindow: {
+            limit: contextLength,
+            available: historyAvailable,
+            included: historyIncluded,
+            omitted: Math.max(0, historyAvailable - historyIncluded)
+        },
+        warnings: imageCount ? ['图片成本依供应商而异；显示值仅供估算。'] : []
+    };
+}
+
+function checkPromptCapacity(estimatedTokens, capacity, outputReserve) {
+    const limit = Number(capacity);
+    if (!Number.isInteger(limit) || limit <= 0) return null;
+    const reserve = Math.max(0, Number(outputReserve) || 0);
+    const margin = Math.max(256, Math.ceil(limit * 0.05));
+    const expected = Math.ceil(Number(estimatedTokens) || 0) + reserve + margin;
+    return {
+        limit, outputReserve: reserve, safetyMargin: margin, expected,
+        possibleOverflow: expected > limit,
+        estimated: true
+    };
+}
+
+function createChatCompletionPayload(config) {
+    const payload = {
+        messages: config.messages,
+        max_tokens: config.maxTokens,
+        temperature: config.temperature,
+        stream: !!config.stream
+    };
+    if (config.model !== undefined) payload.model = config.model;
+    if (config.frequencyPenalty !== undefined) payload.frequency_penalty = config.frequencyPenalty;
+    if (config.presencePenalty !== undefined) payload.presence_penalty = config.presencePenalty;
+    if (config.topP !== undefined) payload.top_p = config.topP;
+    if (payload.stream && config.includeUsage) payload.stream_options = { include_usage: true };
+    return payload;
+}
+
+function setChatPayloadStreamMode(payload, stream, includeUsage) {
+    payload.stream = !!stream;
+    if (payload.stream && includeUsage) payload.stream_options = { include_usage: true };
+    else delete payload.stream_options;
+    return payload;
+}
+
+function redactRequestEndpoint(endpoint) {
+    try {
+        const url = new URL(String(endpoint || ''));
+        url.username = '';
+        url.password = '';
+        url.search = '';
+        url.hash = '';
+        return url.toString();
+    } catch (_) {
+        return '[invalid endpoint]';
+    }
+}
+
+function comparePromptMessages(previous, next) {
+    const left = Array.isArray(previous) ? previous : [];
+    const right = Array.isArray(next) ? next : [];
+    const changed = [];
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+        if (JSON.stringify(left[i] || null) !== JSON.stringify(right[i] || null)) changed.push(i + 1);
+    }
+    return { previousCount: left.length, nextCount: right.length, changedPositions: changed };
+}
+window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages });
+})();
+</script>
+<!-- OT_PHASE2_CORE_END -->
 <script>
 (function() {
 'use strict';
@@ -5956,6 +6225,8 @@ var i18n = {
         settings_model_manual: 'Model ID（可手填）',
         settings_model_custom_option: '— 自定义 / 手填 —',
         settings_model_dual_hint: '列表选择会写入 Model ID；也可只手填任意模型名',
+        settings_context_capacity: '模型上下文容量（token，0 = 未知）',
+        settings_context_capacity_hint: '仅在明确知道模型容量时填写；历史消息仍按条数截取。估算可能超限时会阻止发送，不会自动删减消息。',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 兼容的 /audio/speech API。浏览器内置朗读默认关闭，可在下方手动启用后备。',
         settings_tts_cors_hint: '纯前端直连可能被 CORS 跨域拦截。Fish Audio 通常需要代理或后端中转。',
@@ -6161,7 +6432,9 @@ var i18n = {
         settings_user_description: '用户设定描述（你的角色/背景设定）',
         settings_user_description_hint: '会作为你的角色信息注入到提示词中。可保存多套设定，并在对话页随时切换；每套对话会记住上次选用的设定。支持 {{char}} / {{user}} 占位符。',
         settings_user_description_placeholder: '例如：你是一个来自现代都市的年轻侦探，擅长逻辑推理与观察...（此内容将注入提示词）',
-        prompt_viewer_title: '完整提示词（发送给 API）',
+        prompt_viewer_title: '提示词查看器',
+        prompt_view_next: '下一次请求预览',
+        prompt_view_actual: '上次实际发送',
         copy: '复制',
         copied: '已复制！',
         speak_msg: '朗读消息',
@@ -6738,6 +7011,8 @@ var i18n = {
         settings_model_manual: 'Model ID（可手填）',
         settings_model_custom_option: '— 自訂 / 手填 —',
         settings_model_dual_hint: '列表選擇會寫入 Model ID；也可只手填任意模型名',
+        settings_context_capacity: '模型上下文容量（token，0 = 未知）',
+        settings_context_capacity_hint: '僅在明確知道模型容量時填寫；歷史訊息仍按條數截取。估算可能超限時會阻止傳送，不會自動刪減訊息。',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 相容的 /audio/speech API。瀏覽器內建朗讀預設關閉，可在下方手動啟用備援。',
         settings_tts_cors_hint: '純前端直連可能被 CORS 跨域攔截。Fish Audio 通常需要代理或後端中轉。',
@@ -6943,7 +7218,9 @@ var i18n = {
         settings_user_description: '用戶設定描述（你的角色/背景設定）',
         settings_user_description_hint: '會作為你的角色資訊注入到提示詞中。可保存多套設定，並在對話頁隨時切換；每套對話會記住上次選用的設定。支援 {{char}} / {{user}} 佔位符。',
         settings_user_description_placeholder: '例如：你是一個來自現代都市的年輕偵探，擅長邏輯推理與觀察...（此內容將注入提示詞）',
-        prompt_viewer_title: '完整提示詞（傳送給 API）',
+        prompt_viewer_title: '提示詞檢視器',
+        prompt_view_next: '下一次請求預覽',
+        prompt_view_actual: '上次實際傳送',
         copy: '複製',
         copied: '已複製！',
         speak_msg: '朗讀訊息',
@@ -7473,6 +7750,8 @@ var i18n = {
         settings_model_manual: 'Model ID (manual entry OK)',
         settings_model_custom_option: '— Custom / type manually —',
         settings_model_dual_hint: 'Picking from the list fills Model ID; you can also type any model name by hand',
+        settings_context_capacity: 'Model context capacity (tokens; 0 = unknown)',
+        settings_context_capacity_hint: 'Enter this only when you know the model limit. History still uses the message count window. A possible overflow blocks sending without trimming messages.',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: 'Use an OpenAI-compatible /audio/speech API. Browser speech fallback is off by default and can be enabled below.',
         settings_tts_cors_hint: 'Pure frontend calls may be blocked by CORS. Fish Audio usually needs a proxy or backend relay.',
@@ -7678,7 +7957,9 @@ var i18n = {
         settings_user_description: 'User Description / Persona',
         settings_user_description_hint: 'This describes your character/background and is injected into the system prompt. Save multiple personas and switch them anytime in chat; each conversation remembers the last one you used. Supports {{char}} / {{user}} placeholders.',
         settings_user_description_placeholder: 'e.g. You are a young detective from the modern city, skilled at deduction and observation... (this will be injected into the prompt)',
-        prompt_viewer_title: 'Full Prompt (sent to API)',
+        prompt_viewer_title: 'Prompt viewer',
+        prompt_view_next: 'Next request preview',
+        prompt_view_actual: 'Last actual request',
         copy: 'Copy',
         copied: 'Copied!',
         speak_msg: 'Read aloud',
@@ -11602,6 +11883,7 @@ function defaultSettings() {
         ttsBrowserFallbackEnabled: false,
         ttsResponseFormat: 'mp3',
         contextLength: 20,
+        promptContextCapacity: 0,
         maxTokens: 8192,
         temperature: 0.7,
         frequencyPenalty: 0,
@@ -13568,7 +13850,13 @@ function normalizeConversation(conv, options) {
         if (msg && msg.role === 'user') ensureUserVersions(conv, msg);
     });
     pruneConversationFavorites(conv);
-    if (Array.isArray(conv.summaries)) rekeyUnsafeSummaryIds([conv]);
+    if (Array.isArray(conv.summaries)) {
+        rekeyUnsafeSummaryIds([conv]);
+        conv.summaries.forEach(function(summary) {
+            if (summary && !summary.status) summary.status = 'unverified';
+        });
+        markStaleSummaries(conv);
+    }
 
     return conv;
 }
@@ -14172,6 +14460,8 @@ function switchGreetingSwipe(actualIdx, delta) {
     next = (next + msg.swipes.length) % msg.swipes.length;
     msg.swipe_id = next;
     msg.content = msg.swipes[next];
+    msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+    invalidateSummariesForMessage(conv, msg);
     if (conv.mvu || (typeof conversationHasMvuMarkers === 'function' && conversationHasMvuMarkers(conv))) {
         initializeMvuConversation(conv, true);
     }
@@ -15459,7 +15749,7 @@ function createSillyTavernMacroEnv(conv, extras) {
         lastUserMessage: lastUser,
         lastCharMessage: lastAssistant,
         lastMessage: lastMessage,
-        pickSalt: String((conv && conv.id) || extras.pickSalt || 'chat') + ':pick',
+        pickSalt: String((conv && conv.id) || extras.pickSalt || 'chat') + ':pick' + (typeof activePromptAssemblySeed !== 'undefined' && activePromptAssemblySeed ? ':' + activePromptAssemblySeed : ''),
         pickCounter: 0,
         persist: extras.persist !== false
     };
@@ -15654,6 +15944,11 @@ function resolveSillyTavernMacro(body, env, options) {
         var optionsList = splitSillyTavernRandomOptions(rest);
         if (!optionsList.length) return '';
         if (name === 'random') {
+            if (typeof activePromptAssemblySeed !== 'undefined' && activePromptAssemblySeed) {
+                env.pickCounter = (env.pickCounter || 0) + 1;
+                var randomSeed = hashSillyTavernPickSeed(env.pickSalt + ':random:' + env.pickCounter + ':' + optionsList.join('\0'));
+                return optionsList[randomSeed % optionsList.length];
+            }
             return optionsList[Math.floor(Math.random() * optionsList.length)];
         }
         env.pickCounter = (env.pickCounter || 0) + 1;
@@ -18550,6 +18845,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
                     role: normalizePromptRole(merged.role || (prompt && prompt.role) || 'system'),
                     content: inChatContent,
                     _macrosApplied: true,
+                    _otSource: 'preset',
                     _depth: parseSillyTavernDepth(merged),
                     _order: typeof item.order === 'number' ? item.order : 0,
                     _injectionOrder: merged.injection_order != null ? Number(merged.injection_order) : 100
@@ -18713,7 +19009,7 @@ function insertMessagesAtDepth(apiMessages, entries, charName, userName, env) {
         if (insertIdx < 1) insertIdx = 1;
         if (insertIdx > apiMessages.length) insertIdx = apiMessages.length;
 
-        apiMessages.splice(insertIdx, 0, { role: role, content: content });
+        apiMessages.splice(insertIdx, 0, { role: role, content: content, _otSource: e._otSource || (e._wiIdentity ? 'worldInfo' : 'depthInjection') });
     });
     return apiMessages;
 }
@@ -18749,7 +19045,111 @@ function formatWorldInfoEntriesForPrompt(groups, character, conv) {
     return formatted;
 }
 
-function buildMessagesForAPI(generationType) {
+// A synchronous, isolated assembly transaction. Existing prompt helpers still use
+// `state`; the temporary snapshot lets them run unchanged while no stored state
+// is touched. New pure computations live in src/prompt-phase2.mjs.
+var activePromptAssemblySeed = null;
+var lastActualPromptRequest = null;
+
+function promptAssemblyFingerprint(convId, kind) {
+    var conv = state.conversations && state.conversations[convId];
+    if (!conv) return '';
+    var copy = OpenTavernPromptPhase2.clonePromptValue(conv);
+    delete copy._wiCache;
+    delete copy._wiBudgetWarning;
+    return JSON.stringify({
+        kind: kind, conv: copy, settings: state.settings, worldBooks: state.worldBooks
+    });
+}
+
+function preparePromptAssembly(kind, options) {
+    options = options || {};
+    var originalState = state;
+    var convId = state.activeConvId;
+    var sourceConv = getActiveConv();
+    if (!sourceConv) throw new Error('No active conversation');
+    var fingerprint = promptAssemblyFingerprint(convId, kind);
+    var isolated = Object.assign({}, state, {
+        settings: OpenTavernPromptPhase2.clonePromptValue(state.settings),
+        conversations: Object.assign({}, state.conversations),
+        worldBooks: OpenTavernPromptPhase2.clonePromptValue(state.worldBooks)
+    });
+    isolated.conversations[convId] = OpenTavernPromptPhase2.clonePromptValue(sourceConv);
+    delete isolated.conversations[convId]._wiCache;
+    var previousSeed = activePromptAssemblySeed;
+    var messages;
+    var historyAvailable = 0;
+    try {
+        state = isolated;
+        activePromptAssemblySeed = OpenTavernPromptPhase2.promptFingerprint(fingerprint);
+        if (kind === 'continue') messages = buildMessagesForContinue();
+        else if (kind === 'second') messages = buildMessagesForSecondStage(options.firstStageMessage);
+        else if (kind === 'impersonate') messages = buildMessagesForImpersonate(options.hint);
+        else messages = buildMessagesForAPI(kind || 'normal');
+        if (kind !== 'second') {
+            historyAvailable = getSummaryHistoryMessages(getActiveConv()).length;
+        }
+    } finally {
+        state = originalState;
+        activePromptAssemblySeed = previousSeed;
+    }
+    var snapshotConv = isolated.conversations[convId];
+    var diagnostics = OpenTavernPromptPhase2.analyzePromptMessages(messages, {
+        contextLength: kind === 'second' ? 0 : isolated.settings.contextLength,
+        historyAvailable: historyAvailable,
+        historyIncluded: Math.min(historyAvailable, Number(isolated.settings.contextLength) || 20)
+    });
+    diagnostics.worldInfo = messages._otWorldInfoDiagnostics || [];
+    var capacity = OpenTavernPromptPhase2.checkPromptCapacity(
+        diagnostics.estimatedTokens,
+        isolated.settings.promptContextCapacity,
+        isolated.settings.maxTokens
+    );
+    var plan = {
+        kind: kind, convId: convId, fingerprint: fingerprint,
+        messages: messages, diagnostics: diagnostics, capacity: capacity,
+        pendingEffects: {
+            stLocalVars: OpenTavernPromptPhase2.clonePromptValue(snapshotConv.stLocalVars),
+            wiTimedEffects: OpenTavernPromptPhase2.clonePromptValue(snapshotConv._wiTimedEffects)
+        },
+        committed: false
+    };
+    Object.defineProperty(messages, '_otPlan', { value: plan });
+    return plan;
+}
+
+function commitPromptAssembly(plan) {
+    if (!plan || plan.committed) return;
+    if (state.activeConvId !== plan.convId ||
+        promptAssemblyFingerprint(plan.convId, plan.kind) !== plan.fingerprint) {
+        throw new Error('Conversation changed after prompt assembly; please retry.');
+    }
+    var conv = state.conversations[plan.convId];
+    var effects = plan.pendingEffects || {};
+    var changed = false;
+    if (effects.stLocalVars !== undefined && JSON.stringify(conv.stLocalVars || {}) !== JSON.stringify(effects.stLocalVars)) {
+        conv.stLocalVars = effects.stLocalVars;
+        changed = true;
+    }
+    if (effects.wiTimedEffects !== undefined && JSON.stringify(conv._wiTimedEffects || {}) !== JSON.stringify(effects.wiTimedEffects)) {
+        conv._wiTimedEffects = effects.wiTimedEffects;
+        changed = true;
+    }
+    plan.committed = true;
+    if (changed) persistState();
+}
+
+function captureActualPromptRequest(endpoint, payload, kind, attempt) {
+    // Authentication headers and URL query parameters are never captured.
+    lastActualPromptRequest = {
+        at: Date.now(), kind: kind || 'chat', attempt: attempt || 'initial', convId: state.activeConvId,
+        endpoint: OpenTavernPromptPhase2.redactRequestEndpoint(endpoint),
+        payload: OpenTavernPromptPhase2.clonePromptValue(payload)
+    };
+}
+
+function buildMessagesForAPI(generationType, options) {
+    options = options || {};
     generationType = generationType || 'normal';
     var conv = getActiveConv();
     normalizeConversation(conv);
@@ -18759,60 +19159,18 @@ function buildMessagesForAPI(generationType) {
     var currentChar = isGroup ? getCurrentSpeakerCharacter(conv) : conv.character;
     var charName = currentChar ? currentChar.name : (conv.character ? conv.character.name : 'Assistant');
     var userName = state.settings.userName || 'User';
-    var maxMsgs = state.settings.contextLength;
-
     // Activate World Info for this conversation
-    var wiResult = getActivatedWorldInfo(conv);
+    var wiResult = getActivatedWorldInfo(conv, { preview: options.preview === true });
     var wiByPos = formatWorldInfoEntriesForPrompt(wiResult.byPosition || {}, currentChar, conv);
     var wiOutlets = formatWorldInfoEntriesForPrompt(wiResult.outlets || {}, currentChar, conv);
+    var historyMessages = getSummaryHistoryMessages(conv);
+    var maxMsgs = Number(state.settings.contextLength) || 20;
+    historyMessages = OpenTavernPromptPhase2.selectHistoryWindow(historyMessages, maxMsgs);
     var summaryMessages = [];
-    if (conv.summaries && conv.summaries.length > 0) {
-        var summaryText = conv.summaries.map(function(s) { return s.text; }).join('\n---\n');
-        var lang = state.settings.lang || 'zh-CN';
-        var header = lang === 'zh-TW'
-            ? '[以下是先前對話的自動摘要，供上下文參考]\n'
-            : lang === 'en'
-            ? '[Automatic summary of previous conversation for context]\n'
-            : '[以下是先前对话的自动摘要，供上下文参考]\n';
-        summaryMessages.push({ role: 'system', content: header + summaryText });
-    }
-
-    // 【核心修复1 兼容增强】基于最后一个 summary 的 coveredEnd 向前裁剪
-    // 1. 新总结会通过 performSummarization 物理移除消息（最优路径）
-    // 2. 旧存档 / 未 prune 的对话也能立刻受益，不会把已总结的旧消息再塞进 prompt
-    // 注意：coveredEnd 的索引空间包含所有非 system 消息（含第二阶段），因此先按该空间切片，
-    // 再剔除 stage==='second'，避免选项/提示 XML 污染主生成 history。
-    var regularMsgs = conv.messages.filter(function(m) {
-        return m && m.role !== 'system' && (String(m.content || '').trim() || messageHasUserVisionImage(m));
-    });
-    var lastCovered = -1;
-    if (conv.summaries && conv.summaries.length > 0) {
-        conv.summaries.forEach(function(s) {
-            if (typeof s.coveredEnd === 'number' && s.coveredEnd > lastCovered) lastCovered = s.coveredEnd;
-        });
-    }
-    if (lastCovered >= 0 && lastCovered < regularMsgs.length - 1) {
-        regularMsgs = regularMsgs.slice(lastCovered + 1);
-    }
-
-    // 第二阶段（选项/提示等）仅用于 UI 与二阶段重生成，不进入主对话 prompt
-    regularMsgs = regularMsgs.filter(function(m) {
-        return !m || m.stage !== 'second';
+    var macroHistoryMessages = historyMessages.filter(function(m) {
+        return m.role === 'user' || m.role === 'assistant';
     });
 
-    if (regularMsgs.length > maxMsgs) {
-        regularMsgs = regularMsgs.slice(regularMsgs.length - maxMsgs);
-    }
-
-    // 关键修复：必须深拷贝消息对象，防止后续 Outlet 替换污染原始 conv.messages
-    var historyMessages = regularMsgs.map(function(m) {
-        var copy = { role: m.role, content: m.content };
-        if (String(m.role || '').toLowerCase() === 'user') {
-            var images = getUserVisionAttachments(m);
-            if (images.length) copy._userImages = images;
-        }
-        return copy;
-    });
     var postHistoryMsg = buildPostHistoryInstructionsMessage(conv);
     var preset = ensureSillyTavernPresetSettings();
     var apiMessages = [];
@@ -18822,7 +19180,7 @@ function buildMessagesForAPI(generationType) {
     var macroEnv = createSillyTavernMacroEnv(conv, {
         charName: charName,
         userName: userName,
-        historyMessages: historyMessages
+        historyMessages: macroHistoryMessages
     });
 
     if (preset.prompts.length > 0 && preset.promptOrder.length > 0) {
@@ -18852,17 +19210,16 @@ function buildMessagesForAPI(generationType) {
             ? planAuthorsNoteInsertion(conv, wiByPos, charName, userName)
             : { before: '', after: '', depth: null };
 
-        if (systemContent) apiMessages.push({ role: 'system', content: systemContent });
+        if (systemContent) apiMessages.push({ role: 'system', content: systemContent, _otSource: 'character/worldInfo' });
         apiMessages = apiMessages.concat(presetBuckets.beforeHistory.map(function(message) {
-            return { role: message.role, content: message.content };
+            return { role: message.role, content: message.content, _otSource: 'preset' };
         }));
-        if (anPlan.before) apiMessages.push({ role: 'system', content: anPlan.before });
-        apiMessages = apiMessages.concat(summaryMessages);
+        if (anPlan.before) apiMessages.push({ role: 'system', content: anPlan.before, _otSource: 'authorsNote' });
         apiMessages = apiMessages.concat(historyMessages);
-        if (anPlan.after) apiMessages.push({ role: 'system', content: anPlan.after });
-        if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) apiMessages.push(postHistoryMsg);
+        if (anPlan.after) apiMessages.push({ role: 'system', content: anPlan.after, _otSource: 'authorsNote' });
+        if (postHistoryMsg && postHistoryMsg.content && String(postHistoryMsg.content).trim()) apiMessages.push(Object.assign({}, postHistoryMsg, { _otSource: 'postHistory' }));
         apiMessages = apiMessages.concat(presetBuckets.afterHistory.map(function(message) {
-            return { role: message.role, content: message.content };
+            return { role: message.role, content: message.content, _otSource: 'preset' };
         }));
         presetInChat = presetBuckets.inChat;
         anDepthEntry = anPlan.depth || null;
@@ -18875,9 +19232,9 @@ function buildMessagesForAPI(generationType) {
     var depthEntries = wiByPos[WI_POS.AT_DEPTH] || [];
     insertMessagesAtDepth(apiMessages, depthEntries, charName, userName, macroEnv);
     insertMessagesAtDepth(apiMessages, presetInChat, charName, userName, macroEnv);
-    if (anDepthEntry) insertMessagesAtDepth(apiMessages, [anDepthEntry], charName, userName, macroEnv);
+    if (anDepthEntry) insertMessagesAtDepth(apiMessages, [Object.assign({}, anDepthEntry, { _otSource: 'authorsNote' })], charName, userName, macroEnv);
     var characterDepthPrompt = typeof depthPromptToInjection === 'function' ? depthPromptToInjection(currentChar) : null;
-    if (characterDepthPrompt) insertMessagesAtDepth(apiMessages, [characterDepthPrompt], charName, userName, macroEnv);
+    if (characterDepthPrompt) insertMessagesAtDepth(apiMessages, [Object.assign({}, characterDepthPrompt, { _otSource: 'characterDepth' })], charName, userName, macroEnv);
 
     // === Outlet Support ===
     // Resolve {{outlet::Name}} in all messages（在克隆对象上操作，不会污染原始存储）
@@ -18929,6 +19286,7 @@ function buildMessagesForAPI(generationType) {
             })
         };
         if (m._isDialogueExample) message._isDialogueExample = true;
+        message._otSource = m._otSource || (m._stSource ? String(m._stSource) : (m.role === 'system' ? 'system' : 'history'));
         if (m._userImages && m._userImages.length) message._userImages = m._userImages;
         return message;
     });
@@ -18937,10 +19295,13 @@ function buildMessagesForAPI(generationType) {
     if (generationType !== 'continue' && preset && String(preset.assistantPrefill || '').trim()) {
         apiMessages.push({
             role: 'assistant',
-            content: applySillyTavernPromptMacros(preset.assistantPrefill, macroEnv)
+            content: applySillyTavernPromptMacros(preset.assistantPrefill, macroEnv),
+            _otSource: 'preset'
         });
     }
-    return applyUserImagesToApiMessages(apiMessages, 4);
+    var finalMessages = applyUserImagesToApiMessages(apiMessages, 4);
+    Object.defineProperty(finalMessages, '_otWorldInfoDiagnostics', { value: wiResult.diagnostics || [] });
+    return finalMessages;
 }
 
 function getContinueInstructionText() {
@@ -18970,14 +19331,14 @@ function getContinueInstructionText() {
  */
 function buildMessagesForContinue() {
     var messages = buildMessagesForAPI('continue');
-    messages.push({ role: 'system', content: getContinueInstructionText() });
+    messages.push({ role: 'system', content: getContinueInstructionText(), _otSource: 'continueInstruction' });
     var preset = typeof ensureSillyTavernPresetSettings === 'function' ? ensureSillyTavernPresetSettings() : null;
     if (preset && String(preset.assistantPrefill || '').trim()) {
         var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
         var character = conv && conv.character;
         var charName = character && character.name ? character.name : 'Assistant';
         var userName = (state && state.settings && state.settings.userName) || 'User';
-        messages.push({ role: 'assistant', content: replacePlaceholders(preset.assistantPrefill, charName, userName) });
+        messages.push({ role: 'assistant', content: replacePlaceholders(preset.assistantPrefill, charName, userName), _otSource: 'preset' });
     }
     return messages;
 }
@@ -18986,9 +19347,18 @@ function formatPromptMessages(messages) {
     var text = '';
     for (var i = 0; i < messages.length; i++) {
         var role = String(messages[i].role || '').toUpperCase();
+        var source = messages[i]._otSource ? ' [' + messages[i]._otSource + ']' : '';
         var content = messages[i].content || '';
+        if (Array.isArray(content)) {
+            content = content.map(function(part) {
+                if (typeof part === 'string') return part;
+                if (part && typeof part.text === 'string') return part.text;
+                if (part && (part.type === 'image_url' || part.image_url)) return '[图片]';
+                return '';
+            }).filter(Boolean).join('\n');
+        }
         if (content) {
-            text += '=== ' + role + ' ===\n';
+            text += '=== ' + role + source + ' ===\n';
             text += content + '\n\n';
         }
     }
@@ -19040,25 +19410,25 @@ function buildSecondStageRecentContextMessages(conv, firstStageMessage, charName
     if (previousMain && previousMain.content) {
         messages.push({
             role: 'assistant',
-            content: '[上一轮正文]\n' + replacePlaceholders(previousMain.content || '', charName, userName)
+            content: '[上一轮正文]\n' + replacePlaceholders(previousMain.content || '', charName, userName), _otSource: 'secondStageHistory'
         });
     }
     if (previousSecond && previousSecond.content) {
         messages.push({
             role: 'assistant',
-            content: '[上一轮第二阶段输出]\n' + replacePlaceholders(previousSecond.content || '', charName, userName)
+            content: '[上一轮第二阶段输出]\n' + replacePlaceholders(previousSecond.content || '', charName, userName), _otSource: 'secondStageHistory'
         });
     }
     if (currentUser && currentUser.content) {
         messages.push({
             role: 'user',
-            content: '[当前用户消息]\n' + replacePlaceholders(currentUser.content || '', charName, userName)
+            content: '[当前用户消息]\n' + replacePlaceholders(currentUser.content || '', charName, userName), _otSource: 'secondStageHistory'
         });
     }
     if (firstStageMessage && firstStageMessage.content) {
         messages.push({
             role: 'assistant',
-            content: '[本轮刚生成的正文]\n' + replacePlaceholders(firstStageMessage.content || '', charName, userName)
+            content: '[本轮刚生成的正文]\n' + replacePlaceholders(firstStageMessage.content || '', charName, userName), _otSource: 'firstStageOutput'
         });
     }
 
@@ -19077,7 +19447,7 @@ function buildMessagesForSecondStage(firstStageMessage) {
     var secondPrompt = (state.settings.twoStageSystemPrompt || DEFAULT_TWO_STAGE_PROMPT || '').trim();
     var apiMessages = [];
     if (secondPrompt) {
-        apiMessages.push({ role: 'system', content: replacePlaceholders(secondPrompt, charName, userName) });
+        apiMessages.push({ role: 'system', content: replacePlaceholders(secondPrompt, charName, userName), _otSource: 'secondStagePrompt' });
     }
 
     if (state.settings.twoStageIncludeRecentContext) {
@@ -19085,7 +19455,7 @@ function buildMessagesForSecondStage(firstStageMessage) {
     } else if (firstStageMessage && firstStageMessage.content) {
         apiMessages.push({
             role: 'assistant',
-            content: replacePlaceholders(firstStageMessage.content || '', charName, userName)
+            content: replacePlaceholders(firstStageMessage.content || '', charName, userName), _otSource: 'firstStageOutput'
         });
     }
 
@@ -19093,7 +19463,7 @@ function buildMessagesForSecondStage(firstStageMessage) {
     if (postHistory) {
         apiMessages.push({
             role: 'system',
-            content: replacePlaceholders(postHistory, charName, userName)
+            content: replacePlaceholders(postHistory, charName, userName), _otSource: 'postHistory'
         });
     }
 
@@ -20807,6 +21177,10 @@ function passesProbability(entry) {
     var p = entry.probability != null ? entry.probability : 100;
     if (p >= 100) return true;
     if (p <= 0) return false;
+    if (typeof activePromptAssemblySeed !== 'undefined' && activePromptAssemblySeed) {
+        var probabilitySeed = hashSillyTavernPickSeed(activePromptAssemblySeed + ':' + (entry._wiIdentity || entry.uid || '') + ':probability');
+        return (probabilitySeed / 4294967296) * 100 < p;
+    }
     return Math.random() * 100 < p;
 }
 
@@ -20922,8 +21296,8 @@ function applyWorldInfoBudget(entries, settings) {
     final.sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
 
     var trimmed = final.length < originalCount;
-
-    return { entries: final, trimmed: trimmed };
+    var included = new Set(final);
+    return { entries: final, trimmed: trimmed, excluded: entries.filter(function(e) { return !included.has(e); }) };
 }
 
 function normalizeWorldInfoActivationOverride(value) {
@@ -20986,225 +21360,256 @@ function applyPreferredWorldInfoActivationOverride(conv) {
     setWorldInfoActivationOverride(conv, preferred);
 }
 
-function getActivatedWorldInfo(conv) {
-    // Phase 2+: Collect world info from global worldBooks via worldBookIds + legacy support
+function getActivatedWorldInfo(conv, options) {
+    options = options || {};
+    var preview = options.preview === true;
     var entries = [];
+    var diagnostics = [];
+    if (!conv) return { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
 
-    if (conv) {
-        // New model: pull from global reusable world books
-        if (Array.isArray(conv.worldBookIds) && conv.worldBookIds.length > 0) {
-            conv.worldBookIds.forEach(function(wbId) {
-                var wb = state.worldBooks && state.worldBooks[wbId];
-                if (wb && wb.entries) {
-                    Object.keys(wb.entries).forEach(function(uid) {
-                        // Normalize on read so old imported data (with ST field names like keys/insertion_order/enabled + extensions) works
-                        var entry = normalizeWIEntry(wb.entries[uid]) || JSON.parse(JSON.stringify(wb.entries[uid]));
-                        entry._sourceWorldBookId = wbId;
-                        entries.push(entry);
-                    });
-                }
-            });
-        }
-
-        // Legacy fallback during transition
-        if (conv.worldInfo && conv.worldInfo.entries) {
-            Object.keys(conv.worldInfo.entries).forEach(function(uid) {
-                var entry = normalizeWIEntry(conv.worldInfo.entries[uid]) || JSON.parse(JSON.stringify(conv.worldInfo.entries[uid]));
-                entries.push(entry);
-            });
-        }
+    function addEntries(bookEntries, namespace, bookId) {
+        Object.keys(bookEntries || {}).forEach(function(key) {
+            var source = bookEntries[key];
+            var e = normalizeWIEntry(source);
+            if (!e) return;
+            // Internal identity never replaces the imported UID or enters the stored book.
+            e._wiIdentity = typeof OpenTavernPromptPhase2 !== 'undefined'
+                ? OpenTavernPromptPhase2.worldInfoIdentity(namespace, e.uid != null ? e.uid : key)
+                : JSON.stringify([namespace, String(e.uid != null ? e.uid : key)]);
+            e._sourceWorldBookId = bookId || null;
+            entries.push(e);
+        });
     }
-
-    if (entries.length === 0) return { entries: [], byPosition: {} };
-
-    // Build virtual combined worldInfo for the rest of the (existing) activation logic
-    var wi = { entries: {} };
-    entries.forEach(function(e) {
-        var uid = e.uid != null ? String(e.uid) : Date.now().toString();
-        wi.entries[uid] = e;
+    (Array.isArray(conv.worldBookIds) ? conv.worldBookIds : []).forEach(function(bookId) {
+        var wb = state.worldBooks && state.worldBooks[bookId];
+        if (wb && wb.entries) addEntries(wb.entries, 'book:' + bookId, bookId);
     });
-
-    // ==================== World Info Activation Cache ====================
-    var messages = conv.messages || [];
-    var lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
-    var lastContentHash = lastMsg ? (lastMsg.content || '').slice(0, 64) : '';
-    var wiEntryCount = Object.keys(wi.entries).length;
-
-    var fingerprint = '';
-    var checkPoints = [0, 1, 2, messages.length-3, messages.length-2, messages.length-1];
-    checkPoints.forEach(function(idx) {
-        if (idx >= 0 && idx < messages.length) {
-            var m = messages[idx];
-            fingerprint += (m.role || '') + ':' + (m.content || '').slice(0, 20) + '|';
-        }
-    });
+    if (conv.worldInfo && conv.worldInfo.entries) {
+        addEntries(conv.worldInfo.entries, 'legacy:' + String(conv.id || ''), null);
+    }
+    if (!entries.length) return { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
 
     var override = getWorldInfoActivationOverride(conv);
-    var cacheKey = messages.length + '|' + lastContentHash + '|' + wiEntryCount + '|' + fingerprint + '|' + override;
-
-    if (conv._wiCache && conv._wiCache.key === cacheKey) {
-        return conv._wiCache.result;
+    var settings = state.settings || {};
+    // Include complete scanned messages, book contents/revisions, activation settings and
+    // timer state. A same-sized edit or an edit beyond the first 64 characters must miss.
+    function makeCacheKey() {
+        return JSON.stringify({
+            messages: (conv.messages || []).map(function(m) {
+                return [m && m.role, m && m.content, m && m.stage];
+            }),
+            entries: entries,
+            bookRevisions: (Array.isArray(conv.worldBookIds) ? conv.worldBookIds : []).map(function(id) {
+                var wb = state.worldBooks && state.worldBooks[id];
+                return [id, wb && wb.revision];
+            }),
+            legacyRevision: conv.worldInfo && conv.worldInfo.revision,
+            character: conv.character && {
+                name: conv.character.name,
+                tags: conv.character.tags,
+                description: conv.character.description,
+                personality: conv.character.personality,
+                scenario: conv.character.scenario,
+                creator_notes: conv.character.creator_notes,
+                depth_prompt: conv.character.depth_prompt ||
+                    (conv.character.extensions && conv.character.extensions.depth_prompt)
+            },
+            userName: settings.userName,
+            userDescription: settings.userDescription,
+            budgetEnabled: settings.worldInfoBudgetEnabled,
+            budget: settings.worldInfoBudget,
+            override: override,
+            timed: conv._wiTimedEffects || {}
+        });
     }
+    var cacheKey = makeCacheKey();
+    if (conv._wiCache && conv._wiCache.key === cacheKey) return conv._wiCache.result;
 
+    var notes = Object.create(null);
+    entries.forEach(function(e) {
+        var note = { id: e._wiIdentity, uid: e.uid, worldBookId: e._sourceWorldBookId,
+            reason: e.disable ? 'disabled' : 'keys_missing' };
+        diagnostics.push(note);
+        notes[e._wiIdentity] = note;
+    });
     if (override === 'off') {
-        var emptyOverride = { entries: [], byPosition: {}, outlets: {} };
-        conv._wiCache = { key: cacheKey, result: emptyOverride };
-        return emptyOverride;
+        diagnostics.forEach(function(d) { if (d.reason !== 'disabled') d.reason = 'override_off'; });
+        var empty = { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
+        if (!preview) conv._wiCache = { key: cacheKey, result: empty };
+        return empty;
     }
 
-    var all = Object.keys(wi.entries).map(function(k) { return wi.entries[k]; })
-        .filter(function(e) { return e && !e.disable; });
+    var all = entries.filter(function(e) { return !e.disable; });
     if (override === 'constant') applyWorldInfoActivationOverride(all, override);
-
-    if (all.length === 0) return { entries: [], byPosition: {} };
-
     var charName = conv.character ? conv.character.name : '';
     var charTags = conv.character ? (conv.character.tags || []) : [];
-    // Base chat history (depth is global default here; per-entry scanDepth override handled later if needed)
-    var baseScanText = buildScanText(conv, 4, null);
-
     var activated = [];
+    var scoreText = Object.create(null);
 
     for (var i = 0; i < all.length; i++) {
         var e = all[i];
-        if (e.delayUntilRecursion && override !== 'constant') continue;
-        var cs = e.caseSensitive === true;
-        var ww = e.matchWholeWords === true;
-
-        // Build scan text tailored to this entry's additional matching sources
-        var scanText = buildScanText(conv, (e.scanDepth != null ? e.scanDepth : 4), e);
-
-        var keyHit = entryMatchesKeys(e, scanText, cs, ww);
-        var secHit = entryMatchesSecondary(e, scanText, cs);
-        var should = false;
-        if (e.constant) should = true;
-        else if (keyHit && secHit) should = true;
-
-        if (should && passesCharacterFilter(e, charName, charTags) && passesProbability(e)) {
-            activated.push(e);
+        if (e.delayUntilRecursion && override !== 'constant') {
+            notes[e._wiIdentity].reason = 'awaiting_recursion';
+            continue;
         }
+        var scanText = buildScanText(conv, e.scanDepth != null ? e.scanDepth : 4, e);
+        scoreText[e._wiIdentity] = scanText;
+        var keyHit = entryMatchesKeys(e, scanText, e.caseSensitive === true, e.matchWholeWords === true);
+        var secHit = !e.selective || entryMatchesSecondary(e, scanText, e.caseSensitive === true);
+        if (!e.constant && !keyHit) continue;
+        if (!e.constant && !secHit) {
+            notes[e._wiIdentity].reason = 'secondary_missing';
+            continue;
+        }
+        if (!passesCharacterFilter(e, charName, charTags)) {
+            notes[e._wiIdentity].reason = 'character_filter';
+            continue;
+        }
+        if (!passesProbability(e)) {
+            notes[e._wiIdentity].reason = 'probability';
+            continue;
+        }
+        notes[e._wiIdentity].reason = e.constant ? 'constant' : 'keys';
+        activated.push(e);
     }
 
-    // One level recursion via content mention.
-    // delayUntilRecursion entries skip the first scan and only fire here.
+    // One recursion level. Delayed-recursion entries are eligible here only.
     var rec = [];
     activated.forEach(function(act) {
         if (act.preventRecursion) return;
         all.forEach(function(cand) {
-            if (cand.disable || activated.indexOf(cand) > -1 || rec.indexOf(cand) > -1) return;
+            if (activated.indexOf(cand) !== -1 || rec.indexOf(cand) !== -1) return;
             if (cand.excludeRecursion && !cand.delayUntilRecursion) return;
-            var recCs = cand.caseSensitive === true;
-            var recWw = cand.matchWholeWords === true;
-            var recHit = entryMatchesKeys(cand, String(act.content || ''), recCs, recWw);
-            var recSec = entryMatchesSecondary(cand, String(act.content || ''), recCs);
-            if (recHit && recSec) {
-                if (passesCharacterFilter(cand, charName, charTags) && passesProbability(cand)) {
-                    cand.isRecursive = true;
-                    rec.push(cand);
-                }
-            }
+            var content = String(act.content || '');
+            if (!entryMatchesKeys(cand, content, cand.caseSensitive === true, cand.matchWholeWords === true)) return;
+            if (cand.selective && !entryMatchesSecondary(cand, content, cand.caseSensitive === true)) return;
+            if (!passesCharacterFilter(cand, charName, charTags) || !passesProbability(cand)) return;
+            cand.isRecursive = true;
+            scoreText[cand._wiIdentity] = content;
+            notes[cand._wiIdentity].reason = 'recursion';
+            rec.push(cand);
         });
     });
     activated = activated.concat(rec);
 
-    // dedupe
-    var seen = {};
-    activated = activated.filter(function(e) { if (seen[e.uid]) return false; seen[e.uid] = true; return true; });
-
-    // inclusion groups (with Group Scoring support)
-    var groups = {};
-    activated.forEach(function(e) {
-        if (e.group) { (groups[e.group] = groups[e.group] || []).push(e); }
+    var turn = getConversationMessageCount(conv);
+    var timed = conv._wiTimedEffects || {};
+    diagnostics.forEach(function(note) {
+        var timer = timed[note.id] || {};
+        note.timed = {
+            turn: turn,
+            stickyUntil: timer.stickyUntil == null ? null : timer.stickyUntil,
+            cooldownUntil: timer.cooldownUntil == null ? null : timer.cooldownUntil
+        };
     });
-    Object.keys(groups).forEach(function(g) {
-        var gents = groups[g];
-        if (gents.length < 2) return;
-
-        activated = activated.filter(function(e) { return !e.group || e.group !== g; });
-
-        var useScoring = gents.some(function(e) { return e.useGroupScoring; });
-
-        var winner;
-        if (useScoring) {
-            // Calculate score for each entry
-            gents.forEach(function(e) {
-                var score = 0;
-                // Primary keys
-                if (e.key && e.key.length > 0) {
-                    // Simple heuristic: count how many primary keys exist (real matching already happened)
-                    score += e.key.length;
-                }
-                // Secondary keys contribution depends on selective logic (simplified)
-                if (e.keysecondary && e.keysecondary.length > 0) {
-                    var logic = e.selectiveLogic || 0;
-                    if (logic === 0 || logic === 1) score += e.keysecondary.length; // AND ANY / AND ALL
-                }
-                e._groupScore = score;
-            });
-            winner = gents.sort(function(a, b) { return (b._groupScore || 0) - (a._groupScore || 0); })[0];
-            gents.forEach(function(e) { delete e._groupScore; });
-        } else {
-            // Original behavior: highest order wins (or random weight later)
-            winner = gents.sort(function(a, b) { return (b.order || 0) - (a.order || 0); })[0];
+    all.forEach(function(e) {
+        var timer = timed[e._wiIdentity];
+        if (!timer || !(timer.stickyUntil >= turn) || !(timer.lastActivatedTurn < turn)) return;
+        if (activated.indexOf(e) !== -1) return;
+        activated.push(e);
+        notes[e._wiIdentity].reason = 'sticky';
+    });
+    var seen = Object.create(null);
+    activated = activated.filter(function(e) {
+        if (seen[e._wiIdentity]) return false;
+        seen[e._wiIdentity] = true;
+        return true;
+    });
+    // Exclude unavailable entries before choosing a group winner.
+    activated = activated.filter(function(e) {
+        var timer = timed[e._wiIdentity] || {};
+        var stickyActive = timer.stickyUntil >= turn && timer.lastActivatedTurn < turn;
+        if (timer.lastActivatedTurn === turn || stickyActive) return true;
+        if ((Number(e.delay) || 0) > turn) {
+            notes[e._wiIdentity].reason = 'delay';
+            return false;
         }
-
-        activated.push(winner);
+        if (timer.cooldownUntil >= turn) {
+            notes[e._wiIdentity].reason = 'cooldown';
+            return false;
+        }
+        return true;
     });
 
+    // Group selection happens after sticky restoration. Keep the existing scoring
+    // policy, while recording which candidates lost to the selected entry.
+    var groups = Object.create(null);
+    activated.forEach(function(e) {
+        if (e.group) (groups[e.group] = groups[e.group] || []).push(e);
+    });
+    Object.keys(groups).forEach(function(group) {
+        var members = groups[group];
+        if (members.length < 2) return;
+        var scoring = members.some(function(e) { return e.useGroupScoring; });
+        function score(e) {
+            if (!scoring) return e.order || 0;
+            var text = scoreText[e._wiIdentity] || '';
+            var value = (e.key || []).filter(function(key) {
+                return entryMatchesKeys({ key: [key] }, text, e.caseSensitive === true, e.matchWholeWords === true);
+            }).length;
+            if (e.selective && (e.selectiveLogic === 0 || e.selectiveLogic === 1)) {
+                value += (e.keysecondary || []).filter(function(key) {
+                    return entryMatchesSecondary({ keysecondary: [key], selectiveLogic: 0 }, text, e.caseSensitive === true);
+                }).length;
+            }
+            return value;
+        }
+        members.sort(function(a, b) { return score(b) - score(a) || (b.order || 0) - (a.order || 0); });
+        var winner = members[0];
+        members.slice(1).forEach(function(e) {
+            notes[e._wiIdentity].reason = 'group_excluded';
+            notes[e._wiIdentity].winnerId = winner._wiIdentity;
+        });
+        activated = activated.filter(function(e) { return e.group !== group || e === winner; });
+    });
     activated.sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
 
-    // === Timed Effects (Sticky / Cooldown / Delay) ===
-    activated = processTimedEffects(conv, activated);
-
-    // === Apply global World Info token budget ===
-    // This now also considers recursive entries (they have lower priority)
-    var settings = state.settings || {};
+    // Evaluate timers without changing the conversation. Only entries that
+    // survive the token budget are committed to timed state.
+    activated = processTimedEffects(conv, activated, {
+        preview: true, allEntries: all, diagnostics: notes
+    });
     var budgetResult = applyWorldInfoBudget(activated, settings);
     activated = budgetResult.entries;
-
-    // Record budget warning for UI
-    if (budgetResult.trimmed) {
-        var activeConv = getActiveConv();
-        if (activeConv) {
-            activeConv._wiBudgetWarning = true;
-        }
+    if (!preview) {
+        activated = processTimedEffects(conv, activated, {
+            allEntries: all, diagnostics: notes
+        });
+        diagnostics.forEach(function(note) {
+            var timer = (conv._wiTimedEffects || {})[note.id] || {};
+            note.timed.stickyUntil = timer.stickyUntil == null ? null : timer.stickyUntil;
+            note.timed.cooldownUntil = timer.cooldownUntil == null ? null : timer.cooldownUntil;
+        });
     }
-
-    // Clean up temporary recursion marker
-    activated.forEach(function(e) { delete e.isRecursive; });
+    (budgetResult.excluded || []).forEach(function(e) {
+        notes[e._wiIdentity].reason = 'budget_trimmed';
+        notes[e._wiIdentity].budget = {
+            cost: estimateTokens(e.content),
+            limit: parseInt(settings.worldInfoBudget, 10) || 2048
+        };
+    });
+    if (budgetResult.trimmed && !preview) conv._wiBudgetWarning = true;
+    entries.forEach(function(e) { delete e.isRecursive; });
 
     var byPos = {};
-    var outlets = {}; // name -> array of entries
-
+    var outlets = {};
     activated.forEach(function(e) {
         var p = e.position != null ? e.position : WI_POS.AFTER_CHAR;
         (byPos[p] = byPos[p] || []).push(e);
-
-        // Collect Outlet entries
         if (p === WI_POS.OUTLET && e.outletName) {
             var name = e.outletName.trim();
-            if (name) {
-                if (!outlets[name]) outlets[name] = [];
-                outlets[name].push(e);
-            }
+            if (name) (outlets[name] = outlets[name] || []).push(e);
         }
     });
-
-    // Sort outlets by order
     Object.keys(outlets).forEach(function(name) {
         outlets[name].sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     });
-
-    var result = { entries: activated, byPosition: byPos, outlets: outlets };
-
-    // 写入缓存
-    if (conv) {
-        conv._wiCache = {
-            key: cacheKey,
-            result: result
-        };
+    var result = { entries: activated, byPosition: byPos, outlets: outlets, diagnostics: diagnostics };
+    if (!preview) {
+        // The timer update is part of the cache input for the next call.
+        var postKey = makeCacheKey();
+        conv._wiCache = { key: postKey, result: result };
     }
-
     return result;
 }
 
@@ -21217,69 +21622,50 @@ function joinWIContent(list, charName, userName) {
 
 // ==================== Timed Effects Helpers (Sticky / Cooldown / Delay) ====================
 function getConversationMessageCount(conv) {
-    if (!conv || !conv.messages) return 0;
-    return conv.messages.filter(function(m) { return m.role !== 'system'; }).length;
+    // A user message starts a turn. Continue and regenerate keep that turn even
+    // when assistant messages change; preview never commits timer state.
+    if (!conv || !Array.isArray(conv.messages)) return 0;
+    return conv.messages.filter(function(m) { return m && m.role === 'user' && m.stage !== 'second'; }).length;
 }
 
-function processTimedEffects(conv, activatedEntries) {
-    if (!conv || !activatedEntries || activatedEntries.length === 0) return activatedEntries;
-
-    if (!conv._wiTimedEffects) conv._wiTimedEffects = {};
-
-    var currentCount = getConversationMessageCount(conv);
+function processTimedEffects(conv, activatedEntries, options) {
+    options = options || {};
+    if (!conv) return activatedEntries || [];
+    var turn = getConversationMessageCount(conv);
+    var timed = JSON.parse(JSON.stringify(conv._wiTimedEffects || {}));
+    var notes = options.diagnostics || {};
     var finalEntries = [];
-    var timed = conv._wiTimedEffects;
-
-    for (var i = 0; i < activatedEntries.length; i++) {
-        var e = activatedEntries[i];
-        var uid = String(e.uid);
-        var state = timed[uid] || { sticky: 0, cooldown: 0, delay: 0, lastActivated: 0 };
-
-        var delay = e.delay || 0;
-        var sticky = e.sticky || 0;
-        var cooldown = e.cooldown || 0;
-
-        var canActivate = true;
-
-        // Delay check
-        if (delay > 0 && currentCount < delay) {
-            canActivate = false;
+    (activatedEntries || []).forEach(function(e) {
+        var id = e._wiIdentity || JSON.stringify(['legacy-uid', String(e.uid)]);
+        var timer = timed[id] || {};
+        var sticky = Math.max(0, Number(e.sticky) || 0);
+        var cooldown = Math.max(0, Number(e.cooldown) || 0);
+        var delay = Math.max(0, Number(e.delay) || 0);
+        var stickyActive = timer.stickyUntil >= turn && timer.lastActivatedTurn < turn;
+        var sameTurn = timer.lastActivatedTurn === turn;
+        if (!sameTurn && !stickyActive && delay > turn) {
+            if (notes[id]) notes[id].reason = 'delay';
+            return;
         }
-
-        // Cooldown check
-        if (state.cooldown > currentCount) {
-            canActivate = false;
+        if (!sameTurn && !stickyActive && timer.cooldownUntil >= turn) {
+            if (notes[id]) notes[id].reason = 'cooldown';
+            return;
         }
-
-        // Sticky: if still active, force include (ignore probability later in activation)
-        if (state.sticky > currentCount) {
-            canActivate = true; // force
-        }
-
-        if (canActivate) {
-            finalEntries.push(e);
-
-            // Update state after successful activation consideration
-            if (sticky > 0) {
-                state.sticky = currentCount + sticky;
-            }
-            if (cooldown > 0) {
-                state.cooldown = (state.sticky > currentCount ? state.sticky : currentCount) + cooldown;
-            }
-            state.lastActivated = currentCount;
-
-            timed[uid] = state;
-        }
-    }
-
-    // Clean up expired effects
-    Object.keys(timed).forEach(function(uid) {
-        var s = timed[uid];
-        if (s.sticky <= currentCount && s.cooldown <= currentCount) {
-            delete timed[uid];
+        finalEntries.push(e);
+        if (!sameTurn && !stickyActive) {
+            timer.lastActivatedTurn = turn;
+            timer.stickyUntil = turn + sticky;
+            timer.cooldownUntil = timer.stickyUntil + cooldown;
+            if (sticky || cooldown) timed[id] = timer;
         }
     });
-
+    var valid = Object.create(null);
+    (options.allEntries || activatedEntries || []).forEach(function(e) { valid[e._wiIdentity] = true; });
+    Object.keys(timed).forEach(function(id) {
+        var timer = timed[id];
+        if (!valid[id] || (timer.stickyUntil < turn && timer.cooldownUntil < turn)) delete timed[id];
+    });
+    if (!options.preview) conv._wiTimedEffects = timed;
     return finalEntries;
 }
 
@@ -22169,8 +22555,22 @@ function applyThinkingToPayload(payload, settings, requestOptions) {
     return payload;
 }
 
+function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt) {
+    var body = JSON.stringify(payload);
+    var request = fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+        body: body,
+        signal: signal
+    });
+    captureActualPromptRequest(endpoint, payload, kind, attempt);
+    return request;
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
     var settings = state.settings;
+    requestOptions = requestOptions || {};
+    var promptPlan = messages && messages._otPlan || requestOptions.promptPlan || null;
     var preset = ensureSillyTavernPresetSettings();
     if (preset.squashSystemMessages) {
         messages = squashConsecutiveSystemMessages(messages);
@@ -22181,7 +22581,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
             onToken,
             onComplete,
             onError,
-            requestOptions
+            Object.assign({}, requestOptions, { promptPlan: promptPlan })
         );
         return;
     }
@@ -22213,27 +22613,43 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
     var allowNonStreamFallback = useStream && requestOptions.stream !== true;
     var retriedAsNonStream = false;
-    var payload = {
+    var includeStreamUsage = !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode;
+    var payload = OpenTavernPromptPhase2.createChatCompletionPayload({
         model: settings.model,
         messages: messages,
-        max_tokens: requestOptions.maxTokens || settings.maxTokens,
+        maxTokens: requestOptions.maxTokens || settings.maxTokens,
         temperature: typeof requestOptions.temperature === 'number' ? requestOptions.temperature : settings.temperature,
-        frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
-        presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
-        top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
-        stream: useStream
-    };
+        frequencyPenalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
+        presencePenalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
+        topP: typeof requestOptions.topP === 'number' ? requestOptions.topP : settings.topP,
+        stream: useStream,
+        includeUsage: includeStreamUsage
+    });
     applyReasoningEffortToPayload(payload, settings, requestOptions);
     applyThinkingToPayload(payload, settings, requestOptions);
     function applyStreamPayloadFlags(streamOn) {
-        payload.stream = !!streamOn;
-        if (payload.stream && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode) {
-            payload.stream_options = { include_usage: true };
-        } else {
-            delete payload.stream_options;
-        }
+        OpenTavernPromptPhase2.setChatPayloadStreamMode(payload, streamOn, includeStreamUsage);
     }
-    applyStreamPayloadFlags(useStream);
+    var finalSize = OpenTavernPromptPhase2.analyzePromptMessages(messages);
+    var capacity = OpenTavernPromptPhase2.checkPromptCapacity(
+        finalSize.estimatedTokens, settings.promptContextCapacity, payload.max_tokens
+    );
+    if (capacity && capacity.possibleOverflow) {
+        state.isGenerating = false;
+        state.abortController = null;
+        appStore.notify('isGenerating');
+        life.error(new Error('请求规模估算约 ' + finalSize.estimatedTokens + ' token，加上输出预留与安全余量可能超过配置的 ' + capacity.limit + ' token。请调整消息条数、输出上限或模型容量设置。'));
+        return;
+    }
+    try {
+        commitPromptAssembly(promptPlan);
+    } catch (err) {
+        state.isGenerating = false;
+        state.abortController = null;
+        appStore.notify('isGenerating');
+        life.error(err);
+        return;
+    }
 
     function finishGenerating() {
         state.isGenerating = false;
@@ -22276,15 +22692,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startNonStreamRequest() {
         var nonStreamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + settings.apiKey
-            },
-            body: JSON.stringify(payload),
-            signal: controller.signal
-        }).then(function(response) {
+        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', retriedAsNonStream ? 'fallback' : 'initial').then(function(response) {
             if (life.isSettled()) return;
             if (!response.ok) return handleApiHttpError(response, 'nonstream');
             return response.text().then(function(text) {
@@ -22323,15 +22731,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startStreamingRequest() {
         life.armIdle(abortStream);
-        fetch(endpoint, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + settings.apiKey
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-    }).then(function(response) {
+        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', 'initial').then(function(response) {
         if (life.isSettled()) return;
         if (!response.ok) {
             return handleApiHttpError(response, 'stream');
@@ -22449,7 +22849,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 function streamChat(onToken, onComplete, onError, generationType) {
     var messages;
     try {
-        messages = buildMessagesForAPI(generationType || 'normal');
+        messages = preparePromptAssembly(generationType || 'normal').messages;
     } catch (err) {
         console.error('buildMessagesForAPI failed:', err);
         state.isGenerating = false;
@@ -22746,6 +23146,8 @@ function formatComfyError(e) {
 
 // ==================== WebLLM 本地生成（仅在 ensure 成功后调用） ====================
 async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onError, requestOptions) {
+    requestOptions = requestOptions || {};
+    var promptPlan = messages && messages._otPlan || requestOptions.promptPlan || null;
     var modelId = getWebLLMModelId();
     if (!webllmEngine || webllmCurrentModel !== modelId) {
         onError(new Error('本地引擎未就绪，请在设置中重新初始化 WebLLM 模型'));
@@ -22762,15 +23164,16 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     var useStream = requestOptions.stream === true
         ? true
         : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
-    var req = {
+    var req = OpenTavernPromptPhase2.createChatCompletionPayload({
         messages: messages,
-        max_tokens: requestOptions.maxTokens || settings.maxTokens || 8192,
+        maxTokens: requestOptions.maxTokens || settings.maxTokens || 8192,
         temperature: typeof requestOptions.temperature === 'number' ? requestOptions.temperature : (typeof settings.temperature === 'number' ? settings.temperature : 0.7),
-        frequency_penalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
-        presence_penalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
-        top_p: typeof requestOptions.topP === 'number' ? requestOptions.topP : (typeof settings.topP === 'number' ? settings.topP : 0.9),
-        stream: useStream
-    };
+        frequencyPenalty: typeof requestOptions.frequencyPenalty === 'number' ? requestOptions.frequencyPenalty : (typeof settings.frequencyPenalty === 'number' ? settings.frequencyPenalty : 0),
+        presencePenalty: typeof requestOptions.presencePenalty === 'number' ? requestOptions.presencePenalty : (typeof settings.presencePenalty === 'number' ? settings.presencePenalty : 0),
+        topP: typeof requestOptions.topP === 'number' ? requestOptions.topP : (typeof settings.topP === 'number' ? settings.topP : 0.9),
+        stream: useStream,
+        includeUsage: false
+    });
 
     var life = createStreamLifecycle(onToken, onComplete, onError);
     // 用于停止
@@ -22802,6 +23205,24 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         if (apiUsage) return apiUsage;
         var completionText = String(content || '') + String(cot || '');
         return estimateUsageFromTexts(estimatePromptCharsFromMessages(messages), completionText.length, streamElapsedMs());
+    }
+
+    var localSize = OpenTavernPromptPhase2.analyzePromptMessages(messages);
+    var localCapacity = OpenTavernPromptPhase2.checkPromptCapacity(
+        localSize.estimatedTokens, settings.promptContextCapacity, req.max_tokens
+    );
+    if (localCapacity && localCapacity.possibleOverflow) {
+        finishWebLLMGenerating();
+        life.error(new Error('请求规模估算可能超过配置的模型容量；请调整消息条数、输出上限或容量设置。'));
+        return;
+    }
+    try {
+        commitPromptAssembly(promptPlan);
+        captureActualPromptRequest('webllm://local/' + modelId, req, 'webllm', 'initial');
+    } catch (err) {
+        finishWebLLMGenerating();
+        life.error(err);
+        return;
     }
 
     try {
@@ -22873,7 +23294,7 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
 async function streamChatWebLLM(onToken, onComplete, onError, generationType) {
     var messages;
     try {
-        messages = buildMessagesForAPI(generationType || 'normal');
+        messages = preparePromptAssembly(generationType || 'normal').messages;
     } catch (err) {
         console.error('buildMessagesForAPI failed:', err);
         state.isGenerating = false;
@@ -24068,7 +24489,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
     function startSecondStage() {
         var messages;
         try {
-            messages = buildMessagesForSecondStage(firstStageMessage);
+            messages = preparePromptAssembly('second', { firstStageMessage: firstStageMessage }).messages;
         } catch (err) {
             console.error('buildMessagesForSecondStage failed:', err);
             restoreFailedResponseRegeneration(conv);
@@ -24325,7 +24746,8 @@ function ensureSummaryRequestSettings() {
     return state.settings;
 }
 
-function generateSummary(messages, callback) {
+function generateSummary(messages, callback, options) {
+    options = options || {};
     var settings = state.settings;
 
     // Decide which API credentials to use for summarization
@@ -24348,7 +24770,7 @@ function generateSummary(messages, callback) {
         var label = m.role === 'user'
             ? (settings.userName || 'User')
             : (m.speaker || 'Assistant');
-        return '[' + label + ']\n' + String(m.content || '');
+        return '[' + label + ']\n' + getMessagePlainText(m.content);
     }).join('\n\n');
 
     var summaryInputPrompt = lang === 'zh-TW'
@@ -24367,25 +24789,19 @@ function generateSummary(messages, callback) {
         summaryMessages = normalizeMessagesForOllamaCompatibility(summaryMessages);
     }
 
-    var summaryPayload = {
+    var summaryPayload = OpenTavernPromptPhase2.createChatCompletionPayload({
         model: model,
         messages: summaryMessages,
-        max_tokens: effectiveMaxTokens,
+        maxTokens: effectiveMaxTokens,
         temperature: summaryTemperature,
-        stream: true
-    };
-    if (!shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)) {
-        summaryPayload.stream_options = { include_usage: true };
-    }
+        stream: true,
+        includeUsage: !shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)
+    });
     applyReasoningEffortToPayload(summaryPayload, settings);
     applyThinkingToPayload(summaryPayload, settings);
 
     function requestSummary(payload) {
-        return fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-            body: JSON.stringify(payload)
-        }).then(function(r) {
+        return fetchChatCompletion(endpoint, apiKey, payload, options.signal, 'summary', payload.stream ? 'initial' : 'fallback').then(function(r) {
             return r.text().then(function(text) {
                 if (!r.ok) {
                     var err = new Error(formatApiHttpErrorMessage(r.status, text));
@@ -24410,13 +24826,9 @@ function generateSummary(messages, callback) {
 
     requestSummary(summaryPayload).catch(function(err) {
         if (err && shouldRetryStreamAsNonStream(err.status, err.body)) {
-            var fallback = {
-                model: model,
-                messages: summaryMessages,
-                max_tokens: effectiveMaxTokens,
-                temperature: summaryTemperature,
-                stream: false
-            };
+            var fallback = OpenTavernPromptPhase2.setChatPayloadStreamMode(
+                Object.assign({}, summaryPayload), false, false
+            );
             applyReasoningEffortToPayload(fallback, settings);
             applyThinkingToPayload(fallback, settings);
             return requestSummary(fallback);
@@ -24424,70 +24836,245 @@ function generateSummary(messages, callback) {
         throw err;
     }).then(function(parsed) {
         var raw = (parsed.content || '').trim();
-        if (raw) {
-            if ((parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens') && raw) {
-                var truncWarn = t('summary_truncated_warning') || '';
-                if (truncWarn) raw = truncWarn + '\n' + raw;
-            }
-            callback(null, raw);
-        } else if (parsed.errorMessage) {
+        if (parsed.errorMessage) {
             callback(new Error(parsed.errorMessage));
+        } else if (raw) {
+            callback(null, raw, { finishReason: parsed.finishReason });
         } else {
             callback(new Error('Unexpected API response'));
         }
     }).catch(function(e) { callback(e); });
 }
 
-// 【核心新增】统一的总结执行 + 裁剪逻辑（问题1）
-// 所有手动/自动总结都走这里，成功后立即物理移除原始消息
+// Manual and automatic summaries share source validation and per-conversation locking.
+// Original messages stay in the conversation; only valid source IDs are omitted from prompts.
+function getSummaryMessageImages(message) {
+    return OpenTavernPromptPhase2.summaryMessageImages(message);
+}
+
+function getSummaryCandidateMessages(conv) {
+    return OpenTavernPromptPhase2.summaryCandidateMessages(conv);
+}
+
+function getSummaryMessageRevision(msg) {
+    return OpenTavernPromptPhase2.summaryMessageRevision(msg);
+}
+
+function captureSummarySources(messages) {
+    return messages.map(function(m) {
+        ensureMessageIdentity(m);
+        return { id: m.id, revision: getSummaryMessageRevision(m) };
+    });
+}
+
+function getValidSummaryCoverage(conv) {
+    return OpenTavernPromptPhase2.validSummaryCoverage(conv);
+}
+
+function invalidateSummariesForMessage(conv, message) {
+    if (!conv || !message || !message.id) return;
+    (conv.summaries || []).forEach(function(summary) {
+        if (summary.status === 'valid' && Array.isArray(summary.sourceMessages) &&
+            summary.sourceMessages.some(function(source) { return source.id === message.id; })) {
+            summary.status = 'invalid';
+        }
+    });
+}
+
+function markStaleSummaries(conv) {
+    (conv && conv.summaries || []).forEach(function(summary) {
+        if (!summary || summary.status !== 'valid') return;
+        var check = getValidSummaryCoverage({ messages: conv.messages, summaries: [summary] });
+        if (!check.summaries.length) summary.status = 'invalid';
+    });
+}
+
+function getSummaryHistoryMessages(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return [];
+    var coverage = getValidSummaryCoverage(conv);
+    var starts = new Map();
+    coverage.summaries.forEach(function(item) { starts.set(item.first, item.summary); });
+    var history = [];
+    var lang = state.settings && state.settings.lang;
+    var header = lang === 'en' ? '[Conversation summary]\n'
+        : (lang === 'zh-TW' ? '[先前對話摘要]\n' : '[先前对话摘要]\n');
+    var legacyHeader = lang === 'en' ? '[Unverified legacy summary; original messages remain where available]\n'
+        : (lang === 'zh-TW' ? '[未驗證的舊摘要；現有原文仍會保留]\n' : '[未验证的旧摘要；现有原文仍会保留]\n');
+    (conv.summaries || []).forEach(function(summary) {
+        if (summary && summary.summaryVersion !== 2 && (!summary.status || summary.status === 'unverified') &&
+            String(summary.text || '').trim()) {
+            history.push({ role: 'system', content: legacyHeader + summary.text, _summaryId: summary.id, _otSource: 'summary' });
+        }
+    });
+    conv.messages.forEach(function(m, index) {
+        var summary = starts.get(index);
+        if (summary) history.push({ role: 'system', content: header + summary.text, _summaryId: summary.id, _otSource: 'summary' });
+        if (!m || m.role === 'system' || m.stage === 'second' || coverage.coveredIds.has(m.id)) return;
+        var images = getSummaryMessageImages(m);
+        if (!String(getMessagePlainText(m.content) || '').trim() && !images.length) return;
+        var copy = { role: m.role, content: getMessagePlainText(m.content), _otSource: 'history' };
+        if (m.role === 'user' && images.length) copy._userImages = images;
+        history.push(copy);
+    });
+    return history;
+}
+
+function confirmSummary(id) {
+    var conv = getActiveConv();
+    if (!conv) return false;
+    var summary = (conv.summaries || []).find(function(item) { return item.id === id; });
+    if (!summary || summary.status !== 'unverified' || summary.summaryVersion !== 2 ||
+        !Array.isArray(summary.sourceMessages) || !summary.sourceMessages.length) return false;
+    var candidate = Object.assign({}, summary, { status: 'valid' });
+    var check = getValidSummaryCoverage({ messages: conv.messages, summaries: [candidate] });
+    if (!check.summaries.length) return false;
+    var sourceIds = new Set(summary.sourceMessages.map(function(source) { return source.id; }));
+    conv.summaries.forEach(function(old) {
+        if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
+            old.sourceMessages.some(function(source) { return sourceIds.has(source.id); })) old.status = 'superseded';
+    });
+    summary.status = 'valid';
+    conv.updated = Date.now();
+    conv._wiCache = null;
+    persistState();
+    renderSummaryHistory();
+    renderSummaryManagerList();
+    return true;
+}
+
+function cancelSummarization(convId) {
+    var tasks = state._summaryTasks;
+    var task = tasks && tasks.get(convId);
+    if (task && task.controller) task.controller.abort();
+}
+
 function performSummarization(subset, startIdx, endIdx, onDone) {
     var conv = getActiveConv();
+    var callback = typeof onDone === 'function' ? onDone : function() {};
     if (!conv || !subset || subset.length < 2) {
-        if (onDone) onDone(new Error('Invalid subset'));
+        callback(new Error('Invalid subset'));
         return;
     }
-
-    generateSummary(subset, function(err, summaryText) {
-        if (err || !summaryText) {
-            if (onDone) onDone(err);
-            return;
-        }
-
-        conv.summaries.push({
-            id: makeId(),
-            text: summaryText,
-            coveredStart: startIdx,
-            coveredEnd: endIdx,
-            created: Date.now()
+    var candidates = getSummaryCandidateMessages(conv);
+    var latestMain = (conv.messages || []).filter(function(m) {
+        return m && (m.role === 'user' || m.role === 'assistant') && m.stage !== 'second';
+    }).slice(-1)[0];
+    if (latestMain && latestMain.role === 'user' && subset.indexOf(latestMain) >= 0) {
+        callback(new Error('The latest user message must remain in the prompt'));
+        return;
+    }
+    if (subset.some(function(m) { return candidates.indexOf(m) < 0; })) {
+        callback(new Error('Summary range contains unsupported messages'));
+        return;
+    }
+    var first = conv.messages.indexOf(subset[0]);
+    var last = conv.messages.indexOf(subset[subset.length - 1]);
+    if (first < 0 || last <= first || subset.some(function(m, i) {
+        return i && conv.messages.indexOf(m) <= conv.messages.indexOf(subset[i - 1]);
+    })) {
+        callback(new Error('Summary source order changed'));
+        return;
+    }
+    if (candidates.some(function(m) {
+        var position = conv.messages.indexOf(m);
+        return position > first && position < last && subset.indexOf(m) < 0;
+    })) {
+        callback(new Error('Summary range has a gap'));
+        return;
+    }
+    if (conv.messages.slice(first, last + 1).some(function(m) { return getSummaryMessageImages(m).length > 0; })) {
+        callback(new Error('Select a range on one side of the image message'));
+        return;
+    }
+    var sources = captureSummarySources(subset);
+    var requestSettings = state.settings || {};
+    var requestConfig = {
+        model: requestSettings.summarizeUseMainAPI !== false ? requestSettings.model : requestSettings.summarizeModel,
+        promptStyle: requestSettings.summaryPromptStyle || 'relaxed',
+        customPrompt: !!String(requestSettings.summaryPrompt || '').trim(),
+        maxWords: requestSettings.summaryMaxWords || 0,
+        temperature: requestSettings.summaryTemperature,
+        language: requestSettings.lang || 'zh-CN'
+    };
+    var key = JSON.stringify(sources);
+    if (!state._summaryTasks) state._summaryTasks = new Map();
+    var existing = state._summaryTasks.get(conv.id);
+    if (existing) {
+        if (existing.key === key) existing.callbacks.push(callback);
+        else callback(new Error('A summary is already running for this conversation'));
+        return;
+    }
+    var alreadyCovered = getValidSummaryCoverage(conv).summaries.some(function(item) {
+        var previous = item.summary.sourceMessages;
+        return previous.length === sources.length && previous.every(function(source, i) {
+            return source.id === sources[i].id && source.revision === sources[i].revision;
         });
-        conv.updated = Date.now();
-
-        // 【重要调整 - 符合用户期望】不再物理删除 conv.messages 中的消息
-        // 聊天界面将保留完整历史对话（用户可以一直看到之前的内容）
-        // 仅依靠 buildMessagesForAPI 中的 summary 注入 + lastCovered 切片逻辑，
-        // 在实际发送给模型的 prompt 中移除已总结的原始消息。
-        // 这样既能控制上下文大小，又不会让聊天记录在界面上消失。
-
-        // 只重置增量渲染状态（因为可能插入了新摘要）
-        conv._lastRenderedVisibleCount = 0;
-
-        // 清理世界书缓存（因为消息结构虽然没变，但摘要增加了）
-        conv._wiCache = null;
-
-        // 保守重置世界书定时效果状态
-        if (conv._wiTimedEffects) {
-            conv._wiTimedEffects = {};
-        }
-
-        persistState();
-        if (onDone) onDone(null);
     });
+    if (alreadyCovered) { callback(null); return; }
+    var controller = new AbortController();
+    var task = { key: key, callbacks: [callback], controller: controller, done: false };
+    state._summaryTasks.set(conv.id, task);
+    var timeout = setTimeout(function() { controller.abort(); }, 90000);
+    function finish(err, summaryText, meta) {
+        if (task.done) return;
+        task.done = true;
+        clearTimeout(timeout);
+        if (state._summaryTasks.get(conv.id) === task) state._summaryTasks.delete(conv.id);
+        if (!err && controller.signal.aborted) err = new Error('Summary cancelled or timed out');
+        var current = new Map();
+        getSummaryCandidateMessages(conv).forEach(function(m) { current.set(m.id, m); });
+        if (!err && state.conversations && state.conversations[conv.id] !== conv) {
+            err = new Error('Conversation was removed or reloaded');
+        }
+        if (!err && sources.some(function(source) {
+            var m = current.get(source.id);
+            return !m || getSummaryMessageRevision(m) !== source.revision;
+        })) err = new Error('Summary sources changed during request');
+        if (!err && (!summaryText || !String(summaryText).trim())) err = new Error('Empty summary');
+        if (!err && !getValidSummaryCoverage({ messages: conv.messages, summaries: [{
+            text: summaryText, summaryVersion: 2, status: 'valid', sourceMessages: sources
+        }] }).summaries.length) err = new Error('Summary source order changed during request');
+        if (!err && meta && (meta.finishReason === 'length' || meta.finishReason === 'max_tokens')) {
+            err = new Error('Summary was truncated');
+        }
+        if (!err && meta && (meta.finishReason === 'content_filter' || meta.finishReason === 'tool_calls' ||
+            meta.finishReason === 'function_call')) err = new Error('Summary did not finish as text');
+        if (!err) {
+            var status = meta && meta.finishReason === 'stop' ? 'valid' : 'unverified';
+            if (!Array.isArray(conv.summaries)) conv.summaries = [];
+            if (status === 'valid') {
+                conv.summaries.forEach(function(old) {
+                    if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
+                        old.sourceMessages.some(function(source) {
+                            return sources.some(function(next) { return next.id === source.id; });
+                        })) old.status = 'superseded';
+                });
+            }
+            conv.summaries.push({
+                id: makeId(), text: String(summaryText).trim(), summaryVersion: 2,
+                status: status, sourceMessages: sources,
+                generatedWith: requestConfig,
+                created: Date.now()
+            });
+            conv.updated = Date.now();
+            conv._lastRenderedVisibleCount = 0;
+            conv._wiCache = null;
+            if (conv._wiTimedEffects) conv._wiTimedEffects = {};
+            persistState();
+        }
+        task.callbacks.forEach(function(done) { done(err || null); });
+    }
+    controller.signal.addEventListener('abort', function() {
+        finish(new Error('Summary cancelled or timed out'));
+    }, { once: true });
+    try { generateSummary(subset, finish, { signal: controller.signal }); }
+    catch (err) { finish(err); }
 }
 
 function triggerSummarization(turns) {
     var conv = getActiveConv();
     if (!conv) return;
-    var regularMsgs = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var regularMsgs = getSummaryCandidateMessages(conv);
     if (regularMsgs.length < 2) return; // need at least 2 messages to summarize
 
     turns = Math.min(turns, Math.floor(regularMsgs.length / 2));
@@ -24522,109 +25109,61 @@ function isUnderContextPressure(messageCount) {
     return messageCount > contextMax;
 }
 
-/**
- * 自动总结核心逻辑（修复版 - 批次大小现在会随阈值变化）
- *
- * 问题根因（已修复）：
- * - 原来 targetKeep ≈ threshold*0.65 + 小 buffer=2 ，触发条件很容易让 "本次要总结的条数" 刚好落在 <4 guard 上。
- * - 硬编码 if (toSummarize.length < 4) 导致无论用户把阈值设成 10 / 20 / 50 ，每次自动总结都只处理 4 条消息。
- * - 批次太小 + 频繁触发，体验很差。
- *
- * 新逻辑：
- * - 触发阈值更直接：当未总结的尾部长度超过 threshold 的一定比例 + 一个随阈值缩放的 minBatch 时才触发。
- * - minBatch 随用户阈值变化（小阈值给 6+，大阈值给更多），确保总结的“消息数量”不再固定为 4。
- * - 仍然会把尾部裁到合理的 targetKeep 附近，而不是一次吃太多。
- * - 兜底条件保留（用于中途改阈值场景）。
- */
+// Summarize the newest uncompressed text run; an image remains a boundary.
 function autoSummarize() {
     if (!state.settings.summaryEnabled) return;
-
     var conv = getActiveConv();
     if (!conv) return;
-
-    var allRegular = getConversationBubbleMessages(conv);
-    if (allRegular.length < 6) return;
-
+    var candidateSet = new Set(getSummaryCandidateMessages(conv));
+    var coveredIds = getValidSummaryCoverage(conv).coveredIds;
+    var awaitingConfirmation = new Set();
+    (conv.summaries || []).forEach(function(summary) {
+        if (summary.status !== 'unverified' || summary.summaryVersion !== 2 ||
+            !Array.isArray(summary.sourceMessages)) return;
+        summary.sourceMessages.forEach(function(source) {
+            var message = conv.messages.find(function(m) { return m && m.id === source.id; });
+            if (message && getSummaryMessageRevision(message) === source.revision) awaitingConfirmation.add(source.id);
+        });
+    });
     var threshold = state.settings.summaryThreshold || 12;
-
-    // === 主路径：只按未总结的真实对话气泡计数 ===
-    var lastCovered = getMaxSummaryCoveredEnd(conv.summaries || []);
-    var currentVisibleCount = Math.max(0, allRegular.length - lastCovered - 1);
-
-    // 目标：总结后保留的最近原始消息条数（随阈值缩放，但基数较低，确保批次大小会随阈值明显变化）
-    // 调低系数后，即使走 fallback 路径， batch ≈ threshold - targetKeep 也会是合理大小（而非固定4）
     var targetKeep = Math.max(4, Math.floor(threshold * 0.38));
-
-    // 最小总结批次大小：随阈值缩放（小阈值至少5-6条，大阈值给更多）
-    // 例如：阈值=10 → ~5-6；12→~6-7；20→~8-10；30→~12；50→~18+
-    var minSummarizeBatch = Math.max(5, Math.floor(threshold * 0.38));
-
-    var shouldSummarize = false;
-
-    // 主条件：未总结的真实对话气泡达到用户设置的阈值即触发。
-    if (currentVisibleCount >= threshold) {
-        shouldSummarize = true;
+    var run = [];
+    var selected = null;
+    function closeRun() {
+        if (!selected && run.length >= threshold) selected = run.slice();
+        run = [];
     }
-
-    if (!shouldSummarize) {
-        return;
-    }
-
-    // 计算本次要覆盖的结束位置：让未总结的尾部只剩下 targetKeep 条左右
-    var newCoveredEnd = allRegular.length - targetKeep - 1;
-
-    if (newCoveredEnd <= lastCovered) return;
-
-    var toSummarize = allRegular.slice(lastCovered + 1, newCoveredEnd + 1);
-
-    // 安全兜底（正常情况下因为触发条件 + 调参，长度会明显大于 4）
+    conv.messages.forEach(function(message) {
+        if (getSummaryMessageImages(message).length ||
+            (message && (coveredIds.has(message.id) || awaitingConfirmation.has(message.id)))) {
+            closeRun();
+        } else if (candidateSet.has(message)) {
+            run.push(message);
+        }
+    });
+    closeRun();
+    if (!selected) return;
+    var toSummarize = selected.slice(0, Math.max(0, selected.length - targetKeep));
     if (toSummarize.length < 5) return;
-
-    performSummarization(toSummarize, lastCovered + 1, newCoveredEnd, function(err) {
+    performSummarization(toSummarize, 0, toSummarize.length - 1, function(err) {
         if (err) {
-            console.warn('[autoSummarize]', err);
-            try {
-                alert('Summary error: ' + (err.message || err));
-            } catch (e) { /* ignore alert failures */ }
+            if (!/already running/.test(String(err.message || err))) console.warn('[autoSummarize]', err);
             return;
         }
         renderTokenBar();
     });
 }
 
-// 辅助函数：获取当前所有总结中最大的 coveredEnd
-function getMaxSummaryCoveredEnd(summaries) {
-    var max = -1;
-    if (!summaries || summaries.length === 0) return max;
-
-    summaries.forEach(function(s) {
-        if (typeof s.coveredEnd === 'number' && s.coveredEnd > max) {
-            max = s.coveredEnd;
-        }
-    });
-    return max;
-}
-
 function getConversationBubbleMessages(conv) {
-    if (!conv || !Array.isArray(conv.messages)) return [];
-    return conv.messages.filter(function(m) {
-        return m && m.role !== 'system';
-    });
+    return getSummaryCandidateMessages(conv);
 }
 
 function getContextBubbleMessages(conv) {
-    var bubbleMsgs = getConversationBubbleMessages(conv);
-    var lastCovered = getMaxSummaryCoveredEnd((conv && conv.summaries) || []);
-
-    if (lastCovered >= 0 && lastCovered < bubbleMsgs.length - 1) {
-        bubbleMsgs = bubbleMsgs.slice(lastCovered + 1);
-    }
-
+    var bubbleMsgs = getSummaryHistoryMessages(conv).filter(function(m) {
+        return m.role === 'user' || m.role === 'assistant';
+    });
     var max = (state.settings && state.settings.contextLength) || 20;
-    if (bubbleMsgs.length > max) {
-        bubbleMsgs = bubbleMsgs.slice(bubbleMsgs.length - max);
-    }
-
+    if (bubbleMsgs.length > max) bubbleMsgs = bubbleMsgs.slice(bubbleMsgs.length - max);
     return bubbleMsgs;
 }
 
@@ -24644,6 +25183,16 @@ function summaryRangeLabel(summary, currentMsgCount, options) {
     options = options || {};
     var start = summary && summary.coveredStart;
     var end = summary && summary.coveredEnd;
+    if (summary && summary.summaryVersion === 2 && Array.isArray(summary.sourceMessages) && options.conv) {
+        var candidates = getSummaryCandidateMessages(options.conv);
+        var positions = summary.sourceMessages.map(function(source) {
+            return candidates.findIndex(function(message) { return message.id === source.id; });
+        });
+        if (positions.length && positions.every(function(position) { return position >= 0; })) {
+            start = positions[0];
+            end = positions[positions.length - 1];
+        }
+    }
     var compressed = '历史摘要（已压缩）';
     if (typeof end === 'number' && Number.isFinite(end) && end > currentMsgCount + 50) return compressed;
     if (typeof start === 'number' && Number.isFinite(start) && typeof end === 'number' && Number.isFinite(end)) {
@@ -24679,7 +25228,12 @@ function buildSummaryCard(summary, currentMsgCount, options) {
     var date = new Date(createdAt);
     var dateText = isNaN(date.getTime()) ? '' : date.toLocaleString();
     var rangeText = summaryRangeLabel(summary, currentMsgCount, options);
-    meta.textContent = dateText ? (dateText + ' \u00b7 ' + rangeText) : rangeText;
+    var active = summary && options.validSummaryIds && options.validSummaryIds.has(summary.id);
+    var lang = state.settings && state.settings.lang;
+    var statusText = active ? '' : (summary && summary.status === 'superseded'
+        ? (lang === 'en' ? ' (replaced)' : '（已替换）')
+        : (lang === 'en' ? ' (unverified; original retained)' : '（未验证，不覆盖原文）'));
+    meta.textContent = (dateText ? dateText + ' \u00b7 ' : '') + rangeText + statusText;
 
     var actions = document.createElement('div');
     actions.className = 'flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all';
@@ -24688,6 +25242,14 @@ function buildSummaryCard(summary, currentMsgCount, options) {
     editBtn.setAttribute('data-edit-id', id);
     editBtn.title = t('summary_edit');
     editBtn.textContent = '\u270e';
+    if (summary && summary.status === 'unverified' && summary.summaryVersion === 2 &&
+        Array.isArray(summary.sourceMessages) && summary.sourceMessages.length) {
+        var confirmBtn = document.createElement('button');
+        confirmBtn.className = 'summary-confirm-btn text-[10px] text-amber-300 px-1';
+        confirmBtn.setAttribute('data-confirm-id', id);
+        confirmBtn.textContent = state.settings && state.settings.lang === 'en' ? 'Use' : '确认使用';
+        actions.appendChild(confirmBtn);
+    }
     var delBtn = document.createElement('button');
     delBtn.className = 'summary-del-btn w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs';
     delBtn.setAttribute('data-del-id', id);
@@ -24725,6 +25287,16 @@ function fillSummaryList(container, summaries, currentMsgCount, options) {
 
 function bindSummaryCardActions(container, options) {
     options = options || {};
+    container.querySelectorAll('.summary-confirm-btn').forEach(function(btn) {
+        btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            if (!confirmSummary(btn.getAttribute('data-confirm-id'))) {
+                alert(state.settings && state.settings.lang === 'en'
+                    ? 'Source messages changed; generate the summary again.'
+                    : '原消息已变化，请重新生成摘要。');
+            }
+        });
+    });
     container.querySelectorAll('.summary-edit-btn').forEach(function(btn) {
         btn.addEventListener('click', function(e) {
             e.stopPropagation();
@@ -24757,8 +25329,11 @@ function renderSummaryHistory() {
     var conv = getActiveConv();
     if (!conv || !dom.summaryHistoryList) return;
     var summaries = conv.summaries || [];
-    var currentMsgCount = (conv.messages || []).filter(function(m) { return m.role !== 'system'; }).length;
+    var currentMsgCount = getSummaryCandidateMessages(conv).length;
+    var validSummaryIds = new Set(getValidSummaryCoverage(conv).summaries.map(function(item) { return item.summary.id; }));
     fillSummaryList(dom.summaryHistoryList, summaries, currentMsgCount, {
+        conv: conv,
+        validSummaryIds: validSummaryIds,
         emptyClass: 'text-sm text-zinc-500 text-center py-12',
         cardClass: 'glass rounded-xl p-4 group',
         headerClass: 'flex items-center justify-between mb-2'
@@ -24770,8 +25345,11 @@ function renderSummaryManagerList() {
     var conv = getActiveConv();
     if (!conv || !dom.summaryManagerList) return;
     var summaries = conv.summaries || [];
-    var currentMsgCount = (conv.messages || []).filter(function(m) { return m.role !== 'system'; }).length;
+    var currentMsgCount = getSummaryCandidateMessages(conv).length;
+    var validSummaryIds = new Set(getValidSummaryCoverage(conv).summaries.map(function(item) { return item.summary.id; }));
     fillSummaryList(dom.summaryManagerList, summaries, currentMsgCount, {
+        conv: conv,
+        validSummaryIds: validSummaryIds,
         emptyClass: 'text-sm text-zinc-500 text-center py-8',
         cardClass: 'glass rounded-xl p-3 group',
         headerClass: 'flex items-center justify-between mb-1.5',
@@ -24833,7 +25411,7 @@ function previewCustomRange() {
     var conv = getActiveConv();
     if (!conv) return;
 
-    var regularMsgs = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var regularMsgs = getSummaryCandidateMessages(conv);
     var start = parseInt(dom.rangeStart.value) || 1;
     var end = parseInt(dom.rangeEnd.value) || 2;
 
@@ -24866,7 +25444,7 @@ function doGenerateSummary() {
     var conv = getActiveConv();
     if (!conv || !dom.summaryGenerateBtn) return;
 
-    var regularMsgs = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var regularMsgs = getSummaryCandidateMessages(conv);
     if (regularMsgs.length < 2) {
         alert(t('nothing_to_archive'));
         return;
@@ -24930,7 +25508,7 @@ function doGenerateSummary() {
 function openSummaryManager() {
     var conv = getActiveConv();
     if (!conv) return;
-    var regularMsgs = conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var regularMsgs = getSummaryCandidateMessages(conv);
     if (regularMsgs.length < 2) { alert(t('nothing_to_archive')); return; }
 
     // 默认进入“最近 N 轮”模式
@@ -24951,6 +25529,7 @@ function openSummaryManager() {
     applySummaryPromptStyleUi(state.settings && state.settings.summaryPromptStyle);
 
     renderSummaryManagerList();
+    dom.summaryManagerModal.dataset.convId = conv.id;
     dom.summaryManagerModal.classList.remove('hidden');
 }
 
@@ -28600,7 +29179,7 @@ function cacheDom() {
         'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
-        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
+        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
@@ -28608,7 +29187,7 @@ function cacheDom() {
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
-        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','copyPromptBtn','promptStageMainBtn','promptStageSecondBtn',
+        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
         'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','libraryMessageSearchBtn','chatMessageSearchBtn','messageSearchDialog','messageSearchTitle','messageSearchCloseBtn','messageSearchInput','messageSearchMeta','messageSearchEmpty','messageSearchList','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
@@ -34767,6 +35346,10 @@ function restoreResponseUserVersion(conv, assistantMsg, responseVersion) {
     if (targetIndex < 0) return null;
 
     var changed = userMsg.activeUserVersion !== targetIndex || userMsg.content !== versions[targetIndex].content;
+    if (changed) {
+        userMsg.summaryRevision = (Number(userMsg.summaryRevision) || 0) + 1;
+        invalidateSummariesForMessage(conv, userMsg);
+    }
     userMsg.activeUserVersion = targetIndex;
     userMsg.content = versions[targetIndex].content;
     if (versions.length > 1 && !userMsg.editedAt) {
@@ -34834,6 +35417,8 @@ function switchResponseVersion(actualIdx, versionIdx) {
     if (versionIdx < 0 || versionIdx >= versions.length || versionIdx === msg.activeResponseVersion) return;
 
     var stableId = msg.id;
+    var summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+    invalidateSummariesForMessage(conv, msg);
     var selected = versions[versionIdx];
     var restoredUser = restoreResponseUserVersion(conv, msg, selected);
     if (msg.stage !== 'second') removeLinkedSecondStageMessages(conv, msg);
@@ -34844,6 +35429,7 @@ function switchResponseVersion(actualIdx, versionIdx) {
     msg.id = stableId;
     msg.responseVersions = versions;
     msg.activeResponseVersion = versionIdx;
+    msg.summaryRevision = summaryRevision;
 
     if (msg.stage !== 'second' && Array.isArray(selected.linkedMessages) && selected.linkedMessages.length) {
         var parentIdx = conv.messages.indexOf(msg);
@@ -34931,6 +35517,7 @@ function deleteMessage(actualIdx) {
         }
         conv.messages.splice(actualIdx, 1);
     }
+    markStaleSummaries(conv);
     conv.updated = Date.now();
     if (conv) {
         conv._wiCache = null;
@@ -35013,7 +35600,7 @@ function continueMessage(actualIdx) {
     var start = function() {
         var messages;
         try {
-            messages = buildMessagesForContinue();
+            messages = preparePromptAssembly('continue').messages;
         } catch (err) {
             console.error('buildMessagesForContinue failed:', err);
             state.isGenerating = false;
@@ -35613,14 +36200,9 @@ function prepareUserEditRegeneration(conv, userMsg, actualIdx) {
 }
 
 function invalidateConversationAfterUserEdit(conv, actualIdx) {
-    var bubbleIndex = conv.messages.slice(0, actualIdx + 1).filter(function(item) {
-        return item && item.role !== 'system';
-    }).length - 1;
-    if (Array.isArray(conv.summaries)) {
-        conv.summaries = conv.summaries.filter(function(summary) {
-            return typeof summary.coveredEnd === 'number' && summary.coveredEnd < bubbleIndex;
-        });
-    }
+    // Keep summary text for review. Source IDs and revisions decide whether it
+    // can still replace any original messages after an edit or regeneration.
+    markStaleSummaries(conv);
     conv._wiCache = null;
     conv._wiBudgetWarning = false;
     conv._wiTimedEffects = {};
@@ -35773,6 +36355,8 @@ function editMessage(actualIdx, triggerBtn) {
             }
 
             selectOrCreateUserVersion(conv, msg, newVal);
+            msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+            invalidateSummariesForMessage(conv, msg);
             prepareUserEditRegeneration(conv, msg, actualIdx);
             invalidateConversationAfterUserEdit(conv, actualIdx);
             conv.updated = Date.now();
@@ -35782,6 +36366,8 @@ function editMessage(actualIdx, triggerBtn) {
 
         msg.content = newVal;
         msg.editedAt = Date.now();
+        msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+        invalidateSummariesForMessage(conv, msg);
         if (conv.mvu) rebuildMvuSnapshots(conv);
         syncActiveResponseVersion(conv, msg);
         conv.updated = Date.now();
@@ -35838,7 +36424,7 @@ function buildMessagesForImpersonate(hint) {
             : (state.settings.lang === 'zh-TW' ? '使用者提示（不要原樣照抄，除非它已經是 {{user}} 的口吻）：\n' : '用户提示（不要原样照抄，除非它已经是 {{user}} 的口吻）：\n')) + String(hint).trim();
         instruction = replacePlaceholders(instruction, charName, userName, { conv: conv });
     }
-    messages.push({ role: 'system', content: instruction });
+    messages.push({ role: 'system', content: instruction, _otSource: 'impersonateInstruction' });
     return messages;
 }
 
@@ -36220,7 +36806,7 @@ function impersonateUser() {
     var start = function() {
         var messages;
         try {
-            messages = buildMessagesForImpersonate(hint);
+            messages = preparePromptAssembly('impersonate', { hint: hint }).messages;
         } catch (err) {
             state.isGenerating = false;
             appStore.notify('isGenerating');
@@ -36823,6 +37409,7 @@ function bindEvents() {
         if (dom.saveApiKey) dom.saveApiKey.checked = !!state.settings.saveApiKey;
         if (dom.ollamaCompatMode) dom.ollamaCompatMode.checked = !!state.settings.ollamaCompatMode;
         dom.modelName.value = state.settings.model;
+        if (dom.promptContextCapacity) dom.promptContextCapacity.value = Number(state.settings.promptContextCapacity) || 0;
         // 若本会话已拉过同 Endpoint+Key 的模型列表，恢复 select；否则只保留自定义占位
         try {
             var epNow = (state.settings.apiEndpoint || '').trim();
@@ -37285,6 +37872,7 @@ function bindEvents() {
         state.settings.saveApiKey = dom.saveApiKey ? !!dom.saveApiKey.checked : false;
         state.settings.ollamaCompatMode = dom.ollamaCompatMode ? !!dom.ollamaCompatMode.checked : false;
         state.settings.model = dom.modelName.value.trim() || 'gpt-4o';
+        if (dom.promptContextCapacity) state.settings.promptContextCapacity = Math.max(0, parseInt(dom.promptContextCapacity.value, 10) || 0);
         ensureTtsSettings();
         if (dom.ttsEnabled) state.settings.ttsEnabled = !!dom.ttsEnabled.checked;
         if (dom.ttsProvider) state.settings.ttsProvider = dom.ttsProvider.value === 'fish' ? 'fish' : 'openai';
@@ -37734,6 +38322,7 @@ function bindEvents() {
 
     // Prompt viewer
     var currentPromptViewerStage = 'main';
+    var currentPromptViewerMode = 'next';
 
     function setPromptStageButtons(stage) {
         currentPromptViewerStage = stage || 'main';
@@ -37758,30 +38347,111 @@ function bindEvents() {
         return null;
     }
 
+    function setPromptViewMode(mode) {
+        currentPromptViewerMode = mode === 'actual' ? 'actual' : 'next';
+        var active = ['bg-amber-500/20', 'text-amber-300', 'border-amber-500/20'];
+        var inactive = ['bg-white/5', 'text-zinc-400', 'border-white/10'];
+        [
+            { btn: dom.promptViewNextBtn, mode: 'next' },
+            { btn: dom.promptViewActualBtn, mode: 'actual' }
+        ].forEach(function(item) {
+            if (!item.btn) return;
+            item.btn.classList.remove.apply(item.btn.classList, active.concat(inactive));
+            item.btn.classList.add.apply(item.btn.classList, item.mode === currentPromptViewerMode ? active : inactive);
+        });
+    }
+
+    function formatPromptDiagnostics(diagnostics, capacity, kind) {
+        var windowInfo = diagnostics.historyWindow || {};
+        var lines = [];
+        if (kind !== 'second') lines.push('历史条数窗口：' + (windowInfo.included || 0) + '/' +
+            (windowInfo.available || 0) + ' 条进入请求，上限 ' + (windowInfo.limit || 0) + ' 条');
+        else lines.push('第二阶段使用独立上下文设置。');
+        lines.push('请求规模：' + diagnostics.messageCount + ' 条消息，约 ' + diagnostics.estimatedTokens + ' token（估算）');
+        Object.keys(diagnostics.sources || {}).forEach(function(source) {
+            var item = diagnostics.sources[source];
+            lines.push(source + '：' + item.messages + ' 条，约 ' + item.estimatedTokens + ' token');
+        });
+        if (diagnostics.worldInfo && diagnostics.worldInfo.length) {
+            var reasons = {};
+            diagnostics.worldInfo.forEach(function(item) {
+                var reason = item.reason || 'unknown';
+                reasons[reason] = (reasons[reason] || 0) + 1;
+            });
+            lines.push('世界书激活：' + Object.keys(reasons).map(function(reason) {
+                return reason + ' ' + reasons[reason];
+            }).join('，'));
+        }
+        if (capacity) {
+            lines.push('配置容量：' + capacity.limit + ' token；输出预留 ' + capacity.outputReserve +
+                '，安全余量 ' + capacity.safetyMargin +
+                (capacity.possibleOverflow ? '；可能超限，请调整条数或设置' : '；估算未超限'));
+        } else {
+            lines.push('模型容量未知；估算只供参考，不按 token 自动裁剪。');
+        }
+        return lines.concat(diagnostics.warnings || []).join('\n');
+    }
+
     function refreshPromptViewer() {
         try {
-            var messages;
+            if (currentPromptViewerMode === 'actual') {
+                var actual = lastActualPromptRequest;
+                if (!actual) {
+                    dom.promptViewerDiagnostics.textContent = '本次打开页面后尚无实际请求。';
+                    dom.promptViewerContent.textContent = '';
+                    return;
+                }
+                var actualMessages = actual.payload.messages || [];
+                var actualDiagnostics = OpenTavernPromptPhase2.analyzePromptMessages(actualMessages);
+                var actualHeader = '发送时间：' + new Date(actual.at).toLocaleString() +
+                    '；模型：' + (actual.payload.model || '') + '；端点：' + actual.endpoint +
+                    '；' + (actual.attempt === 'fallback' ? '非流式降级' : '首次请求');
+                var comparison = '';
+                if (actual.kind === 'chat' && actual.convId === state.activeConvId) {
+                    var nextPlan = preparePromptAssembly(currentPromptViewerStage === 'second' ? 'second' : 'normal', {
+                        firstStageMessage: findLatestMainAssistantMessage(getActiveConv())
+                    });
+                    var nextMessages = nextPlan.messages;
+                    if (state.settings.sillyTavernPreset && state.settings.sillyTavernPreset.squashSystemMessages) nextMessages = squashConsecutiveSystemMessages(nextMessages);
+                    if (shouldUseOllamaCompat(state.settings.apiEndpoint)) nextMessages = normalizeMessagesForOllamaCompatibility(nextMessages);
+                    nextMessages = stripInternalMessageMetadata(nextMessages);
+                    var diff = OpenTavernPromptPhase2.comparePromptMessages(actualMessages, nextMessages);
+                    comparison = '\n与当前预览不同的消息位置：' +
+                        (diff.changedPositions.length ? diff.changedPositions.join(', ') : '无');
+                }
+                dom.promptViewerDiagnostics.textContent = actualHeader + '\n' +
+                    '实际载荷：' + actualDiagnostics.messageCount + ' 条消息，约 ' +
+                    actualDiagnostics.estimatedTokens + ' token（估算）' + comparison +
+                    '\n提示词可能包含私密聊天；此记录只保存在当前页面内存中。';
+                dom.promptViewerContent.textContent = formatPromptMessages(actualMessages);
+                return;
+            }
+            var plan;
             if (currentPromptViewerStage === 'second') {
                 var conv = getActiveConv();
-                var latestMain = findLatestMainAssistantMessage(conv);
-                messages = buildMessagesForSecondStage(latestMain);
+                plan = preparePromptAssembly('second', { firstStageMessage: findLatestMainAssistantMessage(conv) });
             } else {
-                messages = buildMessagesForAPI();
+                plan = preparePromptAssembly('normal');
             }
-            var text = formatPromptMessages(messages);
-            dom.promptViewerContent.textContent = text || t('no_messages_to_send');
+            dom.promptViewerDiagnostics.textContent = formatPromptDiagnostics(plan.diagnostics, plan.capacity, plan.kind) +
+                '\n此处为下一次请求预览；最终适配后的载荷请查看“上次实际发送”。';
+            dom.promptViewerContent.textContent = formatPromptMessages(plan.messages) || t('no_messages_to_send');
         } catch (err) {
             console.error('showFullPrompt error:', err);
-            alert('无法生成提示词预览：' + (err.message || err));
+            dom.promptViewerDiagnostics.textContent = '无法生成提示词预览：' + (err.message || err);
+            dom.promptViewerContent.textContent = '';
         }
     }
 
     function showFullPrompt() {
         setPromptStageButtons('main');
+        setPromptViewMode('next');
         refreshPromptViewer();
         dom.promptViewerModal.classList.remove('hidden');
     }
     dom.viewPromptBtn.addEventListener('click', showFullPrompt);
+    if (dom.promptViewNextBtn) dom.promptViewNextBtn.addEventListener('click', function() { setPromptViewMode('next'); refreshPromptViewer(); });
+    if (dom.promptViewActualBtn) dom.promptViewActualBtn.addEventListener('click', function() { setPromptViewMode('actual'); refreshPromptViewer(); });
     if (dom.promptStageMainBtn) dom.promptStageMainBtn.addEventListener('click', function() {
         setPromptStageButtons('main');
         refreshPromptViewer();
@@ -37884,11 +38554,13 @@ function bindEvents() {
     // 总结管理器内部事件绑定（只绑定一次）
     if (dom.summaryManagerCloseBtn) {
         dom.summaryManagerCloseBtn.addEventListener('click', function() {
+            cancelSummarization(dom.summaryManagerModal.dataset.convId);
             dom.summaryManagerModal.classList.add('hidden');
         });
     }
     if (dom.summaryManagerBackdrop) {
         dom.summaryManagerBackdrop.addEventListener('click', function() {
+            cancelSummarization(dom.summaryManagerModal.dataset.convId);
             dom.summaryManagerModal.classList.add('hidden');
         });
     }

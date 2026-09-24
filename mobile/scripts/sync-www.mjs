@@ -11,6 +11,7 @@ import {
 import { createHash } from 'node:crypto';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import '../../scripts/build-single-html.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const mobileRoot = join(scriptDir, '..');

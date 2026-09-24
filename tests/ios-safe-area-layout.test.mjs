@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,18 +25,51 @@ assert.doesNotMatch(columnCss, /padding-bottom:\s*var\(--safe-bottom\)/, 'Main c
 assert.match(source, /#chatView \.ot-composer \{[\s\S]*?padding-bottom:\s*calc\(0\.75rem \+ var\(--safe-bottom\)\)/);
 assert.match(source, /class="ot-composer /);
 assert.match(source, /function updateAppHeight\(/);
-assert.match(source, /var h = window\.innerHeight/);
-assert.doesNotMatch(source, /visualViewport\.height/);
-assert.doesNotMatch(source, /html\.keyboard-open/);
-assert.doesNotMatch(source, /function restoreClosedAppViewport\(/);
-assert.doesNotMatch(source, /--app-top/);
+assert.match(source, /html\.keyboard-open #chatView \.ot-composer/);
+assert.match(source, /function restoreClosedAppViewport\(/);
 
 const heightFn = source.slice(
     source.indexOf('function updateAppHeight()'),
     source.indexOf('// ==================== WebGL Background ====================')
 );
-assert.match(heightFn, /window\.innerHeight/);
-assert.doesNotMatch(heightFn, /visualViewport/);
+assert.match(heightFn, /readAppViewportSize\(\)/);
+assert.match(heightFn, /focused && inset > 80/);
+assert.match(heightFn, /applyAppViewport\(inner, 0, 0, false\)/);
+
+const styles = new Map();
+const classes = new Set();
+const textarea = { tagName: 'TEXTAREA' };
+const body = {};
+const document = {
+    body,
+    documentElement: {
+        style: { setProperty: (name, value) => styles.set(name, value) },
+        classList: { toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name) }
+    },
+    activeElement: body
+};
+const window = {
+    innerHeight: 800,
+    visualViewport: { height: 500, offsetTop: 12, offsetLeft: 0 },
+    scrollX: 0,
+    scrollY: 0
+};
+const context = { document, window, isFinite, Math, Number, lastClosedAppHeight: 800 };
+vm.createContext(context);
+const viewportStart = source.indexOf('function isAppEditableFocus()');
+vm.runInContext(source.slice(viewportStart, source.indexOf('function onAppEditableFocus()', viewportStart)), context);
+context.updateAppHeight();
+assert.equal(styles.get('--app-height'), '800px', 'Idle viewport keeps the layout height');
+assert.equal(classes.has('keyboard-open'), false);
+document.activeElement = textarea;
+context.updateAppHeight();
+assert.equal(styles.get('--app-height'), '500px', 'Focused composer follows keyboard viewport');
+assert.equal(styles.get('--app-top'), '12px');
+assert.equal(classes.has('keyboard-open'), true);
+document.activeElement = body;
+context.restoreClosedAppViewport();
+assert.equal(styles.get('--app-height'), '800px', 'Closing keyboard restores layout height');
+assert.equal(classes.has('keyboard-open'), false);
 
 const shaderStart = source.indexOf('// ==================== WebGL Background ====================');
 assert.ok(source.indexOf('function updateAppHeight()') < shaderStart, 'Viewport height must update even when WebGL fails');

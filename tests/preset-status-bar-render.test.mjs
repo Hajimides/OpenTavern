@@ -76,7 +76,7 @@ vm.runInContext(source.slice(placementStart, placementEnd), vmContext);
 ].forEach(name => vm.runInContext(extractFunction(name), vmContext));
 
 function loadPresetRegex(fileName) {
-    const data = JSON.parse(fs.readFileSync(path.join(root, fileName), 'utf8'));
+    const data = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'fixtures', fileName), 'utf8'));
     return {
         name: fileName,
         regexScripts: data.extensions.regex_scripts,
@@ -84,8 +84,8 @@ function loadPresetRegex(fileName) {
     };
 }
 
-const dual = loadPresetRegex('双人成行v10.0—青云上 (1) (1).json');
-const fox = loadPresetRegex('[主预设] V19.1 狐神抚 · 毓忻-輕量版.json');
+const dual = loadPresetRegex('status-panel-preset.json');
+const fox = loadPresetRegex('selection-panel-preset.json');
 
 vmContext.state.settings.sillyTavernPreset = dual;
 const panelRaw = '她抬起头。\n\n<状态面板>\n<诗词意境>床前明月光</诗词意境>\n<当前播放>晴天</当前播放>\n</状态面板>';

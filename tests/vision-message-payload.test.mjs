@@ -32,7 +32,7 @@ assert.doesNotMatch(source, /id="showImpersonateBtn"/);
 assert.doesNotMatch(extractFunction('defaultSettings'), /showImpersonateBtn/);
 assert.match(source, /id="composerPlusBtn"/);
 assert.match(source, /function sendMessage\(\)[\s\S]{0,800}pendingComposerImages/);
-assert.match(source, /return applyUserImagesToApiMessages\(apiMessages, 4\)/);
+assert.match(source, /var finalMessages = applyUserImagesToApiMessages\(apiMessages, 4\)/);
 
 const context = {
     t: function (key) {

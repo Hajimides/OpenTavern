@@ -151,6 +151,8 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'getFrontendPinnedCardScripts',
     'resolveCharacterCardPayload',
     'importCharacterCard',
+    'normalizeCharacterDepthPrompt',
+    'mapSillyTavernNoteRole',
     'canonicalizeCommunityCardNewlines',
     'canonicalizeStatusPlaceholders',
     'unwrapCommunityCardMarkup',

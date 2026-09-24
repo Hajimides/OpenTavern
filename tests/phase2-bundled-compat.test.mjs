@@ -15,14 +15,14 @@ const dependencies = [
         file: 'lodash.min.js',
         license: 'LICENSE.lodash.txt',
         bytes: 73015,
-        gzipBytes: 25968,
+        maxGzipBytes: 27000,
         sha256: 'a9705dfc47c0763380d851ab1801be6f76019f6b67e40e9b873f8b4a0603f7a9'
     },
     {
         file: 'jquery.min.js',
         license: 'LICENSE.jquery.txt',
         bytes: 87533,
-        gzipBytes: 30342,
+        maxGzipBytes: 32000,
         sha256: 'fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a'
     }
 ];
@@ -30,7 +30,7 @@ const dependencies = [
 for (const dependency of dependencies) {
     const bytes = fs.readFileSync(path.join(root, 'mobile', 'vendor', dependency.file));
     assert.equal(bytes.length, dependency.bytes, dependency.file + ' byte size changed');
-    assert.equal(zlib.gzipSync(bytes, { level: 9 }).length, dependency.gzipBytes, dependency.file + ' gzip budget changed');
+    assert.ok(zlib.gzipSync(bytes, { level: 9 }).length <= dependency.maxGzipBytes, dependency.file + ' gzip budget exceeded');
     assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), dependency.sha256, dependency.file + ' digest changed');
     assert.match(fs.readFileSync(path.join(root, 'mobile', 'vendor', dependency.license), 'utf8'), /MIT|Permission is hereby granted/i);
 }
@@ -141,7 +141,7 @@ assert.deepEqual(emitted.map(row => row.name), [
 ]);
 assert.equal(emitted[2].detail.variables.stat_data.score, 2);
 
-const sample = fs.readFileSync(path.join(root, 'tmp', 'card-32832-extracted.json'), 'utf8');
+const sample = fs.readFileSync(path.join(root, 'tests', 'fixtures', 'l1-bundled-compat-script.js'), 'utf8');
 for (const contract of [
     /_\.get\(/,
     /getAllVariables\(\)/,

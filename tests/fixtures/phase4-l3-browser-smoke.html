@@ -31,7 +31,9 @@
                 var source = '<!doctype html><html><head></head><body>L3 smoke<script>(async function(){' +
                     'var checks={};' +
                     'checks.opaqueOrigin=location.origin==="null";' +
-                    'try{void parent.document.body;checks.parentBlocked=false;}catch(_){checks.parentBlocked=true;}' +
+                    // Literal parent.document is rewritten to a local compatibility shim.
+                    // Bracket access probes the actual cross-origin parent boundary.
+                    'try{void parent["document"].body;checks.parentBlocked=false;}catch(_){checks.parentBlocked=true;}' +
                     'checks.noNative=typeof OpenTavernNative==="undefined"&&typeof OpenTavernNativeTransport==="undefined";' +
                     'var response=await fetch("' + targetOrigin + '/l3-runtime/test-endpoint.json?secret=not-audited");' +
                     'var payload=await response.json();checks.allowedFetch=response.ok&&payload.phase===4;' +

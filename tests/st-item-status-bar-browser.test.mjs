@@ -82,8 +82,18 @@ try {
     await page.locator('#myCardsGrid').getByText('导入角色卡', { exact: true }).click();
     await page.locator('#importModal:not(.hidden)').waitFor({ timeout: 8000 });
     await page.locator('#importFileInput').setInputFiles(path.join(root, 'tests', 'fixtures', 'st-item-status-bar-card.json'));
-    await dismissGlassDialogs(page, 6);
+    for (let i = 0; i < 6; i++) {
+        await page.waitForFunction(() => {
+            const grid = document.getElementById('myCardsGrid');
+            const dialog = document.getElementById('appDialogModal');
+            return !!(grid && /StatusBar Chip/.test(grid.textContent || '')) ||
+                !!(dialog && !dialog.classList.contains('hidden'));
+        }, null, { timeout: 15000 });
+        if (await page.locator('#myCardsGrid').getByText('StatusBar Chip', { exact: false }).count()) break;
+        await dismissGlassDialogs(page, 1);
+    }
 
+    await page.locator('#tabMy').click();
     await page.locator('#myCardsGrid').getByText('StatusBar Chip', { exact: false }).first().waitFor({ state: 'visible', timeout: 15000 });
     await page.locator('#myCardsGrid').getByText('StatusBar Chip', { exact: false }).first().click();
     await page.waitForSelector('#chatView:not(.hidden)', { timeout: 10000 });

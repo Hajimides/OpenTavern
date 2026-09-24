@@ -174,6 +174,7 @@ vm.createContext(context);
     'isSillyTavernMainPromptOrderEnabled',
     'buildRegexScriptPattern',
     'defaultSillyTavernPreset',
+    'normalizeSummaryPromptStyle',
     'normalizePromptRole',
     'normalizeSillyTavernMarkerId',
     'isSillyTavernDynamicMarker',

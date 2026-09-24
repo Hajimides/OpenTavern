@@ -117,6 +117,7 @@ vm.createContext(context);
     'resolveSillyTavernCharacterFieldOwner',
     'resolveSillyTavernCharacterPromptText',
     'defaultSillyTavernPreset',
+    'normalizeSummaryPromptStyle',
     'normalizePromptRole',
     'normalizeSillyTavernMarkerId',
     'isSillyTavernDynamicMarker',

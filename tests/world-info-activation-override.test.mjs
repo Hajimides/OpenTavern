@@ -44,6 +44,7 @@ const context = {
     entryMatchesSecondary: function() { return true; },
     passesCharacterFilter: function() { return true; },
     passesProbability: function() { return true; },
+    getConversationMessageCount: function(conv) { return (conv.messages || []).filter(function(m) { return m.role === 'user'; }).length; },
     processTimedEffects: function(conv, activated) { return activated; },
     applyWorldInfoBudget: function(entries) { return { entries: entries, trimmed: false }; },
     getActiveConv: function() { return context._activeConv; }

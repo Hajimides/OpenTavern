@@ -50,6 +50,10 @@
 - 尽量遵循现有代码风格。
 - 被接受的代码贡献通过入站贡献授权并入根目录 [LICENSE](LICENSE)（这**不**等于授权其他用户自由 fork 并修改整库）。
 
+### 运行测试
+
+使用 Node `26.8.1`（见 `.nvmrc`），运行 `npm ci` 和 `npm run test:core`。安装 Chromium（`npx playwright install chromium`）后运行 `npm run test:browser:core` 验证主要浏览器流程。现有浏览器测试使用固定本地端口，因此串行执行。`npm run test:community` 在缺少可选的 `sqk/` 社区样本时会明确显示跳过。完整命令与样本限制见[阶段 0 基线](docs/phase0-test-baseline.md)。
+
 ## Pull Request 提交规范
 
 - 尽量保持 PR 小而专注。
