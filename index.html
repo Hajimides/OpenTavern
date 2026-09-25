@@ -4904,7 +4904,7 @@ body.theme-momotalk .continue-btn:hover {
         </div>
 
         <div class="mt-4 pt-3 border-t border-white/10 text-[11px] text-zinc-500 px-1" data-i18n="group_mention_hint">
-            选择后在输入栏左侧显示指定角色气泡（不可编辑），本轮将由该角色回复
+            选择后在输入栏左侧显示指定角色气泡（不可编辑），后续回复由该角色负责，直到再次指定
         </div>
     </div>
 </div>
@@ -7037,7 +7037,7 @@ var i18n = {
         // Group Chat @ Mention Feature
         mention_button_title: '提及角色 (@)',
         group_mention_title: '选择要提及的角色',
-        group_mention_hint: '选择后将在输入栏左侧显示指定角色（气泡），本轮回复将由该角色驱动',
+        group_mention_hint: '选择后将在输入栏左侧显示指定角色（气泡）；后续回复由该角色负责，直到再次指定',
         group_mention_no_group: '当前不是群组聊天',
         group_mention_insert: '指定 @',
         conversation_characters_title: '管理对话角色',
@@ -8513,7 +8513,7 @@ var i18n = {
         // Group Chat @ Mention Feature
         mention_button_title: 'Mention Character (@)',
         group_mention_title: 'Select Character to Mention',
-        group_mention_hint: 'After selection a pill will appear left of the input (non-editable). This turn will be driven by the selected character.',
+        group_mention_hint: 'A non-editable pill appears beside the input. The selected character keeps replying until you choose another.',
         group_mention_no_group: 'Not currently in a group chat',
         group_mention_insert: 'Mention @',
         conversation_characters_title: 'Manage Conversation Characters',
@@ -13892,8 +13892,12 @@ function normalizeConversation(conv, options) {
                     return member.character.name;
                 }).join(' + ');
             }
-            if (!conv.group.replyStrategy) conv.group.replyStrategy = 'list_order';
+            if (!conv.group.replyStrategy || conv.group.replyStrategy === 'list_order') conv.group.replyStrategy = 'sticky';
             if (!conv.group.generationMode) conv.group.generationMode = 'switch';
+            var hadActiveSpeaker = !!String(conv.group.activeSpeakerName || '').trim();
+            var activeSpeaker = getActiveGroupSpeaker(conv);
+            conv.group.activeSpeakerName = activeSpeaker ? activeSpeaker.name : '';
+            if (!hadActiveSpeaker && activeSpeaker) conv._nextGroupSpeaker = activeSpeaker;
         }
     }
 
@@ -13986,7 +13990,8 @@ function setConversationCharacters(conv, characters) {
                     addedAt: oldMember && oldMember.addedAt ? oldMember.addedAt : Date.now()
                 };
             }),
-            replyStrategy: oldGroup.replyStrategy || 'list_order',
+            replyStrategy: 'sticky',
+            activeSpeakerName: oldGroup.activeSpeakerName || '',
             generationMode: oldGroup.generationMode || 'switch',
             mergeIncludeMuted: !!oldGroup.mergeIncludeMuted,
             scenarioOverride: oldGroup.scenarioOverride || null,
@@ -14105,30 +14110,37 @@ function showConversationCharactersManager() {
 }
 
 // ===== 群组聊天消息渲染辅助 =====
-function getNextGroupSpeaker(conv) {
+function findAvailableGroupSpeaker(conv, speaker) {
     if (!isGroupChat(conv)) return null;
-
+    var name = typeof speaker === 'string' ? speaker : (speaker && speaker.name);
+    var key = String(name || '').trim().toLowerCase();
+    if (!key) return null;
     const members = getGroupMembers(conv).filter(m => !m.muted);
-    if (members.length === 0) return null;
+    var member = members.find(m => m.character && String(m.character.name || '').trim().toLowerCase() === key);
+    return member ? member.character : null;
+}
 
-    // 找到最后一条 assistant 消息的 speaker
-    const lastAssistant = [...(conv.messages || [])].reverse().find(m =>
-        m.role === 'assistant' && m.speaker
-    );
-
-    let lastIndex = -1;
-    if (lastAssistant && lastAssistant.speaker) {
-        const sp = lastAssistant.speaker;
-        lastIndex = members.findIndex(m => m.character.name === sp);
-        if (lastIndex === -1) {
-            const lower = sp.toLowerCase();
-            lastIndex = members.findIndex(m => (m.character.name || '').toLowerCase() === lower);
-        }
+function getActiveGroupSpeaker(conv) {
+    if (!isGroupChat(conv)) return null;
+    var members = getGroupMembers(conv).filter(m => !m.muted && m.character);
+    if (!members.length) return null;
+    var storedName = String(conv.group.activeSpeakerName || '').trim();
+    var stored = findAvailableGroupSpeaker(conv, storedName);
+    if (stored) return stored;
+    if (!storedName) {
+        var lastAssistant = [...(conv.messages || [])].reverse().find(m =>
+            m && m.role === 'assistant' && m.stage !== 'second' && m.speaker && findAvailableGroupSpeaker(conv, m.speaker)
+        );
+        if (lastAssistant) return findAvailableGroupSpeaker(conv, lastAssistant.speaker);
     }
+    return members[0].character;
+}
 
-    // 下一个（循环）
-    const nextIndex = (lastIndex + 1) % members.length;
-    return members[nextIndex] ? members[nextIndex].character : members[0].character;
+function setActiveGroupSpeaker(conv, speaker) {
+    if (!isGroupChat(conv)) return null;
+    var selected = findAvailableGroupSpeaker(conv, speaker) || getActiveGroupSpeaker(conv);
+    conv.group.activeSpeakerName = selected ? selected.name : '';
+    return selected;
 }
 
 function getMessageSenderName(msg, conv) {
@@ -14216,13 +14228,8 @@ function renderAssistantNameAndAvatarHtml(senderName, character) {
 function getCurrentSpeakerCharacter(conv) {
     if (!isGroupChat(conv)) return conv.character;
 
-    // 最高优先级：本次生成前已经明确决定的发言者（sendMessage 里设置的）
-    if (conv._nextGroupSpeaker) {
-        return conv._nextGroupSpeaker;
-    }
-
-    // 没有预设时，主动计算“现在该谁说”（List Order）
-    return getNextGroupSpeaker(conv);
+    // Regeneration and continuation can temporarily use another speaker.
+    return findAvailableGroupSpeaker(conv, conv._nextGroupSpeaker) || getActiveGroupSpeaker(conv);
 }
 
 // 获取当前正在生成（或即将生成）的发言者名字（优先用于消息附加和流式UI显示）
@@ -14231,12 +14238,7 @@ function getCurrentGeneratingSpeakerName(conv) {
         return conv.character ? conv.character.name : t('sender_assistant');
     }
 
-    if (conv._nextGroupSpeaker) {
-        return conv._nextGroupSpeaker.name;
-    }
-
-    // 兜底：重新计算下一个
-    const speakerChar = getNextGroupSpeaker(conv);
+    const speakerChar = getCurrentSpeakerCharacter(conv);
     return speakerChar ? speakerChar.name : 'Assistant';
 }
 
@@ -14369,7 +14371,7 @@ function buildGroupSystemPrompt(conv, wiByPos) {
     }
 
     const members = getGroupMembers(conv);
-    const forcedSpeaker = conv._forcedSpeaker || getCurrentSpeakerCharacter(conv);
+    const groupName = conv.group.name || 'Group';
     const userName = state.settings.userName || 'User';
     const lang = state.settings.lang || 'zh-CN';
 
@@ -14378,7 +14380,7 @@ function buildGroupSystemPrompt(conv, wiByPos) {
     // 用户自定义系统提示词覆盖角色卡；留空则注入各角色卡的 system_prompt
     var sysPrompt = getEffectiveSystemPromptForConversation(conv);
     if (sysPrompt) {
-        parts.push(replacePlaceholders(sysPrompt, forcedSpeaker ? forcedSpeaker.name : 'Assistant', userName));
+        parts.push(replacePlaceholders(sysPrompt, groupName, userName));
     }
 
     // Inject user description / persona (user's own setting) - also in group chats
@@ -14394,31 +14396,28 @@ function buildGroupSystemPrompt(conv, wiByPos) {
 
 **嚴格規則：**
 - 每個角色都有自己獨立且完整的設定，請嚴格遵守。
-- 當用戶訊息中包含 @角色名（例如 @普拉娜）時，被提及的角色應該是本輪的主要回應者。
-- 沒有 @ 時，你可以根據上下文自然決定由誰發言，但仍必須嚴格保持每個角色的獨立性。
+- 每輪以對話末尾的「當前主要發言者」為準；用戶 @ 指定角色後，該角色會持續擔任主要發言者，直到再次指定。
 - 絕對不要將不同角色的特質混在一起。`;
     } else if (lang === 'en') {
         groupInstruction = `You are roleplaying in a multi-character group chat. Below are the **complete, unedited** profiles of all characters currently in this group. You MUST strictly role-play each character according to their full provided information. Do not mix personalities, backgrounds, speech patterns, or knowledge between characters under any circumstances.
 
 **Strict Rules:**
 - Each character has their own independent and complete setting — adhere to them rigorously.
-- When the user's message contains @CharacterName (e.g. @普拉娜), the mentioned character should be the primary responder this turn.
-- If there is no @, you may naturally decide who speaks based on context, but you must still maintain each character's distinct identity.
+- Follow the "Current primary speaker" at the end of each prompt. An @ selection remains the primary speaker until the user selects another character.
 - Never blend traits from different characters.`;
     } else {
         groupInstruction = `你正在进行一个多角色群组对话。以下是本群组中所有角色的**完整、未经删减**的角色资料。你必须严格按照每个角色提供的完整资料进行扮演，绝对不能混淆任何角色的性格、背景、说话方式或知识。
 
 **严格规则：**
 - 每个角色都有自己独立且完整的设定，请严格遵守。
-- 当用户消息中包含 @角色名（例如 @普拉娜）时，被提及的角色应该是本轮的主要回应者。
-- 没有 @ 时，你可以根据上下文自然决定由谁发言，但仍必须严格保持每个角色的独立性。
+- 每轮以对话末尾的“当前主要发言者”为准；用户 @ 指定角色后，该角色会持续担任主要发言者，直到再次指定。
 - 绝对不要将不同角色的特质混在一起。`;
     }
     parts.push(groupInstruction);
 
     // 群组场景覆盖
     if (conv.group.scenarioOverride && conv.group.scenarioOverride.trim()) {
-        parts.push(replacePlaceholders(conv.group.scenarioOverride, forcedSpeaker ? forcedSpeaker.name : 'Assistant', userName));
+        parts.push(replacePlaceholders(conv.group.scenarioOverride, groupName, userName));
     }
 
     // ========== 完整注入所有角色信息（强制默认行为） ==========
@@ -14434,21 +14433,15 @@ function buildGroupSystemPrompt(conv, wiByPos) {
             if (c.scenario) charBlock += `Scenario: ${replacePlaceholders(c.scenario, charName, userName)}\n\n`;
             if (c.description) charBlock += `Description: ${replacePlaceholders(c.description, charName, userName)}\n\n`;
             if (c.mes_example) charBlock += `Example Dialogues:\n${replacePlaceholders(c.mes_example, charName, userName)}\n\n`;
-            if (c.creator_notes) charBlock += `Creator Notes: ${c.creator_notes}\n\n`;
+            if (c.creator_notes) charBlock += `Creator Notes: ${replacePlaceholders(c.creator_notes, charName, userName)}\n\n`;
 
             parts.push(charBlock.trim());
         });
     }
 
-    // 明确标注当前被 @ 的角色（如果有）—— 加强指令以提高模型遵守率
-    if (forcedSpeaker) {
-        const fsName = forcedSpeaker.name;
-        parts.push(`\n【本轮用户特别指定】用户在本条消息中明确 @ 了 ${fsName}。**本轮回复必须以 ${fsName} 为主角/主要发言者**：场景描述、动作、对话和内心活动应主要围绕 ${fsName} 展开，或让 ${fsName} 首先/主要回应用户。其他角色可以作为配角出现、评论或互动，但不能抢夺本轮的主要叙述焦点和第一人称/第三人称主视角。严格遵守本轮由 ${fsName} 驱动回复。`);
-    }
-
     // World Info
     if (wiByPos) {
-        parts = injectWorldInfoIntoSystem(parts, wiByPos, forcedSpeaker ? forcedSpeaker.name : 'Assistant', userName);
+        parts = injectWorldInfoIntoSystem(parts, wiByPos, groupName, userName);
     }
 
     return parts.join('\n\n').trim();
@@ -18828,12 +18821,6 @@ function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
                 ? '這是多角色群組對話。請嚴格區分每個角色的身份、知識、性格與說話方式。'
                 : '这是多角色群组对话。请严格区分每个角色的身份、知识、性格与说话方式。');
         parts.unshift(instruction);
-        var forcedSpeaker = conv._forcedSpeaker || getCurrentSpeakerCharacter(conv);
-        if (forcedSpeaker && forcedSpeaker.name) {
-            parts.push(lang === 'en'
-                ? 'Primary speaker for this turn: ' + forcedSpeaker.name
-                : (lang === 'zh-TW' ? '本輪主要發言者：' : '本轮主要发言者：') + forcedSpeaker.name);
-        }
     }
 
     return parts.join('\n\n').trim();
@@ -19097,7 +19084,7 @@ function insertMessagesAtDepth(apiMessages, entries, charName, userName, env) {
     return apiMessages;
 }
 
-function formatWorldInfoEntriesForPrompt(groups, character, conv) {
+function formatWorldInfoEntriesForPrompt(groups, character, conv, macroCharName) {
     var formatted = {};
     Object.keys(groups || {}).forEach(function(key) {
         var entries = Array.isArray(groups[key]) ? groups[key] : [];
@@ -19114,7 +19101,7 @@ function formatWorldInfoEntriesForPrompt(groups, character, conv) {
             });
             if (conv && typeof applySillyTavernPromptMacros === 'function') {
                 var env = createSillyTavernMacroEnv(conv, {
-                    charName: character && character.name,
+                    charName: macroCharName || (character && character.name),
                     userName: state && state.settings && state.settings.userName,
                     persist: true
                 });
@@ -19243,11 +19230,12 @@ function buildMessagesForAPI(generationType, options) {
     var isGroup = isGroupChat(conv);
     var currentChar = isGroup ? getCurrentSpeakerCharacter(conv) : conv.character;
     var charName = currentChar ? currentChar.name : (conv.character ? conv.character.name : 'Assistant');
+    var sharedCharName = isGroup ? (conv.group.name || 'Group') : charName;
     var userName = state.settings.userName || 'User';
     // Activate World Info for this conversation
     var wiResult = getActivatedWorldInfo(conv, { preview: options.preview === true });
-    var wiByPos = formatWorldInfoEntriesForPrompt(wiResult.byPosition || {}, currentChar, conv);
-    var wiOutlets = formatWorldInfoEntriesForPrompt(wiResult.outlets || {}, currentChar, conv);
+    var wiByPos = formatWorldInfoEntriesForPrompt(wiResult.byPosition || {}, currentChar, conv, sharedCharName);
+    var wiOutlets = formatWorldInfoEntriesForPrompt(wiResult.outlets || {}, currentChar, conv, sharedCharName);
     var historyMessages = getSummaryHistoryMessages(conv);
     var maxMsgs = Number(state.settings.contextLength) || 20;
     historyMessages = OpenTavernPromptPhase2.selectSummarizedHistoryWindow(historyMessages, maxMsgs);
@@ -19263,7 +19251,7 @@ function buildMessagesForAPI(generationType, options) {
     var anDepthEntry = null;
 
     var macroEnv = createSillyTavernMacroEnv(conv, {
-        charName: charName,
+        charName: sharedCharName,
         userName: userName,
         historyMessages: macroHistoryMessages
     });
@@ -19271,7 +19259,7 @@ function buildMessagesForAPI(generationType, options) {
     if (preset.prompts.length > 0 && preset.promptOrder.length > 0) {
         var assembledPreset = buildSillyTavernOrderedPromptMessages({
             conv: conv,
-            charName: charName,
+            charName: sharedCharName,
             userName: userName,
             wiByPos: wiByPos,
             summaryMessages: summaryMessages,
@@ -19290,9 +19278,9 @@ function buildMessagesForAPI(generationType, options) {
         var systemContent = isGroup
             ? buildGroupSystemPrompt(conv, wiByPos)
             : buildSystemPrompt(conv.character, wiByPos);
-        var presetBuckets = buildSillyTavernPresetMessageBuckets(charName, userName, macroEnv);
+        var presetBuckets = buildSillyTavernPresetMessageBuckets(sharedCharName, userName, macroEnv);
         var anPlan = typeof planAuthorsNoteInsertion === 'function'
-            ? planAuthorsNoteInsertion(conv, wiByPos, charName, userName)
+            ? planAuthorsNoteInsertion(conv, wiByPos, sharedCharName, userName)
             : { before: '', after: '', depth: null };
 
         if (systemContent) apiMessages.push({ role: 'system', content: systemContent, _otSource: 'character/worldInfo' });
@@ -19377,10 +19365,16 @@ function buildMessagesForAPI(generationType, options) {
     });
 
     persistSillyTavernMacroEnv(macroEnv);
+    if (isGroup && currentChar && currentChar.name) {
+        var speakerLabel = state.settings.lang === 'en' ? 'Current primary speaker: '
+            : (state.settings.lang === 'zh-TW' ? '當前主要發言者：' : '当前主要发言者：');
+        apiMessages.push({ role: 'system', content: speakerLabel + currentChar.name, _otSource: 'groupSpeaker' });
+    }
     if (generationType !== 'continue' && preset && String(preset.assistantPrefill || '').trim()) {
         apiMessages.push({
             role: 'assistant',
-            content: applySillyTavernPromptMacros(preset.assistantPrefill, macroEnv),
+            content: applySillyTavernPromptMacros(preset.assistantPrefill,
+                Object.assign({}, macroEnv, { charName: charName })),
             _otSource: 'preset'
         });
     }
@@ -24651,7 +24645,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
 function completeGenerationTurn(conv) {
     if (!conv) return;
     if (isGroupChat(conv)) {
-        conv._nextGroupSpeaker = getNextGroupSpeaker(conv);
+        conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, conv.group.activeSpeakerName);
     } else {
         delete conv._nextGroupSpeaker;
     }
@@ -25666,7 +25660,8 @@ function newConversation(charOrChars) {
             id: makeId(),
             name: charOrChars.map(c => c.name).join('、') + ' 的群聊',
             members: members,
-            replyStrategy: 'list_order',     // MVP 默认列表顺序
+            replyStrategy: 'sticky',         // @ 选中后保持当前发言者
+            activeSpeakerName: members[0].character.name,
             generationMode: 'switch',        // MVP 默认切换角色卡片
             mergeIncludeMuted: false,
             scenarioOverride: null,
@@ -25916,7 +25911,7 @@ function showNewChatCharacterPicker() {
 
                         createBtn.addEventListener('click', () => {
                             // 按用户在多选模式下的点击顺序（Set 插入顺序）构建数组，
-                            // 这样 members[0] 就是用户第一个选的（开场白用它），list_order 循环也符合用户预期。
+                            // members[0] 是默认主要发言者，也负责开场白。
                             const keyOrder = Array.from(selectedKeys);
                             const selectedChars = keyOrder
                                 .map(k => characters.find(c => (c.name || '').trim().toLowerCase() === k))
@@ -35776,6 +35771,7 @@ function regenerateMessage(actualIdx) {
     if (!conv) return;
     var msg = conv.messages[actualIdx];
     if (!msg || msg.role !== 'assistant') return;
+    var originalSpeaker = isGroupChat(conv) ? findAvailableGroupSpeaker(conv, msg.speaker) : null;
 
     if (msg.stage === 'second') {
         var parent = conv.messages.find(function(m) { return m && m.id && m.id === msg.parentId; });
@@ -35805,7 +35801,8 @@ function regenerateMessage(actualIdx) {
 
     if (isGroupChat(conv)) {
         const mentioned = parseGroupMention(lastMsg.content || '', conv);
-        conv._nextGroupSpeaker = mentioned || getNextGroupSpeaker(conv);
+        conv._nextGroupSpeaker = setActiveGroupSpeaker(conv,
+            originalSpeaker || mentioned || conv.group.activeSpeakerName);
     }
 
     var start = function() {
@@ -36298,7 +36295,10 @@ function generateAfterUserEdit(conv) {
 
     if (isGroupChat(conv)) {
         var mentioned = parseGroupMention(lastMsg.content || '', conv);
-        conv._nextGroupSpeaker = mentioned || getNextGroupSpeaker(conv);
+        var previousReply = conv._pendingResponseRegeneration && conv._pendingResponseRegeneration.messages
+            && conv._pendingResponseRegeneration.messages.find(function(m) { return m && m.role === 'assistant' && m.stage !== 'second'; });
+        conv._nextGroupSpeaker = setActiveGroupSpeaker(conv,
+            mentioned || (previousReply && previousReply.speaker) || conv.group.activeSpeakerName);
     }
 
     emitTavernEvent(frontendEventNames.MESSAGE_SENT, { chatId: conv.id, message: cloneJsonData(conv.messages[conv.messages.length - 1]) });
@@ -36988,11 +36988,9 @@ function sendMessage() {
         }
 
         if (mentioned) {
-            // 强制本轮由该角色回复
-            conv._nextGroupSpeaker = mentioned;
+            conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, mentioned);
         } else {
-            // 没有指定时，按 list_order 自然推进
-            conv._nextGroupSpeaker = getNextGroupSpeaker(conv);
+            conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, conv.group.activeSpeakerName);
         }
     }
 

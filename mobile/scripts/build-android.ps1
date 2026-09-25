@@ -7,15 +7,37 @@ $ErrorActionPreference = 'Stop'
 $mobileRoot = Split-Path -Parent $PSScriptRoot
 
 $jdkCandidates = @(
-    (Get-ChildItem 'C:\Program Files\Microsoft' -Directory -Filter 'jdk-17*' -ErrorAction SilentlyContinue |
+    (Get-ChildItem 'C:\Program Files\Microsoft' -Directory -Filter 'jdk-21*' -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending |
         Select-Object -First 1 -ExpandProperty FullName),
     $env:JAVA_HOME,
     'C:\Program Files\Android\Android Studio\jbr'
 ) | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\java.exe')) }
 
-if (-not $jdkCandidates) {
-    throw 'No JDK was found. Install JDK 17 or set JAVA_HOME.'
+function Test-Jdk21([string]$JdkPath) {
+    $javaProcess = $null
+    try {
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = Join-Path $JdkPath 'bin\java.exe'
+        $startInfo.Arguments = '-version'
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardError = $true
+        $javaProcess = [System.Diagnostics.Process]::Start($startInfo)
+        $javaVersion = $javaProcess.StandardError.ReadToEnd()
+        $javaProcess.WaitForExit()
+        $majorVersion = [regex]::Match($javaVersion, 'version\s+["'']?(\d+)')
+        return $javaProcess.ExitCode -eq 0 -and $majorVersion.Success -and [int]$majorVersion.Groups[1].Value -ge 21
+    } catch {
+        return $false
+    } finally {
+        if ($javaProcess) { $javaProcess.Dispose() }
+    }
+}
+
+$jdkHome = $jdkCandidates | Where-Object { Test-Jdk21 $_ } | Select-Object -First 1
+
+if (-not $jdkHome) {
+    throw 'JDK 21 or newer is required. Install JDK 21 or set JAVA_HOME.'
 }
 
 $androidSdkCandidates = @(
@@ -28,7 +50,7 @@ if (-not $androidSdkCandidates) {
     throw 'No Android SDK was found. Install it with Android Studio or set ANDROID_HOME.'
 }
 
-$env:JAVA_HOME = $jdkCandidates[0]
+$env:JAVA_HOME = $jdkHome
 $env:ANDROID_HOME = $androidSdkCandidates[0]
 $env:ANDROID_SDK_ROOT = $androidSdkCandidates[0]
 

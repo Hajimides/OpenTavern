@@ -155,9 +155,10 @@ const nativeSnapshot = {
             character: null,
             group: {
                 id: 'group-1', name: 'Ada + Bea', replyStrategy: 'list_order', generationMode: 'switch',
+                scenarioOverride: 'GROUP-SHARED-{{char}}',
                 members: [
-                    { character: ada, muted: false, order: 0 },
-                    { character: bea, muted: false, order: 1 }
+                    { character: { ...ada, description: 'PROFILE-{{char}}' }, muted: false, order: 0 },
+                    { character: { ...bea, description: 'PROFILE-{{char}}' }, muted: false, order: 1 }
                 ]
             },
             messages: [userMessage('g1', 'group-history')]
@@ -173,7 +174,7 @@ const nativeSnapshot = {
 
 const stSnapshot = {
     ...nativeSnapshot,
-    conversationOrder: ['st-chat'],
+    conversationOrder: ['st-chat', 'st-group'],
     activeConvId: 'st-chat',
     worldBookOrder: ['book-st'],
     worldBooks: {
@@ -192,7 +193,7 @@ const stSnapshot = {
         ...settings,
         sillyTavernPreset: {
             prompts: [
-                { identifier: 'main', name: 'Main', role: 'system', content: 'ST-MARKER-FIRST {{pick::red::blue}}', forbid_overrides: true, marker: false },
+                { identifier: 'main', name: 'Main', role: 'system', content: 'ST-MARKER-FIRST {{pick::red::blue}} {{char}}', forbid_overrides: true, marker: false },
                 { identifier: 'worldInfoBefore', name: 'World Info Before', role: 'system', content: '', marker: true },
                 { identifier: 'charDescription', name: 'Char Description', role: 'system', content: '', marker: true },
                 { identifier: 'chatHistory', name: 'Chat History', role: 'system', content: '', marker: true }
@@ -210,6 +211,17 @@ const stSnapshot = {
             character: { ...ada, description: 'ST-CHAR-DESCRIPTION' },
             worldBookIds: ['book-st'],
             messages: [userMessage('t1', 'ST-HISTORY-LINE')]
+        }),
+        'st-group': conv('st-group', 'Preset Group', {
+            character: null,
+            group: {
+                id: 'st-group-1', name: 'Ada + Bea', replyStrategy: 'list_order', generationMode: 'switch',
+                members: [
+                    { character: ada, muted: false, order: 0 },
+                    { character: bea, muted: false, order: 1 }
+                ]
+            },
+            messages: [userMessage('tg1', 'ST-GROUP-HISTORY'), assistantMessage('tg2', 'ST-OLD-REPLY', { speaker: 'Bea' })]
         })
     }
 };
@@ -247,7 +259,9 @@ async function readConv(page, id) {
             return conv ? JSON.parse(JSON.stringify({
                 vars: conv.stLocalVars || {},
                 timed: conv._wiTimedEffects || {},
-                messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0
+                messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
+                activeSpeakerName: conv.group && conv.group.activeSpeakerName,
+                replyStrategy: conv.group && conv.group.replyStrategy
             })) : null;
         } finally {
             db.close();
@@ -363,6 +377,17 @@ async function sendAndWait(page, text, reply) {
         const body = document.getElementById('messagesContainer')?.textContent || '';
         return body.includes(text) && body.includes(reply);
     }, { text, reply });
+}
+
+async function sendGroupAndWait(page, text) {
+    const before = await page.locator('#messagesContainer .mes.msg-assistant').count();
+    await page.locator('#messageInput').fill(text);
+    await page.locator('#sendBtn').click();
+    await page.waitForFunction(count => document.querySelectorAll('#messagesContainer .mes.msg-assistant').length > count, before);
+    await page.waitForFunction(() => {
+        const send = document.getElementById('sendBtn');
+        return send && !send.disabled && !send.classList.contains('hidden');
+    });
 }
 
 const browser = await chromium.launch({ headless: true });
@@ -509,14 +534,41 @@ try {
         assert.match(groupPreview.body, /Ada-personality-marker/);
         assert.match(groupPreview.body, /Bea-personality-marker/);
         const groupAt = requests.length;
-        await sendAndWait(page, 'group hello', 'fixture reply');
+        await sendGroupAndWait(page, 'group hello');
         const groupSent = requests.slice(groupAt).filter(item => item.stream === false);
         assert.equal(groupSent.length, 1, 'group send');
         const groupText = payloadText(groupSent[0]);
         assert.match(groupText, /多角色群组对话/);
         assert.match(groupText, /Ada-personality-marker/);
         assert.match(groupText, /Bea-personality-marker/);
+        assert.match(groupText, /GROUP-SHARED-Ada \+ Bea/);
+        assert.match(groupText, /PROFILE-Ada/);
+        assert.match(groupText, /PROFILE-Bea/);
         assert.ok(groupText.includes('group hello'));
+        assert.equal(groupSent[0].messages.at(-1).content, '当前主要发言者：Ada');
+        assert.equal(groupSent[0].messages.at(-1).role, 'system');
+        assert.doesNotMatch(groupSent[0].messages[0].content, /本轮用户特别指定|当前主要发言者：Ada/);
+        assert.equal((await readConv(page, 'group')).replyStrategy, 'sticky');
+
+        await sendGroupAndWait(page, 'group second');
+        const secondGroupRequest = requests.at(-1);
+        assert.equal(secondGroupRequest.messages.at(-1).content, '当前主要发言者：Ada', 'speaker stays Ada without @');
+
+        await page.locator('#composerPlusBtn').click();
+        await page.locator('#composerPlusMentionItem').click();
+        await page.locator('#groupMentionModal:not(.hidden)').waitFor();
+        await page.locator('#groupMentionList > div').nth(1).click();
+        await sendGroupAndWait(page, 'group switch');
+        const switchedGroupRequest = requests.at(-1);
+        assert.equal(switchedGroupRequest.messages.at(-1).content, '当前主要发言者：Bea');
+        assert.equal(switchedGroupRequest.messages[0].content, groupSent[0].messages[0].content,
+            'switching speakers must not change the shared prompt before history');
+        assert.ok(switchedGroupRequest.messages.findIndex(m => String(m.content).includes('group switch')) < switchedGroupRequest.messages.length - 1);
+
+        await sendGroupAndWait(page, 'group after switch');
+        const stickyGroupRequest = requests.at(-1);
+        assert.equal(stickyGroupRequest.messages.at(-1).content, '当前主要发言者：Bea', 'speaker stays Bea after @');
+        assert.equal((await readConv(page, 'group')).activeSpeakerName, 'Bea');
 
         await openChat(page, 'window');
         const imageAt = requests.length;
@@ -593,6 +645,14 @@ try {
         assert.match(first.diag, /character：/);
         assert.match(first.diag, /history：/);
         assert.match(first.diag, /模型容量未知/);
+        await openChat(page, 'st-group');
+        const group = await readPreview(page);
+        assert.match(group.body, /ST-GROUP-HISTORY/);
+        assert.match(group.body, /ST-MARKER-FIRST (red|blue) Ada \+ Bea/);
+        assert.match(group.body, /当前主要发言者：Bea/);
+        assert.doesNotMatch(group.body, /本轮主要发言者：Bea/);
+        assert.ok(group.body.indexOf('ST-GROUP-HISTORY') < group.body.indexOf('当前主要发言者：Bea'));
+        await openChat(page, 'st-chat');
         if (viewport.width < 500) {
             await page.evaluate(() => document.getElementById('viewPromptBtn').click());
             await page.locator('#promptViewerModal:not(.hidden)').waitFor();

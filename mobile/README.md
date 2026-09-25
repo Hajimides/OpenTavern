@@ -1,6 +1,6 @@
 # OpenTavern Android
 
-This directory contains the Capacitor 6 Android wrapper for OpenTavern.
+This directory contains the Capacitor 7 Android wrapper for OpenTavern.
 
 ## Features
 
@@ -14,7 +14,7 @@ This directory contains the Capacitor 6 Android wrapper for OpenTavern.
 
 ## Build
 
-The build script locates JDK 17 and the Android SDK automatically on Windows.
+The build script locates JDK 21 or newer and the Android SDK automatically on Windows. Install Android SDK platform 35 and build tools 35.0.0 before building. The app supports Android 6.0 (API 23) or newer.
 
 ```powershell
 npm run android:debug
