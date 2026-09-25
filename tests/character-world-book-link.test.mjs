@@ -213,6 +213,10 @@ context.linkConversationCharacterWorldBooks(roundTripConv);
 assert.equal(roundTripConv.worldBookIds.includes(first.id), true, 'round-trip keeps the primary book');
 assert.equal(roundTripConv.worldBookIds.includes(extra.id), true, 'round-trip reuses the extra book by fingerprint');
 assert.equal(Object.keys(context.state.worldBooks).length, 2, 'round-trip must not clone extra books');
+extra.entries.extra1.content = 'edited after import';
+context.materializeOpenTavernExtraWorldBooks(reimported);
+assert.equal(Object.keys(context.state.worldBooks).length, 2, 'edited linked extra book must not be cloned from the old card snapshot');
+assert.equal(context.state.worldBooks[extra.id].entries.extra1.content, 'edited after import');
 
 // Deleting the character's book must stick: no rematerialize until a card re-import restores it.
 context.state.conversations = { c1: conv };

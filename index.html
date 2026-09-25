@@ -242,6 +242,10 @@ body {
     opacity: 0.28;
     pointer-events: none;
 }
+.wi-entry-move {
+    min-width: 32px;
+    min-height: 32px;
+}
 
 #shaderCanvas { position:fixed; inset:0; z-index:0; pointer-events:none; width:100%; height:100%; }
 #vignetteOverlay {
@@ -1088,15 +1092,11 @@ body.low-power .stream-anim-unit {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
-/* Allow default browser tap highlight (the light flash on touch) as the only tap visual.
-   Cards use single-tap-to-open on both desktop and mobile.
-   Delete buttons: visible on desktop hover (group-hover), hidden on mobile (pointer-events:none). */
+/* Allow default browser tap highlight on cards that open with a single tap. */
 .glass.rounded-2xl.cursor-pointer {
   -webkit-tap-highlight-color: initial;
 }
-/* Tap highlight on cards is the default browser behavior.
-   Delete buttons are hidden on mobile via pointer-events:none so they never intercept taps.
-   Desktop: group-hover reveals the × and enables pointer-events, allowing deletion. */
+/* Desktop hover reveals card actions; mobile shows a separate delete target. */
 
 /* Base for card action buttons (delete × and image import). 
    pointer-events:none when invisible so taps pass through to the card.
@@ -1117,6 +1117,22 @@ button[title="删除角色卡"] {
 .group:hover button[title="移除角色卡"],
 .group:hover button[title="删除角色卡"] {
   pointer-events: auto;
+}
+
+/* Touch users need a visible delete action; its click handler stops card navigation. */
+@media (max-width: 767px) {
+    #myCardsGrid .char-delete-btn,
+    #newChatPickerList .char-delete-btn {
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        min-width: 40px;
+        min-height: 40px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 9999px;
+        background: rgba(0, 0, 0, 0.55);
+    }
 }
 
 /* Mobile responsive */
@@ -5739,7 +5755,7 @@ function showGlassDialog(options) {
                 if (options.showCancel && nativeConfirm) fallbackAccepted = nativeConfirm(String(options.message || ''));
                 else if (nativeAlert) nativeAlert(String(options.message || ''));
                 resolve(options.returnDetails
-                    ? { accepted: fallbackAccepted, checked: false, checks: {} }
+                    ? { accepted: fallbackAccepted, checked: !!(fallbackAccepted && options.checkbox && options.checkbox.checked), checks: {} }
                     : fallbackAccepted);
                 return;
             }
@@ -6662,6 +6678,10 @@ var i18n = {
         char_remove_confirm: '确定移除此角色卡？对话消息将保留。',
         char_delete_from_library: '从角色库删除',
         char_delete_confirm_library: '确定从角色库彻底删除「{name}」？已有对话不会受影响。',
+        char_delete_with_books: '确定删除角色卡「{name}」？关联世界书：{books}。\n取消勾选“保留世界书”会删除仅属于此卡的书，并从 {chats} 个对话解除关联。对话中的角色卡与消息仍保留。',
+        char_delete_keep_books: '保留世界书（推荐）',
+        char_delete_shared_books: '以下世界书被其他角色或对话使用，会保留：{books}',
+        char_delete_save_failed: '删除未保存，已恢复原数据。请检查存储空间后重试。',
         conv_export_title: '导出此对话',
         conv_rename_title: '重命名此对话',
         conv_export_all_title: '导出全部对话',
@@ -6865,6 +6885,7 @@ var i18n = {
         world_book_confirm_delete_all: '确定删除此世界书的所有条目？此操作不可撤销。',
         world_book_delete_book: '删除世界书',
         world_book_confirm_delete_book: '确定彻底删除这个世界书？此操作不可撤销。关联到此世界书的对话将自动解除关联。',
+        world_book_save_failed: '世界书尚未保存，请检查存储空间后重试。',
         wi_comment: '备注 (Memo)',
         wi_keys: '激活关键字 (Keys)',
         wi_keys_hint: '逗号或换行分隔；支持正则如 /pattern/flags',
@@ -7456,6 +7477,10 @@ var i18n = {
         char_remove_confirm: '確定移除此角色卡？對話訊息將保留。',
         char_delete_from_library: '從角色庫刪除',
         char_delete_confirm_library: '確定從角色庫徹底刪除「{name}」？已有對話不會受影響。',
+        char_delete_with_books: '確定刪除角色卡「{name}」？關聯世界書：{books}。\n取消勾選「保留世界書」會刪除僅屬於此卡的書，並從 {chats} 個對話解除關聯。對話中的角色卡與訊息仍保留。',
+        char_delete_keep_books: '保留世界書（建議）',
+        char_delete_shared_books: '以下世界書由其他角色或對話使用，將會保留：{books}',
+        char_delete_save_failed: '刪除未儲存，已復原原始資料。請檢查儲存空間後重試。',
         conv_export_title: '匯出此對話',
         conv_rename_title: '重新命名此對話',
         conv_export_all_title: '匯出全部對話',
@@ -7659,6 +7684,7 @@ var i18n = {
         world_book_confirm_delete_all: '確定刪除此世界書的所有條目？此操作無法復原。',
         world_book_delete_book: '刪除世界書',
         world_book_confirm_delete_book: '確定徹底刪除這個世界書？此操作無法復原。關聯到此世界書的對話將自動解除關聯。',
+        world_book_save_failed: '世界書尚未儲存，請檢查儲存空間後重試。',
         wi_comment: '備註 (Memo)',
         wi_keys: '啟動關鍵字 (Keys)',
         wi_keys_hint: '逗號或換行分隔；支援正則如 /pattern/flags',
@@ -8203,6 +8229,10 @@ var i18n = {
         char_remove_confirm: 'Remove this character card? Messages will be kept.',
         char_delete_from_library: 'Delete from library',
         char_delete_confirm_library: 'Delete "{name}" from character library? Existing chats will not be affected.',
+        char_delete_with_books: 'Delete "{name}"? Related world books: {books}.\nUnchecking “Keep world books” deletes books exclusive to this card and unlinks them from {chats} chats. Character cards and messages in those chats remain.',
+        char_delete_keep_books: 'Keep world books (recommended)',
+        char_delete_shared_books: 'These books are also used by other characters or chats and will be kept: {books}',
+        char_delete_save_failed: 'Deletion was not saved. The original data has been restored. Check storage space and try again.',
         conv_export_title: 'Export this conversation',
         conv_rename_title: 'Rename this conversation',
         conv_export_all_title: 'Export all conversations',
@@ -8406,6 +8436,7 @@ var i18n = {
         world_book_confirm_delete_all: 'Delete ALL entries in this World Book? This cannot be undone.',
         world_book_delete_book: 'Delete World Book',
         world_book_confirm_delete_book: 'Permanently delete this World Book? This cannot be undone. All conversations linked to it will be unlinked automatically.',
+        world_book_save_failed: 'The world book has not been saved. Check storage space and try again.',
         wi_comment: 'Memo / Title',
         wi_keys: 'Activation Keys',
         wi_keys_hint: 'Comma or newline separated. Regex supported: /pattern/flags',
@@ -15683,11 +15714,14 @@ function materializeOpenTavernExtraWorldBooks(character) {
         return !!(state.worldBooks && state.worldBooks[id]);
     }) : [];
     var primaryId = source.linkedWorldBookId || character.linkedWorldBookId;
-    specs.forEach(function(spec) {
+    specs.forEach(function(spec, index) {
         var normalized = normalizeImportedWorldInfo(spec);
         if (!normalized || !normalized.entries || Object.keys(normalized.entries).length === 0) return;
         var bookName = (spec && spec.name) || normalized.name || 'Imported World Book';
-        var book = findReusableWorldBook(bookName, normalized);
+        // A linked extra may have been edited since import. Keep that book instead of
+        // recreating the card's old snapshot from its no-longer-matching fingerprint.
+        var book = extraIds[index] && state.worldBooks[extraIds[index]]
+            ? state.worldBooks[extraIds[index]] : findReusableWorldBook(bookName, normalized);
         if (!book) {
             book = createNewWorldBook(bookName);
             book.entries = normalized.entries;
@@ -20171,8 +20205,9 @@ function getAllAvailableCharacters() {
                 }
             }
         });
-    } else {
-        // 兜底：从旧对话数据扫描（首次迁移或极端情况）
+    } else if (!state._charactersMigrated) {
+        // Only pre-migration data may fall back to chats. Deleted library cards
+        // must not reappear from their historical conversation copies.
         Object.values(state.conversations || {}).forEach(conv => {
             if (conv.character && conv.character.name) {
                 const key = conv.character.name.trim().toLowerCase();
@@ -20239,10 +20274,13 @@ function openWorldBookModal() {
     updateWorldBookModalHeader();
 }
 
-function closeWorldBookModal() {
+async function closeWorldBookModal() {
     if (wiState.dirty) {
-        // Use immediate persist so edits (especially content) and structural changes (import/delete) are reliably written before the modal closes / user navigates away.
-        persistState(true);
+        // Wait for the durable write before closing; an immediate reload must keep edits.
+        if (!await persistState(true)) {
+            await showGlassAlert(t('world_book_save_failed'));
+            return;
+        }
         // 世界书条目有变更，清除激活缓存
         var conv = getActiveConv();
         if (conv) conv._wiCache = null;
@@ -20703,6 +20741,12 @@ function updateWorldBookModalHeader() {
     }
 }
 
+function nextWIEntryUid(wi) {
+    var uid = Date.now();
+    while (Object.prototype.hasOwnProperty.call(wi.entries || {}, String(uid))) uid++;
+    return uid;
+}
+
 function addNewWIEntry() {
     var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
     var wi = null;
@@ -20733,7 +20777,7 @@ function addNewWIEntry() {
         if (typeof updateWorldBookModalHeader === 'function') updateWorldBookModalHeader();
     }
     if (!wi.entries) wi.entries = {};
-    var uid = Date.now();
+    var uid = nextWIEntryUid(wi);
     var entry = createDefaultWIEntry(uid);
     wi.entries[String(uid)] = entry;
     markWorldBookDirty();
@@ -20748,7 +20792,7 @@ function duplicateCurrentEntry() {
     var src = wi.entries[wiState.selectedUid];
     if (!src) return;
     var copy = JSON.parse(JSON.stringify(src));
-    copy.uid = Date.now();
+    copy.uid = nextWIEntryUid(wi);
     copy.comment = (src.comment || 'Entry') + ' (copy)';
     wi.entries[String(copy.uid)] = copy;
     markWorldBookDirty();
@@ -20820,6 +20864,50 @@ function selectWIEntry(uid) {
     fillEditorFromEntry(entry);
 }
 
+function getWIEntryDisplayOrder(wi) {
+    if (!wi || !wi.entries) return [];
+    var ids = Object.keys(wi.entries);
+    var initial = ids.map(function(id) {
+        var entry = normalizeWIEntry(wi.entries[id]) || wi.entries[id];
+        return { id: id, order: Number(entry.order) || 0 };
+    }).sort(function(a, b) {
+        return b.order - a.order || (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0));
+    }).map(function(item) { return item.id; });
+    if (!Array.isArray(wi.entryDisplayOrder)) return initial;
+    var valid = new Set(ids);
+    var seen = new Set();
+    var existing = wi.entryDisplayOrder.map(String).filter(function(id) {
+        if (!valid.has(id) || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+    });
+    var added = initial.filter(function(id) { return !seen.has(id); });
+    var next = added.concat(existing);
+    if (next.length !== wi.entryDisplayOrder.length || next.some(function(id, i) { return id !== wi.entryDisplayOrder[i]; })) {
+        wi.entryDisplayOrder = next;
+    }
+    return next;
+}
+
+function moveWIEntryInDisplayOrder(wi, uid, delta, visibleIds) {
+    var order = getWIEntryDisplayOrder(wi);
+    var visible = Array.isArray(visibleIds)
+        ? visibleIds.map(String).filter(function(id) { return order.includes(id); })
+        : order.slice();
+    var from = visible.indexOf(String(uid));
+    var to = from + delta;
+    if (from < 0 || to < 0 || to >= visible.length) return false;
+    var moved = visible.slice();
+    var swap = moved[from];
+    moved[from] = moved[to];
+    moved[to] = swap;
+    var at = 0;
+    wi.entryDisplayOrder = order.map(function(id) {
+        return visible.includes(id) ? moved[at++] : id;
+    });
+    return true;
+}
+
 function renderWIEntryList(filter) {
     var container = dom.wiEntryList;
     if (!container) return;
@@ -20837,8 +20925,8 @@ function renderWIEntryList(filter) {
         return;
     }
 
-    var entries = Object.keys(wi.entries).map(function(k){
-        return normalizeWIEntry(wi.entries[k]) || wi.entries[k];
+    var entries = getWIEntryDisplayOrder(wi).map(function(k) {
+        return Object.assign({}, normalizeWIEntry(wi.entries[k]) || wi.entries[k], { uid: k });
     });
 
     if (filter) {
@@ -20850,9 +20938,6 @@ function renderWIEntryList(filter) {
             return keys.indexOf(f) !== -1 || sec.indexOf(f) !== -1 || cmt.indexOf(f) !== -1;
         });
     }
-
-    // sort by order desc (higher order = later insertion per ST convention)
-    entries.sort(function(a, b) { return (b.order || 0) - (a.order || 0); });
 
     // Phase 2: Show "back to book list" when viewing a specific world's entries
     if (wiState.currentWorldBookId) {
@@ -20935,14 +21020,16 @@ function renderWIEntryList(filter) {
         return;
     }
 
-    entries.forEach(function(entry) {
+    var visibleIds = entries.map(function(entry) { return String(entry.uid); });
+    entries.forEach(function(entry, index) {
         var uidStr = String(entry.uid);
+        var uidAttr = escapeHtml(uidStr);
         var row = document.createElement('div');
         row.className = 'group px-2.5 py-2 rounded-xl border border-white/5 hover:border-white/10 cursor-pointer flex flex-col gap-1 ' + (wiState.selectedUid === uidStr ? 'bg-amber-500/10 border-amber-500/30' : 'bg-black/20');
         row.innerHTML = 
             '<div class="flex items-start justify-between gap-2">' +
                 '<div class="flex items-center gap-2 min-w-0">' +
-                    '<input type="checkbox" class="wi-list-toggle accent-amber-500 mt-0.5" data-uid="' + uidStr + '" ' + (entry.disable ? '' : 'checked') + '>' +
+                    '<input type="checkbox" class="wi-list-toggle accent-amber-500 mt-0.5" data-uid="' + uidAttr + '" ' + (entry.disable ? '' : 'checked') + '>' +
                     '<div class="min-w-0">' +
                         '<div class="text-xs font-medium text-zinc-200 truncate">' + escapeHtml(entry.comment || '(no memo)') + '</div>' +
                         '<div class="text-[10px] text-emerald-400/70 truncate">' + escapeHtml((entry.key || []).slice(0,3).join(', ') || (entry.constant ? '恒常' : '—')) + '</div>' +
@@ -20950,13 +21037,34 @@ function renderWIEntryList(filter) {
                 '</div>' +
                 '<div class="flex items-center gap-1 text-[10px] text-right flex-shrink-0">' +
                     '<span class="tabular-nums text-zinc-400">' + (entry.order != null ? entry.order : 100) + '</span>' +
-                    '<button class="wi-list-del opacity-40 hover:opacity-100 text-red-400 px-1" data-uid="' + uidStr + '">✕</button>' +
+                    '<button type="button" class="world-book-move-btn wi-entry-move wi-entry-up" ' + (index === 0 ? 'disabled ' : '') + 'title="' + t('world_book_move_up') + '" aria-label="' + t('world_book_move_up') + '">↑</button>' +
+                    '<button type="button" class="world-book-move-btn wi-entry-move wi-entry-down" ' + (index === entries.length - 1 ? 'disabled ' : '') + 'title="' + t('world_book_move_down') + '" aria-label="' + t('world_book_move_down') + '">↓</button>' +
+                    '<button type="button" class="wi-list-del opacity-40 hover:opacity-100 text-red-400 px-1" data-uid="' + uidAttr + '" aria-label="' + t('world_book_delete') + '">✕</button>' +
                 '</div>' +
             '</div>';
 
         row.addEventListener('click', function(e) {
-            if (e.target.classList.contains('wi-list-toggle') || e.target.classList.contains('wi-list-del')) return;
+            if (e.target.closest('.wi-list-toggle, .wi-list-del, .wi-entry-move')) return;
             selectWIEntry(uidStr);
+        });
+
+        function moveEntry(delta) {
+            var scrollTop = container.scrollTop;
+            if (!moveWIEntryInDisplayOrder(wi, uidStr, delta, visibleIds)) return;
+            markWorldBookDirty();
+            renderWIEntryList(dom.wiSearch.value.trim());
+            container.scrollTop = scrollTop;
+            var movedIndex = visibleIds.indexOf(uidStr) + delta;
+            var movedButton = container.querySelectorAll(delta < 0 ? '.wi-entry-up' : '.wi-entry-down')[movedIndex];
+            if (movedButton) movedButton.focus();
+        }
+        row.querySelector('.wi-entry-up').addEventListener('click', function(ev) {
+            ev.stopPropagation();
+            moveEntry(-1);
+        });
+        row.querySelector('.wi-entry-down').addEventListener('click', function(ev) {
+            ev.stopPropagation();
+            moveEntry(1);
         });
 
         // toggle enable/disable
@@ -21148,6 +21256,7 @@ function importWorldInfoFromParsedJson(json, fileName) {
 
     var wi = getActiveWI();
     wi.entries = normalized.entries;
+    delete wi.entryDisplayOrder;
     if (normalized.name) {
         wi.name = normalized.name;
         if (dom.wiBookName) dom.wiBookName.value = normalized.name;
@@ -25985,16 +26094,14 @@ function showNewChatCharacterPicker() {
                         ${isSelected ? '✓' : ''}
                     </div>
                 ` : `
-                    <!-- Pure × only (no bg/rounded). Desktop: visible on group-hover.
-                         Mobile: pointer-events:none → never intercepts taps; single tap on card opens chat. -->
+                    <!-- Desktop reveals delete on hover; mobile shows a separate touch target. -->
                     <button class="char-delete-btn absolute top-1 right-1 text-white/80 hover:text-red-400 active:text-red-500 text-xl font-bold leading-none p-1 z-10 opacity-0 md:opacity-0 group-hover:opacity-100 md:group-hover:opacity-100 transition-all pointer-events-none group-hover:pointer-events-auto" title="删除角色卡">×</button>
                 `}
             `;
 
             card.addEventListener('click', (e) => {
                 if (!multiSelectMode) {
-                    // Skip if clicking on the visible delete button (handled by its own listener).
-                    // On mobile, the delete button has pointer-events:none so this guard never matches.
+                    // The delete button handles its own click on desktop and mobile.
                     if (e.target.closest('.char-delete-btn') || e.target.closest('button[title="删除角色卡"]')) return;
 
                     // Single tap directly opens chat
@@ -26015,17 +26122,12 @@ function showNewChatCharacterPicker() {
             });
 
             // 删除按钮（仅非多选模式下存在）
-            // Only fires on desktop hover (when pointer-events:auto via .group:hover CSS).
-            // On mobile, CSS pointer-events:none prevents this handler from running.
+            // The separate delete target stops the card's open-chat action.
             const delBtn = card.querySelector('.char-delete-btn');
             if (delBtn) {
                 delBtn.addEventListener('click', async function(e) {
                     e.stopPropagation();
-                    const displayName = character.name || '该角色卡';
-                    if (!await showGlassConfirm(`\u786e\u5b9a\u4ece\u89d2\u8272\u5e93\u4e2d\u5220\u9664\u300c${displayName}\u300d\uff1f\n\u5df2\u6709\u5bf9\u8bdd\u4e2d\u7684\u89d2\u8272\u5361\u6570\u636e\u4e0d\u4f1a\u53d7\u5f71\u54cd\u3002`, { title: '\u5220\u9664\u89d2\u8272\u5361', danger: true, okText: '\u5220\u9664' })) {
-                        return;
-                    }
-                    deleteCharacterFromLibrary(key);
+                    await deleteCharacterFromLibrary(key);
                 });
             }
 
@@ -28938,7 +29040,7 @@ function renderMyCards() {
         }
 
         // Top-right controls: image import button (left) + delete button (right)
-        // Image button is always tappable (safe), delete reveals on hover (destructive)
+        // Image and delete actions have separate targets from the card tap.
         const controls = document.createElement('div');
         controls.className = 'absolute top-1 right-1 flex items-center gap-1 z-10';
 
@@ -28953,22 +29055,15 @@ function renderMyCards() {
         controls.appendChild(imgBtn);
 
         const delBtn = document.createElement('button');
-        // Hidden by default. On desktop: visible and clickable on group-hover.
-        // On mobile (touch): pointer-events:none keeps it invisible, single tap on card opens chat.
+        // Desktop reveals this on hover; mobile CSS keeps a visible touch target.
         delBtn.className = 'char-delete-btn text-white/80 hover:text-red-400 active:text-red-500 text-xl font-bold leading-none p-1 transition-all opacity-0 md:opacity-0 group-hover:opacity-100 md:group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto';
         delBtn.innerHTML = '×';
         delBtn.title = '移除角色卡';
         delBtn.addEventListener('click', async (e) => {
-            // Only fires on desktop hover (when pointer-events:auto via .group:hover CSS).
-            // On mobile, pointer-events:none prevents this handler from ever running.
+            // The separate delete target stops the card's open-chat action.
             e.stopPropagation();
-            const displayName = char.name || '该角色卡';
-            if (!await showGlassConfirm(`\u786e\u5b9a\u4ece\u89d2\u8272\u5e93\u4e2d\u5220\u9664\u300c${displayName}\u300d\uff1f\n\u5df2\u6709\u5bf9\u8bdd\u4e2d\u7684\u89d2\u8272\u5361\u6570\u636e\u4e0d\u4f1a\u53d7\u5f71\u54cd\u3002`, { title: '\u5220\u9664\u89d2\u8272\u5361', danger: true, okText: '\u5220\u9664' })) {
-                return;
-            }
             const key = (char.name || '').trim().toLowerCase();
-            deleteCharacterFromLibrary(key);
-            if (typeof renderMyCards === 'function') renderMyCards();
+            await deleteCharacterFromLibrary(key);
         });
         controls.appendChild(delBtn);
 
@@ -31734,30 +31829,113 @@ async function removeCharacter() {
     requestFullRender();
 }
 
-/**
- * 从全局角色库彻底删除一个角色卡（不影响任何已有对话的嵌入副本）
- */
-function deleteCharacterFromLibrary(nameOrKey) {
-    if (!nameOrKey) return;
-    const key = nameOrKey.trim().toLowerCase();
-
-    if (!state.characters || !state.characters[key]) return;
-
-    delete state.characters[key];
-    // 强制立即持久化，确保从浏览器存储中真正移除（避免 debounce 导致刷新前未写入）
-    persistState(true);
-
-    // 刷新可能正在显示的库网格（让删除立刻在卡片库生效）
-    if (typeof renderLibraryGrids === 'function') {
-        renderLibraryGrids();
+function getCharacterLibraryDeletionPlan(key) {
+    var character = state.characters && state.characters[key];
+    if (!character) return null;
+    var ids = [character.linkedWorldBookId].concat(character.linkedExtraWorldBookIds || [])
+        .filter(function(id) { return !!(id && state.worldBooks && state.worldBooks[id]); });
+    ids = Array.from(new Set(ids));
+    var embedded = !character.characterBookDismissed && characterHasEmbeddedWorldBook(character);
+    var extras = getOpenTavernWorldBookSpecs(character).filter(function(spec) {
+        return Object.keys(normalizeImportedWorldInfo(spec).entries).length > 0;
+    });
+    var names = ids.map(function(id) { return state.worldBooks[id].name || id; });
+    if (embedded && !(character.linkedWorldBookId && state.worldBooks[character.linkedWorldBookId])) {
+        var cb = getEmbeddedCharacterBook(character);
+        names.push((cb && cb.name) || (character.name + ' 的世界书'));
     }
+    extras.forEach(function(spec) {
+        if (names.indexOf(spec.name || 'Imported World Book') === -1) names.push(spec.name || 'Imported World Book');
+    });
+    var sharedIds = ids.filter(function(id) {
+        var usedByCharacter = Object.keys(state.characters || {}).some(function(otherKey) {
+            if (otherKey === key) return false;
+            var other = state.characters[otherKey];
+            return !!other && (other.linkedWorldBookId === id ||
+                (Array.isArray(other.linkedExtraWorldBookIds) && other.linkedExtraWorldBookIds.includes(id)));
+        });
+        if (usedByCharacter) return true;
+        return Object.values(state.conversations || {}).some(function(conv) {
+            if (!conv || !Array.isArray(conv.worldBookIds) || !conv.worldBookIds.includes(id)) return false;
+            if (conv.group && Array.isArray(conv.group.members)) {
+                return conv.group.members.some(function(member) {
+                    return member && member.character && getCharacterRegistryKey(member.character) !== key;
+                });
+            }
+            return getCharacterRegistryKey(conv.character) !== key;
+        });
+    });
+    var deletable = ids.filter(function(id) { return !sharedIds.includes(id); });
+    var affectedChats = Object.values(state.conversations || {}).filter(function(conv) {
+        return conv && Array.isArray(conv.worldBookIds) &&
+            conv.worldBookIds.some(function(id) { return deletable.includes(id); });
+    }).length;
+    return { character: character, ids: ids, names: names, sharedIds: sharedIds,
+        affectedChats: affectedChats, hasBooks: ids.length > 0 || embedded || extras.length > 0 };
+}
 
-    // 如果当前正在显示选择器，刷新它
-    const pickerList = document.getElementById('newChatPickerList');
+/**
+ * Delete a library card. Embedded books are kept by default, including books
+ * that have not yet been materialized. Existing chat character copies remain.
+ */
+async function deleteCharacterFromLibrary(nameOrKey) {
+    if (!nameOrKey) return false;
+    var key = nameOrKey.trim().toLowerCase();
+    var plan = getCharacterLibraryDeletionPlan(key);
+    if (!plan) return false;
+    var displayName = plan.character.name || nameOrKey;
+    var message = t('char_delete_confirm_library').replace('{name}', displayName);
+    var details = [];
+    if (plan.hasBooks) {
+        message = t('char_delete_with_books')
+            .replace('{name}', displayName)
+            .replace('{books}', plan.names.join('、'))
+            .replace('{chats}', String(plan.affectedChats));
+        if (plan.sharedIds.length) {
+            details.push({ level: 'info', text: t('char_delete_shared_books').replace('{books}',
+                plan.sharedIds.map(function(id) { return state.worldBooks[id].name || id; }).join('、')) });
+        }
+    }
+    var decision = await showGlassConfirm(message, {
+        title: t('char_delete_from_library'), danger: true, okText: t('world_book_delete'),
+        checkbox: plan.hasBooks ? { label: t('char_delete_keep_books'), checked: true } : null,
+        details: details, returnDetails: true
+    });
+    if (!decision || !decision.accepted) return false;
+    var keepBooks = !plan.hasBooks || decision.checked;
+    var before = cloneJsonData({
+        characters: state.characters, worldBooks: state.worldBooks,
+        worldBookOrder: state.worldBookOrder, conversations: state.conversations
+    });
+    try {
+        if (keepBooks) {
+            if (!plan.character.characterBookDismissed) upsertCharacterWorldBook(plan.character, { materialize: true });
+            materializeOpenTavernExtraWorldBooks(plan.character);
+        } else {
+            plan.ids.forEach(function(id) {
+                if (!plan.sharedIds.includes(id)) forgetWorldBook(id);
+            });
+        }
+        delete state.characters[key];
+        if (!await persistState(true)) throw new Error('Library deletion was not saved');
+    } catch (error) {
+        state.characters = before.characters;
+        state.worldBooks = before.worldBooks;
+        state.worldBookOrder = before.worldBookOrder;
+        state.conversations = before.conversations;
+        await persistState(true);
+        if (typeof requestFullRender === 'function') requestFullRender();
+        console.error('[Library] Delete failed:', error);
+        await showGlassAlert(t('char_delete_save_failed'));
+        return false;
+    }
+    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+    var pickerList = document.getElementById('newChatPickerList');
     if (pickerList && !document.getElementById('newChatPickerModal').classList.contains('hidden')) {
-        // 简单粗暴刷新整个选择器
         showNewChatCharacterPicker();
     }
+    renderWorldInfoBadge();
+    return true;
 }
 
 var charEditorMode = 'conversation';

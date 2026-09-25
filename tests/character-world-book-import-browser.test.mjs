@@ -210,6 +210,41 @@ try {
         assert.deepEqual(alphaLinked, ['Alpha Lorebook'], label + ' first card chat should keep only its own book');
         await closeWorldBook(page);
 
+        await page.evaluate(() => document.getElementById('sidebarCloseBtn').click());
+        await page.locator('#libraryView:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.locator('#tabMy').click();
+        const alphaCard = page.locator('#myCardsGrid .group').filter({ hasText: 'Alpha Lore Card' }).first();
+        if (label === 'desktop') await alphaCard.hover();
+        await alphaCard.locator('.char-delete-btn').click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 8000 });
+        assert.equal(await page.locator('#appDialogCheckboxes input').isChecked(), true, label + ' keep book is selected by default');
+        await page.locator('#appDialogOkBtn').click();
+        await alphaCard.waitFor({ state: 'detached', timeout: 8000 });
+
+        await page.evaluate(() => document.getElementById('newChatBtn').click());
+        await page.locator('#newChatPickerModal:not(.hidden)').waitFor({ timeout: 8000 });
+        const betaCard = page.locator('#newChatPickerList .group').filter({ hasText: 'Beta Lore Card' }).first();
+        if (label === 'desktop') await betaCard.hover();
+        await betaCard.locator('.char-delete-btn').click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.locator('#appDialogCheckboxes input').uncheck();
+        await page.locator('#appDialogOkBtn').click();
+        await betaCard.waitFor({ state: 'detached', timeout: 8000 });
+        await page.locator('#newChatPickerCloseBtn').click();
+
+        await openWorldBookList(page);
+        books = await linkedBookNames(page);
+        assert.equal(books.some(row => row.name === 'Alpha Lorebook'), true, label + ' default keeps the book');
+        assert.equal(books.some(row => row.name === 'Beta Lorebook'), false, label + ' explicit choice deletes the exclusive book');
+        await closeWorldBook(page);
+
+        await waitForApp(page);
+        await openWorldBookList(page);
+        books = await linkedBookNames(page);
+        assert.equal(books.some(row => row.name === 'Alpha Lorebook'), true, label + ' retained book survives reload');
+        assert.equal(books.some(row => row.name === 'Beta Lorebook'), false, label + ' deleted book stays deleted after reload');
+        await closeWorldBook(page);
+
         await context.close();
     }
 

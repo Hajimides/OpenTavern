@@ -92,6 +92,12 @@ async function visibleBookNames(page) {
     });
 }
 
+async function visibleEntryNames(page) {
+    return page.locator('#wiEntryList .wi-list-del').evaluateAll(buttons =>
+        buttons.map(button => button.closest('.group')?.querySelector('.text-xs.font-medium')?.textContent?.trim() || '')
+    );
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
     async function runViewport(viewport, label) {
@@ -116,6 +122,17 @@ try {
         names = await visibleBookNames(page);
         assert.deepEqual(names.slice(0, 2), ['Alpha Book', 'Beta Book'], label + ' down button should swap the first two books');
 
+        await page.locator('#wiEntryList .group').filter({ hasText: 'Alpha Book' }).first().click();
+        await page.locator('#wiAddEntryBtn').click();
+        await page.locator('#wiComment').fill('First Entry');
+        await page.locator('#wiAddEntryBtn').click();
+        await page.locator('#wiComment').fill('Second Entry');
+        if (label === 'mobile') await page.locator('#wiBackToEntriesBtn').click();
+        assert.deepEqual(await visibleEntryNames(page), ['First Entry', 'Second Entry']);
+        await page.locator('#wiEntryList .wi-entry-up').nth(1).click();
+        assert.deepEqual(await visibleEntryNames(page), ['Second Entry', 'First Entry']);
+        assert.equal(await page.locator('#wiOrder').inputValue(), '100', label + ' display move keeps insertion order');
+
         await page.locator('#wiCloseBtn').click();
         await page.locator('#worldBookModal').waitFor({ state: 'hidden', timeout: 8000 });
 
@@ -125,6 +142,9 @@ try {
         await page.locator('.world-book-up-btn').first().waitFor({ timeout: 8000 });
         names = await visibleBookNames(page);
         assert.deepEqual(names.slice(0, 2), ['Alpha Book', 'Beta Book'], label + ' order must survive reload');
+        await page.locator('#wiEntryList .group').filter({ hasText: 'Alpha Book' }).first().click();
+        assert.deepEqual(await visibleEntryNames(page), ['Second Entry', 'First Entry'],
+            label + ' entry display order must survive reload: ' + await page.locator('#wiEntryList').innerText());
 
         await context.close();
     }
