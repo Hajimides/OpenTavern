@@ -13,7 +13,7 @@ const functions = [
     'summaryMessageRevision', 'validSummaryCoverage', 'recoverSummaryCoverage', 'estimatePromptMessage',
     'classifyPromptSource', 'analyzePromptMessages', 'checkPromptCapacity', 'createChatCompletionPayload',
     'setChatPayloadStreamMode', 'redactRequestEndpoint',
-    'comparePromptMessages'
+    'comparePromptMessages', 'normalizePromptPostProcessingMode', 'postProcessPromptMessages'
 ];
 
 let html = readFileSync(htmlPath, 'utf8');

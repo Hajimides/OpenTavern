@@ -696,7 +696,95 @@ try {
         await context.close();
     }
 
+    async function acceptPostProcessing() {
+        const snapshot = structuredClone(nativeSnapshot);
+        snapshot.settings.sillyTavernPreset = { prompts: [], promptOrder: [], assistantPrefill: 'PREFILL-MARKER' };
+        const { context, page, errors, requests } = await boot(snapshot, { width: 1280, height: 800 });
+        await openChat(page, 'group');
+        await configureApi(page);
+        await openSettings(page, 'connection');
+        assert.equal(await page.locator('#promptPostProcessingMode').inputValue(), 'none');
+        await closeSettings(page);
+
+        for (const [mode, expectedLast] of [
+            ['none', 'assistant'], ['merge', 'assistant'],
+            ['semi', 'assistant'], ['semi_user', 'user']
+        ]) {
+            await openSettings(page, 'connection');
+            await page.locator('#promptPostProcessingMode').selectOption(mode);
+            await closeSettings(page);
+            await sendGroupAndWait(page, `mode-${mode}`);
+            const sent = requests.at(-1);
+            assert.equal(sent.messages.at(-1).role, expectedLast, `${mode} final role`);
+            if (mode === 'merge') assert.ok(sent.messages.some(message => message.role === 'system' && String(message.content).includes('当前主要发言者')));
+            if (mode === 'semi' || mode === 'semi_user') {
+                const firstTurn = sent.messages.findIndex(message => message.role !== 'system');
+                assert.ok(sent.messages.slice(firstTurn).every(message => message.role !== 'system'), `${mode} has no mid-chat system`);
+            }
+            if (mode === 'semi_user') {
+                assert.match(String(sent.messages.at(-1).content), /当前主要发言者：Ada|当前主要发言者：Bea/);
+                assert.match(String(sent.messages.at(-1).content), /PREFILL-MARKER/);
+                const preview = await readPreview(page);
+                assert.match(preview.body, /=== USER/);
+                assert.match(preview.body, /PREFILL-MARKER/);
+            }
+        }
+
+        await openSettings(page, 'connection');
+        assert.equal(await page.locator('#promptPostProcessingMode').inputValue(), 'semi_user', 'setting persists');
+        await closeSettings(page);
+        await openChat(page, 'cont');
+        const continueAt = requests.length;
+        await page.locator('#messagesContainer .continue-btn').click({ force: true });
+        await page.waitForFunction((needle) => {
+            const text = document.getElementById('messagesContainer')?.textContent || '';
+            return text.includes(needle) && text.includes('fixture reply');
+        }, 'continue-assistant-text');
+        const continued = requests.slice(continueAt).filter(item => item.stream === false);
+        assert.equal(continued.length, 1);
+        assert.equal(continued[0].messages.at(-1).role, 'user');
+        assert.ok(continued[0].messages.every((message, index, list) =>
+            message.role !== 'system' || list.slice(0, index).every(previous => previous.role === 'system')));
+        assert.match(payloadText(continued[0]), /无缝续写[\s\S]*PREFILL-MARKER/);
+
+        await openSettings(page, 'conversation');
+        await page.locator('#twoStageEnabled').check({ force: true });
+        await closeSettings(page);
+        await openChat(page, 'second');
+        const stageAt = requests.length;
+        await sendAndWait(page, 'second-user-turn', 'second options');
+        const stageRequests = requests.slice(stageAt).filter(item => item.stream === false);
+        assert.equal(stageRequests.length, 2, 'both generation stages use the selected mode');
+        stageRequests.forEach((request, stage) => {
+            assert.equal(request.messages.at(-1).role, 'user', `stage ${stage + 1} final role`);
+            const firstTurn = request.messages.findIndex(message => message.role !== 'system');
+            assert.ok(request.messages.slice(firstTurn).every(message => message.role !== 'system'));
+        });
+        assert.deepEqual(errors, []);
+        await context.close();
+    }
+
+    async function acceptPresetPostProcessing() {
+        const snapshot = structuredClone(stSnapshot);
+        snapshot.settings.promptPostProcessingMode = 'semi_user';
+        snapshot.settings.sillyTavernPreset.assistantPrefill = 'ST-PREFILL-MARKER';
+        const { context, page, errors, requests } = await boot(snapshot, { width: 1280, height: 800 });
+        await openChat(page, 'st-group');
+        await configureApi(page);
+        await sendGroupAndWait(page, 'preset strict mode');
+        const sent = requests.at(-1);
+        assert.equal(sent.messages.at(-1).role, 'user');
+        const firstTurn = sent.messages.findIndex(message => message.role !== 'system');
+        assert.ok(sent.messages.slice(firstTurn).every(message => message.role !== 'system'));
+        assert.match(payloadText(sent), /ST-PREFILL-MARKER/);
+        assert.match(payloadText(sent), /ST-MARKER-FIRST/);
+        assert.deepEqual(errors, []);
+        await context.close();
+    }
+
     await acceptNative({ width: 1280, height: 800 }, true);
+    await acceptPostProcessing();
+    await acceptPresetPostProcessing();
     await acceptNative({ width: 390, height: 844 }, false);
     await acceptPreset({ width: 1280, height: 800 });
     await acceptPreset({ width: 390, height: 844 });

@@ -311,3 +311,92 @@ export function comparePromptMessages(previous, next) {
     }
     return { previousCount: left.length, nextCount: right.length, changedPositions: changed };
 }
+
+export function normalizePromptPostProcessingMode(value) {
+    return ['merge', 'semi', 'semi_user'].includes(value) ? value : 'none';
+}
+
+function joinPromptContents(left, right) {
+    if (!Array.isArray(left) && !Array.isArray(right)) return String(left ?? '') + '\n\n' + String(right ?? '');
+    const parts = Array.isArray(left) ? left.slice() : [{ type: 'text', text: String(left ?? '') }];
+    if (Array.isArray(right)) {
+        if (parts.length && right.length) parts.push({ type: 'text', text: '\n\n' });
+        return parts.concat(right);
+    }
+    parts.push({ type: 'text', text: '\n\n' + String(right ?? '') });
+    return parts;
+}
+
+function mergeAdjacentPromptRoles(messages) {
+    const merged = [];
+    for (const message of messages) {
+        if (!message) continue;
+        const previous = merged[merged.length - 1];
+        if (previous && previous.role === message.role) {
+            previous.content = joinPromptContents(previous.content, message.content);
+            if (!message._isDialogueExample) delete previous._isDialogueExample;
+            if (previous._otSource && message._otSource && previous._otSource !== message._otSource) {
+                previous._otSource = 'mixed';
+            }
+            continue;
+        }
+        merged.push(message);
+    }
+    return merged;
+}
+
+function finalUserCue(kind, lang) {
+    if (lang === 'en') {
+        if (kind === 'second') return 'Please produce the requested second-stage output from the context above.';
+        if (kind === 'continue') return 'Please continue the last assistant reply without repeating it.';
+        return 'Please respond to the conversation above.';
+    }
+    if (lang === 'zh-TW') {
+        if (kind === 'second') return '請根據以上內容完成第二階段輸出。';
+        if (kind === 'continue') return '請從上一則助手回覆的末尾繼續，不要重複。';
+        return '請回應以上對話。';
+    }
+    if (kind === 'second') return '请根据以上内容完成第二阶段输出。';
+    if (kind === 'continue') return '请从上一则助手回复的末尾继续，不要重复。';
+    return '请回应以上对话。';
+}
+
+function prefillUserCue(content, lang) {
+    const prefix = lang === 'en' ? 'Start your next response with the following text, then continue:\n'
+        : lang === 'zh-TW' ? '請以下列文字開始下一則回覆，然後繼續：\n'
+            : '请以下列文字开始下一则回复，然后继续：\n';
+    return prefix + String(content ?? '');
+}
+
+/** Adapt only the outbound prompt copy; conversation history and preview state remain unchanged. */
+export function postProcessPromptMessages(messages, mode, options = {}) {
+    const selected = normalizePromptPostProcessingMode(mode);
+    if (selected === 'none') return messages;
+    let working = clonePromptValue(Array.isArray(messages) ? messages : []);
+    let assistantPrefill = null;
+    if (selected === 'semi_user' && working.length &&
+        working[working.length - 1]?.role === 'assistant' &&
+        working[working.length - 1]?._otSource === 'assistantPrefill') {
+        assistantPrefill = working.pop().content;
+    }
+    working = mergeAdjacentPromptRoles(working);
+    if (selected === 'semi' || selected === 'semi_user') {
+        let seenConversationTurn = false;
+        for (const message of working) {
+            if (message.role === 'system' && seenConversationTurn) message.role = 'user';
+            else if (message.role !== 'system') seenConversationTurn = true;
+        }
+        working = mergeAdjacentPromptRoles(working);
+    }
+    if (selected === 'semi_user') {
+        const lang = options.lang || 'zh-CN';
+        const cue = assistantPrefill != null
+            ? prefillUserCue(assistantPrefill, lang)
+            : (working.at(-1)?.role === 'user' ? '' : finalUserCue(options.kind, lang));
+        if (cue) {
+            working.push({ role: 'user', content: cue, _otSource: assistantPrefill != null ? 'assistantPrefillInstruction' : 'finalUserCue' });
+            working = mergeAdjacentPromptRoles(working);
+        }
+    }
+    return working;
+}

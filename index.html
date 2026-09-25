@@ -3083,6 +3083,14 @@ body.theme-momotalk .continue-btn:hover {
                 <label class="mt-3 block text-xs font-semibold text-zinc-400" data-i18n="settings_context_capacity">模型上下文容量（token，0 = 未知）</label>
                 <input id="promptContextCapacity" type="number" min="0" step="1" value="0" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200">
                 <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_context_capacity_hint">仅在明确知道模型容量时填写；历史消息仍按条数截取。估算可能超限时会阻止发送，不会自动删减消息。</p>
+                <label class="mt-3 block text-xs font-semibold text-zinc-400 uppercase tracking-wider" for="promptPostProcessingMode" data-i18n="settings_prompt_post_processing">提示词后处理</label>
+                <select id="promptPostProcessingMode" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    <option value="none" data-i18n="settings_prompt_post_none">保持原样</option>
+                    <option value="merge" data-i18n="settings_prompt_post_merge">合并相邻角色</option>
+                    <option value="semi" data-i18n="settings_prompt_post_semi">Semi-strict：后续 system 转为 user</option>
+                    <option value="semi_user" data-i18n="settings_prompt_post_semi_user">Semi-strict + 末尾 user</option>
+                </select>
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_prompt_post_hint">仅改变发送给模型的消息；后一模式适用于要求 system 只在开头且最后一条为 user 的接口。助手预填会改写为 user 指令。</p>
             </div>
             <div class="glass rounded-2xl p-3 border border-white/5">
                 <div class="flex items-center justify-between gap-3">
@@ -5553,7 +5561,96 @@ function comparePromptMessages(previous, next) {
     }
     return { previousCount: left.length, nextCount: right.length, changedPositions: changed };
 }
-window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages });
+
+function normalizePromptPostProcessingMode(value) {
+    return ['merge', 'semi', 'semi_user'].includes(value) ? value : 'none';
+}
+
+function joinPromptContents(left, right) {
+    if (!Array.isArray(left) && !Array.isArray(right)) return String(left ?? '') + '\n\n' + String(right ?? '');
+    const parts = Array.isArray(left) ? left.slice() : [{ type: 'text', text: String(left ?? '') }];
+    if (Array.isArray(right)) {
+        if (parts.length && right.length) parts.push({ type: 'text', text: '\n\n' });
+        return parts.concat(right);
+    }
+    parts.push({ type: 'text', text: '\n\n' + String(right ?? '') });
+    return parts;
+}
+
+function mergeAdjacentPromptRoles(messages) {
+    const merged = [];
+    for (const message of messages) {
+        if (!message) continue;
+        const previous = merged[merged.length - 1];
+        if (previous && previous.role === message.role) {
+            previous.content = joinPromptContents(previous.content, message.content);
+            if (!message._isDialogueExample) delete previous._isDialogueExample;
+            if (previous._otSource && message._otSource && previous._otSource !== message._otSource) {
+                previous._otSource = 'mixed';
+            }
+            continue;
+        }
+        merged.push(message);
+    }
+    return merged;
+}
+
+function finalUserCue(kind, lang) {
+    if (lang === 'en') {
+        if (kind === 'second') return 'Please produce the requested second-stage output from the context above.';
+        if (kind === 'continue') return 'Please continue the last assistant reply without repeating it.';
+        return 'Please respond to the conversation above.';
+    }
+    if (lang === 'zh-TW') {
+        if (kind === 'second') return '請根據以上內容完成第二階段輸出。';
+        if (kind === 'continue') return '請從上一則助手回覆的末尾繼續，不要重複。';
+        return '請回應以上對話。';
+    }
+    if (kind === 'second') return '请根据以上内容完成第二阶段输出。';
+    if (kind === 'continue') return '请从上一则助手回复的末尾继续，不要重复。';
+    return '请回应以上对话。';
+}
+
+function prefillUserCue(content, lang) {
+    const prefix = lang === 'en' ? 'Start your next response with the following text, then continue:\n'
+        : lang === 'zh-TW' ? '請以下列文字開始下一則回覆，然後繼續：\n'
+            : '请以下列文字开始下一则回复，然后继续：\n';
+    return prefix + String(content ?? '');
+}
+
+/** Adapt only the outbound prompt copy; conversation history and preview state remain unchanged. */
+function postProcessPromptMessages(messages, mode, options = {}) {
+    const selected = normalizePromptPostProcessingMode(mode);
+    if (selected === 'none') return messages;
+    let working = clonePromptValue(Array.isArray(messages) ? messages : []);
+    let assistantPrefill = null;
+    if (selected === 'semi_user' && working.length &&
+        working[working.length - 1]?.role === 'assistant' &&
+        working[working.length - 1]?._otSource === 'assistantPrefill') {
+        assistantPrefill = working.pop().content;
+    }
+    working = mergeAdjacentPromptRoles(working);
+    if (selected === 'semi' || selected === 'semi_user') {
+        let seenConversationTurn = false;
+        for (const message of working) {
+            if (message.role === 'system' && seenConversationTurn) message.role = 'user';
+            else if (message.role !== 'system') seenConversationTurn = true;
+        }
+        working = mergeAdjacentPromptRoles(working);
+    }
+    if (selected === 'semi_user') {
+        const lang = options.lang || 'zh-CN';
+        const cue = assistantPrefill != null
+            ? prefillUserCue(assistantPrefill, lang)
+            : (working.at(-1)?.role === 'user' ? '' : finalUserCue(options.kind, lang));
+        if (cue) {
+            working.push({ role: 'user', content: cue, _otSource: assistantPrefill != null ? 'assistantPrefillInstruction' : 'finalUserCue' });
+            working = mergeAdjacentPromptRoles(working);
+        }
+    }
+    return working;
+}
+window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages, normalizePromptPostProcessingMode, postProcessPromptMessages });
 })();
 </script>
 <!-- OT_PHASE2_CORE_END -->
@@ -6294,6 +6391,12 @@ var i18n = {
         settings_api_presets: '一键填入常用 API 地址（推荐）',
         settings_api_presets_short: '推荐：',
         settings_api_key: 'API 密钥',
+        settings_prompt_post_processing: '提示词后处理',
+        settings_prompt_post_none: '保持原样',
+        settings_prompt_post_merge: '合并相邻角色',
+        settings_prompt_post_semi: 'Semi-strict：后续 system 转为 user',
+        settings_prompt_post_semi_user: 'Semi-strict + 末尾 user',
+        settings_prompt_post_hint: '仅改变发送给模型的消息；后一模式适用于要求 system 只在开头且最后一条为 user 的接口。助手预填会改写为 user 指令。',
         settings_ollama_compat_label: 'Ollama 兼容模式',
         settings_ollama_compat_hint: '开启后会在发送前合并/降级多条 system 消息，避免部分本地模型的 Jinja 模板报错。',
         settings_model: '模型',
@@ -6389,6 +6492,8 @@ var i18n = {
         api_test_suggest_stream: '服务器是否开启了 streaming 支持？本次测试主要用 stream:false + /models，非流式若也失败则基本不可用。',
         api_test_suggest_gateway: '502/503/504/524：检查 nginx / Cloudflare / cloudflared 隧道。非流式请求常在约 100 秒后被网关断开并返回 HTML 错误页。',
         api_error_gateway_html: '网关返回了 HTML 错误页（常见于 Cloudflare / cloudflared）。非流式请求约 100 秒会被断开（502/504/524）。若走隧道，长回复请保持串流开启。',
+        api_error_prompt_role_system_position: '此接口要求 system 消息只出现在对话开头。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
+        api_error_prompt_role_model_turn: '此接口不接受以模型回复结尾的请求。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
         settings_context_length: '上下文长度（对话气泡数）',
         settings_max_tokens: '最大回复 Token 数',
         settings_temperature: '温度',
@@ -7080,6 +7185,12 @@ var i18n = {
         settings_api_presets: '一鍵填入常用 API 地址（推薦）',
         settings_api_presets_short: '推薦：',
         settings_api_key: 'API 金鑰',
+        settings_prompt_post_processing: '提示詞後處理',
+        settings_prompt_post_none: '保持原樣',
+        settings_prompt_post_merge: '合併相鄰角色',
+        settings_prompt_post_semi: 'Semi-strict：後續 system 轉為 user',
+        settings_prompt_post_semi_user: 'Semi-strict + 末尾 user',
+        settings_prompt_post_hint: '僅改變傳送給模型的訊息；最後一種模式適用於要求 system 只在開頭且最後一則為 user 的介面。助手預填會改寫為 user 指令。',
         settings_ollama_compat_label: 'Ollama 相容模式',
         settings_ollama_compat_hint: '開啟後會在送出前合併/降級多條 system 訊息，避免部分本地模型的 Jinja 模板報錯。',
         settings_model: '模型',
@@ -7175,6 +7286,8 @@ var i18n = {
         api_test_suggest_stream: '伺服器是否開啟了 streaming 支援？本次測試主要用 stream:false + /models，非串流若也失敗則基本不可用。',
         api_test_suggest_gateway: '502/503/504/524：檢查 nginx / Cloudflare / cloudflared 隧道。非串流請求常在約 100 秒後被閘道中斷並回傳 HTML 錯誤頁。',
         api_error_gateway_html: '閘道回傳了 HTML 錯誤頁（常見於 Cloudflare / cloudflared）。非串流請求約 100 秒會被中斷（502/504/524）。若走隧道，長回覆請保持串流開啟。',
+        api_error_prompt_role_system_position: '此介面要求 system 訊息只出現在對話開頭。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
+        api_error_prompt_role_model_turn: '此介面不接受以模型回覆結尾的請求。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
         settings_context_length: '上下文長度（對話氣泡數）',
         settings_max_tokens: '最大回覆 Token 數',
         settings_temperature: '溫度',
@@ -7819,6 +7932,12 @@ var i18n = {
         settings_api_presets: 'Quick fill DeepSeek / Zhipu address (recommended)',
         settings_api_presets_short: 'Recommended:',
         settings_api_key: 'API Key',
+        settings_prompt_post_processing: 'Prompt post-processing',
+        settings_prompt_post_none: 'Keep original',
+        settings_prompt_post_merge: 'Merge adjacent roles',
+        settings_prompt_post_semi: 'Semi-strict: later system to user',
+        settings_prompt_post_semi_user: 'Semi-strict + final user',
+        settings_prompt_post_hint: 'Changes outbound messages only. The last mode is for APIs that require system messages at the start and a final user turn. Assistant prefill becomes a user instruction.',
         settings_ollama_compat_label: 'Ollama Compatibility Mode',
         settings_ollama_compat_hint: 'Merges or downgrades multiple system messages before sending to avoid Jinja template errors in some local models.',
         settings_model: 'Model',
@@ -7914,6 +8033,8 @@ var i18n = {
         api_test_suggest_stream: 'Does the server support streaming? This test primarily uses stream:false + /v1/models. If non-streaming also fails the server may not be usable.',
         api_test_suggest_gateway: '502/503/504/524: Check nginx / Cloudflare / cloudflared. Non-streaming requests are often closed after ~100s with an HTML error page.',
         api_error_gateway_html: 'The gateway returned an HTML error page (typical of Cloudflare / cloudflared). Non-streaming requests are often closed after ~100s with 502/504/524. If you use a tunnel, keep streaming on for long replies.',
+        api_error_prompt_role_system_position: 'This API requires system messages only at the start of the conversation. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
+        api_error_prompt_role_model_turn: 'This API does not accept a request ending with a model turn. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
         settings_context_length: 'Context Length (chat bubbles)',
         settings_max_tokens: 'Max Response Tokens',
         settings_temperature: 'Temperature',
@@ -11946,6 +12067,7 @@ function defaultSettings() {
         apiKey: '',
         saveApiKey: false,
         ollamaCompatMode: false,
+        promptPostProcessingMode: 'none',
         model: 'gpt-4o',
         ttsEnabled: false,
         ttsProvider: 'openai',
@@ -13244,6 +13366,36 @@ function stripInternalMessageMetadata(messages) {
         }
         return !!String(message.content || '').trim();
     });
+}
+
+function prepareChatRequestMessages(messages, settings, kind, options) {
+    settings = settings || state.settings;
+    options = options || {};
+    var outgoing = messages;
+    var preset = ensureSillyTavernPresetSettings();
+    if (preset.squashSystemMessages) outgoing = squashConsecutiveSystemMessages(outgoing);
+    var mode = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(settings.promptPostProcessingMode);
+    outgoing = OpenTavernPromptPhase2.postProcessPromptMessages(outgoing, mode, {
+        kind: kind || 'normal', lang: settings.lang || 'zh-CN'
+    });
+    if (!options.webllm && shouldUseOllamaCompat(settings.apiEndpoint)) {
+        outgoing = normalizeMessagesForOllamaCompatibility(outgoing);
+    }
+    if (options.keepMetadata) return outgoing;
+    outgoing = stripInternalMessageMetadata(outgoing);
+    if (mode === 'semi_user') {
+        var sawConversationTurn = false;
+        outgoing.forEach(function(message) {
+            if (message.role === 'system' && sawConversationTurn) {
+                throw new Error('提示词后处理失败：system 消息出现在对话中段。');
+            }
+            if (message.role !== 'system') sawConversationTurn = true;
+        });
+        if (!outgoing.length || outgoing[outgoing.length - 1].role !== 'user') {
+            throw new Error('提示词后处理失败：请求必须以 user 消息结尾。');
+        }
+    }
+    return outgoing;
 }
 
 function defaultConversation() {
@@ -19375,7 +19527,7 @@ function buildMessagesForAPI(generationType, options) {
             role: 'assistant',
             content: applySillyTavernPromptMacros(preset.assistantPrefill,
                 Object.assign({}, macroEnv, { charName: charName })),
-            _otSource: 'preset'
+            _otSource: 'assistantPrefill'
         });
     }
     var finalMessages = applyUserImagesToApiMessages(apiMessages, 4);
@@ -19417,7 +19569,7 @@ function buildMessagesForContinue() {
         var character = conv && conv.character;
         var charName = character && character.name ? character.name : 'Assistant';
         var userName = (state && state.settings && state.settings.userName) || 'User';
-        messages.push({ role: 'assistant', content: replacePlaceholders(preset.assistantPrefill, charName, userName), _otSource: 'preset' });
+        messages.push({ role: 'assistant', content: replacePlaceholders(preset.assistantPrefill, charName, userName), _otSource: 'assistantPrefill' });
     }
     return messages;
 }
@@ -22484,9 +22636,27 @@ function formatApiHttpErrorMessage(status, text) {
     return errMsg;
 }
 
+function classifyPromptRoleApiError(status, text) {
+    if (Number(status) !== 400) return '';
+    var raw = String(text || '').toLowerCase();
+    if (/requests ending with (?:a )?model turn are not supported/.test(raw)) return 'model_turn';
+    if (raw.indexOf('system messages are only supported at the beginning of the conversation') !== -1) return 'system_position';
+    return '';
+}
+
+function formatPromptRolePostProcessingHint(status, text, mode) {
+    var issue = classifyPromptRoleApiError(status, text);
+    if (!issue || OpenTavernPromptPhase2.normalizePromptPostProcessingMode(mode) === 'semi_user') return '';
+    var key = issue === 'system_position'
+        ? 'api_error_prompt_role_system_position'
+        : 'api_error_prompt_role_model_turn';
+    return typeof t === 'function' ? (t(key) || '') : '';
+}
+
 function shouldRetryStreamAsNonStream(status, text) {
     var code = Number(status);
     if (code !== 400 && code !== 404 && code !== 405 && code !== 415 && code !== 422) return false;
+    if (classifyPromptRoleApiError(code, text)) return false;
     var s = String(text || '').toLowerCase();
     if (!s) return true;
     return /stream|sse|event[- ]stream|not supported|unsupported|unknown field/.test(s);
@@ -22650,13 +22820,17 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     var settings = state.settings;
     requestOptions = requestOptions || {};
     var promptPlan = messages && messages._otPlan || requestOptions.promptPlan || null;
-    var preset = ensureSillyTavernPresetSettings();
-    if (preset.squashSystemMessages) {
-        messages = squashConsecutiveSystemMessages(messages);
+    var webllm = isWebLLMBackend();
+    try {
+        messages = prepareChatRequestMessages(messages, settings,
+            promptPlan && promptPlan.kind || requestOptions.kind || 'normal', { webllm: webllm });
+    } catch (err) {
+        onError(err);
+        return;
     }
-    if (isWebLLMBackend()) {
+    if (webllm) {
         streamChatWebLLMWithMessages(
-            flattenMultimodalMessagesForTextBackend(stripInternalMessageMetadata(messages)),
+            flattenMultimodalMessagesForTextBackend(messages),
             onToken,
             onComplete,
             onError,
@@ -22680,10 +22854,6 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     }
 
     var endpoint = normalizeApiEndpoint(settings.apiEndpoint);
-    if (shouldUseOllamaCompat(settings.apiEndpoint)) {
-        messages = normalizeMessagesForOllamaCompatibility(messages);
-    }
-    messages = stripInternalMessageMetadata(messages);
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
     // requestOptions.stream 可强制覆盖；否则读设置（关闭则发送 stream: false）
@@ -22752,7 +22922,10 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     function failHttp(status, text) {
         if (life.isSettled()) return;
         finishGenerating();
-        life.error(new Error(formatApiHttpErrorMessage(status, text)));
+        var message = formatApiHttpErrorMessage(status, text);
+        var promptHint = formatPromptRolePostProcessingHint(status, text, settings.promptPostProcessingMode);
+        if (promptHint) message += '\n\n' + promptHint;
+        life.error(new Error(message));
     }
 
     function handleApiHttpError(response, source) {
@@ -29257,7 +29430,7 @@ function cacheDom() {
         'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
-        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
+        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
@@ -37489,6 +37662,7 @@ function bindEvents() {
         dom.apiKey.value = state.settings.apiKey;
         if (dom.saveApiKey) dom.saveApiKey.checked = !!state.settings.saveApiKey;
         if (dom.ollamaCompatMode) dom.ollamaCompatMode.checked = !!state.settings.ollamaCompatMode;
+        if (dom.promptPostProcessingMode) dom.promptPostProcessingMode.value = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(state.settings.promptPostProcessingMode);
         dom.modelName.value = state.settings.model;
         if (dom.promptContextCapacity) dom.promptContextCapacity.value = Number(state.settings.promptContextCapacity) || 0;
         // 若本会话已拉过同 Endpoint+Key 的模型列表，恢复 select；否则只保留自定义占位
@@ -37952,6 +38126,7 @@ function bindEvents() {
         state.settings.apiKey = dom.apiKey.value.trim();
         state.settings.saveApiKey = dom.saveApiKey ? !!dom.saveApiKey.checked : false;
         state.settings.ollamaCompatMode = dom.ollamaCompatMode ? !!dom.ollamaCompatMode.checked : false;
+        state.settings.promptPostProcessingMode = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(dom.promptPostProcessingMode && dom.promptPostProcessingMode.value);
         state.settings.model = dom.modelName.value.trim() || 'gpt-4o';
         if (dom.promptContextCapacity) state.settings.promptContextCapacity = Math.max(0, parseInt(dom.promptContextCapacity.value, 10) || 0);
         ensureTtsSettings();
@@ -38510,10 +38685,8 @@ function bindEvents() {
                     var nextPlan = preparePromptAssembly(currentPromptViewerStage === 'second' ? 'second' : 'normal', {
                         firstStageMessage: findLatestMainAssistantMessage(getActiveConv())
                     });
-                    var nextMessages = nextPlan.messages;
-                    if (state.settings.sillyTavernPreset && state.settings.sillyTavernPreset.squashSystemMessages) nextMessages = squashConsecutiveSystemMessages(nextMessages);
-                    if (shouldUseOllamaCompat(state.settings.apiEndpoint)) nextMessages = normalizeMessagesForOllamaCompatibility(nextMessages);
-                    nextMessages = stripInternalMessageMetadata(nextMessages);
+                    var nextMessages = prepareChatRequestMessages(nextPlan.messages, state.settings, nextPlan.kind,
+                        { webllm: isWebLLMBackend() });
                     var diff = OpenTavernPromptPhase2.comparePromptMessages(actualMessages, nextMessages);
                     comparison = '\n与当前预览不同的消息位置：' +
                         (diff.changedPositions.length ? diff.changedPositions.join(', ') : '无');
@@ -38532,10 +38705,22 @@ function bindEvents() {
             } else {
                 plan = preparePromptAssembly('normal');
             }
-            dom.promptViewerDiagnostics.textContent = formatPromptDiagnostics(plan.diagnostics, plan.capacity, plan.kind) +
-                '\n此处为下一次请求预览；最终适配后的载荷请查看“上次实际发送”。';
-            setPromptViewerDiagnosticsOverview(plan.diagnostics, plan.capacity);
-            dom.promptViewerContent.textContent = formatPromptMessages(plan.messages) || t('no_messages_to_send');
+            var previewMessages = prepareChatRequestMessages(plan.messages, state.settings, plan.kind,
+                { webllm: isWebLLMBackend(), keepMetadata: true });
+            var historyWindow = plan.diagnostics.historyWindow || {};
+            var previewDiagnostics = OpenTavernPromptPhase2.analyzePromptMessages(previewMessages, {
+                contextLength: historyWindow.limit,
+                historyAvailable: historyWindow.available,
+                historyIncluded: historyWindow.included
+            });
+            previewDiagnostics.worldInfo = plan.diagnostics.worldInfo || [];
+            var previewCapacity = OpenTavernPromptPhase2.checkPromptCapacity(
+                previewDiagnostics.estimatedTokens, state.settings.promptContextCapacity, state.settings.maxTokens
+            );
+            dom.promptViewerDiagnostics.textContent = formatPromptDiagnostics(previewDiagnostics, previewCapacity, plan.kind) +
+                '\n此处为下一次请求预览；上次实际发送的载荷请查看“上次实际发送”。';
+            setPromptViewerDiagnosticsOverview(previewDiagnostics, previewCapacity);
+            dom.promptViewerContent.textContent = formatPromptMessages(previewMessages) || t('no_messages_to_send');
         } catch (err) {
             console.error('showFullPrompt error:', err);
             dom.promptViewerDiagnostics.textContent = '无法生成提示词预览：' + (err.message || err);
