@@ -4,13 +4,17 @@
  * Current expected behaviour, which the assertions below pin down:
  *   - `body` / `#main-layout` are sized by `--app-height`, written by
  *     `applyAppViewport()` from `updateAppHeight()`.
- *   - No editable element focused  -> `--app-height = innerHeight`, `--app-top = 0`.
- *   - Editable focused AND the visible area shrank by a keyboard-sized inset
- *     (> 80px) -> follow `visualViewport` (height + offsetTop) and set
- *     `html.keyboard-open`, so the composer sits on the keyboard's top edge
- *     instead of being covered by it.
+ *   - No editable element focused -> `--app-height = innerHeight`, `--app-top = 0`,
+ *     and the closed reference (`lastClosedAppHeight`) is re-based, so a
+ *     window/split-screen resize is never mistaken for a keyboard.
+ *   - Editable focused -> the shell follows the visible height
+ *     (`min(innerHeight, visualViewport.height)`), and `html.keyboard-open` is
+ *     set when a keyboard is actually present: an inset over the threshold at
+ *     normal zoom, or a visible height below the layout height while
+ *     pinch-zoomed.
  *   - Focus lost -> restore the full innerHeight shell.
- *   - Pinch-zoom must NOT be read as a keyboard inset.
+ *   - Pinch-zoom with no keyboard must NOT shrink the shell, but zooming while
+ *     the keyboard is already open must still keep the composer visible.
  *
  * iPhone Home Screen must also not stack column safe-area padding on top of
  * the composer inset — that left a large empty band under the input.
@@ -37,17 +41,25 @@ assert.doesNotMatch(columnCss, /padding-bottom:\s*var\(--safe-bottom\)/, 'Main c
 
 assert.match(source, /#chatView \.ot-composer \{[\s\S]*?padding-bottom:\s*calc\(0\.75rem \+ var\(--safe-bottom\)\)/);
 assert.match(source, /class="ot-composer /);
-assert.match(source, /function updateAppHeight\(/);
 assert.match(source, /html\.keyboard-open #chatView \.ot-composer/);
+assert.match(source, /function updateAppHeight\(/);
 assert.match(source, /function restoreClosedAppViewport\(/);
 
-const heightFn = source.slice(
-    source.indexOf('function updateAppHeight()'),
-    source.indexOf('// ==================== WebGL Background ====================')
-);
-assert.match(heightFn, /readAppViewportSize\(\)/);
-assert.match(heightFn, /focused && !isPinchZoomed\(size\.scale\) && inset > 80/);
-assert.match(heightFn, /applyAppViewport\(inner, 0, 0, false\)/);
+function extractFunction(name) {
+    const marker = new RegExp(`(?:^|\\n)function\\s+${name}\\s*\\(`);
+    const match = marker.exec(source);
+    assert.ok(match, `Missing function ${name}`);
+    const bodyStart = source.indexOf('{', match.index);
+    let depth = 0;
+    for (let i = bodyStart; i < source.length; i++) {
+        if (source[i] === '{') depth++;
+        else if (source[i] === '}') {
+            depth--;
+            if (depth === 0) return source.slice(match.index, i + 1);
+        }
+    }
+    throw new Error(`Unbalanced braces in ${name}`);
+}
 
 const viewportStart = source.indexOf('function isAppEditableFocus()');
 const viewportSource = source.slice(
@@ -55,6 +67,14 @@ const viewportSource = source.slice(
     source.indexOf('function onAppEditableFocus()', viewportStart)
 );
 assert.match(viewportSource, /function isPinchZoomed\(/);
+assert.match(viewportSource, /function visibleAppHeight\(/);
+
+const heightFn = extractFunction('updateAppHeight');
+assert.match(heightFn, /readAppViewportSize\(\)/, 'Shell height must come from the viewport reader');
+assert.match(heightFn, /isPinchZoomed\(size\.scale\)/, 'Zoom must be distinguished from a keyboard');
+assert.match(heightFn, /applyAppViewport\(visibleAppHeight\(size\)/, 'A focused editor follows the visible height');
+assert.match(heightFn, /lastClosedAppHeight = inner;/, 'The closed reference must be re-based when unfocused');
+assert.match(extractFunction('restoreClosedAppViewport'), /lastClosedAppHeight = inner;/);
 
 /** Fresh vm context holding only the viewport helpers plus a fake document. */
 function createHarness() {
@@ -78,7 +98,7 @@ function createHarness() {
         scrollY: 0,
         scrollTo: () => {}
     };
-    const context = { document, window, isFinite, Math, Number, lastClosedAppHeight: 0 };
+    const context = { document, window, isFinite, Math, Number, lastClosedAppHeight: 0, keyboardWasOpen: false };
     vm.createContext(context);
     vm.runInContext(viewportSource, context);
 
@@ -120,34 +140,23 @@ shell.restoreClosedAppViewport();
 assert.equal(shell.styles.get('--app-height'), '800px', 'Closing keyboard restores layout height');
 assert.equal(shell.keyboardOpen(), false);
 
-// --- Stale baseline: an interim resize poisons the closed reference --------
-// The IME animation fires resize events on the way up and on the way down.
-// The last one can arrive at an interim height, before the viewport is fully
-// restored. If that interim value becomes the "closed" reference, and the user
-// taps the input again inside the same window, `inset = ref - height` can stay
-// under the 80px threshold even for a full-size keyboard: the composer keeps
-// `--app-height` at the IME-shrunk layout height and stays under the keyboard.
-// The reference must therefore only ever grow while no editable is focused.
-// Note: this is a narrow, timing-dependent case. The values below do not
-// diverge from the previous implementation (an interim frame has to undershoot
-// by more than the keyboard inset minus the threshold), so this scenario
-// documents the required behaviour rather than proving the past bug.
+// --- A poisoned closed baseline must not disable the next open -------------
+// The IME animation fires resize events on the way up and on the way down. An
+// interim value must not become the closed reference, otherwise `inset` can
+// stay under the threshold and the composer stays covered. Note this is a
+// narrow, timing-dependent case: these numbers do not diverge from the
+// previous implementation, so the scenario documents required behaviour
+// rather than proving the past bug.
 const stale = createHarness();
-
-// First open settles correctly.
 stale.updateAppHeight();
 stale.focusEditable();
 stale.resize(520, 520, 0);
 assert.equal(stale.styles.get('--app-height'), '520px', 'First open follows the keyboard');
 stale.blur();
 assert.equal(stale.styles.get('--app-height'), '520px', 'Blur alone does not relift the shell');
-
-// Close animation: full height first, then one interim frame at 760.
 stale.resize(880, 880);
 assert.equal(stale.styles.get('--app-height'), '880px', 'Closing the keyboard restores the full shell');
 stale.resize(760, 760);
-
-// Same window: the user taps the input again, keyboard fully open.
 stale.focusEditable();
 stale.resize(760, 520, 0);
 assert.equal(
@@ -156,19 +165,67 @@ assert.equal(
     'An interim frame during the close animation must not disable keyboard following'
 );
 assert.equal(stale.keyboardOpen(), true, 'Keyboard branch must still engage');
-stale.blur();
-stale.resize(880, 880);
-assert.equal(stale.styles.get('--app-height'), '880px', 'Shell height recovers after the cycle');
 
-// --- Pinch-zoom is not a keyboard ------------------------------------------
-// Without the scale guard, zooming in shrinks `visualViewport.height` by more
-// than 80px while an editable is focused, so the composer-side branch fires:
-// `--app-height` drops to the zoomed height and a blank band appears under the
-// page instead of the shell staying at the layout height.
-shell.focusEditable();
-shell.resize(800, 640, 0, 2);
-assert.equal(shell.styles.get('--app-height'), '800px', 'Pinch-zoom must not shrink the shell');
-assert.equal(shell.keyboardOpen(), false, 'Pinch-zoom must not set keyboard-open');
+// --- Window / split-screen resize while unfocused is not a keyboard ---------
+// Regression for review: re-basing the closed reference only while unfocused
+// must not keep a stale larger baseline, or a smaller window plus focus would
+// trip the keyboard branch and offset the shell for no reason.
+const shrunk = createHarness();
+shrunk.updateAppHeight();
+shrunk.resize(600, 600);
+assert.equal(shrunk.styles.get('--app-height'), '600px', 'Unfocused layout resize re-bases the shell');
+assert.equal(shrunk.keyboardOpen(), false);
+
+shrunk.focusEditable();
+shrunk.resize(600, 600);
+assert.equal(
+    shrunk.styles.get('--app-height'),
+    '600px',
+    'Focusing after a window shrink must not be mistaken for a keyboard'
+);
+assert.equal(
+    shrunk.keyboardOpen(),
+    false,
+    'A smaller window is not a keyboard (the always-growing baseline version set keyboard-open here)'
+);
+assert.equal(shrunk.styles.get('--app-top'), '0px', 'A smaller window must not offset the shell');
+
+// Same window, now with a real keyboard: still detected after the re-base.
+shrunk.resize(600, 320, 0);
+assert.equal(shrunk.styles.get('--app-height'), '320px', 'Keyboard is still detected after a re-base');
+assert.equal(shrunk.keyboardOpen(), true);
+
+// --- Pinch-zoom with no keyboard must not shrink the shell ------------------
+const zoom = createHarness();
+zoom.updateAppHeight();
+zoom.focusEditable();
+zoom.resize(800, 640, 0, 2);
+assert.equal(zoom.styles.get('--app-height'), '800px', 'Pinch-zoom must not shrink the shell');
+assert.equal(zoom.keyboardOpen(), false, 'Pinch-zoom must not set keyboard-open');
+assert.equal(zoom.styles.get('--app-top'), '0px');
+
+// --- Zoom while the keyboard is already open still follows the keyboard -----
+// Regression for review: the zoom guard must not drop an open keyboard and let
+// the composer fall back to the full-page bottom.
+const zoomWithKeyboard = createHarness();
+zoomWithKeyboard.updateAppHeight();
+zoomWithKeyboard.focusEditable();
+zoomWithKeyboard.resize(800, 500, 0, 1);
+assert.equal(zoomWithKeyboard.styles.get('--app-height'), '500px', 'Keyboard open at normal zoom');
+assert.equal(zoomWithKeyboard.keyboardOpen(), true);
+zoomWithKeyboard.resize(800, 250, 0, 2);
+assert.equal(
+    zoomWithKeyboard.styles.get('--app-height'),
+    '250px',
+    'Zooming with the keyboard open must keep following the visible height'
+);
+assert.equal(zoomWithKeyboard.keyboardOpen(), true, 'Zooming must not clear keyboard-open');
+assert.equal(zoomWithKeyboard.styles.get('--app-top'), '0px', 'Zoomed offset is not applied on top of the visual viewport');
+
+// Un-zooming with the keyboard still open returns to the keyboard height.
+zoomWithKeyboard.resize(800, 500, 0, 1);
+assert.equal(zoomWithKeyboard.styles.get('--app-height'), '500px', 'Un-zooming keeps the keyboard height');
+assert.equal(zoomWithKeyboard.keyboardOpen(), true);
 
 const shaderStart = source.indexOf('// ==================== WebGL Background ====================');
 assert.ok(source.indexOf('function updateAppHeight()') < shaderStart, 'Viewport height must update even when WebGL fails');

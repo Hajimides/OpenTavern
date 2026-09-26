@@ -8702,6 +8702,11 @@ function t(key) {
 }
 
 var lastClosedAppHeight = 0;
+// Whether the previous pass decided a keyboard was open. Needed only to carry
+// the keyboard state across a pinch-zoom, where the size difference alone
+// cannot tell a keyboard apart from zoom. Reset on orientation change with
+// lastClosedAppHeight.
+var keyboardWasOpen = false;
 
 function isAppEditableFocus() {
     var el = document.activeElement;
@@ -8729,9 +8734,19 @@ function readAppViewportSize() {
     return { inner: inner, height: height, top: top, left: left, scale: scale };
 }
 
-// Pinch-zoom shrinks visualViewport.height without any keyboard being open.
-// Treating that as an IME inset shrank --app-height and left a blank band at
-// the bottom of the page, so only auto-detect a keyboard at normal zoom.
+// `--app-height` is the visible height: the layout viewport minus its offset
+// when a keyboard shrinks it (Android Chrome with
+// `interactive-widget=resizes-content`), or the visual viewport when only that
+// one shrinks (iOS Safari, keyboards that overlay).
+function visibleAppHeight(view) {
+    return Math.max(1, Math.min(view.inner, view.height));
+}
+
+// Pinch-zoom shrinks visualViewport.height on its own, so a size difference
+// measured at scale > 1 is not evidence of a *new* keyboard. Zoom must not be
+// read as "no keyboard" either: when the keyboard is already open and the user
+// then zooms, the page still has to stay above it. That is why the previous
+// keyboard state is carried across the zoom.
 function isPinchZoomed(scale) {
     return !!scale && isFinite(scale) && scale > 1.05;
 }
@@ -8750,27 +8765,34 @@ function updateAppHeight() {
     var inner = size.inner || size.height;
     if (!inner || !isFinite(inner)) return;
 
-    // The IME baseline is the height measured while no editable element had
-    // focus. Capture it on the first pass and only ever let it grow:
-    // the focus animation fires resize events that report interim, still
-    // shrinking heights, and a baseline lowered by those would make `inset`
-    // stay under the threshold for the rest of the session — the composer
-    // then never follows the keyboard and never comes back to full height.
-    if (!lastClosedAppHeight || !isFinite(lastClosedAppHeight)) lastClosedAppHeight = inner;
-    if (inner > lastClosedAppHeight) lastClosedAppHeight = inner;
-
-    // Idle: keep the backup innerHeight shell so URL-bar changes still track
-    // the layout viewport. Only follow visualViewport while an input is
-    // actually focused AND the visible area has shrunk by a keyboard-sized
-    // inset — that keeps the composer above the keyboard without letting
-    // Safari/Chrome scroll the whole chat off-screen.
     var focused = isAppEditableFocus();
-    var inset = Math.max(0, lastClosedAppHeight - size.height);
-    if (focused && !isPinchZoomed(size.scale) && inset > 80) {
-        applyAppViewport(size.height, size.top, size.left, true);
-        return;
+    var zoomed = isPinchZoomed(size.scale);
+
+    // While an editable is focused the shell follows the visible height, so the
+    // composer stays on the keyboard's top edge. The closed reference used to
+    // detect the keyboard is only re-based when no editable is focused: that
+    // way the interim heights reported during the focus animation cannot
+    // poison it, while a genuine layout resize (split screen, window resize,
+    // desktop) still re-bases it once the field is not focused.
+    if (focused) {
+        var inset = Math.max(0, lastClosedAppHeight - size.height);
+        var keyboardOpen = zoomed
+            // Under zoom the size difference cannot separate a keyboard from
+            // the zoom itself, so trust the state carried from the last
+            // unzoomed pass: an open keyboard stays open while zooming.
+            ? keyboardWasOpen
+            : (lastClosedAppHeight > 0 && inset > 80);
+        if (keyboardOpen) {
+            applyAppViewport(visibleAppHeight(size), size.top, size.left, true);
+            keyboardWasOpen = true;
+            return;
+        }
+        keyboardWasOpen = false;
     }
 
+    // Idle: keep the backup innerHeight shell so URL-bar changes still track
+    // the layout viewport.
+    lastClosedAppHeight = inner;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8782,7 +8804,7 @@ function restoreClosedAppViewport() {
     var inner = window.innerHeight || lastClosedAppHeight;
     if (!inner || !isFinite(inner)) inner = lastClosedAppHeight;
     if (!inner) return;
-    if (inner > lastClosedAppHeight) lastClosedAppHeight = inner;
+    lastClosedAppHeight = inner;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8798,6 +8820,7 @@ updateAppHeight();
 window.addEventListener('resize', updateAppHeight);
 window.addEventListener('orientationchange', function() {
     lastClosedAppHeight = 0;
+    keyboardWasOpen = false;
     setTimeout(updateAppHeight, 250);
 });
 if (window.visualViewport) {
