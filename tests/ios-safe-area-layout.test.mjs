@@ -76,7 +76,11 @@ assert.ok(viewportStart >= 0, 'Missing viewport state declarations');
 assert.match(viewportSource, /function isAppEditableFocus\(/);
 assert.match(viewportSource, /function isPinchZoomed\(/);
 assert.match(viewportSource, /function visibleAppHeight\(/);
-assert.match(viewportSource, /function keyboardClosedWhileZoomed\(/);
+assert.doesNotMatch(
+    viewportSource,
+    /function keyboardClosedWhileZoomed\(/,
+    'The zoomed keyboard-close heuristic was removed: it cannot be measured reliably'
+);
 
 const heightFn = extractFunction('updateAppHeight');
 assert.match(heightFn, /readAppViewportSize\(\)/, 'Shell height must come from the viewport reader');
@@ -295,14 +299,20 @@ assert.equal(
 );
 assert.equal(afterRotation.keyboardOpen(), true, 'A keyboard already open must be detected on the first pass');
 
-// --- Closing the keyboard while zoomed and still focused --------------------
-// Regression for review: while zoomed the inset cannot be measured, so the
-// carried state decides. A keyboard that closes without the field losing focus
-// (Android's back gesture can leave it focused) is only recognised once the
-// visible area is back to its keyboard-free size at that zoom level
-// (`innerHeight / scale`); merely growing again must NOT clear it, or the
-// composer drops back to the full layout height while the keyboard is still
-// animating out.
+// --- Keyboard closed while zoomed and still focused (known limitation) ------
+// While zoomed the inset cannot be measured and `visualViewport` offers no
+// signal that separates "the keyboard closed" from "the zoom changed": at
+// scale=2, inner=800, visible=400 both give exactly these numbers. Earlier
+// revisions of this file tried two heuristics for it (per-frame growth, then
+// cumulative growth in layout pixels); both were shown to clear the state in
+// the middle of the closing animation and drop the composer back to the full
+// layout height. The heuristic was therefore removed rather than guessed at
+// again.
+//
+// What is asserted here is what actually holds: through the whole close the
+// composer keeps following the visible area, so it is never left underneath the
+// keyboard; the carried state is only dropped when the zoom is released (or the
+// field loses focus), where the inset is measurable again.
 const zoomedClose = createHarness();
 zoomedClose.updateAppHeight();
 zoomedClose.focusEditable();
@@ -311,38 +321,28 @@ assert.equal(zoomedClose.styles.get('--app-height'), '500px', 'Keyboard open bef
 zoomedClose.resize(800, 250, 0, 2);
 assert.equal(zoomedClose.styles.get('--app-height'), '250px', 'Zoomed with the keyboard open');
 assert.equal(zoomedClose.keyboardOpen(), true);
-zoomedClose.resize(800, 400, 0, 2);
-assert.equal(
-    zoomedClose.keyboardOpen(),
-    false,
-    'Reaching the keyboard-free height while zoomed must clear the carried state'
-);
-assert.equal(zoomedClose.styles.get('--app-height'), '800px', 'A zoomed, keyboard-free page keeps the layout height');
-assert.equal(zoomedClose.styles.get('--app-top'), '0px');
-
-// Every intermediate frame of the same close must keep following the visible
-// area: 250 -> 280 -> 310 -> 340 -> 370 -> 400 at scale 2 (keyboard-free = 400).
-const gradualClose = createHarness();
-gradualClose.updateAppHeight();
-gradualClose.focusEditable();
-gradualClose.resize(800, 500, 0, 1);
-gradualClose.resize(800, 250, 0, 2);
-for (const visible of [280, 310, 340, 370]) {
-    gradualClose.resize(800, visible, 0, 2);
+for (const visible of [280, 310, 340, 370, 400]) {
+    zoomedClose.resize(800, visible, 0, 2);
     assert.equal(
-        gradualClose.styles.get('--app-height'),
+        zoomedClose.styles.get('--app-height'),
         `${visible}px`,
-        `The shell must keep following the visible area at ${visible}px`
+        `The composer keeps following the visible area at ${visible}px`
     );
     assert.equal(
-        gradualClose.keyboardOpen(),
+        zoomedClose.keyboardOpen(),
         true,
-        `The keyboard must still be considered open at ${visible}px`
+        `No zoomed pass can prove the keyboard closed, so the state is carried at ${visible}px`
     );
 }
-gradualClose.resize(800, 400, 0, 2);
-assert.equal(gradualClose.keyboardOpen(), false, 'The state clears once the visible area is fully back');
-assert.equal(gradualClose.styles.get('--app-height'), '800px', 'The shell is restored after the close');
+// Once the zoom is released the inset is measurable again: with the keyboard
+// still up the composer keeps following it (500px), and with the keyboard gone
+// the state is dropped and the shell is restored.
+zoomedClose.resize(800, 400, 0, 1);
+assert.equal(zoomedClose.styles.get('--app-height'), '400px', 'Releasing the zoom follows the still-open keyboard');
+assert.equal(zoomedClose.keyboardOpen(), true, 'A keyboard that is still open keeps the carried state');
+zoomedClose.resize(800, 800, 0, 1);
+assert.equal(zoomedClose.keyboardOpen(), false, 'Once the keyboard is gone the state is dropped');
+assert.equal(zoomedClose.styles.get('--app-height'), '800px', 'The shell is restored');
 
 // Re-zooming is not a keyboard event: the same sequence through scale=1 must
 // not read the un-zoom as a keyboard close and must still follow the keyboard.

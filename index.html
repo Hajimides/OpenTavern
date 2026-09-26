@@ -8704,34 +8704,9 @@ function t(key) {
 var lastClosedAppHeight = 0;
 // Whether the previous pass decided a keyboard was open. Needed only across a
 // pinch-zoom, where the size difference alone cannot tell a keyboard apart from
-// the zoom. Reset on orientation change with lastClosedAppHeight, and whenever
-// a pass concludes that no keyboard can be open.
+// the zoom. It is only ever set on an unzoomed pass that measured a keyboard,
+// and cleared whenever a pass sees no keyboard or no editable focus.
 var keyboardWasOpen = false;
-
-// While zoomed the inset cannot be measured directly, so the carried keyboard
-// state is kept. A keyboard that closes without the field losing focus
-// (Android's back gesture can leave it focused) is still detectable, but only
-// once the visible area has come back to about the size it has with no
-// keyboard at that zoom level — an area that merely started growing again is
-// not evidence that the keyboard is gone, and treating it as such would drop
-// the composer back to the full layout height mid-animation.
-//
-// At zoom `s` the visual viewport shows `innerHeight / s` of layout height with
-// no keyboard, so that is the size the visible area has to come back to before
-// the keyboard may be considered gone. Merely growing again is not evidence:
-// clearing the carried state mid-animation would drop the composer back to the
-// full layout height while the keyboard is still on screen.
-//
-// No tolerance is applied, so on a device whose keyboard leaves a residual
-// inset this only clears once the visible area is fully back; that case then
-// falls back to un-zooming, which is measured directly. Verified against the
-// reviewer's sequences (250 -> 280 -> 310 -> 340 -> 370 -> 400 at scale 2 with
-// innerHeight 800): the state clears only at 400.
-function keyboardClosedWhileZoomed(size) {
-    if (!keyboardWasOpen) return false;
-    var scale = size.scale || 1;
-    return size.height >= size.inner / scale;
-}
 
 function isAppEditableFocus() {
     var el = document.activeElement;
@@ -8802,7 +8777,6 @@ function updateAppHeight() {
     // a keyboard that is already open on the very first pass is missed.
     var reference = lastClosedAppHeight > 0 ? lastClosedAppHeight : inner;
     var inset = Math.max(0, reference - size.height);
-    if (zoomed && keyboardClosedWhileZoomed(size)) keyboardWasOpen = false;
 
     // While an editable is focused the shell follows the visible height, so the
     // composer stays on the keyboard's top edge. Below the inset threshold the
@@ -8813,7 +8787,10 @@ function updateAppHeight() {
     if (focused) {
         // Under zoom the size difference cannot separate a keyboard from the
         // zoom itself, so trust the state carried from the last unzoomed pass:
-        // an open keyboard stays open while zooming.
+        // an open keyboard stays open while zooming, and the composer keeps
+        // following the visible height. Known limit: a keyboard that closes
+        // while zoomed and focused is only noticed once the zoom is released or
+        // the field loses focus — see the note in docs/输入法键盘问题修复方案.md.
         var keyboardOpen = zoomed ? keyboardWasOpen : inset > 80;
         if (keyboardOpen) {
             applyAppViewport(visibleAppHeight(size), size.top, size.left, true);
