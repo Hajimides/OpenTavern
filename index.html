@@ -8768,31 +8768,39 @@ function updateAppHeight() {
     var focused = isAppEditableFocus();
     var zoomed = isPinchZoomed(size.scale);
 
+    // `lastClosedAppHeight` is the keyboard-free reference used to size the
+    // inset. It is captured when empty (first pass, or after the orientation
+    // reset), refreshed on every pass that does not see a keyboard, and left
+    // untouched while the keyboard branch is active so that the interim
+    // heights reported during the focus animation cannot poison it.
+    // While it is empty the current layout height stands in for it, otherwise
+    // a keyboard that is already open on the very first pass is missed.
+    var reference = lastClosedAppHeight > 0 ? lastClosedAppHeight : inner;
+    var inset = Math.max(0, reference - size.height);
+
     // While an editable is focused the shell follows the visible height, so the
-    // composer stays on the keyboard's top edge. The closed reference used to
-    // detect the keyboard is only re-based when no editable is focused: that
-    // way the interim heights reported during the focus animation cannot
-    // poison it, while a genuine layout resize (split screen, window resize,
-    // desktop) still re-bases it once the field is not focused.
+    // composer stays on the keyboard's top edge. Below the inset threshold the
+    // pass falls through to the idle branch, which re-bases the reference: on a
+    // layout that shrinks the visual viewport together with the layout viewport
+    // that is the safe outcome, because `--app-height` already equals the
+    // visible height.
     if (focused) {
-        var inset = Math.max(0, lastClosedAppHeight - size.height);
-        var keyboardOpen = zoomed
-            // Under zoom the size difference cannot separate a keyboard from
-            // the zoom itself, so trust the state carried from the last
-            // unzoomed pass: an open keyboard stays open while zooming.
-            ? keyboardWasOpen
-            : (lastClosedAppHeight > 0 && inset > 80);
+        // Under zoom the size difference cannot separate a keyboard from the
+        // zoom itself, so trust the state carried from the last unzoomed pass:
+        // an open keyboard stays open while zooming.
+        var keyboardOpen = zoomed ? keyboardWasOpen : inset > 80;
         if (keyboardOpen) {
             applyAppViewport(visibleAppHeight(size), size.top, size.left, true);
             keyboardWasOpen = true;
             return;
         }
-        keyboardWasOpen = false;
     }
 
     // Idle: keep the backup innerHeight shell so URL-bar changes still track
-    // the layout viewport.
+    // the layout viewport, and re-base the reference. This is also the only
+    // place a deliberate keyboard close is noticed, so clear the carried state.
     lastClosedAppHeight = inner;
+    keyboardWasOpen = false;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8805,6 +8813,7 @@ function restoreClosedAppViewport() {
     if (!inner || !isFinite(inner)) inner = lastClosedAppHeight;
     if (!inner) return;
     lastClosedAppHeight = inner;
+    keyboardWasOpen = false;
     applyAppViewport(inner, 0, 0, false);
 }
 

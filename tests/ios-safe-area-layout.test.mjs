@@ -5,23 +5,26 @@
  *   - `body` / `#main-layout` are sized by `--app-height`, written by
  *     `applyAppViewport()` from `updateAppHeight()`.
  *   - No editable element focused -> `--app-height = innerHeight`, `--app-top = 0`,
- *     and the closed reference (`lastClosedAppHeight`) is re-based, so a
- *     window/split-screen resize is never mistaken for a keyboard.
- *   - Editable focused -> the shell follows the visible height
- *     (`min(innerHeight, visualViewport.height)`), and `html.keyboard-open` is
- *     set when a keyboard is actually present: an inset over the threshold at
- *     normal zoom, or a visible height below the layout height while
- *     pinch-zoomed.
- *   - Focus lost -> restore the full innerHeight shell.
- *   - Pinch-zoom with no keyboard must NOT shrink the shell, but zooming while
- *     the keyboard is already open must still keep the composer visible.
+ *     and the keyboard-free reference is re-based, so a window/split-screen
+ *     resize is never mistaken for a keyboard.
+ *   - Editable focused, not pinch-zoomed -> a keyboard is inferred from an
+ *     inset over 80px (`innerHeight`-based reference minus the visible height),
+ *     then the shell follows `min(innerHeight, visualViewport.height)` and
+ *     `html.keyboard-open` is set.
+ *   - Editable focused, pinch-zoomed -> the size difference cannot separate a
+ *     keyboard from the zoom, so the state carried from the last unzoomed pass
+ *     is used instead; a keyboard already open keeps being followed. `--app-top`
+ *     is applied from the visual viewport offset in both cases.
+ *   - Focus lost -> restore the full innerHeight shell and clear that state.
+ *   - Pinch-zoom with no keyboard must NOT shrink the shell.
  *
  * iPhone Home Screen must also not stack column safe-area padding on top of
  * the composer inset — that left a large empty band under the input.
  *
  * This is a logic simulation: it does not model the real CSS cascade, real
  * soft-keyboard event ordering, `interactive-widget=resizes-content`, or real
- * zoom. A pass here is a regression guard, not device verification.
+ * zoom. Every `innerHeight` / `visualViewport` value is supplied by the test.
+ * A pass here is a regression guard, not device verification.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -108,6 +111,11 @@ function createHarness() {
         focusEditable: (tagName = 'TEXTAREA') => { document.activeElement = { tagName }; },
         blur: () => { document.activeElement = body; },
         keyboardOpen: () => classes.has('keyboard-open'),
+        // Models the orientation reset, where both state values are cleared.
+        resetViewportState: () => {
+            context.lastClosedAppHeight = 0;
+            context.keyboardWasOpen = false;
+        },
         resize(innerHeight, visualHeight, offsetTop = 0, scale = 1) {
             window.innerHeight = innerHeight;
             window.visualViewport.height = visualHeight;
@@ -220,12 +228,67 @@ assert.equal(
     'Zooming with the keyboard open must keep following the visible height'
 );
 assert.equal(zoomWithKeyboard.keyboardOpen(), true, 'Zooming must not clear keyboard-open');
-assert.equal(zoomWithKeyboard.styles.get('--app-top'), '0px', 'Zoomed offset is not applied on top of the visual viewport');
+// --app-top comes from the visual viewport offset in both branches; only the
+// height differs, because the offset is already expressed in visual coordinates.
+assert.equal(zoomWithKeyboard.styles.get('--app-top'), '0px');
 
 // Un-zooming with the keyboard still open returns to the keyboard height.
 zoomWithKeyboard.resize(800, 500, 0, 1);
 assert.equal(zoomWithKeyboard.styles.get('--app-height'), '500px', 'Un-zooming keeps the keyboard height');
 assert.equal(zoomWithKeyboard.keyboardOpen(), true);
+
+// --- A closed keyboard must clear the carried keyboard state ----------------
+// Regression for review: the carried state used by the zoom branch has to be
+// cleared when the keyboard is confirmed closed, otherwise a later "pinch then
+// tap the input" is treated as a keyboard that is still open: the shell is
+// pulled into the visual viewport and moved by its offset.
+const reopened = createHarness();
+reopened.updateAppHeight();
+reopened.focusEditable();
+reopened.resize(800, 500, 0, 1);
+assert.equal(reopened.keyboardOpen(), true, 'Keyboard open before closing');
+reopened.blur();
+reopened.restoreClosedAppViewport();
+reopened.resize(800, 800, 0, 1);
+assert.equal(reopened.styles.get('--app-height'), '800px', 'Shell restored after the keyboard closed');
+// Same session, no new keyboard: pinch-zoom and focus.
+reopened.focusEditable();
+reopened.resize(800, 400, 30, 2);
+assert.equal(
+    reopened.styles.get('--app-height'),
+    '800px',
+    'A pinched page after a closed keyboard must not be treated as a keyboard'
+);
+assert.equal(reopened.styles.get('--app-top'), '0px', 'A closed keyboard must not keep an offset');
+assert.equal(reopened.keyboardOpen(), false, 'A closed keyboard must clear the carried state');
+
+// --- An empty reference must not hide an already-open keyboard --------------
+// Regression for review: the orientation reset clears the reference, and the
+// pass right after it must still detect a keyboard that is already open.
+const afterRotation = createHarness();
+afterRotation.updateAppHeight();
+afterRotation.focusEditable();
+afterRotation.resetViewportState();
+afterRotation.resize(700, 420, 0, 1);
+assert.equal(
+    afterRotation.styles.get('--app-height'),
+    '420px',
+    'An empty reference must fall back to the current layout height'
+);
+assert.equal(afterRotation.keyboardOpen(), true, 'A keyboard already open must be detected on the first pass');
+
+// --- Shrinking the visible area with the layout viewport --------------------
+// With `interactive-widget=resizes-content` the keyboard shrinks both viewports
+// together: the inset threshold is then not reached, the pass falls through to
+// the idle branch, and the reference is re-based. The shell still equals the
+// visible height, so the composer is not left under the keyboard.
+const together = createHarness();
+together.updateAppHeight();
+together.focusEditable();
+together.resize(800, 760, 0, 1);
+together.resize(800, 520, 0, 1);
+assert.equal(together.styles.get('--app-height'), '520px', 'The shell follows a layout that shrinks with the keyboard');
+assert.equal(together.styles.get('--app-top'), '0px');
 
 const shaderStart = source.indexOf('// ==================== WebGL Background ====================');
 assert.ok(source.indexOf('function updateAppHeight()') < shaderStart, 'Viewport height must update even when WebGL fails');
