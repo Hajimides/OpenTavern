@@ -8702,41 +8702,35 @@ function t(key) {
 }
 
 var lastClosedAppHeight = 0;
-// Whether the previous pass decided a keyboard was open, plus the smallest
-// visible height seen at the current zoom level since that keyboard opened.
-// Needed only across a pinch-zoom, where the size difference alone cannot tell
-// a keyboard apart from the zoom. Reset on orientation change with
-// lastClosedAppHeight.
+// Whether the previous pass decided a keyboard was open. Needed only across a
+// pinch-zoom, where the size difference alone cannot tell a keyboard apart from
+// the zoom. Reset on orientation change with lastClosedAppHeight, and whenever
+// a pass concludes that no keyboard can be open.
 var keyboardWasOpen = false;
-var zoomedMinHeight = 0;
-var zoomedMinScale = 0;
 
-// While zoomed the inset cannot be measured, so the carried keyboard state is
-// kept. A keyboard that closes without the field losing focus (Android's back
-// gesture can leave it focused) is still detectable: once the keyboard is gone
-// the visible height climbs back toward the zoomed visual viewport size, which
-// is well above the smallest height seen while the keyboard was up. Two details
-// matter:
-//   - The comparison uses that running minimum, not the previous frame, so a
-//     gradual close accumulates instead of stepping by less than the threshold
-//     every time.
-//   - Heights are compared in layout pixels (`scale` back out), because 80px of
-//     keyboard is 80px of layout regardless of the zoom level; and both the
-//     minimum and the baseline are dropped when the zoom level changes, so a
-//     pinch is never read as a keyboard event.
+// While zoomed the inset cannot be measured directly, so the carried keyboard
+// state is kept. A keyboard that closes without the field losing focus
+// (Android's back gesture can leave it focused) is still detectable, but only
+// once the visible area has come back to about the size it has with no
+// keyboard at that zoom level — an area that merely started growing again is
+// not evidence that the keyboard is gone, and treating it as such would drop
+// the composer back to the full layout height mid-animation.
+//
+// At zoom `s` the visual viewport shows `innerHeight / s` of layout height with
+// no keyboard, so that is the size the visible area has to come back to before
+// the keyboard may be considered gone. Merely growing again is not evidence:
+// clearing the carried state mid-animation would drop the composer back to the
+// full layout height while the keyboard is still on screen.
+//
+// No tolerance is applied, so on a device whose keyboard leaves a residual
+// inset this only clears once the visible area is fully back; that case then
+// falls back to un-zooming, which is measured directly. Verified against the
+// reviewer's sequences (250 -> 280 -> 310 -> 340 -> 370 -> 400 at scale 2 with
+// innerHeight 800): the state clears only at 400.
 function keyboardClosedWhileZoomed(size) {
     if (!keyboardWasOpen) return false;
-    var unzoomedVisible = Math.max(1, Math.min(size.inner, size.height * size.scale));
-    if (size.scale !== zoomedMinScale || !zoomedMinHeight) {
-        zoomedMinScale = size.scale;
-        zoomedMinHeight = unzoomedVisible;
-        return false;
-    }
-    if (unzoomedVisible < zoomedMinHeight) {
-        zoomedMinHeight = unzoomedVisible;
-        return false;
-    }
-    return unzoomedVisible - zoomedMinHeight > 80;
+    var scale = size.scale || 1;
+    return size.height >= size.inner / scale;
 }
 
 function isAppEditableFocus() {
@@ -8833,8 +8827,6 @@ function updateAppHeight() {
     // place a deliberate keyboard close is noticed, so clear the carried state.
     lastClosedAppHeight = inner;
     keyboardWasOpen = false;
-    zoomedMinHeight = 0;
-    zoomedMinScale = 0;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8848,8 +8840,6 @@ function restoreClosedAppViewport() {
     if (!inner) return;
     lastClosedAppHeight = inner;
     keyboardWasOpen = false;
-    zoomedMinHeight = 0;
-    zoomedMinScale = 0;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8866,8 +8856,6 @@ window.addEventListener('resize', updateAppHeight);
 window.addEventListener('orientationchange', function() {
     lastClosedAppHeight = 0;
     keyboardWasOpen = false;
-    zoomedMinHeight = 0;
-    zoomedMinScale = 0;
     setTimeout(updateAppHeight, 250);
 });
 if (window.visualViewport) {
