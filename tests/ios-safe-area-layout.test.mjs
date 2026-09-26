@@ -115,8 +115,8 @@ function createHarness() {
         Number,
         lastClosedAppHeight: 0,
         keyboardWasOpen: false,
-        lastViewportHeight: 0,
-        lastViewportScale: 0
+        zoomedMinHeight: 0,
+        zoomedMinScale: 0
     };
     vm.createContext(context);
     vm.runInContext(viewportSource, context);
@@ -131,8 +131,8 @@ function createHarness() {
         resetViewportState: () => {
             context.lastClosedAppHeight = 0;
             context.keyboardWasOpen = false;
-            context.lastViewportHeight = 0;
-            context.lastViewportScale = 0;
+            context.zoomedMinHeight = 0;
+            context.zoomedMinScale = 0;
         },
         resize(innerHeight, visualHeight, offsetTop = 0, scale = 1) {
             window.innerHeight = innerHeight;
@@ -298,8 +298,10 @@ assert.equal(afterRotation.keyboardOpen(), true, 'A keyboard already open must b
 // --- Closing the keyboard while zoomed and still focused --------------------
 // Regression for review: while zoomed the inset cannot be measured, so the
 // carried state decides. A keyboard that closes without the field losing focus
-// (Android's back gesture can leave it focused) grows the visible height at the
-// same zoom level, which is the signal used to drop the carried state.
+// (Android's back gesture can leave it focused) grows the visible height toward
+// the zoomed visual viewport size. Heights are compared in layout pixels, and
+// against the smallest reading seen while the keyboard was up, so a gradual
+// close accumulates instead of stepping by less than 80px every frame.
 const zoomedClose = createHarness();
 zoomedClose.updateAppHeight();
 zoomedClose.focusEditable();
@@ -312,10 +314,27 @@ zoomedClose.resize(800, 400, 0, 2);
 assert.equal(
     zoomedClose.keyboardOpen(),
     false,
-    'Closing the keyboard while zoomed must clear the carried state'
+    'Closing the keyboard in one frame while zoomed must clear the carried state'
 );
 assert.equal(zoomedClose.styles.get('--app-height'), '800px', 'A zoomed, keyboard-free page keeps the layout height');
 assert.equal(zoomedClose.styles.get('--app-top'), '0px');
+
+// The same close, animated: 30px of visible height per frame is under the 80px
+// threshold every single frame, so only an accumulating comparison can see it.
+const gradualClose = createHarness();
+gradualClose.updateAppHeight();
+gradualClose.focusEditable();
+gradualClose.resize(800, 500, 0, 1);
+gradualClose.resize(800, 250, 0, 2);
+gradualClose.resize(800, 280, 0, 2);
+assert.equal(gradualClose.keyboardOpen(), true, 'Mid-animation the keyboard is still considered open');
+gradualClose.resize(800, 310, 0, 2);
+assert.equal(gradualClose.keyboardOpen(), false, 'A gradual close must still be detected once it accumulates');
+assert.equal(gradualClose.styles.get('--app-height'), '800px', 'The shell is restored after the gradual close');
+gradualClose.resize(800, 340, 0, 2);
+assert.equal(gradualClose.styles.get('--app-height'), '800px');
+gradualClose.resize(800, 400, 0, 2);
+assert.equal(gradualClose.styles.get('--app-height'), '800px');
 
 // Re-zooming is not a keyboard event: the same sequence through scale=1 must
 // not read the un-zoom as a keyboard close and must still follow the keyboard.

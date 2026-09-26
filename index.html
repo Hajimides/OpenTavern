@@ -8702,24 +8702,41 @@ function t(key) {
 }
 
 var lastClosedAppHeight = 0;
-// Whether the previous pass decided a keyboard was open, plus the visual
-// viewport reading that decision was based on. Needed only across a pinch-zoom,
-// where the size difference alone cannot tell a keyboard apart from the zoom.
-// Reset on orientation change with lastClosedAppHeight.
+// Whether the previous pass decided a keyboard was open, plus the smallest
+// visible height seen at the current zoom level since that keyboard opened.
+// Needed only across a pinch-zoom, where the size difference alone cannot tell
+// a keyboard apart from the zoom. Reset on orientation change with
+// lastClosedAppHeight.
 var keyboardWasOpen = false;
-var lastViewportHeight = 0;
-var lastViewportScale = 0;
+var zoomedMinHeight = 0;
+var zoomedMinScale = 0;
 
 // While zoomed the inset cannot be measured, so the carried keyboard state is
 // kept. A keyboard that closes without the field losing focus (Android's back
-// gesture can leave it focused) is still detectable: against the previous
-// reading at the same zoom level, the visible height grows by roughly the
-// keyboard's height. Re-zooming changes `scale` and is not read as a keyboard
-// event, so a pinch is never mistaken for one.
+// gesture can leave it focused) is still detectable: once the keyboard is gone
+// the visible height climbs back toward the zoomed visual viewport size, which
+// is well above the smallest height seen while the keyboard was up. Two details
+// matter:
+//   - The comparison uses that running minimum, not the previous frame, so a
+//     gradual close accumulates instead of stepping by less than the threshold
+//     every time.
+//   - Heights are compared in layout pixels (`scale` back out), because 80px of
+//     keyboard is 80px of layout regardless of the zoom level; and both the
+//     minimum and the baseline are dropped when the zoom level changes, so a
+//     pinch is never read as a keyboard event.
 function keyboardClosedWhileZoomed(size) {
     if (!keyboardWasOpen) return false;
-    if (size.scale !== lastViewportScale) return false;
-    return size.height - lastViewportHeight > 80;
+    var unzoomedVisible = Math.max(1, Math.min(size.inner, size.height * size.scale));
+    if (size.scale !== zoomedMinScale || !zoomedMinHeight) {
+        zoomedMinScale = size.scale;
+        zoomedMinHeight = unzoomedVisible;
+        return false;
+    }
+    if (unzoomedVisible < zoomedMinHeight) {
+        zoomedMinHeight = unzoomedVisible;
+        return false;
+    }
+    return unzoomedVisible - zoomedMinHeight > 80;
 }
 
 function isAppEditableFocus() {
@@ -8807,8 +8824,6 @@ function updateAppHeight() {
         if (keyboardOpen) {
             applyAppViewport(visibleAppHeight(size), size.top, size.left, true);
             keyboardWasOpen = true;
-            lastViewportHeight = size.height;
-            lastViewportScale = size.scale;
             return;
         }
     }
@@ -8818,8 +8833,8 @@ function updateAppHeight() {
     // place a deliberate keyboard close is noticed, so clear the carried state.
     lastClosedAppHeight = inner;
     keyboardWasOpen = false;
-    lastViewportHeight = size.height;
-    lastViewportScale = size.scale;
+    zoomedMinHeight = 0;
+    zoomedMinScale = 0;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8833,8 +8848,8 @@ function restoreClosedAppViewport() {
     if (!inner) return;
     lastClosedAppHeight = inner;
     keyboardWasOpen = false;
-    lastViewportHeight = 0;
-    lastViewportScale = 0;
+    zoomedMinHeight = 0;
+    zoomedMinScale = 0;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8851,8 +8866,8 @@ window.addEventListener('resize', updateAppHeight);
 window.addEventListener('orientationchange', function() {
     lastClosedAppHeight = 0;
     keyboardWasOpen = false;
-    lastViewportHeight = 0;
-    lastViewportScale = 0;
+    zoomedMinHeight = 0;
+    zoomedMinScale = 0;
     setTimeout(updateAppHeight, 250);
 });
 if (window.visualViewport) {
