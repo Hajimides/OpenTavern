@@ -41,7 +41,7 @@ function appUrl() {
     return `http://127.0.0.1:${PORT}/index.html`;
 }
 
-function writeCard(fileName, name, bookName, content) {
+function writeCard(fileName, name, bookName, content, insertionOrder) {
     const filePath = path.join(os.tmpdir(), fileName);
     fs.writeFileSync(filePath, JSON.stringify({
         spec: 'chara_card_v3',
@@ -62,7 +62,8 @@ function writeCard(fileName, name, bookName, content) {
             character_book: {
                 name: bookName,
                 entries: [
-                    { id: 1, keys: [name], content: content, enabled: true, constant: true }
+                    { id: 1, keys: [name], content: content, enabled: true, constant: true,
+                        ...(insertionOrder == null ? {} : { insertion_order: insertionOrder }) }
                 ]
             }
         }
@@ -71,7 +72,8 @@ function writeCard(fileName, name, bookName, content) {
 }
 
 const cardAPath = writeCard('ot-wb-card-a.json', 'Alpha Lore Card', 'Alpha Lorebook', 'only alpha lore');
-const cardBPath = writeCard('ot-wb-card-b.json', 'Beta Lore Card', 'Beta Lorebook', 'only beta lore');
+const injectedOrder = '<img src=x onerror="globalThis.__orderExecuted=true">';
+const cardBPath = writeCard('ot-wb-card-b.json', 'Beta Lore Card', 'Beta Lorebook', 'only beta lore', injectedOrder);
 
 async function waitForApp(page) {
     const storageReady = page.waitForEvent('console', {
@@ -201,6 +203,14 @@ try {
         const betaLinked = books.filter((row) => row.linked).map((row) => row.name);
         assert.deepEqual(betaLinked, ['Beta Lorebook'], label + ' second import should link only the new card book');
         assert.equal(books.some((row) => row.name === 'Alpha Lorebook'), true, label + ' previous book stays in the global list');
+        await page.locator('#wiEntryList .group').filter({ hasText: 'Beta Lorebook' })
+            .getByText('Beta Lorebook', { exact: true }).click();
+        const orderText = page.locator('#wiEntryList .tabular-nums').first();
+        await orderText.waitFor({ timeout: 8000 });
+        assert.equal(await orderText.textContent(), injectedOrder, label + ' imported order is displayed as text');
+        assert.equal(await page.locator('#wiEntryList img').count(), 0, label + ' imported order creates no HTML element');
+        assert.equal(await page.evaluate(() => window.__orderExecuted === true), false,
+            label + ' imported order cannot execute an event handler');
         await closeWorldBook(page);
 
         await openCardChat(page, 'Alpha Lore Card');
