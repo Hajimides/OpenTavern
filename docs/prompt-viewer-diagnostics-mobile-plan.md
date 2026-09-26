@@ -1,7 +1,7 @@
 # 提示词查看器「请求诊断」在移动端被压塌 —— 排查报告与修改计划
 
-- 状态：**仅排查 + 计划，未改动任何代码**（本文档是本次唯一的文件产出）
-- 分支：`agent/deepseek-flash-2`（基线 `main` @ `872a7e1`）
+- 状态：**已完成方案实施**（实现与自动化验证记录见 §12；Android 手动验证结果已补充）
+- 分支：`agent/deepseek-flash-2`（已基于 `main` @ `b9661ad` 更新，包含 PR #7）
 - 影响版本：`main` 当前代码；web 与 Android(App) 共用同一份 `index.html`
 - 演示视频：`c499fbb3396ef7b095d722f96672307b.mp4`（18.40s，576x1280，24.78fps）
 
@@ -140,7 +140,7 @@ panel    = 820px  max-height: calc(100dvh - 1.5rem)（≤1024px 媒体查询 !im
 
 ## 7. 修改计划
 
-> 以下为计划内容，**本次不实施**。所有改动都建议放在 `agent/deepseek-flash-2` 分支，禁止推送 `main`。
+> 以下记录实施前评估过的方案；实际采用方案 C 并已实施，见 §12。
 
 ### 方案 A —— 最小修复（必做，1 行 CSS）
 
@@ -226,7 +226,7 @@ panel    = 820px  max-height: calc(100dvh - 1.5rem)（≤1024px 媒体查询 !im
 
 ---
 
-## 11. 待确认问题
+## 11. 实施前待确认问题
 
 1. 是否要现在就做方案 C（窄屏互斥视图/底部 sheet）？还是先上 A+B 观察用户反馈？
 2. B-2 的"诊断区可见容器"是否要改视觉风格（会影响截图对比与设计一致性）？
@@ -238,7 +238,7 @@ panel    = 820px  max-height: calc(100dvh - 1.5rem)（≤1024px 媒体查询 !im
 
 ## 12. 实施记录（方案 C）
 
-分支 `agent/deepseek-flash-2`，未推送 `main`。相对计划有两处必要偏差，见下表。
+分支 `agent/deepseek-flash-2` 已基于 `main` @ `b9661ad`（包含 PR #7）更新。相对实施前计划有必要偏差，见下表。
 
 | 项 | 计划写法 | 实际实施 | 原因 |
 |---|---|---|---|
@@ -270,7 +270,17 @@ panel    = 820px  max-height: calc(100dvh - 1.5rem)（≤1024px 媒体查询 !im
 - `npm run test:browser:core`：**8/8 通过**（含新登记的 `prompt-viewer-diagnostics-layout-browser`）
 - 三个与查看器直接相关的文件单独运行：`prompt-phase2-browser` / `prompt-phase2-acceptance-browser` / `prompt-viewer-diagnostics-layout-browser` 全部通过
 - `npm run test:core`：**50 通过 / 2 失败**；两个失败项为 `phase2-bundled-compat`（`mobile/vendor/lodash.min.js` 实测 73154 字节 vs 期望 73015）与 `phase3-pinned-thirdparty`（`es-module-lexer.js` 20562 vs 20560）——均为第三方 vendor 字节校验，**改动前即失败**，且本次未触碰 `mobile/vendor/`（`git status -- mobile/vendor` 为空）
-- 真机（APK / iOS）验证仍未做，见 §11-4
+
+### PR #7 合并后的组合验证
+
+PR #7 合入 `main`（`b9661ad`）后，将 PR #6 的改动叠加到该基线上，在隔离 worktree 中验证：
+
+- `npm run build:check`：通过。
+- `npm run test:core`：52 通过，0 失败。
+- `npm run test:browser:core`：8 通过，0 失败。
+- `npm run cap:sync --prefix mobile`：通过。
+- Android `assembleDebug`：构建成功；包名 `com.hajimides.opentavern`，versionCode 167、versionName 1.1.57、target SDK 35。
+- 用户对该组合 debug APK 手动测试：键盘开合的 4 项验收和 #6 分段控件均正常（设备型号和 Android 版本未提供）；iOS 未测试。
 
 ## 附录 A：证据索引
 
