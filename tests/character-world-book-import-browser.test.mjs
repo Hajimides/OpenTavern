@@ -41,7 +41,7 @@ function appUrl() {
     return `http://127.0.0.1:${PORT}/index.html`;
 }
 
-function writeCard(fileName, name, bookName, content) {
+function writeCard(fileName, name, bookName, content, insertionOrder) {
     const filePath = path.join(os.tmpdir(), fileName);
     fs.writeFileSync(filePath, JSON.stringify({
         spec: 'chara_card_v3',
@@ -62,7 +62,8 @@ function writeCard(fileName, name, bookName, content) {
             character_book: {
                 name: bookName,
                 entries: [
-                    { id: 1, keys: [name], content: content, enabled: true, constant: true }
+                    { id: 1, keys: [name], content: content, enabled: true, constant: true,
+                        ...(insertionOrder == null ? {} : { insertion_order: insertionOrder }) }
                 ]
             }
         }
@@ -71,7 +72,8 @@ function writeCard(fileName, name, bookName, content) {
 }
 
 const cardAPath = writeCard('ot-wb-card-a.json', 'Alpha Lore Card', 'Alpha Lorebook', 'only alpha lore');
-const cardBPath = writeCard('ot-wb-card-b.json', 'Beta Lore Card', 'Beta Lorebook', 'only beta lore');
+const injectedOrder = '<img src=x onerror="globalThis.__orderExecuted=true">';
+const cardBPath = writeCard('ot-wb-card-b.json', 'Beta Lore Card', 'Beta Lorebook', 'only beta lore', injectedOrder);
 
 async function waitForApp(page) {
     const storageReady = page.waitForEvent('console', {
@@ -201,6 +203,14 @@ try {
         const betaLinked = books.filter((row) => row.linked).map((row) => row.name);
         assert.deepEqual(betaLinked, ['Beta Lorebook'], label + ' second import should link only the new card book');
         assert.equal(books.some((row) => row.name === 'Alpha Lorebook'), true, label + ' previous book stays in the global list');
+        await page.locator('#wiEntryList .group').filter({ hasText: 'Beta Lorebook' })
+            .getByText('Beta Lorebook', { exact: true }).click();
+        const orderText = page.locator('#wiEntryList .tabular-nums').first();
+        await orderText.waitFor({ timeout: 8000 });
+        assert.equal(await orderText.textContent(), injectedOrder, label + ' imported order is displayed as text');
+        assert.equal(await page.locator('#wiEntryList img').count(), 0, label + ' imported order creates no HTML element');
+        assert.equal(await page.evaluate(() => window.__orderExecuted === true), false,
+            label + ' imported order cannot execute an event handler');
         await closeWorldBook(page);
 
         await openCardChat(page, 'Alpha Lore Card');
@@ -208,6 +218,53 @@ try {
         books = await linkedBookNames(page);
         const alphaLinked = books.filter((row) => row.linked).map((row) => row.name);
         assert.deepEqual(alphaLinked, ['Alpha Lorebook'], label + ' first card chat should keep only its own book');
+        await closeWorldBook(page);
+
+        // Keep Beta as the active chat when its library card is deleted. Its
+        // conversation copy is the source of "new chat with current character".
+        await openCardChat(page, 'Beta Lore Card');
+
+        await page.evaluate(() => document.getElementById('sidebarCloseBtn').click());
+        await page.locator('#libraryView:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.locator('#tabMy').click();
+        const alphaCard = page.locator('#myCardsGrid .group').filter({ hasText: 'Alpha Lore Card' }).first();
+        if (label === 'desktop') await alphaCard.hover();
+        await alphaCard.locator('.char-delete-btn').click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 8000 });
+        assert.equal(await page.locator('#appDialogCheckboxes input').isChecked(), true, label + ' keep book is selected by default');
+        await page.locator('#appDialogOkBtn').click();
+        await alphaCard.waitFor({ state: 'detached', timeout: 8000 });
+
+        await page.evaluate(() => document.getElementById('newChatBtn').click());
+        await page.locator('#newChatPickerModal:not(.hidden)').waitFor({ timeout: 8000 });
+        const betaCard = page.locator('#newChatPickerList .group').filter({ hasText: 'Beta Lore Card' }).first();
+        if (label === 'desktop') await betaCard.hover();
+        await betaCard.locator('.char-delete-btn').click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.locator('#appDialogCheckboxes input').uncheck();
+        await page.locator('#appDialogOkBtn').click();
+        await betaCard.waitFor({ state: 'detached', timeout: 8000 });
+        await page.locator('#newChatPickerCloseBtn').click();
+
+        await page.evaluate(() => document.querySelector('#convList .conv-item.active').click());
+        await page.locator('#chatView:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.evaluate(() => document.getElementById('newChatBtn').click());
+        await page.locator('#quickNewChatModal:not(.hidden)').waitFor({ timeout: 8000 });
+        assert.match(await page.locator('#quickNewChatWithCurrentBtn').innerText(), /Beta Lore Card/);
+        await page.locator('#quickNewChatWithCurrentBtn').click();
+        await page.locator('#quickNewChatModal').waitFor({ state: 'hidden', timeout: 8000 });
+
+        await openWorldBookList(page);
+        books = await linkedBookNames(page);
+        assert.equal(books.some(row => row.name === 'Alpha Lorebook'), true, label + ' default keeps the book');
+        assert.equal(books.some(row => row.name === 'Beta Lorebook'), false, label + ' explicit choice deletes the exclusive book');
+        await closeWorldBook(page);
+
+        await waitForApp(page);
+        await openWorldBookList(page);
+        books = await linkedBookNames(page);
+        assert.equal(books.some(row => row.name === 'Alpha Lorebook'), true, label + ' retained book survives reload');
+        assert.equal(books.some(row => row.name === 'Beta Lorebook'), false, label + ' deleted book stays deleted after reload');
         await closeWorldBook(page);
 
         await context.close();
