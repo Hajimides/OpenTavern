@@ -10,8 +10,9 @@ const source = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
 function extractFunction(name) {
     const marker = 'function ' + name + '(';
-    const start = source.indexOf(marker);
-    assert.notEqual(start, -1, 'Missing function ' + name);
+    const markerStart = source.indexOf(marker);
+    assert.notEqual(markerStart, -1, 'Missing function ' + name);
+    const start = source.slice(markerStart - 6, markerStart) === 'async ' ? markerStart - 6 : markerStart;
     const brace = source.indexOf('{', start);
     let depth = 0;
     for (let i = brace; i < source.length; i++) {
@@ -83,5 +84,46 @@ assert.match(source.slice(persistStart, persistEnd > persistStart ? persistEnd :
 assert.match(source, /function renderWorldBookList\(filter\)[\s\S]*getOrderedWorldBooks\(filter\)/);
 assert.match(source, /world-book-up-btn/);
 assert.match(source, /world-book-down-btn/);
+
+let saveCalls = 0;
+let finishFirstSave;
+let alertCount = 0;
+const modalClasses = new Set();
+const modalContext = {
+    wiState: { dirty: true, editRevision: 1, closing: false, modalOpen: true, selectedUid: 'entry' },
+    dom: { worldBookModal: { classList: {
+        add: value => modalClasses.add(value),
+        remove: value => modalClasses.delete(value)
+    } } },
+    persistState: () => {
+        saveCalls++;
+        return saveCalls === 1 ? new Promise(resolve => { finishFirstSave = resolve; }) : Promise.resolve(true);
+    },
+    showGlassAlert: async () => { alertCount++; },
+    getActiveConv: () => ({ _wiCache: {} }),
+    updateWIDirtyIndicator: () => {},
+    renderConversationListOnly: () => {},
+    renderWorldInfoBudgetWarning: () => {},
+    t: key => key
+};
+vm.createContext(modalContext);
+vm.runInContext(extractFunction('closeWorldBookModal'), modalContext);
+const firstClose = modalContext.closeWorldBookModal();
+const duplicateClose = modalContext.closeWorldBookModal();
+assert.equal(saveCalls, 1, 'a second close does not start a competing save');
+modalContext.wiState.editRevision++;
+finishFirstSave(true);
+await Promise.all([firstClose, duplicateClose]);
+assert.equal(saveCalls, 2, 'an edit made during the first save receives a second durable write');
+assert.equal(modalClasses.has('hidden'), true);
+assert.equal(modalContext.wiState.dirty, false);
+
+modalClasses.delete('hidden');
+modalContext.wiState.dirty = true;
+modalContext.wiState.modalOpen = true;
+modalContext.persistState = async () => false;
+await modalContext.closeWorldBookModal();
+assert.equal(alertCount, 1, 'failed save alerts the user');
+assert.equal(modalClasses.has('hidden'), true, 'failed save still allows leaving the editor');
 
 console.log('world-book-order: ok / all assertions passed');

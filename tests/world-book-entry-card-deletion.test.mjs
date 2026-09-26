@@ -97,7 +97,7 @@ const context = {
 vm.createContext(context);
 for (const name of [
     'getWIEntryDisplayOrder', 'moveWIEntryInDisplayOrder', 'nextWIEntryUid', 'forgetWorldBook',
-    'getCharacterLibraryDeletionPlan', 'deleteCharacterFromLibrary'
+    'forEachConversationCopyOfCharacter', 'getCharacterLibraryDeletionPlan', 'deleteCharacterFromLibrary'
 ]) vm.runInContext(extractFunction(name), context);
 
 function list(value) { return Array.from(value); }
@@ -151,6 +151,32 @@ assert.equal(await context.deleteCharacterFromLibrary('alice'), true);
 assert.equal(context.state.worldBooks['book-1'], undefined);
 assert.deepEqual(list(context.state.conversations.chat.worldBookIds), []);
 assert.equal(context.state.conversations.chat.character.characterBookDismissed, true);
+
+reset();
+context.state.characters.alice = { name: 'Alice', character_book: {
+    name: 'Alice Book', entries: [{ uid: 0, content: 'lore' }]
+} };
+context.state.conversations.chat = { character: { name: 'Alice', character_book: {
+    name: 'Alice Book', entries: [{ uid: 0, content: 'lore' }]
+} }, worldBookIds: [] };
+nextDecision = { accepted: true, checked: false };
+assert.equal(await context.deleteCharacterFromLibrary('alice'), true);
+assert.equal(context.state.conversations.chat.character.characterBookDismissed, true,
+    'deleting an unmaterialized book dismisses it on the surviving chat copy');
+assert.equal(context.state.conversations.chat.character.extraWorldBooksDismissed, true);
+
+reset();
+context.state.characters.alice = { name: 'Alice', character_book: {
+    name: 'Alice Book', entries: [{ uid: 0, content: 'lore' }]
+} };
+context.state.conversations.chat = { character: { name: 'Alice', character_book: {
+    name: 'Alice Book', entries: [{ uid: 0, content: 'lore' }]
+} }, worldBookIds: [] };
+nextDecision = { accepted: true, checked: true };
+assert.equal(await context.deleteCharacterFromLibrary('alice'), true);
+assert.equal(context.state.conversations.chat.character.linkedWorldBookId,
+    Object.keys(context.state.worldBooks)[0],
+    'keeping an unmaterialized book records its new ID on the surviving chat copy');
 
 reset();
 context.state.characters.alice = { name: 'Alice', linkedWorldBookId: 'shared' };

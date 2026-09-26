@@ -210,6 +210,10 @@ try {
         assert.deepEqual(alphaLinked, ['Alpha Lorebook'], label + ' first card chat should keep only its own book');
         await closeWorldBook(page);
 
+        // Keep Beta as the active chat when its library card is deleted. Its
+        // conversation copy is the source of "new chat with current character".
+        await openCardChat(page, 'Beta Lore Card');
+
         await page.evaluate(() => document.getElementById('sidebarCloseBtn').click());
         await page.locator('#libraryView:not(.hidden)').waitFor({ timeout: 8000 });
         await page.locator('#tabMy').click();
@@ -231,6 +235,14 @@ try {
         await page.locator('#appDialogOkBtn').click();
         await betaCard.waitFor({ state: 'detached', timeout: 8000 });
         await page.locator('#newChatPickerCloseBtn').click();
+
+        await page.evaluate(() => document.querySelector('#convList .conv-item.active').click());
+        await page.locator('#chatView:not(.hidden)').waitFor({ timeout: 8000 });
+        await page.evaluate(() => document.getElementById('newChatBtn').click());
+        await page.locator('#quickNewChatModal:not(.hidden)').waitFor({ timeout: 8000 });
+        assert.match(await page.locator('#quickNewChatWithCurrentBtn').innerText(), /Beta Lore Card/);
+        await page.locator('#quickNewChatWithCurrentBtn').click();
+        await page.locator('#quickNewChatModal').waitFor({ state: 'hidden', timeout: 8000 });
 
         await openWorldBookList(page);
         books = await linkedBookNames(page);

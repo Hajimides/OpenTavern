@@ -14,8 +14,9 @@ const emaCard = JSON.parse(fs.readFileSync(
 
 function extractFunction(name) {
     const marker = 'function ' + name + '(';
-    const start = source.indexOf(marker);
-    assert.notEqual(start, -1, 'Missing function ' + name);
+    const markerStart = source.indexOf(marker);
+    assert.notEqual(markerStart, -1, 'Missing function ' + name);
+    const start = source.slice(markerStart - 6, markerStart) === 'async ' ? markerStart - 6 : markerStart;
     const brace = source.indexOf('{', start);
     let depth = 0;
     for (let i = brace; i < source.length; i++) {
@@ -29,6 +30,7 @@ function extractFunction(name) {
 }
 
 let idSeq = 0;
+let deleteDecision = { accepted: false, checked: true };
 const context = {
     state: {
         worldBooks: {},
@@ -56,6 +58,12 @@ const context = {
     t: function(key) { return key; },
     isAutoManagedConversationTitle: function() { return true; },
     saveCurrentConversation: function() {},
+    persistState: async function() { return true; },
+    showGlassConfirm: async function() { return deleteDecision; },
+    showGlassAlert: async function() {},
+    renderLibraryGrids: function() {},
+    renderWorldInfoBadge: function() {},
+    document: { getElementById: function() { return null; } },
     applyPreferredWorldInfoActivationOverride: function() {},
     createGreetingMessage: function(character) {
         if (!character || !character.first_mes) return null;
@@ -100,6 +108,9 @@ vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
     'conversationCharacterFromRegistry',
     'attachImportedCharacterToChat',
     'registerImportedCharacter',
+    'forEachConversationCopyOfCharacter',
+    'getCharacterLibraryDeletionPlan',
+    'deleteCharacterFromLibrary',
     'entriesToSTFormat',
     'worldInfoToCharacterBook',
     'getWorldBookExportPlan',
@@ -393,5 +404,72 @@ const bare = {
 const bareImport = context.attachImportedCharacterToChat(context.registerImportedCharacter(bare).character);
 assert.deepEqual(bookIds(bareImport.conv), [], 'a card with no world book must not inherit previous links');
 assert.equal(Object.keys(context.state.worldBooks).length, 1, 'previous global book is kept');
+
+// A card import first links the registry's primary book, while the conversation
+// copy has no primary ID. Deleting that registry card must resolve the copy.
+const deleteExtra = { name: 'Extra Lore', entries: [
+    { id: 2, keys: ['extra'], content: 'original extra', enabled: true }
+] };
+resetImportState();
+const keepCard = context.registerImportedCharacter(cardWithBook('Keep Hero', 'Primary Lore', 'original primary', {
+    extras: [deleteExtra]
+}));
+const keepConv = context.attachImportedCharacterToChat(keepCard.character).conv;
+assert.equal(keepConv.character.linkedWorldBookId, undefined,
+    'imported chat copy reproduces the missing primary link');
+const keepPrimaryId = keepConv.worldBookIds[0];
+const keepExtraId = keepConv.worldBookIds[1];
+context.state.worldBooks[keepPrimaryId].entries['1'].content = 'edited primary';
+context.state.worldBooks[keepExtraId].entries['2'].content = 'edited extra';
+deleteDecision = { accepted: true, checked: true };
+assert.equal(await context.deleteCharacterFromLibrary('keep hero'), true);
+assert.equal(keepConv.character.linkedWorldBookId, keepPrimaryId,
+    'keep choice records the edited primary book on the surviving chat copy');
+const copiedKeepChat = { character: structuredClone(keepConv.character), worldBookIds: [] };
+context.linkConversationCharacterWorldBooks(copiedKeepChat);
+assert.deepEqual(bookIds(copiedKeepChat), [keepPrimaryId, keepExtraId]);
+assert.equal(Object.keys(context.state.worldBooks).length, 2, 'new chat reuses both edited books');
+assert.equal(context.state.worldBooks[keepPrimaryId].entries['1'].content, 'edited primary');
+assert.equal(context.state.worldBooks[keepExtraId].entries['2'].content, 'edited extra');
+
+resetImportState();
+const dropCard = context.registerImportedCharacter(cardWithBook('Drop Hero', 'Primary Lore', 'original primary', {
+    extras: [deleteExtra]
+}));
+const dropConv = context.attachImportedCharacterToChat(dropCard.character).conv;
+assert.equal(dropConv.character.linkedWorldBookId, undefined);
+deleteDecision = { accepted: true, checked: false };
+assert.equal(await context.deleteCharacterFromLibrary('drop hero'), true);
+assert.deepEqual(bookIds(dropConv), [], 'delete choice unlinks the old chat');
+assert.equal(dropConv.character.characterBookDismissed, true);
+assert.equal(dropConv.character.extraWorldBooksDismissed, true);
+const copiedDropChat = { character: structuredClone(dropConv.character), worldBookIds: [] };
+context.linkConversationCharacterWorldBooks(copiedDropChat);
+assert.deepEqual(bookIds(copiedDropChat), [], 'new chat from surviving copy cannot recreate declined books');
+assert.equal(Object.keys(context.state.worldBooks).length, 0);
+
+// Linked extra IDs are compacted after a skipped or missing first spec. The
+// surviving edited second book must never be paired with the first spec.
+resetImportState();
+const editedSecond = context.createNewWorldBook('Second Extra');
+editedSecond.entries = { 4: { uid: 4, comment: '', content: 'edited second' } };
+const secondSpec = { name: 'Second Extra', entries: [
+    { id: 4, keys: ['second'], content: 'original second', enabled: true }
+] };
+const skippedCard = { name: 'Skipped Extra Hero', extensions: { opentavern: { world_books: [
+    { name: 'Empty Extra', entries: [] }, secondSpec
+] } }, linkedExtraWorldBookIds: [editedSecond.id] };
+context.materializeOpenTavernExtraWorldBooks(skippedCard);
+assert.equal(Object.keys(context.state.worldBooks).length, 1, 'skipped first spec does not clone edited second');
+assert.equal(skippedCard.linkedExtraWorldBookIds[0], editedSecond.id);
+
+const missingCard = { name: 'Missing Extra Hero', extensions: { opentavern: { world_books: [
+    { name: 'First Extra', entries: [{ id: 3, keys: ['first'], content: 'first', enabled: true }] },
+    secondSpec
+] } }, linkedExtraWorldBookIds: ['missing-id', editedSecond.id] };
+context.materializeOpenTavernExtraWorldBooks(missingCard);
+assert.equal(Object.keys(context.state.worldBooks).length, 2, 'missing first ID creates only that first book');
+assert.equal(context.state.worldBooks[editedSecond.id].entries['4'].content, 'edited second');
+assert.equal(missingCard.linkedExtraWorldBookIds.includes(editedSecond.id), true);
 
 console.log('character-world-book-link: all assertions passed');

@@ -13514,6 +13514,10 @@ function registerImportedCharacter(character) {
         delete next.characterBookDismissed;
         delete character.characterBookDismissed;
     }
+    if (getOpenTavernWorldBookSpecs(next).length) {
+        delete next.extraWorldBooksDismissed;
+        delete character.extraWorldBooksDismissed;
+    }
 
     state.characters[key] = next;
 
@@ -15708,20 +15712,36 @@ function upsertCharacterWorldBook(character, options) {
 function materializeOpenTavernExtraWorldBooks(character) {
     if (!character) return [];
     var source = resolveCharacterForWorldBook(character) || character;
+    if (source.extraWorldBooksDismissed || character.extraWorldBooksDismissed) return [];
     var specs = getOpenTavernWorldBookSpecs(character);
     if (!specs.length && source && source !== character) specs = getOpenTavernWorldBookSpecs(source);
     var extraIds = Array.isArray(source.linkedExtraWorldBookIds) ? source.linkedExtraWorldBookIds.filter(function(id) {
         return !!(state.worldBooks && state.worldBooks[id]);
     }) : [];
+    var linkedIds = extraIds.slice();
+    var usedLinkedIds = [];
     var primaryId = source.linkedWorldBookId || character.linkedWorldBookId;
-    specs.forEach(function(spec, index) {
+    specs.forEach(function(spec) {
         var normalized = normalizeImportedWorldInfo(spec);
         if (!normalized || !normalized.entries || Object.keys(normalized.entries).length === 0) return;
         var bookName = (spec && spec.name) || normalized.name || 'Imported World Book';
-        // A linked extra may have been edited since import. Keep that book instead of
-        // recreating the card's old snapshot from its no-longer-matching fingerprint.
-        var book = extraIds[index] && state.worldBooks[extraIds[index]]
-            ? state.worldBooks[extraIds[index]] : findReusableWorldBook(bookName, normalized);
+        var available = linkedIds.filter(function(id) {
+            return id !== primaryId && usedLinkedIds.indexOf(id) === -1;
+        });
+        // Linked IDs are compacted when a book disappears; the raw spec index is
+        // therefore not a reliable position. Match surviving edited books by name.
+        var wantedFingerprint = getWorldBookContentFingerprint(normalized.entries);
+        var matchedId = available.find(function(id) {
+            var candidate = state.worldBooks[id];
+            return candidate.name === bookName &&
+                getWorldBookContentFingerprint(candidate.entries) === wantedFingerprint;
+        }) || available.find(function(id) {
+            return state.worldBooks[id].name === bookName;
+        }) || available.find(function(id) {
+            return getWorldBookContentFingerprint(state.worldBooks[id].entries) === wantedFingerprint;
+        });
+        var book = matchedId ? state.worldBooks[matchedId] : findReusableWorldBook(bookName, normalized);
+        if (matchedId) usedLinkedIds.push(matchedId);
         if (!book) {
             book = createNewWorldBook(bookName);
             book.entries = normalized.entries;
@@ -20012,6 +20032,8 @@ var wiState = {
     viewMode: 'books',             // 'books' | 'entries'  — controls what left panel shows
     selectedUid: null,
     dirty: false,
+    editRevision: 0,
+    closing: false,
     primaryKeys: [],
     secondaryKeys: []
 };
@@ -20023,6 +20045,7 @@ function updateWIDirtyIndicator() {
 
 function markWorldBookDirty() {
     wiState.dirty = true;
+    wiState.editRevision++;
     updateWIDirtyIndicator();
     if (typeof persistState === 'function') persistState();
 }
@@ -20275,26 +20298,33 @@ function openWorldBookModal() {
 }
 
 async function closeWorldBookModal() {
-    if (wiState.dirty) {
-        // Wait for the durable write before closing; an immediate reload must keep edits.
-        if (!await persistState(true)) {
-            await showGlassAlert(t('world_book_save_failed'));
-            return;
+    if (wiState.closing) return;
+    wiState.closing = true;
+    try {
+        if (wiState.dirty) {
+            // Repeat if an edit arrives while the snapshot is being written.
+            var saved = false;
+            do {
+                var revision = wiState.editRevision;
+                saved = await persistState(true);
+            } while (saved && revision !== wiState.editRevision);
+            if (!saved) await showGlassAlert(t('world_book_save_failed'));
+            // 世界书条目有变更，清除激活缓存
+            var conv = getActiveConv();
+            if (conv) conv._wiCache = null;
         }
-        // 世界书条目有变更，清除激活缓存
-        var conv = getActiveConv();
-        if (conv) conv._wiCache = null;
-    }
-    // Reset dirty state after successful commit
-    wiState.dirty = false;
-    updateWIDirtyIndicator();
+        wiState.dirty = false;
+        updateWIDirtyIndicator();
 
-    dom.worldBookModal.classList.add('hidden');
-    dom.worldBookModal.classList.remove('wi-mobile-editing');
-    wiState.modalOpen = false;
-    wiState.selectedUid = null;
-    renderConversationListOnly(); // for count badge
-    renderWorldInfoBudgetWarning();
+        dom.worldBookModal.classList.add('hidden');
+        dom.worldBookModal.classList.remove('wi-mobile-editing');
+        wiState.modalOpen = false;
+        wiState.selectedUid = null;
+        renderConversationListOnly(); // for count badge
+        renderWorldInfoBudgetWarning();
+    } finally {
+        wiState.closing = false;
+    }
 }
 
 function wireWorldBookListeners() {
@@ -31829,6 +31859,18 @@ async function removeCharacter() {
     requestFullRender();
 }
 
+function forEachConversationCopyOfCharacter(key, fn) {
+    Object.values(state.conversations || {}).forEach(function(conv) {
+        if (!conv) return;
+        if (conv.character && getCharacterRegistryKey(conv.character) === key) fn(conv.character);
+        if (conv.group && Array.isArray(conv.group.members)) {
+            conv.group.members.forEach(function(member) {
+                if (member && member.character && getCharacterRegistryKey(member.character) === key) fn(member.character);
+            });
+        }
+    });
+}
+
 function getCharacterLibraryDeletionPlan(key) {
     var character = state.characters && state.characters[key];
     if (!character) return null;
@@ -31911,9 +31953,26 @@ async function deleteCharacterFromLibrary(nameOrKey) {
         if (keepBooks) {
             if (!plan.character.characterBookDismissed) upsertCharacterWorldBook(plan.character, { materialize: true });
             materializeOpenTavernExtraWorldBooks(plan.character);
+            if (plan.hasBooks) forEachConversationCopyOfCharacter(key, function(copy) {
+                var primaryId = plan.character.linkedWorldBookId;
+                if (primaryId && state.worldBooks[primaryId]) copy.linkedWorldBookId = primaryId;
+                else delete copy.linkedWorldBookId;
+                copy.linkedExtraWorldBookIds = (plan.character.linkedExtraWorldBookIds || []).filter(function(id) {
+                    return !!state.worldBooks[id];
+                });
+                if (plan.character.characterBookDismissed) copy.characterBookDismissed = true;
+                else delete copy.characterBookDismissed;
+                delete copy.extraWorldBooksDismissed;
+            });
         } else {
             plan.ids.forEach(function(id) {
                 if (!plan.sharedIds.includes(id)) forgetWorldBook(id);
+            });
+            forEachConversationCopyOfCharacter(key, function(copy) {
+                delete copy.linkedWorldBookId;
+                copy.linkedExtraWorldBookIds = [];
+                copy.characterBookDismissed = true;
+                copy.extraWorldBooksDismissed = true;
             });
         }
         delete state.characters[key];
