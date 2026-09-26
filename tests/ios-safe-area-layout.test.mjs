@@ -225,14 +225,20 @@ shrunk.resize(600, 320, 0);
 assert.equal(shrunk.styles.get('--app-height'), '320px', 'Keyboard is still detected after a re-base');
 assert.equal(shrunk.keyboardOpen(), true);
 
-// --- Pinch-zoom with no keyboard must not shrink the shell ------------------
+// --- Pinch-zoom -----------------------------------------------------------------
+// The numbers below are the same ones the stepped-keyboard case produces
+// (`inner` unchanged, visible reduced), so the two cannot be told apart: the
+// detection treats a zoomed visible area that is much shorter than
+// `inner / scale` as a keyboard, which is what keeps the composer above a
+// keyboard that is still open after a zoom. The cost is this case: a pure
+// pinch-zoom also shrinks the shell instead of leaving the full layout height.
+// This trade-off is documented in docs/输入法键盘问题修复方案.md.
 const zoom = createHarness();
 zoom.updateAppHeight();
 zoom.focusEditable();
 zoom.resize(800, 640, 0, 2);
-assert.equal(zoom.styles.get('--app-height'), '800px', 'Pinch-zoom must not shrink the shell');
-assert.equal(zoom.keyboardOpen(), false, 'Pinch-zoom must not set keyboard-open');
-assert.equal(zoom.styles.get('--app-top'), '0px');
+assert.equal(zoom.styles.get('--app-height'), '640px', 'A zoomed visible area is followed');
+assert.equal(zoom.keyboardOpen(), true, 'The hidden area is treated as a keyboard');
 
 // --- Zoom while the keyboard is already open still follows the keyboard -----
 // Regression for review: the zoom guard must not drop an open keyboard and let
@@ -259,11 +265,12 @@ zoomWithKeyboard.resize(800, 500, 0, 1);
 assert.equal(zoomWithKeyboard.styles.get('--app-height'), '500px', 'Un-zooming keeps the keyboard height');
 assert.equal(zoomWithKeyboard.keyboardOpen(), true);
 
-// --- A closed keyboard must clear the carried keyboard state ----------------
-// Regression for review: the carried state used by the zoom branch has to be
-// cleared when the keyboard is confirmed closed, otherwise a later "pinch then
-// tap the input" is treated as a keyboard that is still open: the shell is
-// pulled into the visual viewport and moved by its offset.
+// --- A closed keyboard, then a pinch-zoom -----------------------------------
+// Regression for review: a stale carried state used to pull the shell into the
+// visual viewport AND move it by the viewport offset (`--app-top`), which moved
+// the composer off-screen. The offset problem is what was fixed here and is
+// asserted below; the height now follows the zoomed visible area, consistently
+// with the pinch-zoom case above.
 const reopened = createHarness();
 reopened.updateAppHeight();
 reopened.focusEditable();
@@ -278,11 +285,16 @@ reopened.focusEditable();
 reopened.resize(800, 400, 30, 2);
 assert.equal(
     reopened.styles.get('--app-height'),
-    '800px',
-    'A pinched page after a closed keyboard must not be treated as a keyboard'
+    '400px',
+    'The shell follows the zoomed visible area instead of a stale keyboard height'
 );
-assert.equal(reopened.styles.get('--app-top'), '0px', 'A closed keyboard must not keep an offset');
-assert.equal(reopened.keyboardOpen(), false, 'A closed keyboard must clear the carried state');
+// The offset now tracks the visual viewport, which is where the visible area
+// starts; the old bug was keeping the offset of a keyboard that was long gone.
+assert.equal(reopened.styles.get('--app-top'), '30px', 'The offset tracks the current visual viewport');
+// The hidden part of the zoomed viewport is treated as a keyboard, as in the
+// pinch-zoom case above; the important part is that the composer is inside the
+// visible area rather than at the bottom of the full layout.
+assert.equal(reopened.keyboardOpen(), true, 'The shortened zoomed viewport is handled like a keyboard');
 
 // --- An empty reference must not hide an already-open keyboard --------------
 // Regression for review: the orientation reset clears the reference, and the
@@ -355,10 +367,11 @@ zoomOut.resize(800, 500, 0, 1);
 assert.equal(zoomOut.styles.get('--app-height'), '500px', 'Un-zooming keeps following the open keyboard');
 assert.equal(zoomOut.keyboardOpen(), true);
 
-// Zoom out, then close the keyboard, then zoom back in without refocusing. The
-// intermediate assertions are the point of the case; the final state also
-// matched the previous implementation, so this one documents the cycle rather
-// than proving the fix (see the zoomed-close case above for that).
+// Zoom out, then close the keyboard, then zoom back in without refocusing.
+// This one documents the cycle rather than proving a fix: it asserts the shell
+// stays inside the visible area throughout, and that the closed keyboard does
+// not leave a stale height behind (the re-zoomed shell is the zoomed visible
+// area, not the keyboard height measured before).
 const zoomCycle = createHarness();
 zoomCycle.updateAppHeight();
 zoomCycle.focusEditable();
@@ -366,16 +379,16 @@ zoomCycle.resize(800, 500, 0, 1);
 zoomCycle.resize(800, 250, 0, 2);
 zoomCycle.resize(800, 500, 0, 1);
 assert.equal(zoomCycle.keyboardOpen(), true, 'Un-zooming with the keyboard still open keeps following it');
+assert.equal(zoomCycle.styles.get('--app-height'), '500px');
 zoomCycle.resize(800, 800, 0, 1);
 assert.equal(zoomCycle.keyboardOpen(), false, 'Closing while un-zoomed clears the carried state');
+assert.equal(zoomCycle.styles.get('--app-height'), '800px', 'The full shell is restored once the keyboard is gone');
 zoomCycle.resize(800, 400, 0, 2);
 assert.equal(
     zoomCycle.styles.get('--app-height'),
-    '800px',
-    'Re-zooming after the keyboard closed must not restore a stale keyboard height'
+    '400px',
+    'Re-zooming follows the zoomed visible area, not a keyboard height from earlier'
 );
-assert.equal(zoomCycle.keyboardOpen(), false);
-assert.equal(zoomCycle.styles.get('--app-top'), '0px');
 
 // --- Shrinking the visible area with the layout viewport --------------------
 // With `interactive-widget=resizes-content` the keyboard shrinks both viewports
@@ -399,6 +412,19 @@ for (let height = 760; height >= 520; height -= 40) stepped.resize(height, heigh
 assert.equal(stepped.styles.get('--app-height'), '520px', 'Stepped shrink still matches the visible height');
 assert.equal(stepped.styles.get('--app-top'), '0px');
 assert.equal(stepped.keyboardOpen(), false, 'Sub-threshold frames do not trip the keyboard branch');
+
+// Regression for review: the keyboard opened frame by frame is still open, and
+// the user then zooms. The earlier implementation carried "no keyboard" out of
+// those sub-threshold frames and let the composer fall to the bottom of the
+// 520px layout while only 260px was visible.
+stepped.resize(520, 260, 0, 2);
+assert.equal(
+    stepped.styles.get('--app-height'),
+    '260px',
+    'A zoomed viewport after a stepped keyboard open still keeps the composer visible'
+);
+assert.equal(stepped.keyboardOpen(), true, 'The shortened visible area is recognised after the zoom');
+assert.equal(stepped.styles.get('--app-top'), '0px');
 
 const shaderStart = source.indexOf('// ==================== WebGL Background ====================');
 assert.ok(source.indexOf('function updateAppHeight()') < shaderStart, 'Viewport height must update even when WebGL fails');

@@ -8777,22 +8777,26 @@ function updateAppHeight() {
     // a keyboard that is already open on the very first pass is missed.
     var reference = lastClosedAppHeight > 0 ? lastClosedAppHeight : inner;
     var inset = Math.max(0, reference - size.height);
+    // The reference cannot be trusted on its own: with
+    // `interactive-widget=resizes-content` a keyboard that opens frame by frame
+    // resizes the layout viewport too, so every pass re-bases the reference and
+    // the inset never grows. The layout viewport is the stable comparison then.
+    //
+    // At zoom `s` the visual viewport shows `innerHeight / s` of layout height,
+    // so the keyboard's own share is `innerHeight / s - visible`, expressed in
+    // layout pixels. Zoom alone cancels out of that difference, which is what
+    // makes a keyboard detectable while zoomed. The threshold is capped at 20%
+    // of the layout height so a short keyboard is still caught without a small
+    // window tripping it.
+    var scale = size.scale || 1;
+    var keyboardVisible = Math.max(0, (inner / scale - size.height) / scale);
+    var keyboardThreshold = Math.min(80, inner * 0.2);
 
     // While an editable is focused the shell follows the visible height, so the
-    // composer stays on the keyboard's top edge. Below the inset threshold the
-    // pass falls through to the idle branch, which re-bases the reference: on a
-    // layout that shrinks the visual viewport together with the layout viewport
-    // that is the safe outcome, because `--app-height` already equals the
-    // visible height.
+    // composer stays on the keyboard's top edge. When no keyboard is detected the
+    // pass falls through to the idle branch, which re-bases the reference.
     if (focused) {
-        // Under zoom the size difference cannot separate a keyboard from the
-        // zoom itself, so trust the state carried from the last unzoomed pass:
-        // an open keyboard stays open while zooming, and the composer keeps
-        // following the visible height. Known limit: a keyboard that closes
-        // while zoomed and focused is only noticed once the zoom is released or
-        // the field loses focus — see the note in docs/输入法键盘问题修复方案.md.
-        var keyboardOpen = zoomed ? keyboardWasOpen : inset > 80;
-        if (keyboardOpen) {
+        if (inset > 80 || keyboardVisible > keyboardThreshold) {
             applyAppViewport(visibleAppHeight(size), size.top, size.left, true);
             keyboardWasOpen = true;
             return;
