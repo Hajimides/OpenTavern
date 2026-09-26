@@ -2,12 +2,16 @@ package com.hajimides.opentavern;
 
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.webkit.WebView;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
@@ -41,11 +45,39 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        resizeWebViewForIme();
         hardenInheritedJavascriptInterfaces();
         registerNativeBridge();
         startProxy();
         injectProxyBaseWhenReady();
         reloadAfterBridgeHardening();
+    }
+
+    private void resizeWebViewForIme() {
+        // Android 15 edge-to-edge windows keep the WebView at full height while
+        // older WebViews may not shrink their visual viewport for the IME.
+        // Older Android versions already resize the app window for adjustResize.
+        if (Build.VERSION.SDK_INT < 35) {
+            return;
+        }
+        Bridge bridge = getBridge();
+        WebView webView = bridge == null ? null : bridge.getWebView();
+        if (webView == null || !(webView.getParent() instanceof View)) {
+            return;
+        }
+
+        View container = (View) webView.getParent();
+        int initialLeft = container.getPaddingLeft();
+        int initialTop = container.getPaddingTop();
+        int initialRight = container.getPaddingRight();
+        int initialBottom = container.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(container, (view, insets) -> {
+            int imeBottom = insets.isVisible(WindowInsetsCompat.Type.ime())
+                    ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
+            view.setPadding(initialLeft, initialTop, initialRight, initialBottom + imeBottom);
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(container);
     }
 
     private void hardenInheritedJavascriptInterfaces() {
