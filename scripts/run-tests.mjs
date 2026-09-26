@@ -12,6 +12,7 @@ const coreBrowserNames = new Set([
     'preset-status-bar-render.test.mjs',
     'prompt-phase2-acceptance-browser.test.mjs',
     'prompt-phase2-browser.test.mjs',
+    'prompt-viewer-diagnostics-layout-browser.test.mjs',
     'summary-xss-browser.test.mjs',
     'ui-theme-momotalk-browser.test.mjs',
     'world-info-activation-override-browser.test.mjs'
