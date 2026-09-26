@@ -325,6 +325,27 @@ async function closeSettings(page) {
     await page.locator('#settingsModal').waitFor({ state: 'hidden' });
 }
 
+// 窄屏/矮屏（横屏手机）是互斥视图（分段控件），其余视口是内联折叠条；按当前布局选择控件。
+async function expandPromptDiagnostics(page) {
+    const paneBtn = page.locator('#promptViewerDiagnosticsPaneBtn');
+    if (await paneBtn.isVisible()) await paneBtn.click();
+    else await page.locator('#promptViewerDiagnosticsToggle').click();
+}
+
+// 窄屏下内联折叠条被隐藏，摘要改由分段控件承载；取当前真正可见的那一份。
+async function readPromptViewerOverview(page) {
+    return page.evaluate(() => {
+        const visibleText = (id) => {
+            const el = document.getElementById(id);
+            return el && el.offsetParent !== null ? el.textContent : '';
+        };
+        const wide = document.getElementById('promptViewerDiagnosticsOverview');
+        return visibleText('promptViewerDiagnosticsOverviewNarrow') ||
+            visibleText('promptViewerDiagnosticsOverview') ||
+            (wide ? wide.textContent : '') || '';
+    });
+}
+
 async function readPreview(page) {
     // The prompt button sits at the bottom of the sidebar. A long conversation
     // list pushes it past the viewport, and the sidebar itself does not scroll.
@@ -332,10 +353,11 @@ async function readPreview(page) {
     await page.locator('#promptViewerModal:not(.hidden)').waitFor();
     await page.locator('#promptViewNextBtn').click();
     assert.equal(await page.locator('#promptViewerDiagnosticsToggle').getAttribute('aria-expanded'), 'false');
-    const overview = await page.locator('#promptViewerDiagnosticsOverview').innerText();
-    await page.locator('#promptViewerDiagnosticsToggle').click();
-    const diag = await page.locator('#promptViewerDiagnostics').innerText();
-    const body = await page.locator('#promptViewerContent').innerText();
+    const overview = await readPromptViewerOverview(page);
+    await expandPromptDiagnostics(page);
+    // 窄屏诊断视图会隐藏正文，innerText 对被隐藏元素返回空串，因此统一用 textContent
+    const diag = await page.locator('#promptViewerDiagnostics').textContent();
+    const body = await page.locator('#promptViewerContent').textContent();
     await page.locator('#promptViewerCloseBtn').click();
     await page.locator('#promptViewerModal').waitFor({ state: 'hidden' });
     return { diag, body, overview };
@@ -464,9 +486,9 @@ try {
         await page.evaluate(() => document.getElementById('viewPromptBtn').click());
         await page.locator('#promptViewerModal:not(.hidden)').waitFor();
         await page.locator('#promptStageSecondBtn').click();
-        await page.locator('#promptViewerDiagnosticsToggle').click();
-        const secondStage = await page.locator('#promptViewerContent').innerText();
-        const secondDiag = await page.locator('#promptViewerDiagnostics').innerText();
+        await expandPromptDiagnostics(page);
+        const secondStage = await page.locator('#promptViewerContent').textContent();
+        const secondDiag = await page.locator('#promptViewerDiagnostics').textContent();
         assert.match(secondDiag, /第二阶段使用独立上下文设置/);
         assert.match(secondStage, /<options>/);
         assert.match(secondStage, /KEEP-EN-recent english/);
@@ -499,9 +521,9 @@ try {
         assert.match(payloadText(sent[0]), /STICKY-LORE (alpha|beta)/);
         await page.evaluate(() => document.getElementById('viewPromptBtn').click());
         await page.locator('#promptViewActualBtn').click();
-        await page.locator('#promptViewerDiagnosticsToggle').click();
-        const actualDiag = await page.locator('#promptViewerDiagnostics').innerText();
-        const actualBody = await page.locator('#promptViewerContent').innerText();
+        await expandPromptDiagnostics(page);
+        const actualDiag = await page.locator('#promptViewerDiagnostics').textContent();
+        const actualBody = await page.locator('#promptViewerContent').textContent();
         assert.match(actualDiag, /phase2-fixture/);
         assert.match(actualDiag, /example\.test\/v1\/chat\/completions/);
         assert.match(actualDiag, /与当前预览不同的消息位置/);
@@ -653,36 +675,51 @@ try {
         assert.doesNotMatch(group.body, /本轮主要发言者：Bea/);
         assert.ok(group.body.indexOf('ST-GROUP-HISTORY') < group.body.indexOf('当前主要发言者：Bea'));
         await openChat(page, 'st-chat');
-        if (viewport.width < 500) {
+        if (viewport.width < 640) {
             await page.evaluate(() => document.getElementById('viewPromptBtn').click());
             await page.locator('#promptViewerModal:not(.hidden)').waitFor();
             const toggle = page.locator('#promptViewerDiagnosticsToggle');
+            const paneDiag = page.locator('#promptViewerDiagnosticsPaneBtn');
+            const paneContent = page.locator('#promptViewerContentPaneBtn');
             assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'diagnostics start collapsed');
-            await toggle.click();
-            const sizes = await page.evaluate(() => {
+            assert.ok(await paneDiag.isVisible(), '窄屏应显示互斥视图切换控件');
+            assert.ok(!(await toggle.isVisible()), '窄屏应隐藏内联折叠条');
+            await paneDiag.click();
+            const diagSizes = await page.evaluate(() => {
                 const diagnostics = document.getElementById('promptViewerDiagnostics');
                 const content = document.getElementById('promptViewerContent');
                 diagnostics.textContent += '\n' + Array.from({ length: 60 }, (_, i) => `preset-item-${i}: 1 条`).join('\n');
                 content.textContent += ('\nLong prompt line for scrolling').repeat(80);
                 diagnostics.scrollTop = diagnostics.scrollHeight;
-                content.scrollTop = content.scrollHeight;
                 return {
                     diagnosticsHeight: diagnostics.clientHeight,
                     diagnosticsScrollHeight: diagnostics.scrollHeight,
                     diagnosticsScrollTop: diagnostics.scrollTop,
+                    contentDisplay: getComputedStyle(content).display
+                };
+            });
+            assert.ok(diagSizes.diagnosticsHeight >= 160, '窄屏诊断视图应占据面板主要高度');
+            assert.ok(diagSizes.diagnosticsScrollHeight > diagSizes.diagnosticsHeight);
+            assert.ok(diagSizes.diagnosticsScrollTop > 0, 'expanded diagnostics scroll independently');
+            assert.equal(diagSizes.contentDisplay, 'none', '诊断视图下正文隐藏，两者互斥');
+            await page.locator('#promptStageSecondBtn').click();
+            assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'stage switch keeps diagnostics expanded');
+            await paneContent.click();
+            const contentSizes = await page.evaluate(() => {
+                const content = document.getElementById('promptViewerContent');
+                // 切换阶段会按新的计划重算预览文本，这里重新注入长文本以验证独立滚动
+                content.textContent += ('\nLong prompt line for scrolling').repeat(80);
+                content.scrollTop = content.scrollHeight;
+                return {
+                    contentDisplay: getComputedStyle(content).display,
                     contentHeight: content.clientHeight,
                     contentScrollHeight: content.scrollHeight,
                     contentScrollTop: content.scrollTop
                 };
             });
-            assert.ok(sizes.diagnosticsHeight <= 181 && sizes.diagnosticsScrollHeight > sizes.diagnosticsHeight);
-            assert.ok(sizes.diagnosticsScrollTop > 0, 'expanded diagnostics scroll independently');
-            assert.ok(sizes.contentHeight >= 160 && sizes.contentScrollHeight > sizes.contentHeight);
-            assert.ok(sizes.contentScrollTop > 0, 'prompt remains independently scrollable');
-            await page.locator('#promptStageSecondBtn').click();
-            assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'stage switch keeps diagnostics expanded');
-            await toggle.click();
-            assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+            assert.notEqual(contentSizes.contentDisplay, 'none', '切回正文视图后正文应可见');
+            assert.ok(contentSizes.contentHeight >= 160 && contentSizes.contentScrollHeight > contentSizes.contentHeight);
+            assert.ok(contentSizes.contentScrollTop > 0, 'prompt remains independently scrollable');
             await page.locator('#promptViewerCloseBtn').click();
             await page.evaluate(() => document.getElementById('viewPromptBtn').click());
             assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'reopening resets diagnostics');

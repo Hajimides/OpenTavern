@@ -91,6 +91,8 @@ tailwind.config = {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #promptViewerDiagnostics {
+    /* 不参与 flex 收缩：本区是面板里唯一可收缩项，一旦面板触顶会被正文区压成一条 */
+    flex: 0 0 auto;
     max-height: 180px;
     max-height: min(25dvh, 180px);
     min-height: 0;
@@ -100,6 +102,25 @@ tailwind.config = {
     -webkit-overflow-scrolling: touch;
 }
 #promptViewerContent { min-height: 0; }
+
+/* ===== 提示词查看器：窄屏/矮屏互斥视图 =====
+   窄屏与矮屏（横屏手机、带浏览器工具栏或输入法占位时）上，「提示词正文」与「请求诊断」
+   不再同屏争抢高度（同屏时诊断区会被 flex 收缩压成一条），改为分段控件二选一；
+   其余情况保持原有内联展开，且诊断区不再参与收缩。*/
+#promptViewerModeSwitch { display: none; }
+@media (max-width: 639px), (max-height: 520px) {
+    #promptViewerModeSwitch { display: flex; }
+    #promptViewerDiagnosticsToggle { display: none; }
+    #promptViewerModal.pv-pane-diagnostics #promptViewerContent { display: none; }
+    #promptViewerModal.pv-pane-diagnostics #promptViewerDiagnostics {
+        flex: 1 1 auto;
+        max-height: none;
+        padding: 10px 12px;
+        background: rgba(255,255,255,.03);
+        border: 1px solid rgba(255,255,255,.08);
+        border-radius: 14px;
+    }
+}
 
 *,*::before,*::after { box-sizing:border-box; }
 html {
@@ -4039,8 +4060,16 @@ body.theme-momotalk .continue-btn:hover {
             <button id="promptStageMainBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20 transition-all" data-prompt-stage="main" data-i18n="prompt_stage_main">主生成</button>
             <button id="promptStageSecondBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10 hover:bg-white/10 transition-all" data-prompt-stage="second" data-i18n="prompt_stage_second">第二阶段</button>
         </div>
+        <!-- 窄屏互斥视图切换：正文 / 请求诊断 二选一（宽屏隐藏，见内联样式） -->
+        <div id="promptViewerModeSwitch" role="group" data-i18n-aria-label="prompt_viewer_modes_label" class="items-stretch gap-2 mb-2 flex-shrink-0">
+            <button id="promptViewerContentPaneBtn" type="button" aria-pressed="true" class="flex-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20 transition-all" data-i18n="prompt_viewer_pane_content">提示词正文</button>
+            <button id="promptViewerDiagnosticsPaneBtn" type="button" aria-pressed="false" class="flex-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10 transition-all">
+                <span data-i18n="prompt_viewer_diagnostics">请求诊断</span>
+                <span id="promptViewerDiagnosticsOverviewNarrow" class="block mt-0.5 text-[10px] font-normal text-zinc-500 truncate"></span>
+            </button>
+        </div>
         <button id="promptViewerDiagnosticsToggle" type="button" aria-controls="promptViewerDiagnostics" aria-expanded="false" class="w-full mb-2 px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-left text-[11px] text-zinc-400 flex items-center gap-2 flex-shrink-0">
-            <span class="font-semibold text-zinc-300 flex-shrink-0">请求诊断</span>
+            <span class="font-semibold text-zinc-300 flex-shrink-0" data-i18n="prompt_viewer_diagnostics">请求诊断</span>
             <span id="promptViewerDiagnosticsOverview" class="flex-1 min-w-0 truncate"></span>
             <span id="promptViewerDiagnosticsChevron" aria-hidden="true">▾</span>
         </button>
@@ -6630,6 +6659,9 @@ var i18n = {
         settings_user_description_hint: '会作为你的角色信息注入到提示词中。可保存多套设定，并在对话页随时切换；每套对话会记住上次选用的设定。支持 {{char}} / {{user}} 占位符。',
         settings_user_description_placeholder: '例如：你是一个来自现代都市的年轻侦探，擅长逻辑推理与观察...（此内容将注入提示词）',
         prompt_viewer_title: '提示词查看器',
+        prompt_viewer_diagnostics: '请求诊断',
+        prompt_viewer_pane_content: '提示词正文',
+        prompt_viewer_modes_label: '提示词查看器视图切换',
         prompt_view_next: '下一次请求预览',
         prompt_view_actual: '上次实际发送',
         copy: '复制',
@@ -7429,6 +7461,9 @@ var i18n = {
         settings_user_description_hint: '會作為你的角色資訊注入到提示詞中。可保存多套設定，並在對話頁隨時切換；每套對話會記住上次選用的設定。支援 {{char}} / {{user}} 佔位符。',
         settings_user_description_placeholder: '例如：你是一個來自現代都市的年輕偵探，擅長邏輯推理與觀察...（此內容將注入提示詞）',
         prompt_viewer_title: '提示詞檢視器',
+        prompt_viewer_diagnostics: '請求診斷',
+        prompt_viewer_pane_content: '提示詞正文',
+        prompt_viewer_modes_label: '提示詞檢視器檢視切換',
         prompt_view_next: '下一次請求預覽',
         prompt_view_actual: '上次實際傳送',
         copy: '複製',
@@ -8181,6 +8216,9 @@ var i18n = {
         settings_user_description_hint: 'This describes your character/background and is injected into the system prompt. Save multiple personas and switch them anytime in chat; each conversation remembers the last one you used. Supports {{char}} / {{user}} placeholders.',
         settings_user_description_placeholder: 'e.g. You are a young detective from the modern city, skilled at deduction and observation... (this will be injected into the prompt)',
         prompt_viewer_title: 'Prompt viewer',
+        prompt_viewer_diagnostics: 'Request diagnostics',
+        prompt_viewer_pane_content: 'Prompt text',
+        prompt_viewer_modes_label: 'Prompt viewer view switch',
         prompt_view_next: 'Next request preview',
         prompt_view_actual: 'Last actual request',
         copy: 'Copy',
@@ -29563,7 +29601,7 @@ function cacheDom() {
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
-        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','promptViewerDiagnosticsToggle','promptViewerDiagnosticsOverview','promptViewerDiagnosticsChevron','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
+        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','promptViewerDiagnosticsToggle','promptViewerDiagnosticsOverview','promptViewerDiagnosticsOverviewNarrow','promptViewerDiagnosticsChevron','promptViewerModeSwitch','promptViewerContentPaneBtn','promptViewerDiagnosticsPaneBtn','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
         'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','libraryMessageSearchBtn','chatMessageSearchBtn','messageSearchDialog','messageSearchTitle','messageSearchCloseBtn','messageSearchInput','messageSearchMeta','messageSearchEmpty','messageSearchList','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
@@ -38816,6 +38854,9 @@ function bindEvents() {
     // Prompt viewer
     var currentPromptViewerStage = 'main';
     var currentPromptViewerMode = 'next';
+    // 窄屏互斥视图（方案 C）：'content' = 提示词正文，'diagnostics' = 请求诊断。
+    // 宽屏下同一状态表示内联折叠是否展开，语义一致。
+    var currentPromptViewerPane = 'content';
 
     function setPromptStageButtons(stage) {
         currentPromptViewerStage = stage || 'main';
@@ -38885,20 +38926,65 @@ function bindEvents() {
         return lines.concat(diagnostics.warnings || []).join('\n');
     }
 
+    var PROMPT_PANE_ACTIVE = ['bg-amber-500/20', 'text-amber-300', 'border-amber-500/20'];
+    var PROMPT_PANE_INACTIVE = ['bg-white/5', 'text-zinc-400', 'border-white/10'];
+    // 与 CSS 保持同一条件：窄屏或矮屏（横屏手机）走互斥视图
+    var promptViewerNarrowQuery = window.matchMedia
+        ? window.matchMedia('(max-width: 639px), (max-height: 520px)')
+        : null;
+
+    function isPromptViewerNarrow() {
+        return !!(promptViewerNarrowQuery && promptViewerNarrowQuery.matches);
+    }
+
+    function setPromptViewerPaneButtons(pane) {
+        [
+            { btn: dom.promptViewerContentPaneBtn, name: 'content' },
+            { btn: dom.promptViewerDiagnosticsPaneBtn, name: 'diagnostics' }
+        ].forEach(function(item) {
+            if (!item.btn) return;
+            var active = item.name === pane;
+            item.btn.classList.remove.apply(item.btn.classList, PROMPT_PANE_ACTIVE.concat(PROMPT_PANE_INACTIVE));
+            item.btn.classList.add.apply(item.btn.classList, active ? PROMPT_PANE_ACTIVE : PROMPT_PANE_INACTIVE);
+            item.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+    }
+
+    // 窄屏：正文与诊断互斥显示（由 .pv-pane-diagnostics 类驱动 CSS）；宽屏：诊断区内联展开
+    function applyPromptViewerPane() {
+        var showDiagnostics = currentPromptViewerPane === 'diagnostics';
+        dom.promptViewerDiagnostics.classList.toggle('hidden', !showDiagnostics);
+        dom.promptViewerDiagnosticsToggle.setAttribute('aria-expanded', showDiagnostics ? 'true' : 'false');
+        dom.promptViewerDiagnosticsChevron.textContent = showDiagnostics ? '▴' : '▾';
+        if (dom.promptViewerModal) {
+            dom.promptViewerModal.classList.toggle('pv-pane-diagnostics', showDiagnostics && isPromptViewerNarrow());
+        }
+        setPromptViewerPaneButtons(currentPromptViewerPane);
+    }
+
+    function setPromptViewerPane(pane) {
+        currentPromptViewerPane = pane === 'diagnostics' ? 'diagnostics' : 'content';
+        applyPromptViewerPane();
+    }
+
+    // 兼容既有调用点：宽屏展开内联诊断区，窄屏切到诊断视图
     function setPromptViewerDiagnosticsExpanded(expanded) {
-        dom.promptViewerDiagnostics.classList.toggle('hidden', !expanded);
-        dom.promptViewerDiagnosticsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-        dom.promptViewerDiagnosticsChevron.textContent = expanded ? '▴' : '▾';
+        setPromptViewerPane(expanded ? 'diagnostics' : 'content');
     }
 
     function setPromptViewerDiagnosticsOverview(diagnostics, capacity, fallback) {
+        var text;
         if (!diagnostics) {
-            dom.promptViewerDiagnosticsOverview.textContent = fallback || '';
-            return;
+            text = fallback || '';
+        } else {
+            text = (capacity && capacity.possibleOverflow ? '可能超限 · ' : '') +
+                diagnostics.messageCount + ' 条消息 · 约 ' + diagnostics.estimatedTokens + ' token';
         }
-        dom.promptViewerDiagnosticsOverview.textContent =
-            (capacity && capacity.possibleOverflow ? '可能超限 · ' : '') +
-            diagnostics.messageCount + ' 条消息 · 约 ' + diagnostics.estimatedTokens + ' token';
+        dom.promptViewerDiagnosticsOverview.textContent = text;
+        // 窄屏下折叠条被分段控件取代，摘要同步到控件上，避免丢失"可能超限"提示
+        if (dom.promptViewerDiagnosticsOverviewNarrow) {
+            dom.promptViewerDiagnosticsOverviewNarrow.textContent = text;
+        }
     }
 
     function refreshPromptViewer() {
@@ -38977,6 +39063,17 @@ function bindEvents() {
     dom.promptViewerDiagnosticsToggle.addEventListener('click', function() {
         setPromptViewerDiagnosticsExpanded(dom.promptViewerDiagnostics.classList.contains('hidden'));
     });
+    if (dom.promptViewerContentPaneBtn) {
+        dom.promptViewerContentPaneBtn.addEventListener('click', function() { setPromptViewerPane('content'); });
+    }
+    if (dom.promptViewerDiagnosticsPaneBtn) {
+        dom.promptViewerDiagnosticsPaneBtn.addEventListener('click', function() { setPromptViewerPane('diagnostics'); });
+    }
+    // 跨断点（窄屏互斥视图 ↔ 宽屏内联展开）时按新布局重算
+    if (promptViewerNarrowQuery) {
+        if (promptViewerNarrowQuery.addEventListener) promptViewerNarrowQuery.addEventListener('change', applyPromptViewerPane);
+        else if (promptViewerNarrowQuery.addListener) promptViewerNarrowQuery.addListener(applyPromptViewerPane);
+    }
     if (dom.promptViewNextBtn) dom.promptViewNextBtn.addEventListener('click', function() { setPromptViewMode('next'); refreshPromptViewer(); });
     if (dom.promptViewActualBtn) dom.promptViewActualBtn.addEventListener('click', function() { setPromptViewMode('actual'); refreshPromptViewer(); });
     if (dom.promptStageMainBtn) dom.promptStageMainBtn.addEventListener('click', function() {
