@@ -8715,16 +8715,25 @@ function readAppViewportSize() {
     var height = inner;
     var top = 0;
     var left = 0;
+    var scale = 1;
     try {
         var vv = window.visualViewport;
         if (vv && vv.height > 0) {
             height = vv.height;
             top = vv.offsetTop || 0;
             left = vv.offsetLeft || 0;
+            scale = vv.scale || 1;
         }
     } catch (_) {}
     if (!height || !isFinite(height)) height = inner;
-    return { inner: inner, height: height, top: top, left: left };
+    return { inner: inner, height: height, top: top, left: left, scale: scale };
+}
+
+// Pinch-zoom shrinks visualViewport.height without any keyboard being open.
+// Treating that as an IME inset shrank --app-height and left a blank band at
+// the bottom of the page, so only auto-detect a keyboard at normal zoom.
+function isPinchZoomed(scale) {
+    return !!scale && isFinite(scale) && scale > 1.05;
 }
 
 function applyAppViewport(height, top, left, keyboardOpen) {
@@ -8741,20 +8750,27 @@ function updateAppHeight() {
     var inner = size.inner || size.height;
     if (!inner || !isFinite(inner)) return;
 
+    // The IME baseline is the height measured while no editable element had
+    // focus. Capture it on the first pass and only ever let it grow:
+    // the focus animation fires resize events that report interim, still
+    // shrinking heights, and a baseline lowered by those would make `inset`
+    // stay under the threshold for the rest of the session — the composer
+    // then never follows the keyboard and never comes back to full height.
+    if (!lastClosedAppHeight || !isFinite(lastClosedAppHeight)) lastClosedAppHeight = inner;
+    if (inner > lastClosedAppHeight) lastClosedAppHeight = inner;
+
     // Idle: keep the backup innerHeight shell so URL-bar changes still track
     // the layout viewport. Only follow visualViewport while an input is
     // actually focused AND the visible area has shrunk by a keyboard-sized
     // inset — that keeps the composer above the keyboard without letting
     // Safari/Chrome scroll the whole chat off-screen.
     var focused = isAppEditableFocus();
-    var closedRef = lastClosedAppHeight || inner;
-    var inset = Math.max(0, closedRef - size.height);
-    if (focused && inset > 80) {
+    var inset = Math.max(0, lastClosedAppHeight - size.height);
+    if (focused && !isPinchZoomed(size.scale) && inset > 80) {
         applyAppViewport(size.height, size.top, size.left, true);
         return;
     }
 
-    lastClosedAppHeight = inner;
     applyAppViewport(inner, 0, 0, false);
 }
 
@@ -8766,7 +8782,7 @@ function restoreClosedAppViewport() {
     var inner = window.innerHeight || lastClosedAppHeight;
     if (!inner || !isFinite(inner)) inner = lastClosedAppHeight;
     if (!inner) return;
-    lastClosedAppHeight = inner;
+    if (inner > lastClosedAppHeight) lastClosedAppHeight = inner;
     applyAppViewport(inner, 0, 0, false);
 }
 
