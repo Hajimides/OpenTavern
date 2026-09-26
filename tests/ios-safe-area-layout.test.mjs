@@ -64,13 +64,19 @@ function extractFunction(name) {
     throw new Error(`Unbalanced braces in ${name}`);
 }
 
-const viewportStart = source.indexOf('function isAppEditableFocus()');
+// The unit under test spans every helper between the state declarations and
+// `updateAppHeight`, so anchor on the declarations rather than on one function:
+// a helper inserted before `isAppEditableFocus()` must be picked up too.
+const viewportStart = source.indexOf('var lastClosedAppHeight = 0;');
 const viewportSource = source.slice(
     viewportStart,
     source.indexOf('function onAppEditableFocus()', viewportStart)
 );
+assert.ok(viewportStart >= 0, 'Missing viewport state declarations');
+assert.match(viewportSource, /function isAppEditableFocus\(/);
 assert.match(viewportSource, /function isPinchZoomed\(/);
 assert.match(viewportSource, /function visibleAppHeight\(/);
+assert.match(viewportSource, /function keyboardClosedWhileZoomed\(/);
 
 const heightFn = extractFunction('updateAppHeight');
 assert.match(heightFn, /readAppViewportSize\(\)/, 'Shell height must come from the viewport reader');
@@ -101,7 +107,17 @@ function createHarness() {
         scrollY: 0,
         scrollTo: () => {}
     };
-    const context = { document, window, isFinite, Math, Number, lastClosedAppHeight: 0, keyboardWasOpen: false };
+    const context = {
+        document,
+        window,
+        isFinite,
+        Math,
+        Number,
+        lastClosedAppHeight: 0,
+        keyboardWasOpen: false,
+        lastViewportHeight: 0,
+        lastViewportScale: 0
+    };
     vm.createContext(context);
     vm.runInContext(viewportSource, context);
 
@@ -111,10 +127,12 @@ function createHarness() {
         focusEditable: (tagName = 'TEXTAREA') => { document.activeElement = { tagName }; },
         blur: () => { document.activeElement = body; },
         keyboardOpen: () => classes.has('keyboard-open'),
-        // Models the orientation reset, where both state values are cleared.
+        // Models the orientation reset, where the state values are cleared.
         resetViewportState: () => {
             context.lastClosedAppHeight = 0;
             context.keyboardWasOpen = false;
+            context.lastViewportHeight = 0;
+            context.lastViewportScale = 0;
         },
         resize(innerHeight, visualHeight, offsetTop = 0, scale = 1) {
             window.innerHeight = innerHeight;
@@ -277,18 +295,83 @@ assert.equal(
 );
 assert.equal(afterRotation.keyboardOpen(), true, 'A keyboard already open must be detected on the first pass');
 
+// --- Closing the keyboard while zoomed and still focused --------------------
+// Regression for review: while zoomed the inset cannot be measured, so the
+// carried state decides. A keyboard that closes without the field losing focus
+// (Android's back gesture can leave it focused) grows the visible height at the
+// same zoom level, which is the signal used to drop the carried state.
+const zoomedClose = createHarness();
+zoomedClose.updateAppHeight();
+zoomedClose.focusEditable();
+zoomedClose.resize(800, 500, 0, 1);
+assert.equal(zoomedClose.styles.get('--app-height'), '500px', 'Keyboard open before the zoom');
+zoomedClose.resize(800, 250, 0, 2);
+assert.equal(zoomedClose.styles.get('--app-height'), '250px', 'Zoomed with the keyboard open');
+assert.equal(zoomedClose.keyboardOpen(), true);
+zoomedClose.resize(800, 400, 0, 2);
+assert.equal(
+    zoomedClose.keyboardOpen(),
+    false,
+    'Closing the keyboard while zoomed must clear the carried state'
+);
+assert.equal(zoomedClose.styles.get('--app-height'), '800px', 'A zoomed, keyboard-free page keeps the layout height');
+assert.equal(zoomedClose.styles.get('--app-top'), '0px');
+
+// Re-zooming is not a keyboard event: the same sequence through scale=1 must
+// not read the un-zoom as a keyboard close and must still follow the keyboard.
+const zoomOut = createHarness();
+zoomOut.updateAppHeight();
+zoomOut.focusEditable();
+zoomOut.resize(800, 500, 0, 1);
+zoomOut.resize(800, 250, 0, 2);
+zoomOut.resize(800, 500, 0, 1);
+assert.equal(zoomOut.styles.get('--app-height'), '500px', 'Un-zooming keeps following the open keyboard');
+assert.equal(zoomOut.keyboardOpen(), true);
+
+// Zoom out, then close the keyboard, then zoom back in without refocusing. The
+// intermediate assertions are the point of the case; the final state also
+// matched the previous implementation, so this one documents the cycle rather
+// than proving the fix (see the zoomed-close case above for that).
+const zoomCycle = createHarness();
+zoomCycle.updateAppHeight();
+zoomCycle.focusEditable();
+zoomCycle.resize(800, 500, 0, 1);
+zoomCycle.resize(800, 250, 0, 2);
+zoomCycle.resize(800, 500, 0, 1);
+assert.equal(zoomCycle.keyboardOpen(), true, 'Un-zooming with the keyboard still open keeps following it');
+zoomCycle.resize(800, 800, 0, 1);
+assert.equal(zoomCycle.keyboardOpen(), false, 'Closing while un-zoomed clears the carried state');
+zoomCycle.resize(800, 400, 0, 2);
+assert.equal(
+    zoomCycle.styles.get('--app-height'),
+    '800px',
+    'Re-zooming after the keyboard closed must not restore a stale keyboard height'
+);
+assert.equal(zoomCycle.keyboardOpen(), false);
+assert.equal(zoomCycle.styles.get('--app-top'), '0px');
+
 // --- Shrinking the visible area with the layout viewport --------------------
 // With `interactive-widget=resizes-content` the keyboard shrinks both viewports
-// together: the inset threshold is then not reached, the pass falls through to
-// the idle branch, and the reference is re-based. The shell still equals the
-// visible height, so the composer is not left under the keyboard.
+// together. When the whole inset lands in one pass the keyboard branch is taken;
+// when the animation steps down in sub-threshold frames the pass falls through
+// to the idle branch and the reference is re-based. Either way the shell equals
+// the visible height, so the composer is never left under the keyboard.
 const together = createHarness();
 together.updateAppHeight();
 together.focusEditable();
-together.resize(800, 760, 0, 1);
-together.resize(800, 520, 0, 1);
+together.resize(760, 760, 0, 1);
+together.resize(520, 520, 0, 1);
 assert.equal(together.styles.get('--app-height'), '520px', 'The shell follows a layout that shrinks with the keyboard');
 assert.equal(together.styles.get('--app-top'), '0px');
+
+// The same shrink in sub-threshold steps must not leave the composer behind.
+const stepped = createHarness();
+stepped.updateAppHeight();
+stepped.focusEditable();
+for (let height = 760; height >= 520; height -= 40) stepped.resize(height, height, 0, 1);
+assert.equal(stepped.styles.get('--app-height'), '520px', 'Stepped shrink still matches the visible height');
+assert.equal(stepped.styles.get('--app-top'), '0px');
+assert.equal(stepped.keyboardOpen(), false, 'Sub-threshold frames do not trip the keyboard branch');
 
 const shaderStart = source.indexOf('// ==================== WebGL Background ====================');
 assert.ok(source.indexOf('function updateAppHeight()') < shaderStart, 'Viewport height must update even when WebGL fails');
