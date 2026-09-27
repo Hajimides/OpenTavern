@@ -10,7 +10,7 @@ const originalHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const hookTail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(originalHtml, hookTail);
 const testHtml = originalHtml.replace(hookTail,
-    '\nwindow.__presetTest = { StorageService, state, persistState, getSafeSettingsForPersist, getActiveId: () => ensureSillyTavernPresetLibrary().activeId, getActiveContent: () => getActiveSillyTavernPreset().prompts[0]?.content, getDraft: () => pendingPresetDraft };$1');
+    '\nwindow.__presetTest = { StorageService, OPFSStorage, state, persistState, getSafeSettingsForPersist, importLibrary: importPresetLibraryFile, installLibrary: library => { state.settings.sillyTavernPresetLibrary = library; renderSillyTavernPresetSettings(); }, isReadOnly: () => presetLibraryIsReadOnly(), getActiveId: () => ensureSillyTavernPresetLibrary().activeId, getActiveContent: () => getActiveSillyTavernPreset().prompts[0]?.content, getDraft: () => pendingPresetDraft };$1');
 const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
@@ -71,6 +71,21 @@ try {
     await page.waitForFunction(() => window.__presetTest.getActiveContent() === 'A edited' &&
         !window.__presetTest.getDraft());
 
+    await page.evaluate(() => {
+        document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
+        document.getElementById('stPromptEditorContent').value = 'Unsaved editor text';
+    });
+    const extraPreset = { name: 'C', prompts: [{ identifier: 'main', content: 'C' }] };
+    dialogChoices.push(false, false);
+    await page.locator('#stPresetImportFile').setInputFiles({
+        name: 'C.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(extraPreset))
+    });
+    await page.waitForFunction(() => document.getElementById('stPresetImportFile').value === '');
+    assert.equal(await page.locator('#stPresetSelect option').count(), 3,
+        'canceling the editor decision does not import a new active preset');
+    assert.equal(await page.locator('#stPromptEditorContent').inputValue(), 'Unsaved editor text');
+    await page.evaluate(() => document.getElementById('stPromptEditorCancelBtn').click());
+
     const secondId = await page.locator('#stPresetSelect option').nth(2).getAttribute('value');
     await page.evaluate(() => {
         window.__originalPresetSave = window.__presetTest.StorageService.saveAll;
@@ -121,6 +136,17 @@ try {
     assert.equal(archive.library.activeId, firstId);
     const libraryUpload = { name: 'library.json', mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify(archive)) };
+    await page.evaluate(() => {
+        document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
+        document.getElementById('stPromptEditorContent').value = 'Unsaved before library import';
+    });
+    dialogChoices.push(false, false, false);
+    await page.evaluate(async json => window.__presetTest.importLibrary(new File([json], 'library.json',
+        { type: 'application/json' })), JSON.stringify(archive));
+    assert.equal(await page.locator('#stPresetSelect option').count(), 3,
+        'canceling the editor decision does not merge the library');
+    assert.equal(await page.locator('#stPromptEditorContent').inputValue(), 'Unsaved before library import');
+    await page.evaluate(() => document.getElementById('stPromptEditorCancelBtn').click());
     dialogChoices.push(false);
     await page.locator('#stPresetLibraryImportFile').setInputFiles(libraryUpload);
     await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 5);
@@ -183,6 +209,106 @@ try {
     await loadApp();
     assert.equal(await page.locator('#stPresetExportBtn').isDisabled(), true,
         'confirmed removal of the last built-in prompt survives reload');
+
+    const futureLibrary = { version: 2, activeId: 'future', items: [
+        { id: 'future', preset: { name: 'Future preset', prompts: [{ content: 'Do not erase me' }] } }
+    ] };
+    assert.equal(await page.evaluate(async library => {
+        window.__presetTest.installLibrary(library);
+        return await window.__presetTest.persistState(true);
+    }, futureLibrary), true);
+    await loadApp();
+    assert.equal(await page.evaluate(() => window.__presetTest.isReadOnly()), true);
+    assert.match(await page.locator('#stPresetStatus').textContent(), /原始数据已保留/);
+    assert.equal(await page.locator('#stPresetNewBtn').isDisabled(), true);
+    assert.equal(await page.locator('#stPresetLibraryImportBtn').isDisabled(), false);
+    assert.deepEqual(await page.evaluate(() => ({
+        version: window.__presetTest.getSafeSettingsForPersist().sillyTavernPresetLibrary.version,
+        content: window.__presetTest.getSafeSettingsForPersist().sillyTavernPresetLibrary.items[0].preset.prompts[0].content
+    })), { version: 2, content: 'Do not erase me' });
+    const unreadableExport = page.waitForEvent('download');
+    await page.evaluate(() => document.getElementById('stPresetLibraryExportBtn').click());
+    const unreadableArchive = JSON.parse(fs.readFileSync(await (await unreadableExport).path(), 'utf8'));
+    assert.equal(unreadableArchive.library.version, 2);
+    assert.equal(unreadableArchive.library.items[0].preset.prompts[0].content, 'Do not erase me');
+    dialogChoices.push(true);
+    assert.equal(await page.evaluate(async json => window.__presetTest.importLibrary(new File([json], 'library.json',
+        { type: 'application/json' })), JSON.stringify(archive)), true);
+    assert.equal(await page.evaluate(() => window.__presetTest.isReadOnly()), false,
+        'confirmed replacement restores normal preset controls');
+
+    const singlePresetArchive = { ...archive, library: { ...archive.library,
+        activeId: archive.library.items[1].id,
+        items: archive.library.items.slice(0, 2) } };
+    dialogChoices.push(true);
+    assert.equal(await page.evaluate(async json => window.__presetTest.importLibrary(new File([json], 'single.json',
+        { type: 'application/json' })), JSON.stringify(singlePresetArchive)), true);
+    assert.equal(await page.locator('#stPresetSelect option').count(), 2);
+    await page.evaluate(() => {
+        const originalSet = Storage.prototype.setItem;
+        const originalRemove = Storage.prototype.removeItem;
+        window.__presetMarkerAttemptCount = 0;
+        window.__presetRemovedCopies = [];
+        Storage.prototype.setItem = function(key, value) {
+            if (key === 'opentavern-preset-delete-commit-v1' && ++window.__presetMarkerAttemptCount === 1) {
+                throw new DOMException('simulated quota', 'QuotaExceededError');
+            }
+            return originalSet.call(this, key, value);
+        };
+        Storage.prototype.removeItem = function(key) {
+            window.__presetRemovedCopies.push(key);
+            return originalRemove.call(this, key);
+        };
+        window.__restoreStorageMethods = () => {
+            Storage.prototype.setItem = originalSet;
+            Storage.prototype.removeItem = originalRemove;
+        };
+    });
+    await page.evaluate(() => document.getElementById('stPresetDeleteBtn').click());
+    await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 1 &&
+        !window.__presetTest.getDraft());
+    assert.deepEqual(await page.evaluate(() => {
+        const marker = JSON.parse(localStorage.getItem('opentavern-preset-delete-commit-v1'));
+        const current = window.__presetTest.StorageService._idbExpectedMeta;
+        const result = {
+            attempts: window.__presetMarkerAttemptCount,
+            removedCurrent: window.__presetRemovedCopies.includes('opentavern-data-v1'),
+            removedLite: window.__presetRemovedCopies.includes('opentavern-data-v1-lite'),
+            markerMatches: marker.generationId === current.generationId && marker.revision === current.revision,
+            recoveryUnsafe: !!window.__presetTest.StorageService._deletionRecoveryUnsafe
+        };
+        window.__restoreStorageMethods();
+        return result;
+    }), { attempts: 2, removedCurrent: true, removedLite: true,
+        markerMatches: true, recoveryUnsafe: false });
+    await loadApp();
+    assert.equal(await page.locator('#stPresetSelect option').count(), 1,
+        'failed first marker write does not resurrect the deleted preset');
+
+    dialogChoices.push(true);
+    assert.equal(await page.evaluate(async json => window.__presetTest.importLibrary(new File([json], 'single.json',
+        { type: 'application/json' })), JSON.stringify(singlePresetArchive)), true);
+    await page.evaluate(() => {
+        const originalSet = Storage.prototype.setItem;
+        const originalClear = window.__presetTest.OPFSStorage.clear;
+        Storage.prototype.setItem = function(key, value) {
+            if (key === 'opentavern-preset-delete-commit-v1') {
+                throw new DOMException('simulated persistent quota', 'QuotaExceededError');
+            }
+            return originalSet.call(this, key, value);
+        };
+        window.__presetTest.OPFSStorage.clear = async () => { throw new Error('simulated OPFS failure'); };
+        window.__restoreFailedDeletionMocks = () => {
+            Storage.prototype.setItem = originalSet;
+            window.__presetTest.OPFSStorage.clear = originalClear;
+        };
+    });
+    await page.evaluate(() => document.getElementById('stPresetDeleteBtn').click());
+    await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 1 &&
+        !window.__presetTest.getDraft());
+    assert.equal(await page.evaluate(() => window.__presetTest.StorageService._deletionRecoveryUnsafe), true);
+    assert.match(await page.locator('#ot-storage-save-problem').textContent(), /旧应急副本未能确认清除/);
+    await page.evaluate(() => window.__restoreFailedDeletionMocks());
     assert.deepEqual(errors, []);
     console.log('multi-preset-library-browser: passed');
 } finally {

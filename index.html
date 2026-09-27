@@ -6664,6 +6664,7 @@ var i18n = {
         preset_export_library: '导出全部预设',
         preset_import_library: '导入全部预设',
         preset_library_invalid: '无效的预设库文件',
+        preset_library_read_only: '预设库格式无法识别；原始数据已保留。请先导出全部预设，再使用兼容版本打开或导入兼容的预设库替换。',
         preset_library_replace_confirm: '确定选择“替换”？取消则合并导入。',
         preset_library_replace_final: '替换会覆盖当前预设库。确认继续？',
         preset_editor_save_first: '编辑器仍打开。确定先保存当前提示词并切换？取消后可选择放弃编辑。',
@@ -7182,6 +7183,7 @@ var i18n = {
         storage_save_failed: '保存失败，当前修改尚未写入主存档。请导出当前内容并检查存储空间。',
         storage_uncertain_export: '导出备份',
         storage_uncertain_scan: '扫描存储',
+        storage_delete_recovery_uncertain: '删除已保存，但旧应急副本未能确认清除，之后可能重新出现。请导出备份并检查浏览器存储。',
         storage_uncertain_promote: '用应急副本作为主存档',
         storage_uncertain_promote_title: '用应急副本覆盖主存档',
         storage_uncertain_promote_confirm: '确定把当前显示的应急副本写入主存档吗？如果 IndexedDB 里还有更新的对话，它们会被这份副本覆盖。请先导出备份。',
@@ -7516,6 +7518,7 @@ var i18n = {
         preset_export_library: '匯出全部預設',
         preset_import_library: '匯入全部預設',
         preset_library_invalid: '無效的預設庫檔案',
+        preset_library_read_only: '預設庫格式無法辨識；原始資料已保留。請先匯出全部預設，再使用相容版本開啟或匯入相容的預設庫取代。',
         preset_library_replace_confirm: '確定選擇「取代」？取消則合併匯入。',
         preset_library_replace_final: '取代會覆蓋目前預設庫。確認繼續？',
         preset_editor_save_first: '編輯器仍開啟。確定先儲存目前提示詞並切換？取消後可選擇放棄編輯。',
@@ -8034,6 +8037,7 @@ var i18n = {
         storage_save_failed: '儲存失敗，目前修改尚未寫入主存檔。請匯出目前內容並檢查儲存空間。',
         storage_uncertain_export: '匯出備份',
         storage_uncertain_scan: '掃描儲存',
+        storage_delete_recovery_uncertain: '刪除已儲存，但舊緊急備份未能確認清除，之後可能重新出現。請匯出備份並檢查瀏覽器儲存空間。',
         storage_uncertain_promote: '用應急副本作為主存檔',
         storage_uncertain_promote_title: '用應急副本覆蓋主存檔',
         storage_uncertain_promote_confirm: '確定要把目前顯示的應急副本寫入主存檔嗎？如果 IndexedDB 裡還有更新的對話，它們會被這份副本覆蓋。請先匯出備份。',
@@ -8321,6 +8325,7 @@ var i18n = {
         preset_export_library: 'Export all presets',
         preset_import_library: 'Import all presets',
         preset_library_invalid: 'Invalid preset library file',
+        preset_library_read_only: 'This preset library cannot be read. Its original data is preserved. Export all presets, then use a compatible app version or replace it with a compatible library.',
         preset_library_replace_confirm: 'Choose Replace? Cancel will merge instead.',
         preset_library_replace_final: 'Replace will overwrite the current preset library. Continue?',
         preset_editor_save_first: 'The editor is open. Save this prompt before switching? Cancel lets you discard the edit.',
@@ -8839,6 +8844,7 @@ var i18n = {
         storage_save_failed: 'Saving failed. Current changes are not in the main archive. Export them and check storage space.',
         storage_uncertain_export: 'Export backup',
         storage_uncertain_scan: 'Scan storage',
+        storage_delete_recovery_uncertain: 'Deletion was saved, but old emergency copies could not be confirmed removed. They may reappear later. Export a backup and check browser storage.',
         storage_uncertain_promote: 'Use emergency copy as archive',
         storage_uncertain_promote_title: 'Overwrite the main archive',
         storage_uncertain_promote_confirm: 'Write the currently displayed emergency copy into the main archive? If IndexedDB still has newer chats, they will be overwritten. Export a backup first.',
@@ -10059,6 +10065,55 @@ function storageConflictError() {
     const error = new Error('Stored data changed in another page. Export the current page before reloading.');
     error.code = 'STORAGE_CONFLICT';
     return error;
+}
+
+// A confirmed deletion must not leave an older emergency copy eligible for
+// recovery when the small localStorage tombstone cannot be written (e.g. quota).
+async function protectConfirmedPresetDeletionRecovery(meta) {
+    var serialized = JSON.stringify(meta);
+    var writeMarker = function() {
+        localStorage.setItem(STORAGE_PRESET_DELETE_KEY, serialized);
+        return localStorage.getItem(STORAGE_PRESET_DELETE_KEY) === serialized;
+    };
+    try { if (writeMarker()) return true; } catch (error) {
+        console.warn('[Storage] preset deletion marker write failed:', error && error.message);
+    }
+
+    var removeStaleCopies = async function() {
+        var localCopiesCleared = true;
+        try {
+            [STORAGE_KEY, STORAGE_LITE_KEY].concat(Object.keys(localStorage).filter(function(key) {
+                return key.startsWith(STORAGE_BACKUP_PREFIX);
+            })).forEach(function(key) { localStorage.removeItem(key); });
+            localCopiesCleared = !localStorage.getItem(STORAGE_KEY) && !localStorage.getItem(STORAGE_LITE_KEY) &&
+                !Object.keys(localStorage).some(function(key) { return key.startsWith(STORAGE_BACKUP_PREFIX); });
+        } catch (error) {
+            localCopiesCleared = false;
+            console.warn('[Storage] stale local preset backups could not be removed:', error && error.message);
+        }
+        try { if (writeMarker()) return true; } catch (error) {
+            console.warn('[Storage] preset deletion marker retry failed:', error && error.message);
+        }
+
+        var opfsCopyCleared = true;
+        if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.getDirectory) {
+            try { await OPFSStorage.clear(); }
+            catch (error) {
+                opfsCopyCleared = false;
+                console.warn('[Storage] stale OPFS preset backup could not be removed:', error && error.message);
+            }
+        } else if (StorageService._opfsReadableAvailable) {
+            // A previously readable mirror may become accessible again later.
+            opfsCopyCleared = false;
+        }
+        return localCopiesCleared && opfsCopyCleared;
+    };
+    // Shared mirrors use this lock too. Without it an older tab could restore
+    // an obsolete fallback between cleanup and the new empty mirror write.
+    if (typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request) {
+        return await StorageService._withMirrorLock(meta, removeStaleCopies) === true;
+    }
+    return removeStaleCopies();
 }
 
 function pickBestStorageSnapshot(candidates) {
@@ -11463,7 +11518,13 @@ var StorageService = {
                 return item && (item.id !== 'builtin' || presetHasContent(item.preset));
             });
             const beforeParts = countSubstantialSnapshotParts(state);
+            const canonical = (inspection.backends || []).find(function(item) {
+                return item && item.backend === 'idb' && !item.error && item.data;
+            });
+            const canonicalParts = canonical && countSubstantialSnapshotParts(canonical.data);
             confirmedEmptyDeletion = !!(intent && inspection.canonicalRead && !inspection.canonicalError &&
+                canonicalParts && canonicalParts.conversations === 0 && canonicalParts.messages === 0 &&
+                canonicalParts.characters === 0 && canonicalParts.worldBooks === 0 && canonicalParts.presets === 1 &&
                 this._savesArmed && this._idbExpectedKnown &&
                 storageMetaMatches(intent.expectedMeta, this._idbExpectedMeta) &&
                 beforeParts.conversations === 0 && beforeParts.characters === 0 &&
@@ -11515,7 +11576,8 @@ var StorageService = {
         this._lastCommittedAt = Date.now();
         this._announceCommit(committedMeta);
         if (confirmedEmptyDeletion) {
-            try { localStorage.setItem(STORAGE_PRESET_DELETE_KEY, JSON.stringify(committedMeta)); } catch (_) {}
+            this._deletionRecoveryUnsafe = !await protectConfirmedPresetDeletionRecovery(committedMeta);
+            if (this._deletionRecoveryUnsafe) showStorageSaveProblem('STORAGE_DELETE_RECOVERY_UNCERTAIN');
         }
         this._loadedHadUserData = snapshotHasSubstantialUserData(data);
         this._needsCompactionPersist = false;
@@ -12339,7 +12401,7 @@ function saveAll(data) {
 function getSafeSettingsForPersist() {
     if (typeof ensureSillyTavernPresetLibrary === 'function') ensureSillyTavernPresetLibrary();
     var s = JSON.parse(JSON.stringify(state.settings || {}));
-    if (s.sillyTavernPresetLibrary) delete s.sillyTavernPreset;
+    if (s.sillyTavernPresetLibrary && !presetLibraryIsReadOnly()) delete s.sillyTavernPreset;
     if (!s.saveApiKey) {
         s.apiKey = '';
         s.summarizeApiKey = '';
@@ -15639,12 +15701,16 @@ function showStorageSaveProblem(code) {
     }
     bar.firstChild.textContent = code === 'STORAGE_CONFLICT'
         ? t('storage_save_conflict') : code === 'STORAGE_UNCERTAIN'
-            ? t('storage_hint_uncertain') : t('storage_save_failed');
+            ? t('storage_hint_uncertain') : code === 'STORAGE_DELETE_RECOVERY_UNCERTAIN'
+                ? t('storage_delete_recovery_uncertain') : t('storage_save_failed');
 }
 
 function buildCurrentPersistenceSnapshot(presetLibrary) {
     var settings = getSafeSettingsForPersist();
-    if (presetLibrary) settings.sillyTavernPresetLibrary = presetLibrary;
+    if (presetLibrary) {
+        settings.sillyTavernPresetLibrary = presetLibrary;
+        delete settings.sillyTavernPreset;
+    }
     const rawToSave = {
         stateSchemaVersion: STATE_SCHEMA_VERSION,
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
@@ -15687,7 +15753,7 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
             if (saved === true) {
                 if (onCommit) onCommit();
                 _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
-                if (_persistCommittedRevision >= _persistRevision) {
+                if (_persistCommittedRevision >= _persistRevision && !StorageService._deletionRecoveryUnsafe) {
                     const bar = document.getElementById('ot-storage-save-problem');
                     if (bar) bar.remove();
                 }
@@ -30281,6 +30347,13 @@ function defaultSillyTavernPreset() {
 var pendingPresetDraft = null;
 var presetLibraryMigrated = false;
 var validatedPresetLibraryRef = null;
+var unsupportedPresetLibraryRef = null;
+var unsupportedPresetFallback = null;
+
+function presetLibraryIsReadOnly() {
+    return !!(unsupportedPresetLibraryRef && state.settings &&
+        state.settings.sillyTavernPresetLibrary === unsupportedPresetLibraryRef);
+}
 
 function presetHasContent(preset) {
     if (!preset || typeof preset !== 'object') return false;
@@ -30324,7 +30397,7 @@ function ensureSillyTavernPresetLibrary() {
     if (!state.settings) state.settings = defaultSettings();
     var raw = state.settings.sillyTavernPresetLibrary;
     if (raw === validatedPresetLibraryRef && raw) return raw;
-    if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) {
+    if (!raw) {
         var legacy = state.settings.sillyTavernPreset;
         var library = makeBuiltinPresetLibrary();
         if (presetHasContent(legacy)) {
@@ -30336,12 +30409,30 @@ function ensureSillyTavernPresetLibrary() {
         }
         state.settings.sillyTavernPresetLibrary = library;
         presetLibraryMigrated = true;
-    } else if (!raw.items.some(function(item) { return item && item.id === 'builtin'; }) ||
-               !raw.items.some(function(item) { return item && item.id === raw.activeId; }) ||
-               new Set(raw.items.map(function(item) { return item && item.id; })).size !== raw.items.length) {
-        state.settings.sillyTavernPresetLibrary = normalizePresetLibrary(raw);
-        presetLibraryMigrated = true;
+    } else {
+        try {
+            if (raw.version !== 1 || !Array.isArray(raw.items) || !raw.items.every(function(item) {
+                return item && item.preset && typeof item.preset === 'object' && !Array.isArray(item.preset);
+            })) throw new Error('Unsupported preset library format');
+            if (!raw.items.some(function(item) { return item.id === 'builtin'; }) ||
+                !raw.items.some(function(item) { return item.id === raw.activeId; }) ||
+                new Set(raw.items.map(function(item) { return item.id; })).size !== raw.items.length) {
+                state.settings.sillyTavernPresetLibrary = normalizePresetLibrary(raw);
+                presetLibraryMigrated = true;
+            }
+        } catch (error) {
+            // Keep an unknown/corrupt library in settings. A native
+            // read-only view keeps the app usable without silently replacing it.
+            if (unsupportedPresetLibraryRef !== raw) {
+                unsupportedPresetLibraryRef = raw;
+                unsupportedPresetFallback = makeBuiltinPresetLibrary();
+                console.warn('[Preset] Library cannot be read; original data remains available for export:', error);
+            }
+            return unsupportedPresetFallback;
+        }
     }
+    unsupportedPresetLibraryRef = null;
+    unsupportedPresetFallback = null;
     validatedPresetLibraryRef = state.settings.sillyTavernPresetLibrary;
     return state.settings.sillyTavernPresetLibrary;
 }
@@ -30357,9 +30448,8 @@ function getActiveSillyTavernPreset() {
 }
 
 function startPresetDraft(type) {
-    if (state.isGenerating) return null;
-    if (pendingPresetDraft) return null;
     var library = ensureSillyTavernPresetLibrary();
+    if (presetLibraryIsReadOnly() || state.isGenerating || pendingPresetDraft) return null;
     pendingPresetDraft = { type: type, library: JSON.parse(JSON.stringify(library)),
         expectedMeta: StorageService && StorageService._idbExpectedMeta,
         status: 'editing' };
@@ -31119,7 +31209,7 @@ function renderSillyTavernPresetSettings() {
             return !search || String(item.preset.name || t('settings_st_preset_default_name')).toLocaleLowerCase().includes(search);
         }).map(function(item) {
             var label = item.preset.name || (item.id === 'builtin' ? t('settings_st_preset_default_name') : t('preset_untitled'));
-            var disabled = pendingPresetDraft || state.isGenerating ? ' disabled' : '';
+            var disabled = pendingPresetDraft || state.isGenerating || presetLibraryIsReadOnly() ? ' disabled' : '';
             return '<div class="preset-library-row"><span title="' + escapeHtml(label) + '">' +
                 (item.id === displayLibrary.activeId ? '✓ ' : '') + escapeHtml(label) + '</span>' +
                 (item.id === displayLibrary.activeId ? '' : '<button type="button" data-library-action="activate" data-preset-id="' + escapeHtml(item.id) + '"' + disabled + '>' + escapeHtml(t('preset_activate')) + '</button>') +
@@ -31164,17 +31254,20 @@ function renderSillyTavernPresetSettings() {
         (preset.name || t('settings_st_preset_default_name')) + ' · ' +
         ensureSillyTavernPresetLibrary().items.length + ' ' + t('preset_count') + ' · ' +
         sourceLabel + ' · ' + enabledCount + ' / ' + rows.length + ' ' + t('settings_st_preset_enabled');
+    if (presetLibraryIsReadOnly()) dom.stPresetStatus.textContent = t('preset_library_read_only');
     if (JSON.stringify(ensureSillyTavernPresetLibrary()).length * 2 > LOCAL_SNAPSHOT_MAX_BYTES) {
         dom.stPresetStatus.textContent += ' · ' + t('preset_backup_size_warning');
     }
-    if (dom.stPresetExportBtn) dom.stPresetExportBtn.disabled = preset.prompts.length === 0;
-    var presetOperationBlocked = !!(pendingPresetDraft || state.isGenerating);
+    if (dom.stPresetExportBtn) dom.stPresetExportBtn.disabled = presetLibraryIsReadOnly() || preset.prompts.length === 0;
+    var presetOperationBlocked = !!(pendingPresetDraft || state.isGenerating || presetLibraryIsReadOnly());
     [dom.stPresetNewBtn, dom.stPresetDuplicateBtn, dom.stPresetRenameBtn,
      dom.stPresetDeleteBtn, dom.stPresetImportBtn, dom.stPresetLibraryImportBtn,
      dom.stPresetOrderSelect, dom.stPresetSquashBtn, dom.stPresetAddBtn].forEach(function(control) {
-        if (control) control.disabled = presetOperationBlocked;
+        if (control) control.disabled = presetOperationBlocked &&
+            !(presetLibraryIsReadOnly() && !pendingPresetDraft && !state.isGenerating &&
+                control === dom.stPresetLibraryImportBtn);
     });
-    if (dom.stPresetSelect) dom.stPresetSelect.disabled = !!(state.isGenerating ||
+    if (dom.stPresetSelect) dom.stPresetSelect.disabled = !!(presetLibraryIsReadOnly() || state.isGenerating ||
         pendingPresetDraft && pendingPresetDraft.status !== 'editing');
     if (dom.stPresetDraftControls) {
         dom.stPresetDraftControls.classList.toggle('hidden', !pendingPresetDraft);
@@ -31321,14 +31414,18 @@ async function renameActivePreset() {
 }
 
 function exportPresetLibrary(draftOnly) {
-    var library = draftOnly && pendingPresetDraft ? pendingPresetDraft.library : ensureSillyTavernPresetLibrary();
+    var currentLibrary = ensureSillyTavernPresetLibrary();
+    var library = draftOnly && pendingPresetDraft ? pendingPresetDraft.library :
+        (presetLibraryIsReadOnly() ? unsupportedPresetLibraryRef : currentLibrary);
     return downloadJsonFile({ type: 'opentavern-preset-library', version: 1,
         exported_at: new Date().toISOString(), library: library },
         (draftOnly ? 'opentavern-preset-draft-' : 'opentavern-preset-library-') + new Date().toISOString().slice(0, 10) + '.json');
 }
 
 async function importPresetLibraryFile(file) {
-    if (!file || rejectOversizedImportFile(file) || pendingPresetDraft) return false;
+    if (!file || rejectOversizedImportFile(file)) return false;
+    if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
+        !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) return false;
     try {
         var raw = JSON.parse(await file.text());
         var librarySource = raw.type === 'opentavern-full-export' && raw.settings
@@ -31337,7 +31434,9 @@ async function importPresetLibraryFile(file) {
             throw new Error(t('preset_library_invalid'));
         }
         var incoming = normalizePresetLibrary(librarySource);
-        var replace = confirm(t('preset_library_replace_confirm'));
+        ensureSillyTavernPresetLibrary();
+        var replacingUnreadable = presetLibraryIsReadOnly();
+        var replace = replacingUnreadable || confirm(t('preset_library_replace_confirm'));
         if (replace && !confirm(t('preset_library_replace_final'))) return false;
         var hasRegex = incoming.items.some(function(item) { return item.preset.regexScripts && item.preset.regexScripts.length; });
         var enableRegex = hasRegex && confirm(t('settings_st_preset_regex_confirm'));
@@ -31347,8 +31446,13 @@ async function importPresetLibraryFile(file) {
                 item.preset.regexScriptsPrompted = true;
             }
         });
-        var draft = startPresetDraft(replace ? 'library-replace' : 'library-merge');
+        if (!await resolvePresetEditorBeforeSwitch()) return false;
+        if (pendingPresetDraft) return false;
+        var draft = replacingUnreadable ? { type: 'library-replace', library: incoming,
+            expectedMeta: StorageService._idbExpectedMeta, status: 'editing' } :
+            startPresetDraft(replace ? 'library-replace' : 'library-merge');
         if (!draft) return false;
+        if (replacingUnreadable) pendingPresetDraft = draft;
         if (replace) {
             draft.library = incoming;
         } else {
@@ -31376,14 +31480,14 @@ function renderPresetQuickMenu() {
     var library = ensureSillyTavernPresetLibrary();
     if (dom.chatPresetSwitchBtn) {
         dom.chatPresetSwitchBtn.textContent = getActiveSillyTavernPreset().name || t('settings_st_preset_default_name');
-        dom.chatPresetSwitchBtn.disabled = !!(state.isGenerating || pendingPresetDraft);
+        dom.chatPresetSwitchBtn.disabled = !!(presetLibraryIsReadOnly() || state.isGenerating || pendingPresetDraft);
     }
     if (!dom.chatPresetSwitchMenu) return;
     dom.chatPresetSwitchMenu.innerHTML = '<div class="text-xs text-zinc-400 px-2 py-1">' + escapeHtml(t('preset_quick_switch')) + '</div>' +
         library.items.map(function(item) {
             return '<button type="button" role="menuitemradio" aria-checked="' + (item.id === library.activeId) +
                 '" class="composer-plus-menu-item w-full text-left" data-preset-id="' + escapeHtml(item.id) + '" ' +
-                (state.isGenerating || pendingPresetDraft ? 'disabled aria-disabled="true"' : '') + '>' +
+                (presetLibraryIsReadOnly() || state.isGenerating || pendingPresetDraft ? 'disabled aria-disabled="true"' : '') + '>' +
                 (item.id === library.activeId ? '✓ ' : '') + escapeHtml(item.preset.name ||
                     (item.id === 'builtin' ? t('settings_st_preset_default_name') : t('preset_untitled'))) + '</button>';
         }).join('');
@@ -31441,6 +31545,7 @@ async function importSillyTavernPresetFile(file) {
                         cancelText: t('settings_st_preset_cancel')
                     })
                     : window.confirm(regexTargetText);
+                if (!await resolvePresetEditorBeforeSwitch()) return;
                 var count = mergeSillyTavernRegexPack(raw);
                 if (!count) return;
                 var preset = editableSillyTavernPreset('regex');
@@ -31473,6 +31578,7 @@ async function importSillyTavernPresetFile(file) {
                 imported.regexScriptsPrompted = true;
                 imported.regexScriptsEnabled = acceptRegex === true;
             }
+            if (!await resolvePresetEditorBeforeSwitch()) return;
             var draft = startPresetDraft('import');
             if (!draft) { alert(t('preset_pending_block')); return; }
             var now = new Date().toISOString();
