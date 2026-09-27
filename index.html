@@ -6656,6 +6656,7 @@ var i18n = {
         preset_generating: '生成进行中，请稍后切换预设。',
         preset_pending_block: '先重试、导出或放弃待保存的预设操作。',
         preset_saving: '正在保存',
+        preset_editing: '正在编辑，尚未保存',
         preset_save_failed: '保存失败，当前预设未改变',
         preset_conflict_export_reload: '其他标签页已修改存档。请导出草稿、重新载入并合并导入。',
         preset_retry: '重试',
@@ -7510,6 +7511,7 @@ var i18n = {
         preset_generating: '生成進行中，請稍後切換預設。',
         preset_pending_block: '請先重試、匯出或放棄待儲存的預設操作。',
         preset_saving: '正在儲存',
+        preset_editing: '編輯中，尚未儲存',
         preset_save_failed: '儲存失敗，目前預設未改變',
         preset_conflict_export_reload: '其他分頁已修改存檔。請匯出草稿、重新載入並合併匯入。',
         preset_retry: '重試',
@@ -8317,6 +8319,7 @@ var i18n = {
         preset_generating: 'Wait for generation to finish before switching presets.',
         preset_pending_block: 'Retry, export, or discard the pending preset operation first.',
         preset_saving: 'Saving',
+        preset_editing: 'Editing; not saved yet',
         preset_save_failed: 'Save failed; the active preset is unchanged',
         preset_conflict_export_reload: 'Another tab changed the archive. Export the draft, reload, then merge it.',
         preset_retry: 'Retry',
@@ -11138,7 +11141,12 @@ var StorageService = {
             channel.onmessage = (event) => {
                 const message = event && event.data;
                 if (!message || message.writerId === this._writerId || !this._idbExpectedKnown) return;
-                if (!storageMetaMatches(this._idbExpectedMeta, message.meta)) this._markCrossPageConflict();
+                const expected = this._idbExpectedMeta;
+                const incoming = message.meta;
+                if (expected && incoming && incoming.generationId === expected.generationId &&
+                    Number.isSafeInteger(incoming.revision) && Number.isSafeInteger(expected.revision) &&
+                    incoming.revision < expected.revision) return;
+                if (!storageMetaMatches(expected, incoming)) this._markCrossPageConflict();
             };
             this._crossPageChannel = channel;
         } catch (_) {}
@@ -11157,7 +11165,7 @@ var StorageService = {
         window.addEventListener('pagehide', () => {
             try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
             try {
-                if (typeof persistState === 'function' && this._savesArmed && _persistRevision > _persistCommittedRevision) persistState(true);
+                if (typeof persistState === 'function' && this._savesArmed && (_persistTimeout || _persistRevision > _persistCommittedRevision)) persistState(true);
             } catch (_) {}
         });
 
@@ -11172,7 +11180,7 @@ var StorageService = {
             if (document.hidden) {
                 try { if (typeof flushPendingStreamDraftWrites === 'function') flushPendingStreamDraftWrites(); } catch (_) {}
                 try {
-                    if (typeof persistState === 'function' && this._savesArmed && _persistRevision > _persistCommittedRevision) persistState(true);
+                    if (typeof persistState === 'function' && this._savesArmed && (_persistTimeout || _persistRevision > _persistCommittedRevision)) persistState(true);
                 } catch (_) {}
             }
         });
@@ -11947,7 +11955,7 @@ function updateStorageCommitStatusUI(info) {
         const persistenceKey = info.persisted === true ? 'storage_persistence_granted'
             : info.persisted === false ? 'storage_persistence_denied' : 'storage_persistence_unknown';
         status += ' · ' + t(persistenceKey);
-        if (info.mirrorPausedReason) status += ' · OPFS/localStorage mirror paused: ' + info.mirrorPausedReason;
+        if (info.mirrorPausedReason) status += ' · ' + t('storage_mirror_paused');
     }
     el.textContent = status;
     el.style.color = dirty || StorageService._loadStatus === 'uncertain' ? '#f87171' : '';
@@ -12349,7 +12357,13 @@ async function restoreFromStorageCandidate(candidate) {
         dataToSave.stateSchemaVersion = STATE_SCHEMA_VERSION;
         dataToSave.messageHistoryVersion = MESSAGE_HISTORY_VERSION;
         dataToSave.lastSaved = Date.now();
-        const nextSettings = Object.assign({}, getSafeSettingsForPersist(), dataToSave.settings || {});
+        const candidateSettings = dataToSave.settings && typeof dataToSave.settings === 'object' &&
+            !Array.isArray(dataToSave.settings) ? dataToSave.settings : {};
+        const nextSettings = Object.assign({}, state.settings || {}, candidateSettings);
+        if (!candidateSettings.sillyTavernPresetLibrary) {
+            nextSettings.sillyTavernPresetLibrary = makePresetLibraryFromLegacy(candidateSettings.sillyTavernPreset);
+        }
+        delete nextSettings.sillyTavernPreset;
         dataToSave.settings = nextSettings;
         scrubDisabledSnapshotSecrets(dataToSave, nextSettings);
         const saved = await StorageService.saveAll(dataToSave, { force: true });
@@ -30393,21 +30407,25 @@ function normalizePresetLibrary(raw) {
     return result;
 }
 
+function makePresetLibraryFromLegacy(legacy) {
+    var library = makeBuiltinPresetLibrary();
+    if (presetHasContent(legacy)) {
+        var now = new Date().toISOString();
+        var id = 'preset-' + makeId();
+        library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now,
+            preset: JSON.parse(JSON.stringify(legacy)) });
+        library.activeId = id;
+    }
+    return library;
+}
+
 function ensureSillyTavernPresetLibrary() {
     if (!state.settings) state.settings = defaultSettings();
     var raw = state.settings.sillyTavernPresetLibrary;
     if (raw === validatedPresetLibraryRef && raw) return raw;
     if (!raw) {
-        var legacy = state.settings.sillyTavernPreset;
-        var library = makeBuiltinPresetLibrary();
-        if (presetHasContent(legacy)) {
-            var now = new Date().toISOString();
-            var id = 'preset-' + makeId();
-            library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now,
-                preset: JSON.parse(JSON.stringify(legacy)) });
-            library.activeId = id;
-        }
-        state.settings.sillyTavernPresetLibrary = library;
+        state.settings.sillyTavernPresetLibrary =
+            makePresetLibraryFromLegacy(state.settings.sillyTavernPreset);
         presetLibraryMigrated = true;
     } else {
         try {
@@ -31066,6 +31084,7 @@ function persistSillyTavernPresetChange() {
 function closeSillyTavernPromptEditor() {
     stPresetEditingIndex = null;
     if (dom.stPromptEditor) dom.stPromptEditor.classList.add('hidden');
+    if (dom.stPresetList) renderSillyTavernPresetSettings();
 }
 
 function openSillyTavernPromptEditor(index) {
@@ -31089,6 +31108,7 @@ function openSillyTavernPromptEditor(index) {
     dom.stPromptEditorDeleteBtn.disabled = !!prompt.marker;
     dom.stPromptEditorDynamicHint.classList.toggle('hidden', !dynamic);
     dom.stPromptEditor.classList.remove('hidden');
+    if (dom.stPresetList) renderSillyTavernPresetSettings();
     dom.stPromptEditorName.focus();
 }
 
@@ -31277,11 +31297,12 @@ function renderSillyTavernPresetSettings() {
                 (preset.name || t('settings_st_preset_default_name')) + ' · ' +
                 t('preset_pending') + ': ' + (target && target.preset.name || t('preset_untitled')) +
                 ' · ' + t(pendingPresetDraft.status === 'saving' ? 'preset_saving' :
+                    pendingPresetDraft.status === 'editing' ? 'preset_editing' :
                     StorageService._lastSaveErrorCode === 'STORAGE_CONFLICT' ? 'preset_conflict_export_reload' : 'preset_save_failed');
         }
     }
     if (dom.stPresetDraftRetryBtn) dom.stPresetDraftRetryBtn.disabled = !pendingPresetDraft ||
-        pendingPresetDraft.status === 'saving' || StorageService._lastSaveErrorCode === 'STORAGE_CONFLICT';
+        pendingPresetDraft.status !== 'failed' || StorageService._lastSaveErrorCode === 'STORAGE_CONFLICT';
     if (dom.stPresetDraftDiscardBtn) dom.stPresetDraftDiscardBtn.disabled = !pendingPresetDraft || pendingPresetDraft.status === 'saving';
     if (dom.chatPresetSwitchBtn) dom.chatPresetSwitchBtn.textContent = preset.name || t('settings_st_preset_default_name');
 
@@ -31308,7 +31329,11 @@ function renderSillyTavernPresetSettings() {
     }).join('');
 
     dom.stPresetList.querySelectorAll('[data-st-action]').forEach(function(button) {
+        if (pendingPresetDraft || state.isGenerating || presetLibraryIsReadOnly() ||
+            dom.stPromptEditor && !dom.stPromptEditor.classList.contains('hidden')) button.disabled = true;
         button.addEventListener('click', function() {
+            if (pendingPresetDraft || state.isGenerating || presetLibraryIsReadOnly() ||
+                dom.stPromptEditor && !dom.stPromptEditor.classList.contains('hidden')) return;
             var action = this.getAttribute('data-st-action');
             var index = parseInt(this.getAttribute('data-index'), 10);
             if (action === 'toggle' && !isNaN(index) && preset.prompts[index]) {
@@ -31429,7 +31454,10 @@ async function importPresetLibraryFile(file) {
     try {
         var raw = JSON.parse(await file.text());
         var librarySource = raw.type === 'opentavern-full-export' && raw.settings
-            ? raw.settings.sillyTavernPresetLibrary : raw.library;
+            ? raw.settings.sillyTavernPresetLibrary ||
+                (raw.settings.sillyTavernPreset
+                    ? makePresetLibraryFromLegacy(raw.settings.sillyTavernPreset) : null)
+            : raw.library;
         if (!librarySource || raw.type !== 'opentavern-preset-library' && raw.type !== 'opentavern-full-export') {
             throw new Error(t('preset_library_invalid'));
         }
@@ -39301,7 +39329,7 @@ function bindEvents() {
                     hint += ' ' + t('storage_backup_read_error') + ': ' + info.backupReadErrors.join(', ') + '。';
                 }
                 if (info && info.mirrorPausedReason) {
-                    hint += ' ' + t('storage_mirror_paused') + ': ' + info.mirrorPausedReason + '。';
+                    hint += ' ' + t('storage_mirror_paused') + '。';
                 }
                 hintEl.textContent = hint;
                 hintEl.style.color = (info && info.loadStatus === 'uncertain') ? '#f87171' : (backend === 'idb' ? '#60a5fa' : '#fbbf24');

@@ -39,7 +39,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext('var _persistTimeout = null, _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve();', context);
 for (const name of [
-    'defaultSillyTavernPreset', 'presetHasContent', 'makeBuiltinPresetLibrary',
+    'defaultSillyTavernPreset', 'presetHasContent', 'makeBuiltinPresetLibrary', 'makePresetLibraryFromLegacy',
     'normalizePresetLibrary', 'ensureSillyTavernPresetLibrary', 'presetLibraryIsReadOnly', 'getPresetById',
     'getActiveSillyTavernPreset', 'startPresetDraft', 'getSafeSettingsForPersist',
     'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'commitPresetDraft',

@@ -10,7 +10,7 @@ const port = 8797;
 const marker = '\r\n})();\r\n</script>\r\n</body>';
 const originalHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 assert.ok(originalHtml.includes(marker), 'test hook insertion point must exist');
-const testHtml = originalHtml.replace(marker, '\r\nwindow.__storageTest = { StorageService, IDBStorage, state, persistState, restoreFromStorageCandidate, setConfirm: fn => { showGlassConfirm = fn; } };' + marker);
+const testHtml = originalHtml.replace(marker, '\r\nwindow.__storageTest = { StorageService, IDBStorage, state, persistState, restoreFromStorageCandidate, pendingTimer: () => !!_persistTimeout, flushQueue: () => _persistQueue, setConfirm: fn => { showGlassConfirm = fn; } };' + marker);
 const server = http.createServer((req, res) => {
     const pathname = new URL(req.url || '/', `http://${req.headers.host}`).pathname;
     const file = path.resolve(root, '.' + pathname);
@@ -220,6 +220,70 @@ try {
     assert.equal(noChannelConflict.error, 'STORAGE_CONFLICT',
         'IndexedDB transaction must enforce the revision even without BroadcastChannel');
     await noChannelContext.close();
+
+    const hideContext = await browser.newContext();
+    const hidePage = await hideContext.newPage();
+    await hidePage.goto(address);
+    await hidePage.waitForFunction(() => window.__storageTest && __storageTest.StorageService._idbExpectedKnown);
+    const hiddenFlush = await hidePage.evaluate(async () => {
+        __storageTest.state.settings.lang = 'zh-TW';
+        await __storageTest.persistState();
+        const pendingBeforeHide = __storageTest.pendingTimer();
+        window.dispatchEvent(new Event('pagehide'));
+        await __storageTest.flushQueue();
+        const saved = await __storageTest.IDBStorage.loadAll({ fresh: true, throwOnError: true });
+        return { pendingBeforeHide, pendingAfterHide: __storageTest.pendingTimer(), lang: saved.settings.lang };
+    });
+    assert.deepEqual(hiddenFlush, { pendingBeforeHide: true, pendingAfterHide: false, lang: 'zh-TW' },
+        'pagehide must flush a change before the debounce timer fires');
+    const staleSignal = await hidePage.evaluate(async () => {
+        const service = __storageTest.StorageService;
+        const baseline = service._idbExpectedMeta;
+        service._crossPageChannel.onmessage({ data: { writerId: 'older-page', meta: {
+            ...baseline, revision: baseline.revision - 1, commitId: 'older-commit'
+        } } });
+        const armedAfterOldSignal = service._savesArmed;
+        const savedAfterOldSignal = await __storageTest.persistState(true);
+        const current = service._idbExpectedMeta;
+        service._crossPageChannel.onmessage({ data: { writerId: 'newer-page', meta: {
+            ...current, revision: current.revision + 1, commitId: 'newer-commit'
+        } } });
+        return { armedAfterOldSignal, savedAfterOldSignal, armedAfterNewSignal: service._savesArmed };
+    });
+    assert.deepEqual(staleSignal, { armedAfterOldSignal: true, savedAfterOldSignal: true,
+        armedAfterNewSignal: false }, 'older broadcasts must not block saves while newer ones still do');
+    await hideContext.close();
+
+    const restoreContext = await browser.newContext();
+    const restorePage = await restoreContext.newPage();
+    await restorePage.goto(address);
+    await restorePage.waitForFunction(() => window.__storageTest && __storageTest.StorageService._idbExpectedKnown);
+    const oldPreset = { name: 'Archived preset', prompts: [{ identifier: 'archived',
+        name: 'Archived', content: 'Restore this prompt', enabled: true }], promptOrder: [] };
+    const legacyCandidate = { ...snapshot('legacy-restore', 4000),
+        settings: { lang: 'zh-CN', sillyTavernPreset: oldPreset } };
+    const restoreAttempt = await restorePage.evaluate(async data => {
+        const service = __storageTest.StorageService;
+        const originalSave = service.saveAll;
+        let captured;
+        __storageTest.state.settings.sillyTavernPresetLibrary = undefined;
+        __storageTest.state.settings.sillyTavernPreset = { name: 'Current preset', prompts: [] };
+        service.saveAll = async next => { captured = next; return false; };
+        __storageTest.setConfirm(async () => true);
+        window.alert = () => {};
+        await __storageTest.restoreFromStorageCandidate({ backend: 'localStorage', data,
+            lastSaved: data.lastSaved, convCount: 1, charCount: 0, wbCount: 0 });
+        service.saveAll = originalSave;
+        const library = captured.settings.sillyTavernPresetLibrary;
+        return { archivedContent: library.items.find(item => item.id === library.activeId).preset.prompts[0].content,
+            savedLegacyField: 'sillyTavernPreset' in captured.settings,
+            currentLibrary: __storageTest.state.settings.sillyTavernPresetLibrary,
+            currentName: __storageTest.state.settings.sillyTavernPreset.name };
+    }, legacyCandidate);
+    assert.deepEqual(restoreAttempt, { archivedContent: 'Restore this prompt', savedLegacyField: false,
+        currentLibrary: undefined, currentName: 'Current preset' },
+    'legacy recovery must save the candidate preset and leave memory unchanged when saving fails');
+    await restoreContext.close();
     console.log('storage-concurrency-browser: all assertions passed');
 } finally {
     await browser.close();

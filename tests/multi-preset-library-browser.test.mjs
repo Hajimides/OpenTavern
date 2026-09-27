@@ -183,7 +183,20 @@ try {
     });
     assert.equal(await page.locator('#stPresetLibraryList .preset-library-row').count(), 1);
     await page.evaluate(() => document.querySelector('#stPresetLibraryList [data-library-action="delete"]').click());
-    await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 2);
+    try {
+        await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 2, null, { timeout: 30000 });
+    } catch (error) {
+        console.error('Inactive preset deletion did not complete:', await page.evaluate(() => ({ draft: window.__presetTest.getDraft()?.status,
+            count: document.querySelectorAll('#stPresetSelect option').length,
+            editorHidden: document.getElementById('stPromptEditor').classList.contains('hidden'),
+            armed: window.__presetTest.StorageService._savesArmed,
+            code: window.__presetTest.StorageService._lastSaveErrorCode,
+            status: window.__presetTest.StorageService._loadStatus,
+            deletionButtonDisabled: document.querySelector('#stPresetLibraryList [data-library-action="delete"]')?.disabled,
+            activeId: window.__presetTest.getActiveId(),
+            filter: document.getElementById('stPresetFilter').value })), { dialogs: dialogChoices, errors });
+        throw error;
+    }
     assert.equal(await page.locator('#stPresetSelect').inputValue(), firstId, 'deleting inactive preset keeps the active one');
     await page.evaluate(() => {
         const filter = document.getElementById('stPresetFilter');
@@ -309,6 +322,43 @@ try {
     assert.equal(await page.evaluate(() => window.__presetTest.StorageService._deletionRecoveryUnsafe), true);
     assert.match(await page.locator('#ot-storage-save-problem').textContent(), /旧应急副本未能确认清除/);
     await page.evaluate(() => window.__restoreFailedDeletionMocks());
+
+    const legacyContext = await browser.newContext();
+    const legacyPage = await legacyContext.newPage();
+    const legacyErrors = [];
+    legacyPage.on('pageerror', error => legacyErrors.push(error.message));
+    legacyPage.on('dialog', dialog => dialog.accept());
+    await legacyPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await legacyPage.waitForFunction(() => window.__presetTest && window.__presetTest.StorageService._idbExpectedKnown);
+    await legacyPage.evaluate(() => document.getElementById('sidebarSettingsBtn').click());
+    const oldFullBackup = { type: 'opentavern-full-export', settings: { sillyTavernPreset: {
+        name: 'Old backup', prompts: [{ identifier: 'main', name: 'Main', role: 'system',
+            content: 'Legacy prompt survives', enabled: true }], promptOrder: []
+    } } };
+    assert.equal(await legacyPage.evaluate(async json => window.__presetTest.importLibrary(
+        new File([json], 'old-full-backup.json', { type: 'application/json' })),
+    JSON.stringify(oldFullBackup)), true, 'full exports made before preset libraries can be imported');
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getActiveContent()), 'Legacy prompt survives');
+    await legacyPage.evaluate(() => {
+        document.getElementById('stPresetAddBtn').click();
+        document.getElementById('stPromptEditorContent').value = 'Draft prompt body';
+    });
+    assert.match(await legacyPage.locator('#stPresetDraftStatus').textContent(), /正在编辑|編輯中|Editing/);
+    assert.equal(await legacyPage.locator('#stPresetDraftRetryBtn').isDisabled(), true);
+    assert.equal(await legacyPage.locator('#stPresetList [data-st-action="toggle"]').first().isDisabled(), true);
+    assert.equal(await legacyPage.locator('#stPresetList [data-st-action="up"]').first().isDisabled(), true);
+    await legacyPage.evaluate(() => document.getElementById('stPresetDraftRetryBtn').click());
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()?.status), 'editing',
+        'retry cannot commit editor text that has not been copied into the draft');
+    await legacyPage.evaluate(() => document.getElementById('stPromptEditorSaveBtn').click());
+    await legacyPage.waitForFunction(() => !window.__presetTest.getDraft());
+    assert.equal(await legacyPage.evaluate(() => {
+        const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
+        return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
+            prompt.content === 'Draft prompt body');
+    }), true);
+    assert.deepEqual(legacyErrors, []);
+    await legacyContext.close();
     assert.deepEqual(errors, []);
     console.log('multi-preset-library-browser: passed');
 } finally {
