@@ -2668,10 +2668,19 @@ body.theme-new-dark .settings-tab-btn.active::after { background: var(--ot-brand
 }
 .st-preset-manager__toolbar {
     display: grid;
-    grid-template-columns: minmax(0,1fr) repeat(6,34px);
+    grid-template-columns: repeat(auto-fit,minmax(34px,1fr));
     gap: 6px;
     padding: 0 12px 12px;
 }
+.st-preset-manager__toolbar .st-preset-manager__select { grid-column: 1 / -1; }
+#stPresetOrderSelect { display: block; width: calc(100% - 24px); margin: 0 12px 10px; }
+#stPresetFilter { display: block; width: calc(100% - 24px); margin: 0 12px 10px; }
+#stPresetLibraryList { max-height: 120px; overflow: auto; margin: 0 12px 10px; }
+#stPresetLibraryList .preset-library-row { display: flex; gap: 8px; align-items: center; padding: 4px 6px; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 11px; }
+#stPresetLibraryList .preset-library-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#stPresetLibraryList .preset-library-row button { padding: 3px 6px; border-radius: 5px; background: rgba(255,255,255,.06); }
+#stPresetDraftControls { margin: 0 12px 10px; padding: 8px; border: 1px solid rgba(245,158,11,.35); border-radius: 8px; }
+#stPresetDraftControls button { margin-left: 8px; text-decoration: underline; }
 .st-preset-manager__select {
     width: 100%;
     min-width: 0;
@@ -2925,8 +2934,10 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
         word-break: normal;
     }
     .st-preset-manager__head { align-items: flex-start; padding: 12px 12px 9px; }
-    .st-preset-manager__toolbar { grid-template-columns: repeat(6,34px); }
+    .st-preset-manager__toolbar { grid-template-columns: repeat(6,minmax(40px,1fr)); }
     .st-preset-manager__select { grid-column: 1 / -1; }
+    .st-preset-manager__tool { width: 100%; height: 40px; }
+    #stPresetLibraryList .preset-library-row button { min-height: 40px; }
     .user-persona-manager__toolbar { grid-template-columns: repeat(3, 44px); }
     .user-persona-manager__select { grid-column: 1 / -1; }
     .st-preset-manager__list { max-height: 340px; }
@@ -3500,9 +3511,12 @@ body.theme-momotalk .continue-btn:hover {
                     </div>
                 </div>
                 <div class="st-preset-manager__toolbar">
-                    <select id="stPresetSelect" class="st-preset-manager__select" aria-label="Preset">
+                    <select id="stPresetSelect" class="st-preset-manager__select" data-i18n-aria-label="preset_library_select" aria-label="Preset">
                         <option data-i18n="settings_st_preset_default_name">OpenTavern prompt order</option>
                     </select>
+                    <button id="stPresetNewBtn" type="button" class="st-preset-manager__tool" data-i18n-title="preset_new" data-i18n-aria-label="preset_new" aria-label="New preset">＋</button>
+                    <button id="stPresetDuplicateBtn" type="button" class="st-preset-manager__tool" data-i18n-title="preset_duplicate" data-i18n-aria-label="preset_duplicate" aria-label="Duplicate preset">⧉</button>
+                    <button id="stPresetRenameBtn" type="button" class="st-preset-manager__tool" data-i18n-title="preset_rename" data-i18n-aria-label="preset_rename" aria-label="Rename preset">✎</button>
                     <button id="stPresetSquashBtn" type="button" class="st-preset-manager__tool" aria-pressed="false" data-i18n-title="settings_st_preset_squash_label">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"/></svg>
                     </button>
@@ -3522,8 +3536,21 @@ body.theme-momotalk .continue-btn:hover {
                     <button id="stPresetAddBtn" type="button" class="st-preset-manager__tool" data-i18n-title="settings_st_preset_add">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                     </button>
+                    <button id="stPresetLibraryExportBtn" type="button" class="st-preset-manager__tool" data-i18n-title="preset_export_library" data-i18n-aria-label="preset_export_library" aria-label="Export preset library">⇧</button>
+                    <button id="stPresetLibraryImportBtn" type="button" class="st-preset-manager__tool" data-i18n-title="preset_import_library" data-i18n-aria-label="preset_import_library" aria-label="Import preset library">⇩</button>
                 </div>
                 <input id="stPresetImportFile" type="file" accept=".json,application/json" class="hidden">
+                <input id="stPresetLibraryImportFile" type="file" accept=".json,application/json" class="hidden">
+                <input id="stPresetFilter" type="search" class="st-preset-manager__select" data-i18n-placeholder="preset_filter" aria-label="Filter presets" data-i18n-aria-label="preset_filter" placeholder="Filter presets">
+                <div id="stPresetLibraryList" aria-label="Preset library" data-i18n-aria-label="preset_library_select"></div>
+                <label for="stPresetOrderSelect" class="text-[10px] text-zinc-500" data-i18n="preset_order_group">Preset character order</label>
+                <select id="stPresetOrderSelect" class="st-preset-manager__select" data-i18n-aria-label="preset_order_group" aria-label="Preset character order"></select>
+                <div id="stPresetDraftControls" class="hidden text-xs text-amber-300" role="status" aria-live="polite">
+                    <span id="stPresetDraftStatus"></span>
+                    <button id="stPresetDraftRetryBtn" type="button" data-i18n="preset_retry">Retry</button>
+                    <button id="stPresetDraftExportBtn" type="button" data-i18n="preset_export_draft">Export draft</button>
+                    <button id="stPresetDraftDiscardBtn" type="button" data-i18n="preset_discard">Discard</button>
+                </div>
                 <div id="stPresetStatus" class="st-preset-manager__status" role="status" aria-live="polite"></div>
                 <div class="st-preset-manager__columns">
                     <span data-i18n="settings_st_preset_name_column">Name</span>
@@ -4057,6 +4084,7 @@ body.theme-momotalk .continue-btn:hover {
             <button id="promptViewNextBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20" data-i18n="prompt_view_next">下一次请求预览</button>
             <button id="promptViewActualBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10" data-i18n="prompt_view_actual">上次实际发送</button>
         </div>
+        <div id="promptViewerPresetLabel" class="text-[11px] text-amber-300 mb-2" role="status"></div>
         <div class="flex items-center gap-2 mb-3 flex-shrink-0">
             <button id="promptStageMainBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/20 transition-all" data-prompt-stage="main" data-i18n="prompt_stage_main">主生成</button>
             <button id="promptStageSecondBtn" type="button" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 text-zinc-400 border border-white/10 hover:bg-white/10 transition-all" data-prompt-stage="second" data-i18n="prompt_stage_second">第二阶段</button>
@@ -5169,6 +5197,7 @@ body.theme-momotalk .continue-btn:hover {
                 </div>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0 topbar-actions">
+                <button id="chatPresetSwitchBtn" type="button" class="mobile-hide-sm px-2 py-1.5 rounded-xl text-xs glass text-amber-300 max-w-32 truncate" data-i18n-title="preset_quick_switch" data-i18n-aria-label="preset_quick_switch" aria-haspopup="menu" aria-controls="chatPresetSwitchMenu"></button>
                 <!-- Language Switcher -->
                 <div class="chat-language-switcher flex items-center glass rounded-xl p-0.5 border-white/5">
                     <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 active text-zinc-900" data-lang="zh-CN">简</button>
@@ -5284,7 +5313,9 @@ body.theme-momotalk .continue-btn:hover {
                 <button type="button" id="composerPlusUploadItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_upload">上传图片</button>
                 <button type="button" id="composerPlusMentionItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_mention" hidden>指定角色 @</button>
                 <button type="button" id="composerPlusImpersonateItem" class="composer-plus-menu-item" role="menuitem" data-i18n="composer_plus_impersonate">扮演</button>
+                <button type="button" id="composerPlusPresetItem" class="composer-plus-menu-item" role="menuitem" data-i18n="preset_quick_switch">Switch preset</button>
             </div>
+            <div id="chatPresetSwitchMenu" class="composer-plus-menu glass rounded-2xl shadow-2xl border border-white/10" role="menu" hidden style="position:fixed;z-index:100010;left:12px;right:12px;bottom:80px;max-width:320px;max-height:55vh;overflow:auto;padding:8px"></div>
         </div>
         </div> <!-- end chatView -->
     </div>
@@ -6602,6 +6633,45 @@ var i18n = {
         prompt_stage_second: '第二阶段',
         two_stage_sender: '第二阶段',
         settings_st_preset_title: 'SillyTavern 预设提示词',
+        preset_library_select: '选择预设',
+        preset_filter: '筛选预设',
+        preset_activate: '启用',
+        preset_delete_item: '删除此项',
+        preset_reset: '重置',
+        preset_order_group: '此预设的角色顺序',
+        preset_active: '当前生效',
+        preset_pending: '待保存',
+        preset_count: '份预设',
+        preset_untitled: '未命名预设',
+        preset_copy_suffix: '副本',
+        preset_new: '新建预设',
+        preset_duplicate: '复制预设',
+        preset_rename: '重命名预设',
+        preset_new_name: '新预设名称',
+        preset_duplicate_name: '副本名称',
+        preset_rename_name: '预设新名称',
+        preset_delete_confirm: '删除当前预设？此操作需要保存成功才会生效。',
+        preset_reset_builtin_confirm: '重置内置预设？',
+        preset_quick_switch: '切换预设',
+        preset_generating: '生成进行中，请稍后切换预设。',
+        preset_pending_block: '先重试、导出或放弃待保存的预设操作。',
+        preset_saving: '正在保存',
+        preset_save_failed: '保存失败，当前预设未改变',
+        preset_conflict_export_reload: '其他标签页已修改存档。请导出草稿、重新载入并合并导入。',
+        preset_retry: '重试',
+        preset_export_draft: '导出草稿',
+        preset_discard: '放弃',
+        preset_export_library: '导出全部预设',
+        preset_import_library: '导入全部预设',
+        preset_library_invalid: '无效的预设库文件',
+        preset_library_replace_confirm: '确定选择“替换”？取消则合并导入。',
+        preset_library_replace_final: '替换会覆盖当前预设库。确认继续？',
+        preset_editor_save_first: '编辑器仍打开。确定先保存当前提示词并切换？取消后可选择放弃编辑。',
+        preset_editor_discard: '放弃编辑并切换？',
+        preset_backup_excludes_draft: '完整备份只包含已保存的预设。待保存草稿需单独导出。继续？',
+        preset_next_request: '下一次请求使用',
+        preset_backup_size_warning: '预设库较大，应急镜像可能无法保存；建议导出完整备份。',
+        preset_actual_snapshot: '上次实际发送的载荷（不会随当前预设变化）',
         settings_st_preset_hint: '按 SillyTavern Prompt Manager 组装；上下文条数、max tokens、温度等始终用上方 OpenTavern 设置。',
         settings_st_preset_squash_label: '合并系统消息',
         settings_st_preset_squash_hint: '将连续的系统消息合并为一条；对话范例不会参与合并。',
@@ -7415,6 +7485,45 @@ var i18n = {
         prompt_stage_second: '第二階段',
         two_stage_sender: '第二階段',
         settings_st_preset_title: 'SillyTavern 預設提示詞',
+        preset_library_select: '選擇預設',
+        preset_filter: '篩選預設',
+        preset_activate: '啟用',
+        preset_delete_item: '刪除此項',
+        preset_reset: '重設',
+        preset_order_group: '此預設的角色順序',
+        preset_active: '目前生效',
+        preset_pending: '待儲存',
+        preset_count: '份預設',
+        preset_untitled: '未命名預設',
+        preset_copy_suffix: '副本',
+        preset_new: '新增預設',
+        preset_duplicate: '複製預設',
+        preset_rename: '重新命名預設',
+        preset_new_name: '新預設名稱',
+        preset_duplicate_name: '副本名稱',
+        preset_rename_name: '預設新名稱',
+        preset_delete_confirm: '刪除目前預設？儲存成功後才會生效。',
+        preset_reset_builtin_confirm: '重設內建預設？',
+        preset_quick_switch: '切換預設',
+        preset_generating: '生成進行中，請稍後切換預設。',
+        preset_pending_block: '請先重試、匯出或放棄待儲存的預設操作。',
+        preset_saving: '正在儲存',
+        preset_save_failed: '儲存失敗，目前預設未改變',
+        preset_conflict_export_reload: '其他分頁已修改存檔。請匯出草稿、重新載入並合併匯入。',
+        preset_retry: '重試',
+        preset_export_draft: '匯出草稿',
+        preset_discard: '放棄',
+        preset_export_library: '匯出全部預設',
+        preset_import_library: '匯入全部預設',
+        preset_library_invalid: '無效的預設庫檔案',
+        preset_library_replace_confirm: '確定選擇「取代」？取消則合併匯入。',
+        preset_library_replace_final: '取代會覆蓋目前預設庫。確認繼續？',
+        preset_editor_save_first: '編輯器仍開啟。確定先儲存目前提示詞並切換？取消後可選擇放棄編輯。',
+        preset_editor_discard: '放棄編輯並切換？',
+        preset_backup_excludes_draft: '完整備份僅包含已儲存的預設。待儲存草稿需另行匯出。繼續？',
+        preset_next_request: '下一次請求使用',
+        preset_backup_size_warning: '預設庫較大，緊急備份可能無法儲存；建議匯出完整備份。',
+        preset_actual_snapshot: '上次實際傳送的載荷（不隨目前預設變化）',
         settings_st_preset_hint: '依 SillyTavern Prompt Manager 組裝；上下文條數、max tokens、溫度等一律使用上方 OpenTavern 設定。',
         settings_st_preset_squash_label: '合併系統訊息',
         settings_st_preset_squash_hint: '將連續的系統訊息合併為一條；對話範例不會參與合併。',
@@ -8181,6 +8290,45 @@ var i18n = {
         prompt_stage_second: 'Stage Two',
         two_stage_sender: 'Stage Two',
         settings_st_preset_title: 'SillyTavern Preset Prompts',
+        preset_library_select: 'Select preset',
+        preset_filter: 'Filter presets',
+        preset_activate: 'Activate',
+        preset_delete_item: 'Delete item',
+        preset_reset: 'Reset',
+        preset_order_group: 'Character order for this preset',
+        preset_active: 'Active',
+        preset_pending: 'Pending',
+        preset_count: 'presets',
+        preset_untitled: 'Untitled preset',
+        preset_copy_suffix: 'Copy',
+        preset_new: 'New preset',
+        preset_duplicate: 'Duplicate preset',
+        preset_rename: 'Rename preset',
+        preset_new_name: 'New preset name',
+        preset_duplicate_name: 'Copy name',
+        preset_rename_name: 'New preset name',
+        preset_delete_confirm: 'Delete the current preset? It takes effect only after saving succeeds.',
+        preset_reset_builtin_confirm: 'Reset the built-in preset?',
+        preset_quick_switch: 'Switch preset',
+        preset_generating: 'Wait for generation to finish before switching presets.',
+        preset_pending_block: 'Retry, export, or discard the pending preset operation first.',
+        preset_saving: 'Saving',
+        preset_save_failed: 'Save failed; the active preset is unchanged',
+        preset_conflict_export_reload: 'Another tab changed the archive. Export the draft, reload, then merge it.',
+        preset_retry: 'Retry',
+        preset_export_draft: 'Export draft',
+        preset_discard: 'Discard',
+        preset_export_library: 'Export all presets',
+        preset_import_library: 'Import all presets',
+        preset_library_invalid: 'Invalid preset library file',
+        preset_library_replace_confirm: 'Choose Replace? Cancel will merge instead.',
+        preset_library_replace_final: 'Replace will overwrite the current preset library. Continue?',
+        preset_editor_save_first: 'The editor is open. Save this prompt before switching? Cancel lets you discard the edit.',
+        preset_editor_discard: 'Discard the edit and switch?',
+        preset_backup_excludes_draft: 'The full backup includes only saved presets. Export the pending draft separately. Continue?',
+        preset_next_request: 'Next request uses',
+        preset_backup_size_warning: 'The preset library is large; an emergency mirror may not fit. Export a full backup.',
+        preset_actual_snapshot: 'Last sent payload (unchanged by the current preset)',
         settings_st_preset_hint: 'Assembled like SillyTavern Prompt Manager. Context length, max tokens, and temperature always use the OpenTavern settings above.',
         settings_st_preset_squash_label: 'Merge system messages',
         settings_st_preset_squash_hint: 'Merge consecutive system messages into one, excluding dialogue examples.',
@@ -9376,9 +9524,10 @@ async function clearCustomBackgroundImage(options) {
 
 var STORAGE_KEY = 'opentavern-data-v1';
 var MESSAGE_HISTORY_VERSION = 3;
-var STATE_SCHEMA_VERSION = 4;
+var STATE_SCHEMA_VERSION = 5;
 var CONVERSATION_SCHEMA_VERSION = 2;
 var STORAGE_CLEAR_KEY = 'opentavern-cleared-at';
+var STORAGE_PRESET_DELETE_KEY = 'opentavern-preset-delete-commit-v1';
 var STORAGE_BACKUP_PREFIX = 'opentavern-data-v1-backup-';
 var STORAGE_LITE_KEY = 'opentavern-data-v1-lite';
 var UI_THEME_CACHE_KEY = 'opentavern-ui-theme';
@@ -9726,17 +9875,51 @@ function countSubstantialSnapshotParts(data) {
         if (!isPlaceholderConversation(conv)) substantialConversations += 1;
         if (conv && Array.isArray(conv.messages)) messages += conv.messages.length;
     });
+    var settings = data && data.settings || {};
+    var library = settings.sillyTavernPresetLibrary;
+    var items = library && Array.isArray(library.items) ? library.items : [];
+    var hasPresetContent = function(p) {
+        var known = ['name','importedAt','promptOrderCharacterId','squashSystemMessages','wiFormat',
+            'scenarioFormat','personalityFormat','personaDescriptionFormat','newExampleChatPrompt',
+            'impersonationPrompt','newChatPrompt','newGroupChatPrompt','continueNudgePrompt',
+            'groupNudgePrompt','assistantPrefill','regexScripts','regexScriptsEnabled',
+            'regexScriptsPrompted','ignoredSamplerKeys','promptOrderGroups','prompts','promptOrder'];
+        return !!(p && (String(p.name || '').trim() || String(p.importedAt || '').trim() ||
+            Object.keys(p).some(function(key) { return known.indexOf(key) === -1; }) ||
+            Array.isArray(p.prompts) && p.prompts.length ||
+            Array.isArray(p.regexScripts) && p.regexScripts.length ||
+            Array.isArray(p.promptOrder) && p.promptOrder.length ||
+            Array.isArray(p.promptOrderGroups) && p.promptOrderGroups.length ||
+            Array.isArray(p.ignoredSamplerKeys) && p.ignoredSamplerKeys.length ||
+            p.promptOrderCharacterId != null ||
+            p.squashSystemMessages || p.regexScriptsEnabled || p.regexScriptsPrompted ||
+            String(p.wiFormat || '{0}') !== '{0}' ||
+            String(p.scenarioFormat || '{{scenario}}') !== '{{scenario}}' ||
+            String(p.personalityFormat || '{{personality}}') !== '{{personality}}' ||
+            String(p.personaDescriptionFormat || '{{persona}}') !== '{{persona}}' ||
+            ['newExampleChatPrompt','impersonationPrompt','newChatPrompt','newGroupChatPrompt',
+             'continueNudgePrompt','groupNudgePrompt','assistantPrefill'].some(function(key) { return !!p[key]; })));
+    };
+    var presets = items.filter(function(item) {
+        if (!item || !item.preset) return false;
+        if (item.id !== 'builtin') return true;
+        return hasPresetContent(item.preset);
+    }).length;
+    if (!items.length && settings.sillyTavernPreset) {
+        if (hasPresetContent(settings.sillyTavernPreset)) presets = 1;
+    }
     return {
         conversations: substantialConversations,
         messages: messages,
         characters: Object.keys((data && data.characters) || {}).length,
-        worldBooks: Object.keys((data && data.worldBooks) || {}).length
+        worldBooks: Object.keys((data && data.worldBooks) || {}).length,
+        presets: presets
     };
 }
 
 function snapshotHasSubstantialUserData(data) {
     const parts = countSubstantialSnapshotParts(data);
-    return parts.conversations > 0 || parts.characters > 0 || parts.worldBooks > 0 || parts.messages > 0;
+    return parts.conversations > 0 || parts.characters > 0 || parts.worldBooks > 0 || parts.messages > 0 || parts.presets > 0;
 }
 
 function isDangerouslyEmptySnapshot(data) {
@@ -9879,6 +10062,8 @@ function storageConflictError() {
 }
 
 function pickBestStorageSnapshot(candidates) {
+    var deletion = null;
+    try { deletion = JSON.parse(localStorage.getItem('opentavern-preset-delete-commit-v1') || 'null'); } catch (_) {}
     const valid = (candidates || []).filter(function(candidate) {
         return candidate && candidate.data;
     });
@@ -9895,10 +10080,27 @@ function pickBestStorageSnapshot(candidates) {
             return b.data.storageCommit.revision - a.data.storageCommit.revision;
         })[0];
     }
-    const substantial = valid.filter(function(candidate) {
+    // An IDB-confirmed deletion marker prevents a stale emergency copy from
+    // silently reviving a removed last preset if IDB later becomes unreadable.
+    const recoverable = !canonical && deletion ? valid.filter(function(candidate) {
+        var meta = candidate.data.storageCommit;
+        return meta && (meta.generationId !== deletion.generationId || meta.revision >= deletion.revision);
+    }) : valid;
+    if (!recoverable.length) return null;
+    // Honor a confirmed empty commit over older substantial mirrors.
+    const versioned = recoverable.filter(function(candidate) { return candidate.data.storageCommit; });
+    if (versioned.length) {
+        const newest = versioned.slice().sort(function(a, b) {
+            const am = a.data.storageCommit, bm = b.data.storageCommit;
+            if (am.generationId === bm.generationId) return bm.revision - am.revision;
+            return (b.data.lastSaved || 0) - (a.data.lastSaved || 0);
+        })[0];
+        if (newest) return newest;
+    }
+    const substantial = recoverable.filter(function(candidate) {
         return snapshotHasSubstantialUserData(candidate.data);
     });
-    const pool = substantial.length ? substantial : valid;
+    const pool = substantial.length ? substantial : recoverable;
     return pool.slice().sort(function(a, b) {
         const aTime = Number(a.data && a.data.lastSaved) || 0;
         const bTime = Number(b.data && b.data.lastSaved) || 0;
@@ -10794,11 +10996,11 @@ var StorageService = {
         return false;
     },
 
-    _tryWriteLocalSnapshot(data, estimatedBytes) {
+    _tryWriteLocalSnapshot(data, estimatedBytes, confirmedEmptyDeletion) {
         // Never delete an existing emergency copy. Safari / quota failures
         // must leave the last successful snapshot in place for recovery.
         const incomingEmpty = isDangerouslyEmptySnapshot(data);
-        if (incomingEmpty && this._localSnapshotHasSubstantialCopy()) {
+        if (incomingEmpty && !confirmedEmptyDeletion && this._localSnapshotHasSubstantialCopy()) {
             console.warn('[Storage] localStorage snapshot skipped (refusing to overwrite substantial copy with empty data).');
             return false;
         }
@@ -10811,7 +11013,7 @@ var StorageService = {
             localStorage.setItem(STORAGE_KEY, raw);
             // Keep one history slot for snapshots small enough that a second
             // copy is unlikely to blow the ~5MB localStorage quota.
-            if (!incomingEmpty && estimatedBytes <= LOCAL_SNAPSHOT_MAX_BYTES / 2) {
+            if ((!incomingEmpty || confirmedEmptyDeletion) && estimatedBytes <= LOCAL_SNAPSHOT_MAX_BYTES / 2) {
                 try { localStorage.setItem(STORAGE_BACKUP_PREFIX + 'latest', raw); } catch (_) {}
             }
             return true;
@@ -10821,8 +11023,8 @@ var StorageService = {
         }
     },
 
-    _tryWriteLiteSnapshot(data) {
-        if (isDangerouslyEmptySnapshot(data)) {
+    _tryWriteLiteSnapshot(data, confirmedEmptyDeletion) {
+        if (isDangerouslyEmptySnapshot(data) && !confirmedEmptyDeletion) {
             try {
                 const existing = this._readLiteSnapshot();
                 if (existing && snapshotHasSubstantialUserData(existing)) {
@@ -11198,7 +11400,7 @@ var StorageService = {
         const previous = this._savePromise || Promise.resolve();
         const task = previous.catch(() => {}).then(() => {
             if (this._suspendSaves) return false;
-            return this._saveAllNow(data, { force: !!options.force });
+            return this._saveAllNow(data, { force: !!options.force, emptyPresetDeletion: options.emptyPresetDeletion });
         });
         this._savePromise = task;
         try {
@@ -11245,6 +11447,7 @@ var StorageService = {
             }
         } catch (_) {}
 
+        let confirmedEmptyDeletion = false;
         if (this._isDangerouslyEmptySnapshot(data)) {
             let inspection = { substantial: this._loadedHadUserData, status: this._loadStatus || 'pending' };
             try {
@@ -11253,7 +11456,27 @@ var StorageService = {
                 inspection = { substantial: this._loadedHadUserData, status: 'uncertain' };
                 console.warn('[Storage] Existing snapshot inspect failed; treating as uncertain:', inspectErr && inspectErr.message);
             }
-            if (shouldRefuseEmptySnapshotWrite(data, inspection, { loadedHadUserData: this._loadedHadUserData })) {
+            const intent = options.emptyPresetDeletion;
+            const before = state && state.settings && state.settings.sillyTavernPresetLibrary;
+            const after = data && data.settings && data.settings.sillyTavernPresetLibrary;
+            const meaningfulBefore = before && before.items && before.items.filter(function(item) {
+                return item && (item.id !== 'builtin' || presetHasContent(item.preset));
+            });
+            const beforeParts = countSubstantialSnapshotParts(state);
+            confirmedEmptyDeletion = !!(intent && inspection.canonicalRead && !inspection.canonicalError &&
+                this._savesArmed && this._idbExpectedKnown &&
+                storageMetaMatches(intent.expectedMeta, this._idbExpectedMeta) &&
+                beforeParts.conversations === 0 && beforeParts.characters === 0 &&
+                beforeParts.worldBooks === 0 && beforeParts.messages === 0 &&
+                meaningfulBefore && meaningfulBefore.length === 1 &&
+                meaningfulBefore[0].id === intent.deletedId &&
+                after && after.items && after.items.length === 1 &&
+                after.items[0].id === 'builtin' && !presetHasContent(after.items[0].preset) &&
+                (intent.resetBuiltin === true && intent.deletedId === 'builtin' ||
+                 !after.items.some(function(item) { return item.id === intent.deletedId; })));
+            if (shouldRefuseEmptySnapshotWrite(data, inspection, {
+                loadedHadUserData: this._loadedHadUserData, allowEmpty: confirmedEmptyDeletion
+            })) {
                 console.warn('[Storage] Refusing to overwrite existing or unread user data with an empty snapshot. loadStatus=', inspection.status);
                 return false;
             }
@@ -11291,13 +11514,16 @@ var StorageService = {
         this._lastUsedBackend = 'idb';
         this._lastCommittedAt = Date.now();
         this._announceCommit(committedMeta);
+        if (confirmedEmptyDeletion) {
+            try { localStorage.setItem(STORAGE_PRESET_DELETE_KEY, JSON.stringify(committedMeta)); } catch (_) {}
+        }
         this._loadedHadUserData = snapshotHasSubstantialUserData(data);
         this._needsCompactionPersist = false;
         this._needsRecoveryPersist = false;
 
         await this._withMirrorLock(committedMeta, async () => {
-            this._tryWriteLocalSnapshot(data, estimatedBytes);
-            this._tryWriteLiteSnapshot(data);
+            this._tryWriteLocalSnapshot(data, estimatedBytes, confirmedEmptyDeletion);
+            this._tryWriteLiteSnapshot(data, confirmedEmptyDeletion);
             return true;
         });
 
@@ -12082,7 +12308,13 @@ function loadAll() {
     // 真正启动加载走 initState 的 await StorageService.loadAll()
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        if (raw) {
+            const data = JSON.parse(raw);
+            const marker = JSON.parse(localStorage.getItem(STORAGE_PRESET_DELETE_KEY) || 'null');
+            const meta = data && data.storageCommit;
+            if (marker && (!meta || meta.generationId === marker.generationId && meta.revision < marker.revision)) return null;
+            return data;
+        }
     } catch (e) {}
     return null;
 }
@@ -12105,7 +12337,9 @@ function saveAll(data) {
 // Returns a copy of settings with API keys stripped unless user explicitly opted in.
 // This prevents accidental persistence of secrets in localStorage.
 function getSafeSettingsForPersist() {
+    if (typeof ensureSillyTavernPresetLibrary === 'function') ensureSillyTavernPresetLibrary();
     var s = JSON.parse(JSON.stringify(state.settings || {}));
+    if (s.sillyTavernPresetLibrary) delete s.sillyTavernPreset;
     if (!s.saveApiKey) {
         s.apiKey = '';
         s.summarizeApiKey = '';
@@ -12354,6 +12588,7 @@ function defaultSettings() {
         userPersonas: [],
         activeUserPersonaId: '',
         sillyTavernPreset: defaultSillyTavernPreset(),
+        sillyTavernPresetLibrary: null,
         lang: 'zh-CN',
         // 超过设定轮数后自动总结旧消息并注入上下文（主功能，默认开启）
         summaryEnabled: true,
@@ -14879,6 +15114,7 @@ var renderSubscriptions = {
     },
     'isGenerating': function() {
         updateInputState();
+        if (typeof renderSillyTavernPresetSettings === 'function') renderSillyTavernPresetSettings();
         // 不再自动调用 renderMessagesOnly()：
         // - 启动生成时，onToken 会在首次收到 token 时手动创建 streaming 气泡
         // - 完成时，appendFinalAssistantMessage 负责增量追加最终 AI 消息（避免滚动跳动）
@@ -14887,6 +15123,7 @@ var renderSubscriptions = {
     'settings': function() {
         updateInputState();
         renderTopBar();
+        if (typeof renderPresetQuickMenu === 'function') renderPresetQuickMenu();
     },
     'worldInfo': function() {
         renderWorldInfoBudgetWarning();
@@ -15133,6 +15370,7 @@ async function initState() {
     } else {
         console.log('[Storage] No previous data found, starting fresh');
     }
+    ensureSillyTavernPresetLibrary();
 
     const startupConversation = state.activeConvId && state.conversations
         ? state.conversations[state.activeConvId]
@@ -15342,6 +15580,11 @@ async function initState() {
     if (startupNormalization.summaryCoverageRecovered && StorageService && StorageService._savesArmed) {
         await persistState(true);
     }
+    if (saved && presetLibraryMigrated && StorageService && StorageService._savesArmed &&
+        snapshotHasSubstantialUserData(state) && await persistState(true) === true) {
+        delete state.settings.sillyTavernPreset;
+        presetLibraryMigrated = false;
+    }
 }
 
 // ==================== Debounced Persist ====================
@@ -15349,6 +15592,7 @@ var _persistTimeout = null;
 var _persistRevision = 0;
 var _persistCommittedRevision = 0;
 var _persistInFlight = 0;
+var _persistQueue = Promise.resolve();
 
 function exportCurrentStorageSnapshot() {
     const data = {
@@ -15398,13 +15642,13 @@ function showStorageSaveProblem(code) {
             ? t('storage_hint_uncertain') : t('storage_save_failed');
 }
 
-function persistState(immediate) {
-    const persistRevision = ++_persistRevision;
-    updateStorageCommitStatusUI();
+function buildCurrentPersistenceSnapshot(presetLibrary) {
+    var settings = getSafeSettingsForPersist();
+    if (presetLibrary) settings.sillyTavernPresetLibrary = presetLibrary;
     const rawToSave = {
         stateSchemaVersion: STATE_SCHEMA_VERSION,
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
-        settings: getSafeSettingsForPersist(),
+        settings: settings,
         conversations: state.conversations,
         conversationOrder: state.conversationOrder,
         worldBookOrder: state.worldBookOrder || [],
@@ -15420,7 +15664,12 @@ function persistState(immediate) {
     } catch (_) {}
     const dataToSave = prepared.data || rawToSave;
     if (dataToSave && !dataToSave.lastSaved) dataToSave.lastSaved = rawToSave.lastSaved;
+    return dataToSave;
+}
 
+function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
+    const persistRevision = ++_persistRevision;
+    updateStorageCommitStatusUI();
     if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
         console.warn('[Storage] persist skipped until startup hydration finishes');
         if (StorageService._loadStatus === 'uncertain') showStorageSaveProblem(StorageService._lastSaveErrorCode || 'STORAGE_UNCERTAIN');
@@ -15431,8 +15680,12 @@ function persistState(immediate) {
         _persistInFlight += 1;
         updateStorageCommitStatusUI();
         try {
-            const saved = await StorageService.saveAll(dataToSave);
+            // Build inside the shared queue: no queued autosave can replay an
+            // older copy of the active library after a preset commit.
+            const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
+            const saved = await StorageService.saveAll(dataToSave, saveOptions || {});
             if (saved === true) {
+                if (onCommit) onCommit();
                 _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
                 if (_persistCommittedRevision >= _persistRevision) {
                     const bar = document.getElementById('ot-storage-save-problem');
@@ -15459,21 +15712,81 @@ function persistState(immediate) {
         }
     };
 
+    var task = _persistQueue.catch(function() {}).then(doPersist);
+    _persistQueue = task;
+    return task;
+}
+
+function persistState(immediate) {
     if (immediate) {
         if (_persistTimeout) {
             clearTimeout(_persistTimeout);
             _persistTimeout = null;
         }
-        return doPersist();
+        return queueStatePersistence();
     }
 
     if (_persistTimeout) clearTimeout(_persistTimeout);
 
     _persistTimeout = setTimeout(function() {
-        doPersist();
+        queueStatePersistence();
         _persistTimeout = null;
     }, 450);  // 【Storage Fix】轻微加强 debounce
     return Promise.resolve();
+}
+
+async function commitPresetDraft() {
+    var draft = pendingPresetDraft;
+    if (!draft || draft.status === 'saving') return false;
+    if (state.isGenerating) return false;
+    draft.status = 'saving';
+    renderSillyTavernPresetSettings();
+    updateInputState();
+    if (_persistTimeout) {
+        clearTimeout(_persistTimeout);
+        _persistTimeout = null;
+        if (await queueStatePersistence() !== true) {
+            draft.status = 'failed';
+            renderSillyTavernPresetSettings();
+            updateInputState();
+            return false;
+        }
+    }
+    await _persistQueue.catch(function() {});
+    if (!StorageService._savesArmed || !StorageService._idbExpectedKnown) {
+        draft.status = 'failed';
+        renderSillyTavernPresetSettings();
+        updateInputState();
+        return false;
+    }
+    draft.expectedMeta = StorageService._idbExpectedMeta;
+    if (draft.emptyDeletion) draft.emptyDeletion.expectedMeta = draft.expectedMeta;
+    var saveOptions = draft.emptyDeletion ? { emptyPresetDeletion: draft.emptyDeletion } : {};
+    var saved = await queueStatePersistence(draft.library, saveOptions, function() {
+        state.settings.sillyTavernPresetLibrary = draft.library;
+        delete state.settings.sillyTavernPreset;
+        pendingPresetDraft = null;
+    });
+    if (!saved && pendingPresetDraft === draft) draft.status = 'failed';
+    renderSillyTavernPresetSettings();
+    updateInputState();
+    if (saved) {
+        renderTokenBar();
+        if (typeof renderMessages === 'function') {
+            var activeConv = getActiveConv();
+            if (activeConv) activeConv._lastRenderedVisibleCount = 0;
+            renderMessages();
+        }
+        appStore.notify('settings');
+    }
+    return saved;
+}
+
+function discardPresetDraft() {
+    if (pendingPresetDraft && pendingPresetDraft.status === 'saving') return false;
+    pendingPresetDraft = null;
+    renderSillyTavernPresetSettings();
+    return true;
 }
 
 function openStorageRecoverySettings() {
@@ -16216,7 +16529,8 @@ async function extractCharaFromPng(file, progress) {
 }
 
 function getSillyTavernPresetPromptContent(identifier) {
-    var prompts = state && state.settings && state.settings.sillyTavernPreset && state.settings.sillyTavernPreset.prompts;
+    var active = typeof getActiveSillyTavernPreset === 'function' ? getActiveSillyTavernPreset() : state.settings.sillyTavernPreset;
+    var prompts = active && active.prompts;
     if (!Array.isArray(prompts)) return '';
     var wanted = normalizeSillyTavernMarkerId(identifier);
     for (var i = 0; i < prompts.length; i++) {
@@ -16942,7 +17256,7 @@ function getEnabledRegexScripts(character, context) {
     var processingPhase = context.processingPhase || (context.forPrompt === true ? 'prompt' : 'display');
     var forPrompt = processingPhase === 'prompt';
     var scripts = [];
-    var preset = state && state.settings && state.settings.sillyTavernPreset;
+    var preset = typeof getActiveSillyTavernPreset === 'function' ? getActiveSillyTavernPreset() : state.settings.sillyTavernPreset;
     if (preset && preset.regexScriptsEnabled && Array.isArray(preset.regexScripts)) {
         preset.regexScripts.forEach(function(script) {
             if (script && typeof script === 'object') scripts.push(script);
@@ -23241,6 +23555,7 @@ function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt) {
 }
 
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
+    if (presetCommitInProgress()) { onError(new Error(t('preset_saving'))); return; }
     var settings = state.settings;
     requestOptions = requestOptions || {};
     var promptPlan = messages && messages._otPlan || requestOptions.promptPlan || null;
@@ -23822,6 +24137,7 @@ function formatComfyError(e) {
 
 // ==================== WebLLM 本地生成（仅在 ensure 成功后调用） ====================
 async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onError, requestOptions) {
+    if (presetCommitInProgress()) { onError(new Error(t('preset_saving'))); return; }
     requestOptions = requestOptions || {};
     var promptPlan = messages && messages._otPlan || requestOptions.promptPlan || null;
     var modelId = getWebLLMModelId();
@@ -24702,7 +25018,7 @@ function clearStreamingMessageDom() {
 }
 
 function presetHasEnabledRegexScripts() {
-    var preset = state && state.settings && state.settings.sillyTavernPreset;
+    var preset = typeof getActiveSillyTavernPreset === 'function' ? getActiveSillyTavernPreset() : state.settings.sillyTavernPreset;
     return !!(preset && preset.regexScriptsEnabled && Array.isArray(preset.regexScripts) && preset.regexScripts.length);
 }
 
@@ -29837,7 +30153,7 @@ var dom = {};
 function cacheDom() {
     var ids = [
         'sidebar','convList','noConvHint','chatTopBar','charAvatar','chatTitle','chatSubtitle',
-        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
+        'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerPlusPresetItem','chatPresetSwitchBtn','chatPresetSwitchMenu','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
         'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
@@ -29845,10 +30161,10 @@ function cacheDom() {
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
         'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','authorsNoteEnabled','authorsNoteText','authorsNotePosition','authorsNoteDepth','authorsNoteRole','authorsNoteInterval','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','thinkingEnabled','thinkingType','userDescription',
-        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
+        'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetOrderSelect','stPresetFilter','stPresetLibraryList','stPresetNewBtn','stPresetDuplicateBtn','stPresetRenameBtn','stPresetLibraryExportBtn','stPresetLibraryImportBtn','stPresetLibraryImportFile','stPresetDraftControls','stPresetDraftStatus','stPresetDraftRetryBtn','stPresetDraftExportBtn','stPresetDraftDiscardBtn','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
         'stPromptEditor','stPromptEditorName','stPromptEditorRole','stPromptEditorPlacement','stPromptEditorDepth','stPromptEditorContent','stPromptEditorDynamicHint','stPromptEditorDeleteBtn','stPromptEditorCancelBtn','stPromptEditorSaveBtn',
         'importModal','importBackdrop','importCloseBtn','importFileInput','importStatus',
-        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerDiagnostics','promptViewerDiagnosticsToggle','promptViewerDiagnosticsOverview','promptViewerDiagnosticsOverviewNarrow','promptViewerDiagnosticsChevron','promptViewerModeSwitch','promptViewerContentPaneBtn','promptViewerDiagnosticsPaneBtn','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
+        'promptViewerModal','promptViewerBackdrop','promptViewerCloseBtn','promptViewerContent','promptViewerPresetLabel','promptViewerDiagnostics','promptViewerDiagnosticsToggle','promptViewerDiagnosticsOverview','promptViewerDiagnosticsOverviewNarrow','promptViewerDiagnosticsChevron','promptViewerModeSwitch','promptViewerContentPaneBtn','promptViewerDiagnosticsPaneBtn','copyPromptBtn','promptViewNextBtn','promptViewActualBtn','promptStageMainBtn','promptStageSecondBtn',
         'archiveBtn','tokenInfo','tokenCount','tokenBar','tokenMax','newChatBtn',
         'sidebarSettingsBtn','topSettingsBtn','favoritesManagerBtn','favoritesManagerDialog','favoritesManagerList','favoritesManagerEmpty','favoritesManagerCloseBtn','libraryMessageSearchBtn','chatMessageSearchBtn','messageSearchDialog','messageSearchTitle','messageSearchCloseBtn','messageSearchInput','messageSearchMeta','messageSearchEmpty','messageSearchList','backgroundImportBtn','backgroundImportFile','clearCustomBackgroundBtn','viewPromptBtn',
         'exportAllBtn','importConvBtn','convImportFile',
@@ -29960,6 +30276,119 @@ function defaultSillyTavernPreset() {
     };
 }
 
+// The library is the only persisted source of preset data. A draft is kept
+// outside state so an unsuccessful save cannot affect requests or autosaves.
+var pendingPresetDraft = null;
+var presetLibraryMigrated = false;
+var validatedPresetLibraryRef = null;
+
+function presetHasContent(preset) {
+    if (!preset || typeof preset !== 'object') return false;
+    return countSubstantialSnapshotParts({ settings: { sillyTavernPresetLibrary: {
+        items: [{ id: 'builtin', preset: preset }]
+    } } }).presets > 0;
+}
+
+function makeBuiltinPresetLibrary() {
+    var now = new Date().toISOString();
+    return { version: 1, activeId: 'builtin', items: [
+        { id: 'builtin', kind: 'native', createdAt: now, updatedAt: now, preset: defaultSillyTavernPreset() }
+    ] };
+}
+
+function normalizePresetLibrary(raw) {
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) throw new Error('Invalid preset library');
+    var result = makeBuiltinPresetLibrary();
+    var seen = { builtin: true };
+    var builtinSeen = false;
+    raw.items.forEach(function(item) {
+        if (!item || !item.preset || typeof item.preset !== 'object') throw new Error('Invalid preset library item');
+        var id = String(item.id || '');
+        if (id === 'builtin' && !builtinSeen) {
+            result.items[0].preset = JSON.parse(JSON.stringify(item.preset));
+            builtinSeen = true;
+            return;
+        }
+        if (!id || seen[id]) id = 'preset-' + makeId();
+        seen[id] = true;
+        result.items.push({ id: id, kind: 'imported',
+            createdAt: String(item.createdAt || new Date().toISOString()),
+            updatedAt: String(item.updatedAt || new Date().toISOString()),
+            preset: JSON.parse(JSON.stringify(item.preset)) });
+    });
+    result.activeId = result.items.some(function(item) { return item.id === raw.activeId; }) ? raw.activeId : 'builtin';
+    return result;
+}
+
+function ensureSillyTavernPresetLibrary() {
+    if (!state.settings) state.settings = defaultSettings();
+    var raw = state.settings.sillyTavernPresetLibrary;
+    if (raw === validatedPresetLibraryRef && raw) return raw;
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.items)) {
+        var legacy = state.settings.sillyTavernPreset;
+        var library = makeBuiltinPresetLibrary();
+        if (presetHasContent(legacy)) {
+            var now = new Date().toISOString();
+            var id = 'preset-' + makeId();
+            library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now,
+                preset: JSON.parse(JSON.stringify(legacy)) });
+            library.activeId = id;
+        }
+        state.settings.sillyTavernPresetLibrary = library;
+        presetLibraryMigrated = true;
+    } else if (!raw.items.some(function(item) { return item && item.id === 'builtin'; }) ||
+               !raw.items.some(function(item) { return item && item.id === raw.activeId; }) ||
+               new Set(raw.items.map(function(item) { return item && item.id; })).size !== raw.items.length) {
+        state.settings.sillyTavernPresetLibrary = normalizePresetLibrary(raw);
+        presetLibraryMigrated = true;
+    }
+    validatedPresetLibraryRef = state.settings.sillyTavernPresetLibrary;
+    return state.settings.sillyTavernPresetLibrary;
+}
+
+function getPresetById(id) {
+    return ensureSillyTavernPresetLibrary().items.find(function(item) { return item.id === id; }) || null;
+}
+
+function getActiveSillyTavernPreset() {
+    var library = ensureSillyTavernPresetLibrary();
+    var item = getPresetById(library.activeId) || getPresetById('builtin');
+    return item.preset;
+}
+
+function startPresetDraft(type) {
+    if (state.isGenerating) return null;
+    if (pendingPresetDraft) return null;
+    var library = ensureSillyTavernPresetLibrary();
+    pendingPresetDraft = { type: type, library: JSON.parse(JSON.stringify(library)),
+        expectedMeta: StorageService && StorageService._idbExpectedMeta,
+        status: 'editing' };
+    return pendingPresetDraft;
+}
+
+function editableSillyTavernPreset(type) {
+    var draft = pendingPresetDraft && pendingPresetDraft.status === 'editing'
+        ? pendingPresetDraft : startPresetDraft(type || 'edit');
+    if (!draft) return null;
+    var item = draft.library.items.find(function(candidate) { return candidate.id === draft.library.activeId; });
+    return item && item.preset;
+}
+
+function presetCommitInProgress() {
+    return !!(pendingPresetDraft && pendingPresetDraft.status === 'saving');
+}
+
+function uniquePresetDisplayName(library, proposed) {
+    var base = String(proposed || '').trim() || t('preset_untitled');
+    var name = base;
+    var suffix = 1;
+    while (library.items.some(function(item) { return item.preset && item.preset.name === name; })) {
+        name = base + ' ' + t('preset_copy_suffix') + (suffix > 1 ? ' ' + suffix : '');
+        suffix += 1;
+    }
+    return name;
+}
+
 function ensureTtsSettings() {
     if (!state.settings) state.settings = defaultSettings();
     var defs = defaultSettings();
@@ -30027,10 +30456,15 @@ function ensureSillyTavernPresetSettings() {
     if (typeof state.settings.summaryPrompt !== 'string') state.settings.summaryPrompt = '';
     state.settings.summaryPromptStyle = normalizeSummaryPromptStyle(state.settings.summaryPromptStyle);
     if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
-    if (!state.settings.sillyTavernPreset || typeof state.settings.sillyTavernPreset !== 'object') {
-        state.settings.sillyTavernPreset = defaultSillyTavernPreset();
+    var preset;
+    if (typeof getActiveSillyTavernPreset === 'function') {
+        preset = getActiveSillyTavernPreset();
+    } else {
+        if (!state.settings.sillyTavernPreset || typeof state.settings.sillyTavernPreset !== 'object') {
+            state.settings.sillyTavernPreset = defaultSillyTavernPreset();
+        }
+        preset = state.settings.sillyTavernPreset;
     }
-    var preset = state.settings.sillyTavernPreset;
     if (!Array.isArray(preset.prompts)) preset.prompts = [];
     if (!Array.isArray(preset.promptOrder)) preset.promptOrder = [];
     preset.name = String(preset.name || '');
@@ -30536,10 +30970,7 @@ function syncSillyTavernPromptOrder(preset) {
 }
 
 function persistSillyTavernPresetChange() {
-    persistState(true);
-    renderSillyTavernPresetSettings();
-    renderTokenBar();
-    appStore.notify('settings');
+    return commitPresetDraft();
 }
 
 function closeSillyTavernPromptEditor() {
@@ -30548,7 +30979,8 @@ function closeSillyTavernPromptEditor() {
 }
 
 function openSillyTavernPromptEditor(index) {
-    var preset = ensureSillyTavernPresetSettings();
+    var preset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
+        ? editableSillyTavernPreset('edit') : ensureSillyTavernPresetSettings();
     var prompt = preset.prompts[index];
     if (!prompt || !dom.stPromptEditor) return;
     stPresetEditingIndex = index;
@@ -30571,8 +31003,14 @@ function openSillyTavernPromptEditor(index) {
 }
 
 function saveSillyTavernPromptEditor() {
-    var preset = ensureSillyTavernPresetSettings();
     var index = stPresetEditingIndex;
+    if (index == null) return false;
+    var sourcePreset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
+        ? pendingPresetDraft.library.items.find(function(item) { return item.id === pendingPresetDraft.library.activeId; }).preset
+        : ensureSillyTavernPresetSettings();
+    if (!sourcePreset.prompts[index]) return false;
+    var preset = editableSillyTavernPreset('edit');
+    if (!preset) return false;
     var prompt = index == null ? null : preset.prompts[index];
     if (!prompt) return;
     var markerId = normalizeSillyTavernMarkerId(prompt.identifier || prompt.id);
@@ -30589,7 +31027,7 @@ function saveSillyTavernPromptEditor() {
         prompt.content = dom.stPromptEditorContent.value;
     }
     closeSillyTavernPromptEditor();
-    persistSillyTavernPresetChange();
+    return persistSillyTavernPresetChange();
 }
 
 function removeSillyTavernPromptEditor() {
@@ -30598,16 +31036,28 @@ function removeSillyTavernPromptEditor() {
     var prompt = index == null ? null : preset.prompts[index];
     if (!prompt || prompt.marker) return;
     if (!confirm(t('settings_st_preset_remove_confirm'))) return;
+    preset = editableSillyTavernPreset('edit');
+    if (!preset) return;
+    prompt = preset.prompts[index];
     var id = String(prompt.identifier || prompt.id || '').toLowerCase();
     preset.prompts.splice(index, 1);
     preset.promptOrder = preset.promptOrder.filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+    (preset.promptOrderGroups || []).forEach(function(group) {
+        group.items = (group.items || []).filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+    });
     syncSillyTavernPromptOrder(preset);
+    if (pendingPresetDraft && pendingPresetDraft.library.activeId === 'builtin' &&
+        pendingPresetDraft.library.items.length === 1 && !presetHasContent(preset)) {
+        pendingPresetDraft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true,
+            expectedMeta: pendingPresetDraft.expectedMeta };
+    }
     closeSillyTavernPromptEditor();
     persistSillyTavernPresetChange();
 }
 
 function addSillyTavernPrompt() {
-    var preset = ensureSillyTavernPresetSettings();
+    var preset = editableSillyTavernPreset('edit');
+    if (!preset) return;
     var id = 'custom_prompt_' + Date.now();
     var order = preset.prompts.reduce(function(max, p) { return Math.max(max, Number(p.order) || 0); }, -1) + 1;
     preset.prompts.push({ id: id, identifier: id, name: t('settings_st_preset_new_prompt'), role: 'system', content: '', marker: false, enabled: true, order: order, position: 'before_history', injection_position: 'before_history', depth: 0, injection_depth: 0 });
@@ -30618,7 +31068,12 @@ function addSillyTavernPrompt() {
 }
 
 function moveSillyTavernPrompt(index, delta) {
-    var preset = ensureSillyTavernPresetSettings();
+    var current = ensureSillyTavernPresetSettings();
+    var currentSorted = current.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
+    var currentAt = currentSorted.indexOf(current.prompts[index]);
+    if (currentAt < 0 || currentAt + delta < 0 || currentAt + delta >= currentSorted.length) return;
+    var preset = editableSillyTavernPreset('edit');
+    if (!preset) return;
     var sorted = preset.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     var prompt = preset.prompts[index];
     var at = sorted.indexOf(prompt);
@@ -30646,23 +31101,50 @@ function renderSillyTavernPresetSettings() {
         dom.stPresetSquashBtn.setAttribute('aria-pressed', preset.squashSystemMessages ? 'true' : 'false');
     }
     if (dom.stPresetSelect) {
+        var library = ensureSillyTavernPresetLibrary();
+        var filter = dom.stPresetFilter ? dom.stPresetFilter.value.trim().toLocaleLowerCase() : '';
+        dom.stPresetSelect.innerHTML = library.items.filter(function(item) {
+            return item.id === library.activeId || !filter ||
+                String(item.preset.name || t('settings_st_preset_default_name')).toLocaleLowerCase().includes(filter);
+        }).map(function(item) {
+            return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(item.preset.name ||
+                (item.id === 'builtin' ? t('settings_st_preset_default_name') : t('preset_untitled'))) + '</option>';
+        }).join('');
+        dom.stPresetSelect.value = library.activeId;
+    }
+    if (dom.stPresetLibraryList) {
+        var displayLibrary = ensureSillyTavernPresetLibrary();
+        var search = dom.stPresetFilter ? dom.stPresetFilter.value.trim().toLocaleLowerCase() : '';
+        dom.stPresetLibraryList.innerHTML = displayLibrary.items.filter(function(item) {
+            return !search || String(item.preset.name || t('settings_st_preset_default_name')).toLocaleLowerCase().includes(search);
+        }).map(function(item) {
+            var label = item.preset.name || (item.id === 'builtin' ? t('settings_st_preset_default_name') : t('preset_untitled'));
+            var disabled = pendingPresetDraft || state.isGenerating ? ' disabled' : '';
+            return '<div class="preset-library-row"><span title="' + escapeHtml(label) + '">' +
+                (item.id === displayLibrary.activeId ? '✓ ' : '') + escapeHtml(label) + '</span>' +
+                (item.id === displayLibrary.activeId ? '' : '<button type="button" data-library-action="activate" data-preset-id="' + escapeHtml(item.id) + '"' + disabled + '>' + escapeHtml(t('preset_activate')) + '</button>') +
+                '<button type="button" data-library-action="delete" data-preset-id="' + escapeHtml(item.id) + '"' + disabled + '>' +
+                escapeHtml(t(item.id === 'builtin' ? 'preset_reset' : 'preset_delete_item')) + '</button></div>';
+        }).join('');
+    }
+    if (dom.stPresetOrderSelect) {
         var groups = Array.isArray(preset.promptOrderGroups) ? preset.promptOrderGroups : [];
         if (groups.length > 1) {
-            dom.stPresetSelect.innerHTML = groups.map(function(group, groupIndex) {
+            dom.stPresetOrderSelect.innerHTML = groups.map(function(group, groupIndex) {
                 var id = group.characterId == null ? 'group-' + groupIndex : String(group.characterId);
                 var label = (preset.name || t('settings_st_preset_default_name')) + ' · ' + t('settings_st_preset_order_id') + ' ' + id;
                 return '<option value="' + escapeHtml(id) + '">' + escapeHtml(label) + '</option>';
             }).join('');
             var selectedId = preset.promptOrderCharacterId == null ? String(groups[0] && groups[0].characterId) : String(preset.promptOrderCharacterId);
-            dom.stPresetSelect.value = selectedId;
-            if (dom.stPresetSelect.value !== selectedId && groups[0]) {
-                dom.stPresetSelect.selectedIndex = Math.max(0, groups.findIndex(function(group) {
+            dom.stPresetOrderSelect.value = selectedId;
+            if (dom.stPresetOrderSelect.value !== selectedId && groups[0]) {
+                dom.stPresetOrderSelect.selectedIndex = Math.max(0, groups.findIndex(function(group) {
                     return String(group.characterId) === selectedId;
                 }));
             }
         } else {
-            dom.stPresetSelect.innerHTML = '<option value="current">' + escapeHtml(preset.name || t('settings_st_preset_default_name')) + '</option>';
-            dom.stPresetSelect.value = 'current';
+            dom.stPresetOrderSelect.innerHTML = '<option value="current">' + escapeHtml(preset.name || t('settings_st_preset_default_name')) + '</option>';
+            dom.stPresetOrderSelect.value = 'current';
         }
     }
     var sourceLabel = preset.promptOrder.length > 0 ? (preset.name || t('settings_st_preset_default_name')) : t('settings_st_preset_native_structure');
@@ -30678,9 +31160,37 @@ function renderSillyTavernPresetSettings() {
     if (preset.promptOrder.length > 0 && typeof isSillyTavernMainPromptOrderEnabled === 'function' && !isSillyTavernMainPromptOrderEnabled(preset)) {
         sourceLabel += ' · ' + t('settings_st_preset_card_system_fallback');
     }
-    dom.stPresetStatus.textContent = sourceLabel + ' · ' + enabledCount + ' / ' + rows.length + ' ' + t('settings_st_preset_enabled');
+    dom.stPresetStatus.textContent = t('preset_next_request') + ': ' +
+        (preset.name || t('settings_st_preset_default_name')) + ' · ' +
+        ensureSillyTavernPresetLibrary().items.length + ' ' + t('preset_count') + ' · ' +
+        sourceLabel + ' · ' + enabledCount + ' / ' + rows.length + ' ' + t('settings_st_preset_enabled');
+    if (JSON.stringify(ensureSillyTavernPresetLibrary()).length * 2 > LOCAL_SNAPSHOT_MAX_BYTES) {
+        dom.stPresetStatus.textContent += ' · ' + t('preset_backup_size_warning');
+    }
     if (dom.stPresetExportBtn) dom.stPresetExportBtn.disabled = preset.prompts.length === 0;
-    if (dom.stPresetDeleteBtn) dom.stPresetDeleteBtn.disabled = preset.prompts.length === 0;
+    var presetOperationBlocked = !!(pendingPresetDraft || state.isGenerating);
+    [dom.stPresetNewBtn, dom.stPresetDuplicateBtn, dom.stPresetRenameBtn,
+     dom.stPresetDeleteBtn, dom.stPresetImportBtn, dom.stPresetLibraryImportBtn,
+     dom.stPresetOrderSelect, dom.stPresetSquashBtn, dom.stPresetAddBtn].forEach(function(control) {
+        if (control) control.disabled = presetOperationBlocked;
+    });
+    if (dom.stPresetSelect) dom.stPresetSelect.disabled = !!(state.isGenerating ||
+        pendingPresetDraft && pendingPresetDraft.status !== 'editing');
+    if (dom.stPresetDraftControls) {
+        dom.stPresetDraftControls.classList.toggle('hidden', !pendingPresetDraft);
+        if (pendingPresetDraft && dom.stPresetDraftStatus) {
+            var target = pendingPresetDraft.library.items.find(function(item) { return item.id === pendingPresetDraft.library.activeId; });
+            dom.stPresetDraftStatus.textContent = t('preset_active') + ': ' +
+                (preset.name || t('settings_st_preset_default_name')) + ' · ' +
+                t('preset_pending') + ': ' + (target && target.preset.name || t('preset_untitled')) +
+                ' · ' + t(pendingPresetDraft.status === 'saving' ? 'preset_saving' :
+                    StorageService._lastSaveErrorCode === 'STORAGE_CONFLICT' ? 'preset_conflict_export_reload' : 'preset_save_failed');
+        }
+    }
+    if (dom.stPresetDraftRetryBtn) dom.stPresetDraftRetryBtn.disabled = !pendingPresetDraft ||
+        pendingPresetDraft.status === 'saving' || StorageService._lastSaveErrorCode === 'STORAGE_CONFLICT';
+    if (dom.stPresetDraftDiscardBtn) dom.stPresetDraftDiscardBtn.disabled = !pendingPresetDraft || pendingPresetDraft.status === 'saving';
+    if (dom.chatPresetSwitchBtn) dom.chatPresetSwitchBtn.textContent = preset.name || t('settings_st_preset_default_name');
 
     dom.stPresetList.innerHTML = rows.map(function(row, rowIndex) {
         var p = row.prompt;
@@ -30709,11 +31219,13 @@ function renderSillyTavernPresetSettings() {
             var action = this.getAttribute('data-st-action');
             var index = parseInt(this.getAttribute('data-index'), 10);
             if (action === 'toggle' && !isNaN(index) && preset.prompts[index]) {
-                preset.prompts[index].enabled = preset.prompts[index].enabled === false;
+                var editPreset = editableSillyTavernPreset('edit');
+                if (!editPreset) return;
+                editPreset.prompts[index].enabled = editPreset.prompts[index].enabled === false;
                 updateSillyTavernPromptOrderEnabled(
-                    preset,
-                    preset.prompts[index].identifier || preset.prompts[index].id,
-                    preset.prompts[index].enabled
+                    editPreset,
+                    editPreset.prompts[index].identifier || editPreset.prompts[index].id,
+                    editPreset.prompts[index].enabled
                 );
                 persistSillyTavernPresetChange();
             } else if (action === 'edit' && !isNaN(index)) openSillyTavernPromptEditor(index);
@@ -30722,6 +31234,7 @@ function renderSillyTavernPresetSettings() {
         });
     });
     applyTranslations();
+    renderPresetQuickMenu();
 }
 
 function describeSillyTavernImportResult(preset) {
@@ -30739,11 +31252,163 @@ function describeSillyTavernImportResult(preset) {
 }
 
 function mergeSillyTavernRegexPack(raw) {
-    var preset = ensureSillyTavernPresetSettings();
     var incoming = normalizeSillyTavernRegexScripts(raw);
     if (!incoming.length) throw new Error(t('settings_st_preset_import_error'));
+    var preset = editableSillyTavernPreset('regex');
+    if (!preset) return 0;
     preset.regexScripts = (preset.regexScripts || []).concat(incoming);
     return incoming.length;
+}
+
+async function resolvePresetEditorBeforeSwitch() {
+    if (!dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden')) return true;
+    if (confirm(t('preset_editor_save_first'))) {
+        return await saveSillyTavernPromptEditor() === true;
+    }
+    if (!confirm(t('preset_editor_discard'))) return false;
+    if (pendingPresetDraft && pendingPresetDraft.status === 'editing') discardPresetDraft();
+    closeSillyTavernPromptEditor();
+    return true;
+}
+
+async function activatePreset(id) {
+    var library = ensureSillyTavernPresetLibrary();
+    if (id === library.activeId) return true;
+    if (state.isGenerating) { alert(t('preset_generating')); return false; }
+    if (!library.items.some(function(item) { return item.id === id; })) return false;
+    if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
+        !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) {
+        alert(t('preset_pending_block')); return false;
+    }
+    if (!await resolvePresetEditorBeforeSwitch()) return false;
+    if (pendingPresetDraft) { alert(t('preset_pending_block')); return false; }
+    var draft = startPresetDraft('activate');
+    if (!draft) return false;
+    draft.library.activeId = id;
+    return commitPresetDraft();
+}
+
+async function createPreset(duplicate) {
+    if (state.isGenerating || pendingPresetDraft || !await resolvePresetEditorBeforeSwitch()) return false;
+    var library = ensureSillyTavernPresetLibrary();
+    var current = getPresetById(library.activeId);
+    var initial = duplicate ? JSON.parse(JSON.stringify(current.preset)) : defaultSillyTavernPreset();
+    var proposed = duplicate ? (current.preset.name || t('preset_untitled')) + ' ' + t('preset_copy_suffix') : '';
+    var name = prompt(t(duplicate ? 'preset_duplicate_name' : 'preset_new_name'), proposed);
+    if (name === null) return false;
+    name = String(name).trim() || t('preset_untitled');
+    var draft = startPresetDraft(duplicate ? 'duplicate' : 'new');
+    if (!draft) return false;
+    initial.name = uniquePresetDisplayName(draft.library, name);
+    var now = new Date().toISOString();
+    var id = 'preset-' + makeId();
+    draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: initial });
+    draft.library.activeId = id;
+    return commitPresetDraft();
+}
+
+async function renameActivePreset() {
+    if (pendingPresetDraft || state.isGenerating) return false;
+    var active = getPresetById(ensureSillyTavernPresetLibrary().activeId);
+    var name = prompt(t('preset_rename_name'), active.preset.name || t('settings_st_preset_default_name'));
+    if (name === null || !String(name).trim()) return false;
+    var draft = startPresetDraft('rename');
+    if (!draft) return false;
+    var item = draft.library.items.find(function(candidate) { return candidate.id === draft.library.activeId; });
+    item.preset.name = String(name).trim();
+    item.updatedAt = new Date().toISOString();
+    return commitPresetDraft();
+}
+
+function exportPresetLibrary(draftOnly) {
+    var library = draftOnly && pendingPresetDraft ? pendingPresetDraft.library : ensureSillyTavernPresetLibrary();
+    return downloadJsonFile({ type: 'opentavern-preset-library', version: 1,
+        exported_at: new Date().toISOString(), library: library },
+        (draftOnly ? 'opentavern-preset-draft-' : 'opentavern-preset-library-') + new Date().toISOString().slice(0, 10) + '.json');
+}
+
+async function importPresetLibraryFile(file) {
+    if (!file || rejectOversizedImportFile(file) || pendingPresetDraft) return false;
+    try {
+        var raw = JSON.parse(await file.text());
+        var librarySource = raw.type === 'opentavern-full-export' && raw.settings
+            ? raw.settings.sillyTavernPresetLibrary : raw.library;
+        if (!librarySource || raw.type !== 'opentavern-preset-library' && raw.type !== 'opentavern-full-export') {
+            throw new Error(t('preset_library_invalid'));
+        }
+        var incoming = normalizePresetLibrary(librarySource);
+        var replace = confirm(t('preset_library_replace_confirm'));
+        if (replace && !confirm(t('preset_library_replace_final'))) return false;
+        var hasRegex = incoming.items.some(function(item) { return item.preset.regexScripts && item.preset.regexScripts.length; });
+        var enableRegex = hasRegex && confirm(t('settings_st_preset_regex_confirm'));
+        incoming.items.forEach(function(item) {
+            if (item.preset.regexScripts && item.preset.regexScripts.length) {
+                item.preset.regexScriptsEnabled = !!enableRegex;
+                item.preset.regexScriptsPrompted = true;
+            }
+        });
+        var draft = startPresetDraft(replace ? 'library-replace' : 'library-merge');
+        if (!draft) return false;
+        if (replace) {
+            draft.library = incoming;
+        } else {
+            var mapped = {};
+            incoming.items.forEach(function(item) {
+                if (item.id === 'builtin' && !presetHasContent(item.preset)) return;
+                var copy = JSON.parse(JSON.stringify(item));
+                var oldId = copy.id;
+                copy.id = 'preset-' + makeId();
+                copy.kind = 'imported';
+                mapped[oldId] = copy.id;
+                copy.preset.name = uniquePresetDisplayName(draft.library, copy.preset.name);
+                draft.library.items.push(copy);
+            });
+            if (mapped[incoming.activeId]) draft.library.activeId = mapped[incoming.activeId];
+        }
+        return commitPresetDraft();
+    } catch (err) {
+        alert(t('preset_library_invalid') + ': ' + (err.message || err));
+        return false;
+    }
+}
+
+function renderPresetQuickMenu() {
+    var library = ensureSillyTavernPresetLibrary();
+    if (dom.chatPresetSwitchBtn) {
+        dom.chatPresetSwitchBtn.textContent = getActiveSillyTavernPreset().name || t('settings_st_preset_default_name');
+        dom.chatPresetSwitchBtn.disabled = !!(state.isGenerating || pendingPresetDraft);
+    }
+    if (!dom.chatPresetSwitchMenu) return;
+    dom.chatPresetSwitchMenu.innerHTML = '<div class="text-xs text-zinc-400 px-2 py-1">' + escapeHtml(t('preset_quick_switch')) + '</div>' +
+        library.items.map(function(item) {
+            return '<button type="button" role="menuitemradio" aria-checked="' + (item.id === library.activeId) +
+                '" class="composer-plus-menu-item w-full text-left" data-preset-id="' + escapeHtml(item.id) + '" ' +
+                (state.isGenerating || pendingPresetDraft ? 'disabled aria-disabled="true"' : '') + '>' +
+                (item.id === library.activeId ? '✓ ' : '') + escapeHtml(item.preset.name ||
+                    (item.id === 'builtin' ? t('settings_st_preset_default_name') : t('preset_untitled'))) + '</button>';
+        }).join('');
+}
+
+function togglePresetQuickMenu() {
+    if (!dom.chatPresetSwitchMenu) return;
+    renderPresetQuickMenu();
+    dom.chatPresetSwitchMenu.hidden = !dom.chatPresetSwitchMenu.hidden;
+    if (!dom.chatPresetSwitchMenu.hidden) {
+        if (dom.chatPresetSwitchBtn && dom.chatPresetSwitchBtn.getClientRects().length) {
+            var rect = dom.chatPresetSwitchBtn.getBoundingClientRect();
+            dom.chatPresetSwitchMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 328)) + 'px';
+            dom.chatPresetSwitchMenu.style.right = 'auto';
+            dom.chatPresetSwitchMenu.style.top = (rect.bottom + 6) + 'px';
+            dom.chatPresetSwitchMenu.style.bottom = 'auto';
+        } else {
+            dom.chatPresetSwitchMenu.style.left = '12px';
+            dom.chatPresetSwitchMenu.style.right = '12px';
+            dom.chatPresetSwitchMenu.style.top = 'auto';
+            dom.chatPresetSwitchMenu.style.bottom = '80px';
+        }
+        var first = dom.chatPresetSwitchMenu.querySelector('button:not(:disabled)');
+        if (first) first.focus();
+    }
 }
 
 async function importSillyTavernPresetFile(file) {
@@ -30766,23 +31431,23 @@ async function importSillyTavernPresetFile(file) {
                 return;
             }
             if (kind === 'regex') {
-                var count = mergeSillyTavernRegexPack(raw);
+                var regexTargetText = t('preset_active') + ': ' +
+                    (getActiveSillyTavernPreset().name || t('settings_st_preset_default_name')) + '\n' +
+                    t('settings_st_preset_regex_confirm');
                 var enableRegex = typeof showGlassConfirm === 'function'
-                    ? await showGlassConfirm(t('settings_st_preset_regex_confirm'), {
+                    ? await showGlassConfirm(regexTargetText, {
                         title: t('settings_st_preset_import'),
                         okText: t('settings_st_preset_save'),
                         cancelText: t('settings_st_preset_cancel')
                     })
-                    : window.confirm(t('settings_st_preset_regex_confirm'));
-                var preset = ensureSillyTavernPresetSettings();
+                    : window.confirm(regexTargetText);
+                var count = mergeSillyTavernRegexPack(raw);
+                if (!count) return;
+                var preset = editableSillyTavernPreset('regex');
                 preset.regexScriptsPrompted = true;
                 preset.regexScriptsEnabled = enableRegex === true;
                 closeSillyTavernPromptEditor();
-                renderSillyTavernPresetSettings();
-                persistState(true);
-                renderTokenBar();
-                appStore.notify('settings');
-                alert(t('settings_st_preset_regex_import_success').replace('{count}', String(count)));
+                if (await commitPresetDraft()) alert(t('settings_st_preset_regex_import_success').replace('{count}', String(count)));
                 return;
             }
             if (kind === 'text_completion') {
@@ -30808,13 +31473,15 @@ async function importSillyTavernPresetFile(file) {
                 imported.regexScriptsPrompted = true;
                 imported.regexScriptsEnabled = acceptRegex === true;
             }
-            state.settings.sillyTavernPreset = imported;
+            var draft = startPresetDraft('import');
+            if (!draft) { alert(t('preset_pending_block')); return; }
+            var now = new Date().toISOString();
+            var id = 'preset-' + makeId();
+            imported.name = uniquePresetDisplayName(draft.library, imported.name);
+            draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: imported });
+            draft.library.activeId = id;
             closeSillyTavernPromptEditor();
-            renderSillyTavernPresetSettings();
-            persistState(true);
-            renderTokenBar();
-            appStore.notify('settings');
-            alert(describeSillyTavernImportResult(imported));
+            if (await commitPresetDraft()) alert(describeSillyTavernImportResult(imported));
         } catch (err) {
             console.error('[SillyTavern Preset] import failed:', err);
             alert(t('settings_st_preset_import_error') + ': ' + (err.message || err));
@@ -30893,20 +31560,29 @@ function exportSillyTavernPreset() {
     downloadJsonFile(data, 'sillytavern_preset_prompts_' + new Date().toISOString().slice(0, 10) + '.json');
 }
 
-function deleteSillyTavernPreset() {
-    var preset = ensureSillyTavernPresetSettings();
-    if (!preset.prompts.length) {
-        alert(t('settings_st_preset_empty'));
-        return;
+async function deleteSillyTavernPreset(id) {
+    if (pendingPresetDraft || state.isGenerating) return false;
+    if (!await resolvePresetEditorBeforeSwitch()) return false;
+    var library = ensureSillyTavernPresetLibrary();
+    var current = getPresetById(typeof id === 'string' ? id : library.activeId);
+    if (!current) return false;
+    if (!confirm(t(current.id === 'builtin' ? 'preset_reset_builtin_confirm' : 'preset_delete_confirm'))) return false;
+    var draft = startPresetDraft(current.id === 'builtin' ? 'reset' : 'delete');
+    if (!draft) return false;
+    if (current.id === 'builtin') {
+        draft.library.items[0].preset = defaultSillyTavernPreset();
+        if (draft.library.items.length === 1 && presetHasContent(current.preset)) {
+            draft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true, expectedMeta: draft.expectedMeta };
+        }
+    } else {
+        draft.library.items = draft.library.items.filter(function(item) { return item.id !== current.id; });
+        if (draft.library.activeId === current.id) draft.library.activeId = 'builtin';
+        if (draft.library.items.length === 1 && !presetHasContent(draft.library.items[0].preset)) {
+            draft.emptyDeletion = { deletedId: current.id, expectedMeta: draft.expectedMeta };
+        }
     }
-    if (!confirm(t('settings_st_preset_delete_confirm'))) return;
-    state.settings.sillyTavernPreset = defaultSillyTavernPreset();
     closeSillyTavernPromptEditor();
-    renderSillyTavernPresetSettings();
-    persistState(true);
-    renderTokenBar();
-    appStore.notify('settings');
-    alert(t('settings_st_preset_delete_success'));
+    if (await commitPresetDraft()) alert(t('settings_st_preset_delete_success'));
 }
 
 function describeSillyTavernPresetPlacement(prompt) {
@@ -31045,8 +31721,10 @@ function exportConversation(id) {
 }
 
 function exportAllConversations() {
-    var convs = state.conversationOrder.map(function(id) { return state.conversations[id]; }).filter(Boolean);
-    if (convs.length === 0) { alert(t('nothing_to_archive')); return; }
+    var convs = state.conversationOrder.map(function(id) { return state.conversations[id]; })
+        .filter(function(conv) { return conv && !isPlaceholderConversation(conv); });
+    if (convs.length === 0 && !snapshotHasSubstantialUserData(state)) { alert(t('nothing_to_archive')); return; }
+    if (pendingPresetDraft && !confirm(t('preset_backup_excludes_draft'))) return;
     convs.forEach(function(conv) {
         normalizeConversation(conv);
         (conv.messages || []).forEach(function(msg) {
@@ -31064,7 +31742,7 @@ function exportAllConversations() {
         exported_at: new Date().toISOString(),
         settings: getSafeSettingsForPersist(),
         conversations: convs,
-        conversationOrder: state.conversationOrder || [],
+        conversationOrder: convs.map(function(conv) { return conv.id; }),
         worldBookOrder: state.worldBookOrder || [],
         characters: state.characters || {},          // 全局卡片库
         worldBooks: state.worldBooks || {},
@@ -32716,9 +33394,9 @@ function updateInputState() {
     var canSend = useLocal || hasApiKey;
     ensureComfySettings();
     var showComfy = !!state.settings.comfyEnabled;
-    var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating;
-    dom.messageInput.disabled = !canSend || state.isGenerating;
-    dom.sendBtn.disabled = !canSend || state.isGenerating;
+    var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating && !presetCommitInProgress();
+    dom.messageInput.disabled = !canSend || state.isGenerating || presetCommitInProgress();
+    dom.sendBtn.disabled = !canSend || state.isGenerating || presetCommitInProgress();
     if (dom.composerPlusBtn) {
         dom.composerPlusBtn.disabled = !!state.isGenerating;
     }
@@ -36306,7 +36984,7 @@ function deleteMessage(actualIdx) {
 }
 
 function continueMessage(actualIdx) {
-    if (state.isGenerating) return;
+    if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var msg = conv.messages[actualIdx];
@@ -36461,7 +37139,7 @@ function continueMessage(actualIdx) {
 }
 
 function regenerateMessage(actualIdx) {
-    if (state.isGenerating) return;
+    if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var msg = conv.messages[actualIdx];
@@ -36985,6 +37663,7 @@ function invalidateConversationAfterUserEdit(conv, actualIdx) {
 }
 
 function generateAfterUserEdit(conv) {
+    if (presetCommitInProgress()) return;
     var lastMsg = conv && conv.messages && conv.messages[conv.messages.length - 1];
     if (!conv || !lastMsg || lastMsg.role !== 'user') return;
 
@@ -37251,6 +37930,7 @@ function syncComposerPlusMenuItems() {
     if (dom.composerPlusUploadItem) {
         dom.composerPlusUploadItem.disabled = !!state.isGenerating;
     }
+    if (dom.composerPlusPresetItem) dom.composerPlusPresetItem.disabled = !!(state.isGenerating || pendingPresetDraft);
 }
 
 function positionComposerPlusMenu() {
@@ -37571,7 +38251,7 @@ function bindComposerPlusMenuEvents() {
 }
 
 function impersonateUser() {
-    if (state.isGenerating) return;
+    if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var hint = dom.messageInput ? String(dom.messageInput.value || '').trim() : '';
@@ -37640,7 +38320,7 @@ function impersonateUser() {
 
 // ==================== Send Message ====================
 function sendMessage() {
-    if (state.isGenerating) return;
+    if (state.isGenerating || presetCommitInProgress()) return;
     var text = dom.messageInput.value.trim();
     if (!text && !pendingComposerImages.length) return;
     var conv = getActiveConv();
@@ -38889,22 +39569,31 @@ function bindEvents() {
         if (file) importSillyTavernPresetFile(file);
     });
     if (dom.stPresetSelect) dom.stPresetSelect.addEventListener('change', function() {
-        var preset = ensureSillyTavernPresetSettings();
+        var value = this.value;
+        activatePreset(value).then(function() { renderSillyTavernPresetSettings(); });
+    });
+    if (dom.stPresetFilter) dom.stPresetFilter.addEventListener('input', renderSillyTavernPresetSettings);
+    if (dom.stPresetLibraryList) dom.stPresetLibraryList.addEventListener('click', function(e) {
+        var button = e.target.closest('[data-library-action]');
+        if (!button) return;
+        var id = button.getAttribute('data-preset-id');
+        if (button.getAttribute('data-library-action') === 'activate') activatePreset(id);
+        else deleteSillyTavernPreset(id);
+    });
+    if (dom.stPresetOrderSelect) dom.stPresetOrderSelect.addEventListener('change', function() {
         var value = this.value;
         if (!value || value === 'current') return;
+        var preset = editableSillyTavernPreset('order');
+        if (!preset) { renderSillyTavernPresetSettings(); return; }
         applySillyTavernPresetOrderGroup(preset, value);
         closeSillyTavernPromptEditor();
         persistSillyTavernPresetChange();
     });
     if (dom.stPresetSquashSystemMessages) dom.stPresetSquashSystemMessages.addEventListener('change', function() {
-        var preset = ensureSillyTavernPresetSettings();
+        var preset = editableSillyTavernPreset('edit');
+        if (!preset) { renderSillyTavernPresetSettings(); return; }
         preset.squashSystemMessages = !!this.checked;
-        persistState(true);
-        if (dom.stPresetSquashBtn) {
-            dom.stPresetSquashBtn.classList.toggle('is-active', preset.squashSystemMessages);
-            dom.stPresetSquashBtn.setAttribute('aria-pressed', preset.squashSystemMessages ? 'true' : 'false');
-        }
-        appStore.notify('settings');
+        persistSillyTavernPresetChange();
     });
     if (dom.stPresetSquashBtn) dom.stPresetSquashBtn.addEventListener('click', function() {
         if (dom.stPresetSquashSystemMessages) {
@@ -38914,12 +39603,46 @@ function bindEvents() {
     });
     if (dom.stPresetExportBtn) dom.stPresetExportBtn.addEventListener('click', exportSillyTavernPreset);
     if (dom.stPresetDeleteBtn) dom.stPresetDeleteBtn.addEventListener('click', deleteSillyTavernPreset);
+    if (dom.stPresetNewBtn) dom.stPresetNewBtn.addEventListener('click', function() { createPreset(false); });
+    if (dom.stPresetDuplicateBtn) dom.stPresetDuplicateBtn.addEventListener('click', function() { createPreset(true); });
+    if (dom.stPresetRenameBtn) dom.stPresetRenameBtn.addEventListener('click', renameActivePreset);
+    if (dom.stPresetLibraryExportBtn) dom.stPresetLibraryExportBtn.addEventListener('click', function() { exportPresetLibrary(false); });
+    if (dom.stPresetLibraryImportBtn) dom.stPresetLibraryImportBtn.addEventListener('click', function() { dom.stPresetLibraryImportFile.click(); });
+    if (dom.stPresetLibraryImportFile) dom.stPresetLibraryImportFile.addEventListener('change', function(e) {
+        var file = e.target.files && e.target.files[0];
+        if (file) importPresetLibraryFile(file);
+        this.value = '';
+    });
+    if (dom.stPresetDraftRetryBtn) dom.stPresetDraftRetryBtn.addEventListener('click', commitPresetDraft);
+    if (dom.stPresetDraftExportBtn) dom.stPresetDraftExportBtn.addEventListener('click', function() { exportPresetLibrary(true); });
+    if (dom.stPresetDraftDiscardBtn) dom.stPresetDraftDiscardBtn.addEventListener('click', discardPresetDraft);
+    if (dom.chatPresetSwitchBtn) dom.chatPresetSwitchBtn.addEventListener('click', togglePresetQuickMenu);
+    if (dom.composerPlusPresetItem) dom.composerPlusPresetItem.addEventListener('click', function() {
+        closeComposerPlusMenu();
+        togglePresetQuickMenu();
+    });
+    if (dom.chatPresetSwitchMenu) dom.chatPresetSwitchMenu.addEventListener('click', function(e) {
+        var button = e.target.closest('[data-preset-id]');
+        if (!button) return;
+        this.hidden = true;
+        activatePreset(button.getAttribute('data-preset-id'));
+    });
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && dom.chatPresetSwitchMenu && !dom.chatPresetSwitchMenu.hidden) {
+            dom.chatPresetSwitchMenu.hidden = true;
+            if (dom.chatPresetSwitchBtn && dom.chatPresetSwitchBtn.getClientRects().length) dom.chatPresetSwitchBtn.focus();
+            else if (dom.composerPlusBtn) dom.composerPlusBtn.focus();
+        }
+    });
     if (dom.stPresetRefreshBtn) dom.stPresetRefreshBtn.addEventListener('click', function() {
         closeSillyTavernPromptEditor();
         renderSillyTavernPresetSettings();
     });
     if (dom.stPresetAddBtn) dom.stPresetAddBtn.addEventListener('click', addSillyTavernPrompt);
-    if (dom.stPromptEditorCancelBtn) dom.stPromptEditorCancelBtn.addEventListener('click', closeSillyTavernPromptEditor);
+    if (dom.stPromptEditorCancelBtn) dom.stPromptEditorCancelBtn.addEventListener('click', function() {
+        closeSillyTavernPromptEditor();
+        if (pendingPresetDraft && pendingPresetDraft.status === 'editing') discardPresetDraft();
+    });
     if (dom.stPromptEditorSaveBtn) dom.stPromptEditorSaveBtn.addEventListener('click', saveSillyTavernPromptEditor);
     if (dom.stPromptEditorDeleteBtn) dom.stPromptEditorDeleteBtn.addEventListener('click', removeSillyTavernPromptEditor);
     if (dom.comfyImportWorkflowBtn) dom.comfyImportWorkflowBtn.addEventListener('click', function() {
@@ -39243,6 +39966,7 @@ function bindEvents() {
     function refreshPromptViewer() {
         try {
             if (currentPromptViewerMode === 'actual') {
+                if (dom.promptViewerPresetLabel) dom.promptViewerPresetLabel.textContent = t('preset_actual_snapshot');
                 var actual = lastActualPromptRequest;
                 if (!actual) {
                     dom.promptViewerDiagnostics.textContent = '本次打开页面后尚无实际请求。';
@@ -39275,6 +39999,8 @@ function bindEvents() {
                 return;
             }
             var plan;
+            if (dom.promptViewerPresetLabel) dom.promptViewerPresetLabel.textContent = t('preset_next_request') + ': ' +
+                (getActiveSillyTavernPreset().name || t('settings_st_preset_default_name'));
             if (currentPromptViewerStage === 'second') {
                 var conv = getActiveConv();
                 plan = preparePromptAssembly('second', { firstStageMessage: findLatestMainAssistantMessage(conv) });

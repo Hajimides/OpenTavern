@@ -219,12 +219,12 @@ assert.match(source.slice(saveAllStart, saveStart), /_savesArmed === false && !o
 assert.match(source, /saveAll\(dataToSave, \{ force: true \}\)/);
 assert.match(source, /showUncertainStorageBanner/);
 
-const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)');
-const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data)', lsWriteStart);
+const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes, confirmedEmptyDeletion)');
+const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data, confirmedEmptyDeletion)', lsWriteStart);
 assert.match(source.slice(lsWriteStart, lsWriteEnd), /_localSnapshotHasSubstantialCopy/);
 assert.doesNotMatch(source.slice(lsWriteStart, lsWriteEnd), /removeItem\(STORAGE_KEY\)/);
 
-const persistSource = extractFunction('persistState');
+const persistSource = extractFunction('buildCurrentPersistenceSnapshot') + extractFunction('queueStatePersistence');
 assert.match(persistSource, /preparePersistableSnapshot/);
 assert.match(persistSource, /_savesArmed === false/);
 assert.doesNotMatch(persistSource, /isDangerouslyEmptySnapshot\(dataToSave\)/, 'disarmed persist must skip every snapshot, not only empty ones');

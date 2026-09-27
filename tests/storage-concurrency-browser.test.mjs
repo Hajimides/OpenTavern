@@ -20,7 +20,7 @@ const server = http.createServer((req, res) => {
         return;
     }
     res.writeHead(200, { 'Content-Type': file.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream' });
-    res.end(file.endsWith('/index.html') ? testHtml : fs.readFileSync(file));
+    res.end(path.basename(file) === 'index.html' ? testHtml : fs.readFileSync(file));
 });
 await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
 

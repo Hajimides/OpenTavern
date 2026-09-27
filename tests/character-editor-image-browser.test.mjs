@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -19,7 +20,7 @@ const MIME = {
     '.json': 'application/json; charset=utf-8',
     '.png': 'image/png'
 };
-const coverPath = path.join('/tmp', 'opentavern-editor-cover.png');
+const coverPath = path.join(os.tmpdir(), 'opentavern-editor-cover.png');
 fs.writeFileSync(coverPath, Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64'
