@@ -26,7 +26,7 @@ function extractFunction(name) {
 const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
-    'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'importConversations',
+    'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
     'importConversationExport', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe'
 ];
@@ -403,6 +403,67 @@ async function importText(runtime, text) {
     const runtime = makeRuntime({ state, confirms: [false] });
     await importText(runtime, JSON.stringify(backup()));
     assert.match(runtime.alerts[0], /^restore_done/);
+}
+
+// ------------------------------------------------------------------ overlapping imports run one after another (audit P2)
+function deferredSaves() {
+    const pending = [];
+    return {
+        pending,
+        next: () => new Promise((resolve) => pending.push(resolve))
+    };
+}
+function startImport(runtime, text) {
+    runtime.FileReader = FakeFileReader;
+    runtime.shouldRejectOversizedConversationImport = () => Promise.resolve(false);
+    runtime.looksLikeSillyTavernJsonl = () => false;
+    runtime.sanitizeLoadedSnapshot = () => {};
+    return runtime.importConversations({ name: 'x.json', text });
+}
+async function settle() {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+{
+    // B must not count A's unsaved conversation as "already here" and report success without saving.
+    const state = localState();
+    const saves = deferredSaves();
+    const runtime = makeRuntime({ state, confirms: [false, false], saved: saves.next });
+    const onlyNew = JSON.stringify({ type: 'opentavern-full-export', conversations: [{ id: 'fresh', messages: [] }] });
+    const first = startImport(runtime, onlyNew);
+    const second = startImport(runtime, onlyNew);
+    await settle();
+    assert.equal(runtime.persistCalls, 1, 'the second import waits before planning');
+    assert.deepEqual(runtime.alerts, []);
+    saves.pending[0](false);
+    await settle();
+    assert.equal(runtime.alerts[0], 'restore_failed_not_saved');
+    assert.equal(state.conversations.fresh.messages.length, 0, 'the second import plans against the undone state and adds it again');
+    assert.equal(runtime.persistCalls, 2);
+    saves.pending[1](true);
+    await Promise.all([first, second]);
+    assert.match(runtime.alerts[1], /conversations \+1 =0/);
+    assert.ok(state.conversations.fresh);
+}
+{
+    // Two settings restores that both fail leave the original settings, not the first restore's.
+    const state = localState();
+    const saves = deferredSaves();
+    const runtime = makeRuntime({ state, confirms: [true, false, true, false], saved: saves.next });
+    const a = backup(); a.settings.uiTheme = 'from-A'; delete a.settings.sillyTavernPresetLibrary;
+    const b = backup(); b.settings.uiTheme = 'from-B'; delete b.settings.sillyTavernPresetLibrary;
+    const first = startImport(runtime, JSON.stringify(a));
+    const second = startImport(runtime, JSON.stringify(b));
+    await settle();
+    assert.equal(state.settings.uiTheme, 'from-A');
+    saves.pending[0](false);
+    await settle();
+    assert.equal(runtime.persistCalls, 2, 'B planned and saved only after A was undone');
+    assert.equal(state.settings.uiTheme, 'from-B');
+    saves.pending[1](false);
+    await Promise.all([first, second]);
+    assert.equal(state.settings.uiTheme, 'new-dark', 'both failed: the original settings remain');
+    assert.deepEqual(runtime.alerts, ['restore_failed_not_saved', 'restore_failed_not_saved']);
+    assert.equal(runtime.reloads, 0);
 }
 
 // ------------------------------------------------------------------ the preset library entry accepts large full backups

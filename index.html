@@ -33151,6 +33151,16 @@ async function restoreFullBackup(data) {
     return true;
 }
 
+// Imports run one at a time, from planning through saving, undoing and the preset step. A
+// second import must plan against data the first has either saved or undone, never against
+// changes still waiting to be saved.
+var _importQueue = Promise.resolve();
+function runImportExclusively(task) {
+    var run = _importQueue.then(task, task);
+    _importQueue = run.catch(function() {});
+    return run;
+}
+
 async function importConversations(file) {
     if (!file) return;
     if (await shouldRejectOversizedConversationImport(file)) {
@@ -33170,24 +33180,26 @@ async function importConversations(file) {
         alert(t('import_conv_error'));
         return;
     }
-    try {
-        if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
-            var importedChat = importSillyTavernJsonlText(rawText, file && file.name);
-            alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
-            return;
+    await runImportExclusively(async function() {
+        try {
+            if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
+                var importedChat = importSillyTavernJsonlText(rawText, file && file.name);
+                alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
+                return;
+            }
+            var data = JSON.parse(rawText);
+            rawText = null;
+            if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
+            if (isFullBackupData(data)) {
+                await restoreFullBackup(data);
+                return;
+            }
+            await importConversationExport(data);
+        } catch(e) {
+            console.error('[Import] failed:', e);
+            alert(t('import_conv_error'));
         }
-        var data = JSON.parse(rawText);
-        rawText = null;
-        if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
-        if (isFullBackupData(data)) {
-            await restoreFullBackup(data);
-            return;
-        }
-        await importConversationExport(data);
-    } catch(e) {
-        console.error('[Import] failed:', e);
-        alert(t('import_conv_error'));
-    }
+    });
 }
 
 // 旧格式 (type: opentavern-export)：单个或多个对话的导出。A colliding conversation is added
