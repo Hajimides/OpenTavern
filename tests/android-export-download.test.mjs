@@ -67,15 +67,15 @@ assert.match(downloadJsonSource, /stringifyExportJson\(data\)/);
 assert.match(nativeBridgeSource, /ACTION_CREATE_DOCUMENT/);
 assert.match(nativeBridgeSource, /RELATIVE_PATH/);
 assert.match(nativeBridgeSource, /DIRECTORY_DOWNLOADS \+ "\/OpenTavern"/);
-assert.match(nativeBridgeSource, /exportExecutor\.execute/);
-assert.match(nativeBridgeSource, /runOnUiThread\(\(\) -> callback\.onResult\(result\)\)/);
-assert.match(nativeBridgeSource, /callback\.onResult\(result\);/);
+assert.match(nativeBridgeSource, /saveExecutor\.execute/);
+assert.match(nativeBridgeSource, /transferExecutor\.execute/);
+assert.match(nativeBridgeSource, /main\.post\(\(\) -> reply\.send\(result\)\)/);
 assert.match(nativeBridgeSource, /void finishExport\(/);
-assert.match(nativeBridgeSource, /ResultCallback/);
+assert.match(nativeBridgeSource, /interface Reply/);
 assert.doesNotMatch(nativeBridgeSource, /Intent\.createChooser/);
 assert.doesNotMatch(nativeBridgeSource, /@JavascriptInterface/);
 assert.match(nativeBridgeSource, /IS_PENDING/);
-assert.match(nativeBridgeSource, /resolver\.delete\(item/);
+assert.match(nativeBridgeSource, /deleteDownload\(item\)/);
 
 assert.match(mainActivitySource, /port == 443/);
 assert.match(mainActivitySource, /Native bridge request rejected/);
@@ -85,8 +85,7 @@ assert.match(mainActivitySource, /saveDocumentLauncher/);
 assert.doesNotMatch(mainActivitySource, /addJavascriptInterface/);
 
 assert.match(androidBootstrapSource, /timeoutMsForAction/);
-assert.match(androidBootstrapSource, /5 \* 60 \* 1000/);
-assert.match(androidBootstrapSource, /appendExportChunk[\s\S]*60 \* 1000/);
+assert.match(androidBootstrapSource, /appendExportChunk' \|\| action === 'finishExport'\) return 60 \* 1000/);
 
 function i18n(key) {
     return {

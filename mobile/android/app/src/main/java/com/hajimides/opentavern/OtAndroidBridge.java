@@ -5,14 +5,23 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.widget.Toast;
+
+import androidx.annotation.RequiresApi;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -23,95 +32,153 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.hajimides.opentavern.ExportProtocol.CancelledException;
 import com.hajimides.opentavern.ExportProtocol.SourceReadException;
 import com.hajimides.opentavern.ExportProtocol.TargetWriteException;
+import com.hajimides.opentavern.ExportSession.Outcome;
+import com.hajimides.opentavern.ExportSession.Phase;
 
 /**
- * JS bridge for saving exported files from the WebView.
+ * Process-wide native export service behind the WebView bridge.
  *
  * Android WebView ignores the HTML {@code a[download]} attribute for blob/data URLs,
  * so conversation/character export must go through a native path.
  *
- * Transfer is chunked (base64) to stay under the Binder transaction size limit.
- * The cache file is closed quickly; copying into public storage happens off the UI
- * thread so the JS reply is not blocked by MediaStore or a save-as picker.
+ * Sessions live for the process, not the Activity: a recreated Activity attaches as the
+ * UI host and picks up pending dialogs and picker results, and a reloaded page can ask
+ * for an export's result by id. Chunks are decoded and written on a serial I/O thread;
+ * copies into the save targets run on a second thread and stop between buffers when
+ * cancelled. Every target has a commit point: a cancel before it removes what was
+ * written, a cancel after it cannot undo the save. {@link ExportJournal} records active
+ * targets so a new process can finish or remove what a killed one left behind.
  *
  * Every export action returns a business result: {@code {success:true, ...}} or
- * {@code {success:false, code:"EXPORT_*", ...}}. The bridge-level {@code ok} flag
- * only says whether the call itself ran; see {@link ExportProtocol} for the codes.
+ * {@code {success:false, code:"EXPORT_*", ...}}. The bridge-level {@code ok} flag only
+ * says whether the call itself ran; see {@link ExportProtocol} for the codes.
  */
 public final class OtAndroidBridge {
     private static final String TAG = "OTAndroidBridge";
+    private static OtAndroidBridge instance;
 
-    interface ResultCallback {
-        void onResult(JSONObject result);
+    /** Delivers a result to the page; always called on the UI thread. */
+    interface Reply {
+        void send(JSONObject result);
     }
 
-    interface SaveAsLauncher {
-        void launch(Intent intent);
+    /** The Activity currently able to show dialogs and launch the save-as picker. */
+    interface UiHost {
+        Activity activity();
+
+        void launchSaveAs(Intent intent);
     }
 
-    private final Activity activity;
-    private final SaveAsLauncher saveAsLauncher;
-    private final Map<String, PendingExport> pending = new ConcurrentHashMap<>();
-    private final ExecutorService exportExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "ot-export");
-        thread.setDaemon(true);
-        return thread;
-    });
-    private final Object safLock = new Object();
-    private PendingSaf pendingSaf;
+    private static final class PendingChoice {
+        final ExportSession session;
+        final Outcome failed;
 
-    private static final class PendingExport {
-        final String filename;
-        final String mimeType;
-        final File file;
-        final FileOutputStream out;
-        final long expected;
-        long written;
-
-        PendingExport(String filename, String mimeType, File file, FileOutputStream out, long expected) {
-            this.filename = filename;
-            this.mimeType = mimeType;
-            this.file = file;
-            this.out = out;
-            this.expected = expected;
+        PendingChoice(ExportSession session, Outcome failed) {
+            this.session = session;
+            this.failed = failed;
         }
     }
 
-    private static final class PendingSaf {
-        final File file;
+    private static final class SaveResult {
+        final Uri uri;
         final String filename;
-        final String mimeType;
-        final String fallbackReason;
-        final ResultCallback callback;
 
-        PendingSaf(File file, String filename, String mimeType, String fallbackReason, ResultCallback callback) {
-            this.file = file;
+        SaveResult(Uri uri, String filename) {
+            this.uri = uri;
             this.filename = filename;
-            this.mimeType = mimeType;
-            this.fallbackReason = fallbackReason;
-            this.callback = callback;
         }
     }
 
-    public OtAndroidBridge(Activity activity, SaveAsLauncher saveAsLauncher) {
-        this.activity = activity;
-        this.saveAsLauncher = saveAsLauncher;
+    private final Context app;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final File exportsDir;
+    private final ExportJournal journal;
+    private final Map<String, ExportSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, JSONObject> fallbackTexts = new ConcurrentHashMap<>();
+    private final Map<String, String> fallbackReasons = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, Object>> residues = new ConcurrentHashMap<>();
+    // Begin, append, finish and cancel run here in arrival order, off the UI thread.
+    private final ExecutorService transferExecutor = newSerialExecutor("ot-export-io");
+    // Copies into Downloads, a picked document or the app directory.
+    private final ExecutorService saveExecutor = newSerialExecutor("ot-export-save");
+
+    // UI thread only.
+    private UiHost host;
+    private PendingChoice pendingChoice;
+    private AlertDialog choiceDialog;
+    private ExportSession pendingPicker;
+    private String pickerSessionId;
+
+    static synchronized OtAndroidBridge get(Context context) {
+        if (instance == null) {
+            instance = new OtAndroidBridge(context.getApplicationContext());
+        }
+        return instance;
     }
 
-    public JSONObject getExportCapabilities() {
+    private OtAndroidBridge(Context app) {
+        this.app = app;
+        // Not cacheDir: the system clears caches under storage pressure, even mid-export.
+        this.exportsDir = new File(app.getNoBackupFilesDir(), "exports");
+        this.journal = new ExportJournal(app);
+        // A new process has no live session; settle what a previous one left behind first.
+        transferExecutor.execute(this::recoverAfterRestart);
+    }
+
+    // ------------------------------------------------------------------ UI host
+
+    void attach(UiHost uiHost) {
+        host = uiHost;
+        if (pendingChoice != null) {
+            showPendingChoice();
+        }
+        if (pendingPicker != null) {
+            ExportSession session = pendingPicker;
+            pendingPicker = null;
+            launchPicker(session);
+        }
+        transferExecutor.execute(this::expireIdleTransfers);
+    }
+
+    void detach(UiHost uiHost) {
+        if (host != uiHost) {
+            return;
+        }
+        host = null;
+        if (choiceDialog != null) {
+            // Dismissing is not a decision; the choice is shown again on the next attach.
+            choiceDialog.dismiss();
+            choiceDialog = null;
+        }
+        // The page that was sending these chunks is gone with its WebView.
+        transferExecutor.execute(() -> {
+            for (ExportSession session : sessions.values()) {
+                if (session.phase() == Phase.TRANSFERRING) {
+                    finishSession(session, Phase.CANCELLED,
+                            Outcome.of(ExportProtocol.CANCELLED, "reason", "page_closed"));
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ bridge actions
+
+    JSONObject getExportCapabilities() {
         JSONArray targets = new JSONArray();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             targets.put("downloads");
@@ -126,48 +193,167 @@ public final class OtAndroidBridge {
                 "saveTargets", targets);
     }
 
-    public JSONObject beginExport(String filename, String mimeType, Object expectedBytes) {
+    void beginExport(String filename, String mimeType, Object expectedBytes, Reply reply) {
         // Validate the declared size before touching the disk.
         long expected = ExportProtocol.parseExpectedBytes(expectedBytes);
         if (expected < 0) {
             Log.w(TAG, "export stage=begin rejected: invalid expected size");
-            return outcome(ExportProtocol.INVALID_REQUEST);
+            respond(reply, outcome(ExportProtocol.INVALID_REQUEST));
+            return;
         }
         if (expected > ExportProtocol.MAX_EXPORT_BYTES) {
             Log.w(TAG, "export stage=begin rejected: expected=" + expected
                     + " limit=" + ExportProtocol.MAX_EXPORT_BYTES);
-            return outcome(ExportProtocol.TOO_LARGE,
-                    "expectedBytes", expected, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES);
+            respond(reply, outcome(ExportProtocol.TOO_LARGE,
+                    "expectedBytes", expected, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
+            return;
         }
-        try {
-            String safe = sanitizeFilename(filename);
-            String mime = (mimeType == null || mimeType.trim().isEmpty())
-                    ? "application/octet-stream"
-                    : mimeType.trim();
-
-            File dir = new File(activity.getCacheDir(), "exports");
-            if (!dir.exists() && !dir.mkdirs()) {
-                Log.e(TAG, "export stage=begin cannot create cache dir");
-                return outcome(ExportProtocol.WRITE_FAILED, "stage", "begin");
+        transferExecutor.execute(() -> {
+            expireIdleTransfers();
+            try {
+                if (!exportsDir.exists() && !exportsDir.mkdirs()) {
+                    Log.e(TAG, "export stage=begin cannot create export dir");
+                    respond(reply, outcome(ExportProtocol.WRITE_FAILED, "stage", "begin"));
+                    return;
+                }
+                // Early hint only: the temporary file must fit. Writes and copies still handle ENOSPC.
+                long usable = exportsDir.getUsableSpace();
+                if (!ExportProtocol.hasRoomForTemp(usable, expected)) {
+                    Log.w(TAG, "export stage=begin low space expected=" + expected + " usable=" + usable);
+                    respond(reply, outcome(ExportProtocol.NO_SPACE, "stage", "begin", "evidence", "precheck",
+                            "requiredBytes", expected + ExportProtocol.TEMP_SPACE_MARGIN_BYTES,
+                            "availableBytes", usable));
+                    return;
+                }
+                String safe = sanitizeFilename(filename);
+                String mime = (mimeType == null || mimeType.trim().isEmpty())
+                        ? "application/octet-stream"
+                        : mimeType.trim();
+                String id = "exp_" + UUID.randomUUID().toString().replace("-", "");
+                File file = new File(exportsDir, id + ".part");
+                ExportSession session = new ExportSession(id, safe, mime, file, new FileOutputStream(file),
+                        expected, System.currentTimeMillis());
+                sessions.put(id, session);
+                journal.markActive(id, expected, safe);
+                respond(reply, outcome(null, "exportId", id, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
+            } catch (Exception e) {
+                Log.e(TAG, "export stage=begin failed error=" + e.getClass().getSimpleName(), e);
+                respond(reply, outcome(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
+                        "stage", "begin"));
             }
-
-            // Unique on-disk name to avoid collisions; display name stays as filename.
-            String id = "exp_" + UUID.randomUUID().toString().replace("-", "");
-            File file = new File(dir, id + "_" + safe);
-            FileOutputStream out = new FileOutputStream(file);
-            pending.put(id, new PendingExport(safe, mime, file, out, expected));
-            return outcome(null, "exportId", id, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES);
-        } catch (Exception e) {
-            Log.e(TAG, "export stage=begin failed error=" + e.getClass().getSimpleName(), e);
-            return outcome(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
-                    "stage", "begin");
-        }
+        });
     }
 
-    public JSONObject appendExportChunk(String exportId, String base64Chunk) {
-        PendingExport pe = pending.get(exportId);
-        if (pe == null) {
-            return outcome(ExportProtocol.SESSION_MISSING);
+    void appendExportChunk(String exportId, String base64Chunk, Object offset, Reply reply) {
+        transferExecutor.execute(() -> respond(reply, toJson(append(exportId, base64Chunk, offset))));
+    }
+
+    void finishExport(String exportId, JSONObject fallbackText, Reply reply) {
+        transferExecutor.execute(() -> {
+            ExportSession session = sessions.get(exportId);
+            FileOutputStream out = session == null ? null : session.transferStream();
+            if (out == null) {
+                respond(reply, toJson(notTransferring(exportId, session)));
+                return;
+            }
+            try {
+                out.flush();
+                session.takeStream();
+                out.close();
+            } catch (IOException e) {
+                boolean noSpace = ExportProtocol.isNoSpace(e);
+                Log.e(TAG, "export stage=finish id=" + exportId + " close failed noSpace=" + noSpace
+                        + " error=" + e.getClass().getSimpleName());
+                respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(
+                        noSpace ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED, "stage", "transfer"))));
+                return;
+            }
+            if (session.written() != session.expected) {
+                Log.w(TAG, "export stage=finish id=" + exportId + " size mismatch written=" + session.written()
+                        + " expected=" + session.expected);
+                respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SIZE_MISMATCH,
+                        "writtenBytes", session.written(), "expectedBytes", session.expected))));
+                return;
+            }
+            if (!session.moveTo(Phase.SAVING)) {
+                respond(reply, status(exportId));
+                return;
+            }
+            if (fallbackText != null) {
+                fallbackTexts.put(exportId, fallbackText);
+            }
+            // The save continues in the background; the page follows it with getExportStatus.
+            respond(reply, outcome(null, "state", "active", "phase", "saving"));
+            saveExecutor.execute(() -> runSave(session));
+        });
+    }
+
+    JSONObject getExportStatus(String exportId) {
+        return status(exportId);
+    }
+
+    void cancelExport(String exportId, Reply reply) {
+        transferExecutor.execute(() -> {
+            ExportSession session = sessions.get(exportId);
+            if (session == null) {
+                respond(reply, status(exportId));
+                return;
+            }
+            ExportSession.CancelDecision decision = session.requestCancel();
+            Log.i(TAG, "export id=" + exportId + " cancel=" + decision + " phase=" + session.phase());
+            if (decision == ExportSession.CancelDecision.NOW) {
+                if (session.phase() == Phase.TRANSFERRING) {
+                    finishCancelled(session, "transfer");
+                } else {
+                    // A dialog or the picker is waiting: UI state belongs to the main thread.
+                    main.post(() -> {
+                        cancelWaiting(session);
+                        reply.send(status(exportId));
+                    });
+                    return;
+                }
+            }
+            // DEFERRED: the save task notices at its next buffer and removes its target.
+            respond(reply, status(exportId));
+        });
+    }
+
+    public void onSaveDocumentResult(int resultCode, Intent data) {
+        String id = pickerSessionId;
+        pickerSessionId = null;
+        Uri uri = resultCode == Activity.RESULT_OK && data != null ? data.getData() : null;
+        ExportSession session = id == null ? null : sessions.get(id);
+        if (session == null || session.phase() != Phase.AWAITING_PICKER) {
+            // A late result for a cancelled or finished export, or one from a previous process.
+            // ACTION_CREATE_DOCUMENT always creates a new empty document, so it is ours to remove.
+            if (uri != null) {
+                Log.w(TAG, "export stage=save discarding late picker result for id=" + id);
+                saveExecutor.execute(() -> deleteDocument(uri));
+            }
+            return;
+        }
+        if (uri == null) {
+            finishCancelled(session, "save");
+            return;
+        }
+        saveExecutor.execute(() -> copyToDocument(session, uri));
+    }
+
+    // ------------------------------------------------------------------ transfer
+
+    private Outcome append(String exportId, String base64Chunk, Object offsetValue) {
+        ExportSession session = sessions.get(exportId);
+        FileOutputStream out = session == null ? null : session.transferStream();
+        if (out == null) {
+            return notTransferring(exportId, session);
+        }
+        long written = session.written();
+        long offset = ExportProtocol.parseExpectedBytes(offsetValue);
+        if (!ExportProtocol.isNextChunk(offset, written)) {
+            // A repeated or reordered chunk must never be written twice.
+            Log.w(TAG, "export stage=append id=" + exportId + " offset=" + offset + " written=" + written);
+            return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.INVALID_CHUNK,
+                    "reason", "offset", "writtenBytes", written));
         }
         byte[] chunk;
         try {
@@ -175,174 +361,192 @@ public final class OtAndroidBridge {
         } catch (IllegalArgumentException e) {
             chunk = new byte[0];
         }
-        synchronized (pe) {
-            if (chunk.length == 0) {
-                Log.w(TAG, "export stage=append id=" + exportId + " invalid chunk written=" + pe.written);
-                discard(exportId, pe);
-                return outcome(ExportProtocol.INVALID_CHUNK, "writtenBytes", pe.written);
-            }
-            String limitError = ExportProtocol.checkAppend(pe.written, chunk.length, pe.expected);
-            if (limitError != null) {
-                Log.w(TAG, "export stage=append id=" + exportId + " " + limitError + " written=" + pe.written
-                        + " chunk=" + chunk.length + " expected=" + pe.expected);
-                discard(exportId, pe);
-                return ExportProtocol.TOO_LARGE.equals(limitError)
-                        ? outcome(limitError, "writtenBytes", pe.written, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES)
-                        : outcome(limitError, "writtenBytes", pe.written, "expectedBytes", pe.expected);
-            }
-            try {
-                pe.out.write(chunk);
-            } catch (IOException e) {
-                boolean noSpace = ExportProtocol.isNoSpace(e);
-                Log.e(TAG, "export stage=append id=" + exportId + " write failed written=" + pe.written
-                        + " noSpace=" + noSpace + " error=" + e.getClass().getSimpleName());
-                discard(exportId, pe);
-                return outcome(noSpace ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
-                        "stage", "transfer", "writtenBytes", pe.written);
-            }
-            // Count bytes only once they are actually written.
-            pe.written += chunk.length;
-            return outcome(null, "writtenBytes", pe.written);
+        if (chunk.length == 0) {
+            Log.w(TAG, "export stage=append id=" + exportId + " invalid chunk written=" + written);
+            return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.INVALID_CHUNK,
+                    "writtenBytes", written));
         }
-    }
-
-    public void finishExport(String exportId, JSONObject fallbackText, ResultCallback callback) {
-        if (callback == null) {
-            cancelExport(exportId);
-            return;
-        }
-        PendingExport pe = pending.remove(exportId);
-        if (pe == null) {
-            reply(callback, outcome(ExportProtocol.SESSION_MISSING));
-            return;
+        String limitError = ExportProtocol.checkAppend(written, chunk.length, session.expected);
+        if (limitError != null) {
+            Log.w(TAG, "export stage=append id=" + exportId + " " + limitError + " written=" + written
+                    + " chunk=" + chunk.length + " expected=" + session.expected);
+            return finishSession(session, Phase.FAILED, ExportProtocol.TOO_LARGE.equals(limitError)
+                    ? Outcome.of(limitError, "writtenBytes", written, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES)
+                    : Outcome.of(limitError, "writtenBytes", written, "expectedBytes", session.expected));
         }
         try {
-            synchronized (pe) {
-                pe.out.flush();
-                pe.out.close();
+            out.write(chunk);
+        } catch (IOException e) {
+            boolean noSpace = ExportProtocol.isNoSpace(e);
+            Log.e(TAG, "export stage=append id=" + exportId + " write failed written=" + written
+                    + " noSpace=" + noSpace + " error=" + e.getClass().getSimpleName());
+            return finishSession(session, Phase.FAILED, Outcome.of(
+                    noSpace ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
+                    "stage", "transfer", "writtenBytes", written));
+        }
+        // Count bytes only once they are actually written.
+        session.recordWrite(chunk.length, System.currentTimeMillis());
+        return Outcome.of(null, "writtenBytes", session.written());
+    }
+
+    private Outcome notTransferring(String exportId, ExportSession session) {
+        if (session != null && session.phase().isTerminal() && session.outcome() != null) {
+            return session.outcome();
+        }
+        return Outcome.of(ExportProtocol.SESSION_MISSING);
+    }
+
+    private void expireIdleTransfers() {
+        long now = System.currentTimeMillis();
+        for (ExportSession session : sessions.values()) {
+            if (session.isIdleTransfer(now)) {
+                Log.w(TAG, "export id=" + session.id + " transfer expired written=" + session.written());
+                finishSession(session, Phase.FAILED,
+                        Outcome.of(ExportProtocol.SESSION_MISSING, "reason", "expired"));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ save
+
+    private void runSave(ExportSession session) {
+        if (session.isCancelRequested()) {
+            finishCancelled(session, "save");
+            return;
+        }
+        SaveResult saved;
+        try {
+            saved = saveToPublicDownloads(session);
+        } catch (CancelledException e) {
+            finishCancelled(session, "save");
+            return;
+        } catch (Exception e) {
+            Outcome failed = saveFailure("downloads", e);
+            Log.w(TAG, "export stage=save id=" + session.id + " target=downloads failed code=" + failed.code
+                    + " error=" + e.getClass().getSimpleName());
+            if (e instanceof SourceReadException || !session.moveTo(Phase.AWAITING_CHOICE)) {
+                if (session.isCancelRequested()) {
+                    finishCancelled(session, "save");
+                } else {
+                    finishSession(session, Phase.FAILED, failed);
+                }
+                return;
+            }
+            main.post(() -> offerChoice(session, failed));
+            return;
+        }
+        if (saved == null) {
+            // No MediaStore Downloads before Android 10: the picker is the primary target, not a fallback.
+            main.post(() -> requestPicker(session, null));
+            return;
+        }
+        complete(session, "downloads", saved.filename);
+    }
+
+    /** Returns null before Android 10, where MediaStore Downloads does not exist. */
+    private SaveResult saveToPublicDownloads(ExportSession session) throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return null;
+        }
+        String displayName = uniqueExportFilename(session.filename);
+        String[] paths = new String[] {
+                Environment.DIRECTORY_DOWNLOADS + "/OpenTavern",
+                Environment.DIRECTORY_DOWNLOADS
+        };
+        String primaryMime = session.mimeType.isEmpty() ? "application/json" : session.mimeType;
+        String[] mimes = new String[] { primaryMime, "application/octet-stream" };
+        ContentResolver resolver = app.getContentResolver();
+        Exception last = null;
+        for (String relativePath : paths) {
+            for (String tryMime : mimes) {
+                Uri item;
+                try {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, tryMime);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+                    item = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (item == null) {
+                        throw new Exception("MediaStore insert failed");
+                    }
+                } catch (Exception e) {
+                    if (!ExportProtocol.canRetryDownloadTarget(e)) {
+                        throw e;
+                    }
+                    // Only a rejected insert depends on the path or MIME type.
+                    last = e;
+                    Log.w(TAG, "MediaStore insert failed path=" + relativePath + " mime=" + tryMime + ": " + e.getMessage());
+                    continue;
+                }
+                writeDownload(session, item, displayName);
+                return new SaveResult(item, displayName);
+            }
+        }
+        throw last != null ? last : new IOException("MediaStore save failed");
+    }
+
+    /** Copies into a pending Downloads entry and publishes it; the publish is the commit point. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private void writeDownload(ExportSession session, Uri item, String displayName) throws Exception {
+        ContentResolver resolver = app.getContentResolver();
+        journal.setTarget(session.id, target("downloads", item.toString(), null));
+        try {
+            try (FileInputStream in = openSource(session.file);
+                 OutputStream os = resolver.openOutputStream(item)) {
+                if (os == null) {
+                    throw new IOException("openOutputStream failed");
+                }
+                long copied = copyStream(in, os, session);
+                if (copied != session.expected) {
+                    throw new IOException("copied " + copied + " of " + session.expected + " bytes");
+                }
+            }
+            if (!session.beginCommit()) {
+                throw new CancelledException();
+            }
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            int rows = resolver.update(item, values, null, null);
+            if (rows != 1) {
+                throw new IOException("MediaStore publish updated " + rows + " rows");
             }
         } catch (Exception e) {
-            boolean noSpace = ExportProtocol.isNoSpace(e);
-            Log.e(TAG, "export stage=finish id=" + exportId + " close failed noSpace=" + noSpace
-                    + " error=" + e.getClass().getSimpleName());
-            deleteQuietly(pe.file);
-            reply(callback, outcome(noSpace ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
-                    "stage", "transfer"));
-            return;
-        }
-        if (pe.written != pe.expected) {
-            Log.w(TAG, "export stage=finish id=" + exportId + " size mismatch written=" + pe.written
-                    + " expected=" + pe.expected);
-            deleteQuietly(pe.file);
-            reply(callback, outcome(ExportProtocol.SIZE_MISMATCH,
-                    "writtenBytes", pe.written, "expectedBytes", pe.expected));
-            return;
-        }
-
-        final File file = pe.file;
-        final String filename = pe.filename;
-        final String mime = pe.mimeType;
-
-        exportExecutor.execute(() -> {
-            SaveResult saved = null;
-            Exception failure = null;
-            try {
-                saved = saveToPublicDownloads(filename, file, mime);
-            } catch (Exception e) {
-                failure = e;
+            if (deleteDownload(item)) {
+                journal.clearTarget(session.id);
+            } else {
+                markResidue(session, "downloads", displayName);
             }
-            if (saved != null) {
-                deleteQuietly(file);
-                notifySuccess(callback, "downloads", saved.filename, null);
-                return;
-            }
-            if (failure == null) {
-                // No MediaStore Downloads before Android 10: the picker is the primary target, not a fallback.
-                activity.runOnUiThread(() -> launchSaveAs(file, filename, mime, null, callback));
-                return;
-            }
-            final JSONObject failed = saveFailure("downloads", failure);
-            Log.w(TAG, "export stage=save target=downloads failed code=" + failed.optString("code")
-                    + " error=" + failure.getClass().getSimpleName());
-            if (failure instanceof SourceReadException) {
-                deleteQuietly(file);
-                reply(callback, failed);
-                return;
-            }
-            activity.runOnUiThread(() -> confirmSaveAsFallback(file, filename, mime, failed, fallbackText, callback));
-        });
-    }
-
-    public void cancelExport(String exportId) {
-        PendingExport pe = pending.remove(exportId);
-        if (pe != null) {
-            closeAndDelete(pe);
+            throw e instanceof SourceReadException || e instanceof CancelledException ? e : new TargetWriteException(e);
         }
-    }
-
-    public void onSaveDocumentResult(int resultCode, Intent data) {
-        final PendingSaf saf;
-        synchronized (safLock) {
-            saf = pendingSaf;
-            pendingSaf = null;
-        }
-        if (saf == null) {
-            return;
-        }
-        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-            deleteQuietly(saf.file);
-            reply(saf.callback, outcome(ExportProtocol.CANCELLED));
-            return;
-        }
-
-        final Uri dest = data.getData();
-        exportExecutor.execute(() -> {
-            try {
-                copyToUri(dest, saf.file);
-                deleteQuietly(saf.file);
-                notifySuccess(saf.callback, "saf", saf.filename, saf.fallbackReason);
-            } catch (Exception e) {
-                Log.e(TAG, "SAF write failed", e);
-                deleteQuietly(saf.file);
-                reply(saf.callback, saveFailure("saf", e));
-            }
-        });
-    }
-
-    public void shutdown() {
-        exportExecutor.shutdownNow();
     }
 
     /**
      * Downloads could not take the file. Explain why and let the user decide whether to
      * pick another location; never switch to the save-as picker silently.
      */
-    private void confirmSaveAsFallback(File file, String filename, String mime, JSONObject failed,
-                                       JSONObject text, ResultCallback callback) {
-        boolean noSpace = ExportProtocol.NO_SPACE.equals(failed.optString("code"));
-        AtomicBoolean settled = new AtomicBoolean(false);
-        // The user saw why Downloads failed and chose not to save elsewhere: that is a cancel.
-        // The original failure stays available for diagnostics.
-        Runnable cancel = () -> {
-            if (settled.compareAndSet(false, true)) {
-                deleteQuietly(file);
-                reply(callback, outcome(ExportProtocol.CANCELLED,
-                        "stage", "save", "declinedFallback", failed.optString("code")));
-            }
-        };
-        // No dialog could be shown, so the user never decided: report the Downloads failure itself.
-        Runnable fail = () -> {
-            if (settled.compareAndSet(false, true)) {
-                deleteQuietly(file);
-                reply(callback, failed);
-            }
-        };
-        if (activity.isFinishing() || activity.isDestroyed()) {
-            fail.run();
+    private void offerChoice(ExportSession session, Outcome failed) {
+        if (session.phase() != Phase.AWAITING_CHOICE) {
             return;
         }
+        pendingChoice = new PendingChoice(session, failed);
+        showPendingChoice();
+    }
+
+    private void showPendingChoice() {
+        PendingChoice choice = pendingChoice;
+        Activity activity = host == null ? null : host.activity();
+        if (choice == null || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            // Shown again when an Activity attaches.
+            return;
+        }
+        if (choiceDialog != null) {
+            choiceDialog.dismiss();
+        }
+        boolean noSpace = ExportProtocol.NO_SPACE.equals(choice.failed.code);
+        JSONObject text = fallbackTexts.get(choice.session.id);
         try {
-            new AlertDialog.Builder(activity)
+            choiceDialog = new AlertDialog.Builder(activity)
                     .setTitle(uiText(text, "title", "Could not save to Downloads"))
                     .setMessage(noSpace
                             ? uiText(text, "noSpaceMessage",
@@ -350,114 +554,435 @@ public final class OtAndroidBridge {
                             : uiText(text, "downloadsFailedMessage",
                                     "The backup could not be saved to Downloads. Choose another location to save it, or cancel."))
                     .setPositiveButton(uiText(text, "chooseLabel", "Choose location"), (dialog, which) -> {
-                        if (settled.compareAndSet(false, true)) {
-                            launchSaveAs(file, filename, mime, noSpace ? "no_space" : "downloads_failed", callback);
+                        if (settleChoice(choice)) {
+                            requestPicker(choice.session, noSpace ? "no_space" : "downloads_failed");
                         }
                     })
-                    .setNegativeButton(uiText(text, "cancelLabel", "Cancel"), (dialog, which) -> cancel.run())
-                    .setOnCancelListener(dialog -> cancel.run())
+                    .setNegativeButton(uiText(text, "cancelLabel", "Cancel"), (dialog, which) -> declineChoice(choice))
+                    .setOnCancelListener(dialog -> declineChoice(choice))
                     .show();
         } catch (Exception e) {
+            // No dialog means the user never decided: report the Downloads failure itself.
             Log.e(TAG, "export stage=save fallback dialog failed error=" + e.getClass().getSimpleName());
-            fail.run();
+            if (settleChoice(choice)) {
+                finishSession(choice.session, Phase.FAILED, choice.failed);
+            }
         }
     }
 
-    private void launchSaveAs(File file, String filename, String mime, String fallbackReason, ResultCallback callback) {
-        synchronized (safLock) {
-            if (pendingSaf != null) {
-                deleteQuietly(file);
-                reply(callback, outcome(ExportProtocol.SAVE_BUSY));
-                return;
-            }
-            pendingSaf = new PendingSaf(file, filename, mime, fallbackReason, callback);
+    private boolean settleChoice(PendingChoice choice) {
+        if (pendingChoice != choice) {
+            return false;
         }
+        pendingChoice = null;
+        choiceDialog = null;
+        return true;
+    }
 
+    // The user saw why Downloads failed and chose not to save elsewhere: that is a cancel.
+    private void declineChoice(PendingChoice choice) {
+        if (settleChoice(choice)) {
+            finishSession(choice.session, Phase.CANCELLED, Outcome.of(ExportProtocol.CANCELLED,
+                    "stage", "save", "declinedFallback", choice.failed.code));
+        }
+    }
+
+    private void requestPicker(ExportSession session, String fallbackReason) {
+        if (fallbackReason != null) {
+            fallbackReasons.put(session.id, fallbackReason);
+        }
+        if (!session.moveTo(Phase.AWAITING_PICKER)) {
+            if (!session.phase().isTerminal()) {
+                finishCancelled(session, "save");
+            }
+            return;
+        }
+        if (host == null) {
+            pendingPicker = session;
+            return;
+        }
+        launchPicker(session);
+    }
+
+    private void launchPicker(ExportSession session) {
+        if (session.phase() != Phase.AWAITING_PICKER) {
+            return;
+        }
+        if (pickerSessionId != null) {
+            finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SAVE_BUSY));
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType((mime == null || mime.trim().isEmpty()) ? "application/json" : mime);
-        intent.putExtra(Intent.EXTRA_TITLE, filename);
+        intent.setType(session.mimeType.isEmpty() ? "application/json" : session.mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, session.filename);
+        pickerSessionId = session.id;
         try {
-            saveAsLauncher.launch(intent);
+            host.launchSaveAs(intent);
         } catch (ActivityNotFoundException e) {
             Log.w(TAG, "ACTION_CREATE_DOCUMENT unavailable", e);
-            synchronized (safLock) {
-                pendingSaf = null;
-            }
-            exportExecutor.execute(() -> saveToAppDirAndNotify(file, filename, callback));
+            pickerSessionId = null;
+            fallbackReasons.put(session.id, "picker_unavailable");
+            saveExecutor.execute(() -> saveToAppDir(session));
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch save-as picker", e);
-            synchronized (safLock) {
-                pendingSaf = null;
-            }
-            deleteQuietly(file);
-            reply(callback, outcome(ExportProtocol.SAVE_FAILED,
+            pickerSessionId = null;
+            finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SAVE_FAILED,
                     "stage", "save", "target", "saf", "reason", "picker_failed"));
         }
     }
 
-    private void saveToAppDirAndNotify(File source, String filename, ResultCallback callback) {
+    private void cancelWaiting(ExportSession session) {
+        if (pendingChoice != null && pendingChoice.session == session) {
+            pendingChoice = null;
+            if (choiceDialog != null) {
+                choiceDialog.dismiss();
+                choiceDialog = null;
+            }
+        }
+        if (pendingPicker == session) {
+            pendingPicker = null;
+        }
+        // An open picker stays open; its late result is discarded in onSaveDocumentResult.
+        finishCancelled(session, "save");
+    }
+
+    /** The picker created this document for the export; the verified close is the commit point. */
+    private void copyToDocument(ExportSession session, Uri uri) {
+        if (!session.moveTo(Phase.COPYING)) {
+            deleteDocument(uri);
+            if (!session.phase().isTerminal()) {
+                finishCancelled(session, "save");
+            }
+            return;
+        }
+        journal.setTarget(session.id, target("saf", uri.toString(), null));
         try {
-            File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            try (FileInputStream in = openSource(session.file);
+                 OutputStream os = openForOverwrite(uri)) {
+                long copied = copyStream(in, os, session);
+                if (copied != session.expected) {
+                    throw new IOException("copied " + copied + " of " + session.expected + " bytes");
+                }
+            }
+            long length = documentLength(uri);
+            if (length != session.expected) {
+                throw new IOException("saved document has " + length + " of " + session.expected + " bytes");
+            }
+            if (!session.beginCommit()) {
+                throw new CancelledException();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "export stage=save id=" + session.id + " target=saf failed error=" + e.getClass().getSimpleName());
+            if (deleteDocument(uri)) {
+                journal.clearTarget(session.id);
+            } else {
+                markResidue(session, "saf", session.filename);
+            }
+            if (e instanceof CancelledException) {
+                finishCancelled(session, "save");
+            } else {
+                finishSession(session, Phase.FAILED, saveFailure("saf", e));
+            }
+            return;
+        }
+        complete(session, "saf", session.filename);
+    }
+
+    /** Writes a ".partial" file and renames it; the rename is the commit point. */
+    private void saveToAppDir(ExportSession session) {
+        if (!session.moveTo(Phase.COPYING)) {
+            if (!session.phase().isTerminal()) {
+                finishCancelled(session, "save");
+            }
+            return;
+        }
+        File partial = null;
+        File dest = null;
+        boolean renamed = false;
+        try {
+            File dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
             if (dir == null) {
-                dir = new File(activity.getFilesDir(), "downloads");
+                dir = new File(app.getFilesDir(), "downloads");
             }
             if (!dir.exists() && !dir.mkdirs()) {
-                throw new Exception("Cannot create app downloads dir");
+                throw new IOException("Cannot create app downloads dir");
             }
-            File dest = new File(dir, uniqueExportFilename(filename));
-            copyFile(source, dest);
-            deleteQuietly(source);
-            notifySuccess(callback, "app", dest.getName(), "picker_unavailable");
+            dest = unusedFile(dir, uniqueExportFilename(session.filename));
+            partial = new File(dir, dest.getName() + ".partial");
+            journal.setTarget(session.id, target("app", partial.getPath(), dest.getPath()));
+            try (FileInputStream in = openSource(session.file);
+                 FileOutputStream out = new FileOutputStream(partial)) {
+                long copied = copyStream(in, out, session);
+                if (copied != session.expected) {
+                    throw new IOException("copied " + copied + " of " + session.expected + " bytes");
+                }
+            }
+            if (partial.length() != session.expected) {
+                throw new IOException("partial file has " + partial.length() + " bytes");
+            }
+            if (!session.beginCommit()) {
+                throw new CancelledException();
+            }
+            // Never replace an existing file.
+            if (dest.exists() || !partial.renameTo(dest)) {
+                throw new IOException("rename failed");
+            }
+            renamed = true;
+            if (dest.length() != session.expected) {
+                throw new IOException("saved file has " + dest.length() + " bytes");
+            }
         } catch (Exception e) {
             Log.e(TAG, "App-dir export failed", e);
-            deleteQuietly(source);
-            reply(callback, saveFailure("app", e));
+            boolean cleaned = deleteIfExists(partial) && (!renamed || deleteIfExists(dest));
+            if (cleaned) {
+                journal.clearTarget(session.id);
+            } else {
+                markResidue(session, "app", dest != null ? dest.getName() : session.filename);
+            }
+            if (e instanceof CancelledException) {
+                finishCancelled(session, "save");
+            } else {
+                finishSession(session, Phase.FAILED, saveFailure("app", e));
+            }
+            return;
+        }
+        complete(session, "app", dest.getName());
+    }
+
+    private void complete(ExportSession session, String where, String filename) {
+        Outcome done = finishSession(session, Phase.COMPLETED, Outcome.of(null,
+                "where", where, "filename", filename, "fallbackReason", fallbackReasons.get(session.id)));
+        if (done.isSuccess()) {
+            main.post(() -> Toast.makeText(app, "Saved: " + filename, Toast.LENGTH_LONG).show());
         }
     }
 
-    private void notifySuccess(ResultCallback callback, String where, String filename, String fallbackReason) {
-        JSONObject result = outcome(null, "where", where, "filename", filename, "fallbackReason", fallbackReason);
-        activity.runOnUiThread(() -> {
-            Toast.makeText(activity, "Saved: " + filename, Toast.LENGTH_LONG).show();
-            callback.onResult(result);
-        });
+    private void finishCancelled(ExportSession session, String stage) {
+        finishSession(session, Phase.CANCELLED, Outcome.of(ExportProtocol.CANCELLED, "stage", stage));
     }
 
-    private void reply(ResultCallback callback, JSONObject result) {
-        activity.runOnUiThread(() -> callback.onResult(result));
+    /**
+     * Records the single terminal state, removes the temporary file and journals the
+     * result. Returns the outcome the session actually ended with.
+     */
+    private Outcome finishSession(ExportSession session, Phase terminal, Outcome result) {
+        Map<String, Object> residue = residues.remove(session.id);
+        Outcome outcome = residue == null ? result : result.with("residue", residue);
+        if (!session.finish(terminal, outcome)) {
+            return session.outcome() != null ? session.outcome() : outcome;
+        }
+        closeQuietly(session.takeStream());
+        deleteQuietly(session.file);
+        sessions.remove(session.id, session);
+        fallbackTexts.remove(session.id);
+        fallbackReasons.remove(session.id);
+        journal.markTerminal(session.id, journalState(terminal), toJson(outcome));
+        Log.i(TAG, "export id=" + session.id + " finished state=" + terminal
+                + (outcome.code != null ? " code=" + outcome.code : ""));
+        return outcome;
     }
 
-    private void discard(String exportId, PendingExport pe) {
-        pending.remove(exportId, pe);
-        closeAndDelete(pe);
+    private void markResidue(ExportSession session, String target, String filename) {
+        Map<String, Object> residue = new LinkedHashMap<>();
+        residue.put("target", target);
+        residue.put("filename", filename);
+        residues.put(session.id, residue);
     }
 
-    private static JSONObject saveFailure(String target, Exception e) {
+    // ------------------------------------------------------------------ restart recovery
+
+    private void recoverAfterRestart() {
+        for (JSONObject record : journal.activeRecords()) {
+            String id = record.optString("id");
+            Outcome result = recoverTarget(record);
+            journal.markTerminal(id, result.isSuccess() ? ExportJournal.COMPLETED : ExportJournal.FAILED, toJson(result));
+            Log.i(TAG, "export id=" + id + " recovered after restart code=" + result.code);
+        }
+        // No session of this process exists yet, so every temporary file is left over.
+        deleteChildren(exportsDir);
+        deleteChildren(new File(app.getCacheDir(), "exports"));
+    }
+
+    /**
+     * Decides from the target itself whether an export interrupted by process death had
+     * already been saved, and removes it otherwise.
+     */
+    private Outcome recoverTarget(JSONObject record) {
+        JSONObject target = record.optJSONObject("target");
+        if (target == null) {
+            return Outcome.of(ExportProtocol.INTERRUPTED);
+        }
+        long expected = record.optLong("expected", -1);
+        String kind = target.optString("kind");
+        String location = target.optString("location");
+        String filename = record.optString("filename");
+        boolean cleaned;
+        try {
+            if ("downloads".equals(kind) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Uri uri = Uri.parse(location);
+                String published = publishedDownloadName(uri, expected);
+                if (published != null) {
+                    return Outcome.of(null, "where", "downloads", "filename", published, "recovered", true);
+                }
+                cleaned = deleteDownload(uri);
+            } else if ("saf".equals(kind)) {
+                Uri uri = Uri.parse(location);
+                long length;
+                try {
+                    length = documentLength(uri);
+                } catch (FileNotFoundException gone) {
+                    return Outcome.of(ExportProtocol.INTERRUPTED);
+                }
+                if (length == expected) {
+                    return Outcome.of(null, "where", "saf", "filename", filename, "recovered", true);
+                }
+                cleaned = deleteDocument(uri);
+            } else if ("app".equals(kind)) {
+                File partial = new File(location);
+                File dest = new File(target.optString("finalPath"));
+                if (!partial.exists() && dest.exists() && dest.length() == expected) {
+                    return Outcome.of(null, "where", "app", "filename", dest.getName(), "recovered", true);
+                }
+                cleaned = deleteIfExists(partial);
+            } else {
+                cleaned = false;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "export recovery failed kind=" + kind + " error=" + e.getClass().getSimpleName());
+            cleaned = false;
+        }
+        Outcome interrupted = Outcome.of(ExportProtocol.INTERRUPTED);
+        if (cleaned) {
+            return interrupted;
+        }
+        Map<String, Object> residue = new LinkedHashMap<>();
+        residue.put("target", kind);
+        residue.put("filename", filename);
+        return interrupted.with("residue", residue);
+    }
+
+    /** The display name of a published Downloads entry of the expected size, else null. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private String publishedDownloadName(Uri uri, long expected) {
+        String[] projection = new String[] {
+                MediaStore.MediaColumns.IS_PENDING,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DISPLAY_NAME
+        };
+        ContentResolver resolver = app.getContentResolver();
+        Cursor cursor;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bundle args = new Bundle();
+            args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            cursor = resolver.query(uri, projection, args, null);
+        } else {
+            //noinspection deprecation
+            cursor = resolver.query(MediaStore.setIncludePending(uri), projection, null, null, null);
+        }
+        if (cursor == null) {
+            return null;
+        }
+        try {
+            if (!cursor.moveToFirst() || cursor.getInt(0) != 0 || cursor.getLong(1) != expected) {
+                return null;
+            }
+            return cursor.getString(2);
+        } finally {
+            cursor.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ status
+
+    private JSONObject status(String exportId) {
+        ExportSession session = sessions.get(exportId);
+        if (session != null) {
+            Phase phase = session.phase();
+            if (!phase.isTerminal()) {
+                return json("state", "active", "phase", phase.name().toLowerCase(Locale.US));
+            }
+            return json("state", journalState(phase), "result", toJson(session.outcome()));
+        }
+        JSONObject record = journal.find(exportId);
+        if (record == null) {
+            return json("state", "unknown");
+        }
+        String state = record.optString("state");
+        if (ExportJournal.ACTIVE.equals(state)) {
+            // Left by a previous process; settled by recoverAfterRestart shortly.
+            return json("state", "active", "phase", "recovering");
+        }
+        return json("state", state, "result", record.optJSONObject("result"));
+    }
+
+    private static String journalState(Phase terminal) {
+        if (terminal == Phase.COMPLETED) {
+            return ExportJournal.COMPLETED;
+        }
+        return terminal == Phase.CANCELLED ? ExportJournal.CANCELLED : ExportJournal.FAILED;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private void respond(Reply reply, JSONObject result) {
+        main.post(() -> reply.send(result));
+    }
+
+    private static Outcome saveFailure(String target, Exception e) {
         if (e instanceof SourceReadException) {
-            return outcome(ExportProtocol.SAVE_FAILED, "stage", "save", "target", target, "reason", "source");
+            return Outcome.of(ExportProtocol.SAVE_FAILED, "stage", "save", "target", target, "reason", "source");
         }
-        return outcome(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.SAVE_FAILED,
+        return Outcome.of(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.SAVE_FAILED,
                 "stage", "save", "target", target);
     }
 
-    /** Business result: {success:true, ...fields} or {success:false, code, ...fields}. */
     private static JSONObject outcome(String errorCode, Object... fields) {
+        return toJson(Outcome.of(errorCode, fields));
+    }
+
+    private static JSONObject toJson(Outcome outcome) {
         JSONObject result = new JSONObject();
         try {
-            result.put("success", errorCode == null);
-            if (errorCode != null) {
-                result.put("code", errorCode);
+            result.put("success", outcome.isSuccess());
+            if (outcome.code != null) {
+                result.put("code", outcome.code);
             }
-            for (int i = 0; i + 1 < fields.length; i += 2) {
-                // A null value leaves the field out.
-                result.put((String) fields[i], fields[i + 1]);
+            for (Map.Entry<String, Object> field : outcome.fields.entrySet()) {
+                result.put(field.getKey(), toJsonValue(field.getValue()));
             }
         } catch (JSONException e) {
-            // Keys are literals and values are strings, integers, booleans or arrays.
+            // Keys are literals and values are strings, integers, booleans, maps or arrays.
             Log.e(TAG, "Failed to build export result", e);
         }
         return result;
+    }
+
+    private static Object toJsonValue(Object value) throws JSONException {
+        if (!(value instanceof Map)) {
+            return value;
+        }
+        JSONObject object = new JSONObject();
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            object.put(String.valueOf(entry.getKey()), toJsonValue(entry.getValue()));
+        }
+        return object;
+    }
+
+    private static JSONObject json(Object... keyValues) {
+        JSONObject object = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < keyValues.length; i += 2) {
+                object.put((String) keyValues[i], keyValues[i + 1]);
+            }
+        } catch (JSONException e) {
+            Log.e(TAG, "Failed to build export status", e);
+        }
+        return object;
+    }
+
+    private static JSONObject target(String kind, String location, String finalPath) {
+        return json("kind", kind, "location", location, "finalPath", finalPath);
     }
 
     private static String uiText(JSONObject text, String key, String fallback) {
@@ -465,94 +990,68 @@ public final class OtAndroidBridge {
         return value.isEmpty() ? fallback : value;
     }
 
-    private static final class SaveResult {
-        final Uri uri;
-        final String filename;
-
-        SaveResult(Uri uri, String filename) {
-            this.uri = uri;
-            this.filename = filename;
-        }
-    }
-
-    /** Returns null before Android 10, where MediaStore Downloads does not exist. */
-    private SaveResult saveToPublicDownloads(String filename, File source, String mime) throws Exception {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return null;
-        }
-        String displayName = uniqueExportFilename(filename);
-        String[] paths = new String[] {
-                Environment.DIRECTORY_DOWNLOADS + "/OpenTavern",
-                Environment.DIRECTORY_DOWNLOADS
-        };
-        String primaryMime = (mime == null || mime.trim().isEmpty()) ? "application/json" : mime.trim();
-        String[] mimes = new String[] { primaryMime, "application/octet-stream" };
-        Exception last = null;
-        for (String relativePath : paths) {
-            for (String tryMime : mimes) {
-                try {
-                    Uri uri = insertDownload(displayName, tryMime, relativePath, source);
-                    return new SaveResult(uri, displayName);
-                } catch (Exception e) {
-                    if (!ExportProtocol.canRetryDownloadTarget(e)) {
-                        // Only a rejected insert depends on the path or MIME type; anything else would copy again.
-                        throw e;
-                    }
-                    last = e;
-                    Log.w(TAG, "MediaStore insert failed path=" + relativePath + " mime=" + tryMime + ": " + e.getMessage());
-                }
-            }
-        }
-        throw last != null ? last : new IOException("MediaStore save failed");
-    }
-
-    private Uri insertDownload(String filename, String mime, String relativePath, File source) throws Exception {
-        ContentResolver resolver = activity.getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-        values.put(MediaStore.Downloads.MIME_TYPE, mime);
-        values.put(MediaStore.Downloads.IS_PENDING, 1);
-        values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
-        Uri item = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-        if (item == null) {
-            throw new Exception("MediaStore insert failed");
-        }
-        // Past this point the target exists: any failure is a write/publish failure, not a path or MIME problem.
+    private OutputStream openForOverwrite(Uri uri) throws IOException {
+        ContentResolver resolver = app.getContentResolver();
+        OutputStream os;
         try {
-            try (FileInputStream in = openSource(source);
-                 OutputStream os = resolver.openOutputStream(item)) {
-                if (os == null) {
-                    throw new Exception("openOutputStream failed");
-                }
-                copyStream(in, os);
+            os = resolver.openOutputStream(uri, "wt");
+        } catch (IllegalArgumentException | UnsupportedOperationException | FileNotFoundException e) {
+            // Some providers reject "wt". The picker just created this document, and the
+            // length check after closing catches any old tail, so plain "w" is safe here.
+            Log.w(TAG, "export stage=save provider rejected \"wt\" error=" + e.getClass().getSimpleName());
+            os = resolver.openOutputStream(uri, "w");
+        }
+        if (os == null) {
+            throw new IOException("openOutputStream failed");
+        }
+        return os;
+    }
+
+    /** Length of a document after it was closed; counts the bytes when the provider has no size. */
+    private long documentLength(Uri uri) throws IOException {
+        ContentResolver resolver = app.getContentResolver();
+        try (ParcelFileDescriptor descriptor = resolver.openFileDescriptor(uri, "r")) {
+            long size = descriptor == null ? -1 : descriptor.getStatSize();
+            if (size >= 0) {
+                return size;
             }
-            values.clear();
-            values.put(MediaStore.Downloads.IS_PENDING, 0);
-            resolver.update(item, values, null, null);
+        } catch (FileNotFoundException e) {
+            throw e;
         } catch (Exception e) {
-            try {
-                resolver.delete(item, null, null);
-            } catch (Exception ignored) {
-            }
-            throw e instanceof SourceReadException ? e : new TargetWriteException(e);
+            Log.w(TAG, "export document stat unavailable error=" + e.getClass().getSimpleName());
         }
-        return item;
-    }
-
-    private void copyToUri(Uri dest, File source) throws Exception {
-        try (FileInputStream in = openSource(source);
-             OutputStream os = activity.getContentResolver().openOutputStream(dest)) {
-            if (os == null) {
-                throw new Exception("openOutputStream failed");
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) {
+                throw new IOException("openInputStream failed");
             }
-            copyStream(in, os);
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+            }
+            return total;
         }
     }
 
-    private static void copyFile(File source, File dest) throws Exception {
-        try (FileInputStream in = openSource(source);
-             FileOutputStream out = new FileOutputStream(dest)) {
-            copyStream(in, out);
+    private boolean deleteDocument(Uri uri) {
+        try {
+            return DocumentsContract.deleteDocument(app.getContentResolver(), uri);
+        } catch (FileNotFoundException gone) {
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "export could not delete document error=" + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private boolean deleteDownload(Uri uri) {
+        try {
+            app.getContentResolver().delete(uri, null, null);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "export could not delete Downloads entry error=" + e.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -564,9 +1063,14 @@ public final class OtAndroidBridge {
         }
     }
 
-    private static void copyStream(FileInputStream in, OutputStream os) throws IOException {
+    /** Copies until EOF, stopping between buffers once the session is cancelled. */
+    private static long copyStream(InputStream in, OutputStream os, ExportSession session) throws IOException {
         byte[] buf = new byte[64 * 1024];
+        long total = 0;
         while (true) {
+            if (session.isCancelRequested() || Thread.currentThread().isInterrupted()) {
+                throw new CancelledException();
+            }
             int n;
             try {
                 n = in.read(buf);
@@ -577,16 +1081,28 @@ public final class OtAndroidBridge {
                 break;
             }
             os.write(buf, 0, n);
+            total += n;
         }
         os.flush();
+        return total;
     }
 
-    private static void closeAndDelete(PendingExport pe) {
+    private static ExecutorService newSerialExecutor(String name) {
+        return Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static void closeQuietly(OutputStream stream) {
+        if (stream == null) {
+            return;
+        }
         try {
-            pe.out.close();
+            stream.close();
         } catch (Exception ignored) {
         }
-        deleteQuietly(pe.file);
     }
 
     private static void deleteQuietly(File file) {
@@ -594,6 +1110,31 @@ public final class OtAndroidBridge {
             //noinspection ResultOfMethodCallIgnored
             file.delete();
         }
+    }
+
+    private static boolean deleteIfExists(File file) {
+        return file == null || !file.exists() || file.delete();
+    }
+
+    private static void deleteChildren(File dir) {
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            deleteQuietly(child);
+        }
+    }
+
+    private static File unusedFile(File dir, String name) {
+        File file = new File(dir, name);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; file.exists(); i++) {
+            file = new File(dir, base + "_" + i + ext);
+        }
+        return file;
     }
 
     private static String uniqueExportFilename(String filename) {

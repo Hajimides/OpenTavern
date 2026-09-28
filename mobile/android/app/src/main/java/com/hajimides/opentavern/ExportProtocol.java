@@ -10,11 +10,20 @@ import java.io.IOException;
  * {@code getExportCapabilities}; it must not keep its own copy of the limit.
  */
 final class ExportProtocol {
-    static final int PROTOCOL_VERSION = 2;
+    // 3: appends carry their byte offset; finishExport returns at once and the save is
+    // followed through getExportStatus.
+    static final int PROTOCOL_VERSION = 3;
     static final int ERROR_PROTOCOL_VERSION = 1;
     static final long MAX_EXPORT_BYTES = 200L * 1024L * 1024L; // 200 MiB safety cap
     // ~240 KiB raw becomes ~320 KiB base64 per bridge message.
     static final int CHUNK_BYTES = 240 * 1024;
+    // Room kept free beyond the temporary file itself when checking the export volume.
+    static final long TEMP_SPACE_MARGIN_BYTES = 8L * 1024L * 1024L;
+    // A transfer with no chunk for this long belongs to a page that went away.
+    static final long IDLE_TRANSFER_MILLIS = 2L * 60L * 1000L;
+    // Finished exports stay queryable for this long (and at most MAX_RECORDS of them).
+    static final long RECORD_RETENTION_MILLIS = 24L * 60L * 60L * 1000L;
+    static final int MAX_RECORDS = 20;
 
     static final String TOO_LARGE = "EXPORT_TOO_LARGE";
     static final String INVALID_REQUEST = "EXPORT_INVALID_REQUEST";
@@ -26,6 +35,7 @@ final class ExportProtocol {
     static final String CANCELLED = "EXPORT_CANCELLED";
     static final String SAVE_FAILED = "EXPORT_SAVE_FAILED";
     static final String SAVE_BUSY = "EXPORT_SAVE_BUSY";
+    static final String INTERRUPTED = "EXPORT_INTERRUPTED";
 
     /** Reading the cached export failed; switching save targets cannot help. */
     static final class SourceReadException extends IOException {
@@ -41,6 +51,13 @@ final class ExportProtocol {
         }
     }
 
+    /** The session was cancelled while its file was being copied. */
+    static final class CancelledException extends IOException {
+        CancelledException() {
+            super("Export cancelled");
+        }
+    }
+
     private ExportProtocol() {
     }
 
@@ -52,6 +69,7 @@ final class ExportProtocol {
     static boolean canRetryDownloadTarget(Throwable error) {
         return !(error instanceof SourceReadException)
                 && !(error instanceof TargetWriteException)
+                && !(error instanceof CancelledException)
                 && !isNoSpace(error);
     }
 
@@ -81,6 +99,19 @@ final class ExportProtocol {
             return SIZE_MISMATCH;
         }
         return null;
+    }
+
+    /**
+     * A chunk must start exactly where the previous one ended, so a repeated or
+     * reordered chunk is rejected instead of being written twice.
+     */
+    static boolean isNextChunk(long offset, long written) {
+        return offset >= 0 && offset == written;
+    }
+
+    /** The export volume must hold the whole temporary file plus a safety margin. */
+    static boolean hasRoomForTemp(long usableBytes, long expectedBytes) {
+        return usableBytes >= expectedBytes + TEMP_SPACE_MARGIN_BYTES;
     }
 
     /**

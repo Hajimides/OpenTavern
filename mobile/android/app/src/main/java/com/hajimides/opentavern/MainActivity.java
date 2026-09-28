@@ -1,5 +1,6 @@
 package com.hajimides.opentavern;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -35,12 +36,21 @@ public class MainActivity extends BridgeActivity {
     private static final String APP_ORIGIN = "https://localhost";
     private LocalProxyServer proxyServer;
     private OtAndroidBridge nativeBridge;
+    // Picker results can arrive in a recreated Activity; the export service outlives both.
     private final ActivityResultLauncher<Intent> saveDocumentLauncher =
-            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-                if (nativeBridge != null) {
-                    nativeBridge.onSaveDocumentResult(result.getResultCode(), result.getData());
-                }
-            });
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result ->
+                    OtAndroidBridge.get(this).onSaveDocumentResult(result.getResultCode(), result.getData()));
+    private final OtAndroidBridge.UiHost exportHost = new OtAndroidBridge.UiHost() {
+        @Override
+        public Activity activity() {
+            return MainActivity.this;
+        }
+
+        @Override
+        public void launchSaveAs(Intent intent) {
+            saveDocumentLauncher.launch(intent);
+        }
+    };
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -113,7 +123,8 @@ public class MainActivity extends BridgeActivity {
                 Log.w(TAG, "Origin-scoped native bridge unavailable; native export disabled");
                 return;
             }
-            nativeBridge = new OtAndroidBridge(this, intent -> saveDocumentLauncher.launch(intent));
+            nativeBridge = OtAndroidBridge.get(this);
+            nativeBridge.attach(exportHost);
             WebViewCompat.addWebMessageListener(
                     webView,
                     "OpenTavernNativeTransport",
@@ -178,27 +189,34 @@ public class MainActivity extends BridgeActivity {
 
             boolean respondNow = true;
             Object result = JSONObject.NULL;
+            final String replyId = requestId;
+            OtAndroidBridge.Reply reply = exportResult ->
+                    postNativeBridgeResponse(replyProxy, replyId, true, exportResult, null);
             // Export actions report business failures inside result ({success:false, code});
-            // ok=false is reserved for the bridge call itself failing.
+            // ok=false is reserved for the bridge call itself failing. File work runs off
+            // the UI thread and replies later.
             switch (action) {
                 case "getExportCapabilities":
                     result = nativeBridge.getExportCapabilities();
                     break;
+                case "getExportStatus":
+                    result = nativeBridge.getExportStatus(args.optString(0, ""));
+                    break;
                 case "beginExport":
-                    result = nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""), args.opt(2));
+                    respondNow = false;
+                    nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""), args.opt(2), reply);
                     break;
                 case "appendExportChunk":
-                    result = nativeBridge.appendExportChunk(args.optString(0, ""), args.optString(1, ""));
+                    respondNow = false;
+                    nativeBridge.appendExportChunk(args.optString(0, ""), args.optString(1, ""), args.opt(2), reply);
                     break;
                 case "finishExport":
                     respondNow = false;
-                    final String finishRequestId = requestId;
-                    nativeBridge.finishExport(args.optString(0, ""), args.optJSONObject(1),
-                            finishResult -> postNativeBridgeResponse(replyProxy, finishRequestId, true, finishResult, null));
+                    nativeBridge.finishExport(args.optString(0, ""), args.optJSONObject(1), reply);
                     break;
                 case "cancelExport":
-                    nativeBridge.cancelExport(args.optString(0, ""));
-                    result = true;
+                    respondNow = false;
+                    nativeBridge.cancelExport(args.optString(0, ""), reply);
                     break;
                 default:
                     throw new IllegalArgumentException("Unsupported native bridge action");
@@ -252,7 +270,8 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         stopProxy();
         if (nativeBridge != null) {
-            nativeBridge.shutdown();
+            // Saves keep running in the export service; only this Activity's UI goes away.
+            nativeBridge.detach(exportHost);
         }
         super.onDestroy();
     }

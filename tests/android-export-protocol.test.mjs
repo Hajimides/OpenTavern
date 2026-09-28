@@ -1,7 +1,8 @@
 /**
- * Android export protocol, phase 1 (docs/android-large-backup-export-import-plan.md §4):
+ * Android export protocol (docs/android-large-backup-export-import-plan.md §4–5):
  * capability negotiation, size precheck before any chunk, structured native results
- * judged strictly by success === true, and distinct user-facing diagnostics.
+ * judged strictly by success === true, distinct user-facing diagnostics, chunk offsets,
+ * slice-by-slice reads, and following a native save to its recorded result.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -54,15 +55,25 @@ function templateT(key) {
         export_android_too_large_limit: 'too_large_limit {limit}',
         export_android_no_space_save: 'no_space_save {target}',
         export_android_save_failed: 'save_failed {target}',
-        export_android_failed: 'failed {error}'
+        export_android_failed: 'failed {error}',
+        export_android_previous_failed: 'previous_failed {reason}'
     }[key] || key;
 }
 
 const alerts = [];
+const storage = new Map();
 const runtime = {
     window: {},
     t: templateT,
     alert(message) { alerts.push(String(message)); },
+    localStorage: {
+        getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+        setItem(key, value) { storage.set(key, String(value)); },
+        removeItem(key) { storage.delete(key); }
+    },
+    setTimeout,
+    Date,
+    recordBackupMade() { runtime.backups = (runtime.backups || 0) + 1; },
     console: { warn() {}, error() {} },
     Promise,
     Error,
@@ -78,17 +89,29 @@ const runtime = {
 };
 vm.createContext(runtime);
 vm.runInContext(extractFunction('uint8ToBase64') + '\n' + bridgeRegion, runtime);
+runtime.NATIVE_EXPORT_POLL_MS = 1;
+runtime.NATIVE_EXPORT_MAX_POLL_MS = 1;
+const PENDING_KEY = 'opentavern-native-export-pending';
+const pendingExport = () => JSON.parse(storage.get(PENDING_KEY) || 'null');
 
 function decodeBase64(text) {
     return Buffer.from(text, 'base64');
 }
 
-function makeNative(overrides = {}) {
+const completed = { state: 'completed', result: { success: true, where: 'downloads', filename: 'x.json' } };
+
+// statuses: what successive getExportStatus calls answer (the last one repeats).
+function makeNative(overrides = {}, statuses = [completed]) {
     const calls = [];
     const received = [];
+    const offsets = [];
+    const phases = [];
+    let statusIndex = 0;
     const native = {
         calls,
         received,
+        offsets,
+        phases,
         getExportCapabilities() {
             calls.push('getExportCapabilities');
             return Promise.resolve({ success: true, protocolVersion: 2, maxExportBytes: 12, chunkBytes: 4 });
@@ -98,15 +121,22 @@ function makeNative(overrides = {}) {
             native.beginArgs = [filename, mime, expectedBytes];
             return Promise.resolve({ success: true, exportId: 'exp_1' });
         },
-        appendExportChunk(id, chunk) {
+        appendExportChunk(id, chunk, offset) {
             calls.push('appendExportChunk');
             received.push(decodeBase64(chunk));
+            offsets.push(offset);
             return Promise.resolve({ success: true });
         },
         finishExport(id, fallbackText) {
             calls.push('finishExport');
             native.fallbackText = fallbackText;
-            return Promise.resolve({ success: true, where: 'downloads', filename: 'x.json' });
+            native.pendingAtFinish = pendingExport();
+            return Promise.resolve({ success: true, state: 'active', phase: 'saving' });
+        },
+        getExportStatus() {
+            calls.push('getExportStatus');
+            const status = statuses[Math.min(statusIndex++, statuses.length - 1)];
+            return typeof status === 'function' ? status() : Promise.resolve(status);
         },
         cancelExport() {
             calls.push('cancelExport');
@@ -117,9 +147,9 @@ function makeNative(overrides = {}) {
     return native;
 }
 
-async function exportWith(native, blob) {
+async function exportWith(native, blob, onProgress, options) {
     runtime.window.OpenTavernNative = native;
-    return runtime.downloadViaNativeBridge(blob, 'x.json');
+    return runtime.downloadViaNativeBridge(blob, 'x.json', onProgress, options);
 }
 
 async function rejectsWithCode(promise, code) {
@@ -137,14 +167,20 @@ async function rejectsWithCode(promise, code) {
 const twelveBytes = new Blob([new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])], { type: 'application/json' });
 const thirteenBytes = new Blob([new Uint8Array(13)], { type: 'application/json' });
 
-// Exactly at the negotiated limit: native chunk size is honoured and bytes arrive intact.
+// Exactly at the negotiated limit: native chunk size is honoured, bytes arrive intact with their
+// offsets, and the result is the recorded status, not the reply to finishExport.
 {
     const native = makeNative();
-    const result = await exportWith(native, twelveBytes);
+    const result = await exportWith(native, twelveBytes, null, { recordsBackup: true });
     assert.equal(result.where, 'downloads');
-    assert.deepEqual(native.calls, ['getExportCapabilities', 'beginExport', 'appendExportChunk', 'appendExportChunk', 'appendExportChunk', 'finishExport']);
+    assert.deepEqual(native.calls, ['getExportCapabilities', 'beginExport', 'appendExportChunk', 'appendExportChunk',
+        'appendExportChunk', 'finishExport', 'getExportStatus']);
     assert.equal(native.beginArgs[2], 12, 'beginExport must receive the Blob byte length');
     assert.deepEqual([...Buffer.concat(native.received)], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(native.offsets, [0, 4, 8]);
+    assert.equal(native.pendingAtFinish.id, 'exp_1', 'the save is remembered before it starts');
+    assert.equal(native.pendingAtFinish.recordsBackup, true);
+    assert.equal(pendingExport(), null, 'a settled save is forgotten');
     for (const key of ['title', 'noSpaceMessage', 'downloadsFailedMessage', 'chooseLabel', 'cancelLabel']) {
         assert.equal(typeof native.fallbackText[key], 'string', 'fallback dialog text ' + key);
     }
@@ -226,16 +262,64 @@ for (const value of [false, 1, 'ok', { ok: true }, { success: 'true' }, { succes
     assert.equal(native.calls.includes('appendExportChunk'), false);
 }
 
-// finishExport: structured failures surface; a result without success === true is not a save.
-for (const [value, code] of [
-    [{ success: false, code: 'EXPORT_CANCELLED' }, 'EXPORT_CANCELLED'],
-    [{ success: false, code: 'EXPORT_NO_SPACE', stage: 'save', target: 'downloads' }, 'EXPORT_NO_SPACE'],
-    [{ where: 'downloads', filename: 'x.json' }, 'EXPORT_FAILED']
-]) {
+// finishExport refusing to start the save surfaces its code and forgets the pending record.
+{
     const native = makeNative({
-        finishExport() { native.calls.push('finishExport'); return Promise.resolve(value); }
+        finishExport() {
+            native.calls.push('finishExport');
+            return Promise.resolve({ success: false, code: 'EXPORT_SIZE_MISMATCH', writtenBytes: 8, expectedBytes: 12 });
+        }
     });
+    await rejectsWithCode(exportWith(native, twelveBytes), 'EXPORT_SIZE_MISMATCH');
+    assert.equal(native.calls.includes('getExportStatus'), false);
+    assert.equal(pendingExport(), null);
+}
+
+// The recorded terminal state decides; a completed record without success === true is not a save.
+for (const [status, code] of [
+    [{ state: 'cancelled', result: { success: false, code: 'EXPORT_CANCELLED', stage: 'save' } }, 'EXPORT_CANCELLED'],
+    [{ state: 'failed', result: { success: false, code: 'EXPORT_NO_SPACE', stage: 'save', target: 'downloads' } }, 'EXPORT_NO_SPACE'],
+    [{ state: 'completed', result: { where: 'downloads', filename: 'x.json' } }, 'EXPORT_FAILED'],
+    [{ state: 'completed', result: true }, 'EXPORT_FAILED']
+]) {
+    const native = makeNative({}, [status]);
     await rejectsWithCode(exportWith(native, twelveBytes), code);
+    assert.equal(native.calls.includes('cancelExport'), false, 'a save that ended natively is not cancelled again');
+    assert.equal(pendingExport(), null);
+}
+
+// While the save continues natively (choice dialog, picker left open) the page keeps waiting and shows the phase.
+{
+    const seen = [];
+    const native = makeNative({}, [
+        { state: 'active', phase: 'saving' },
+        { state: 'active', phase: 'awaiting_choice' },
+        { state: 'active', phase: 'awaiting_picker' },
+        { state: 'active', phase: 'awaiting_picker' },
+        { state: 'active', phase: 'copying' },
+        { state: 'completed', result: { success: true, where: 'saf', filename: 'x.json', fallbackReason: 'no_space' } }
+    ]);
+    const result = await exportWith(native, twelveBytes, (phase, current) => { if (phase === 'saving') seen.push(current); });
+    assert.equal(result.where, 'saf');
+    assert.deepEqual(seen, [undefined, 'saving', 'awaiting_choice', 'awaiting_picker', 'awaiting_picker', 'copying']);
+}
+
+// A status call that fails now and then does not end the wait.
+{
+    const flaky = () => { const error = new Error('Native bridge timeout'); error.code = 'BRIDGE_TIMEOUT'; return Promise.reject(error); };
+    const native = makeNative({}, [flaky, { state: 'active', phase: 'copying' }, flaky, flaky, completed]);
+    assert.equal((await exportWith(native, twelveBytes)).where, 'downloads');
+}
+
+// A bridge that stops answering leaves the save unconfirmed: no cancel, and the pending record is kept.
+{
+    const lost = () => { const error = new Error('Native bridge timeout'); error.code = 'BRIDGE_TIMEOUT'; return Promise.reject(error); };
+    const native = makeNative({}, [lost]);
+    await rejectsWithCode(exportWith(native, twelveBytes), 'EXPORT_SAVE_UNCONFIRMED');
+    assert.equal(native.calls.filter((call) => call === 'getExportStatus').length, 5);
+    assert.equal(native.calls.includes('cancelExport'), false);
+    assert.equal(pendingExport().id, 'exp_1');
+    storage.clear();
 }
 
 // A finishExport timeout is unconfirmed, not a failure: no cancel is sent for a save that may still land.
@@ -243,13 +327,39 @@ for (const [value, code] of [
     const native = makeNative({
         finishExport() {
             native.calls.push('finishExport');
-            const error = new Error('Native bridge timeout while saving');
+            const error = new Error('Native bridge timeout');
             error.code = 'BRIDGE_TIMEOUT';
             return Promise.reject(error);
         }
     });
     await rejectsWithCode(exportWith(native, twelveBytes), 'EXPORT_SAVE_UNCONFIRMED');
     assert.equal(native.calls.includes('cancelExport'), false);
+    assert.equal(pendingExport().id, 'exp_1');
+    storage.clear();
+}
+
+// The Blob is read window by window: never whole, never more than one window at a time,
+// and each window is sent as whole native chunks.
+{
+    runtime.NATIVE_EXPORT_READ_WINDOW_BYTES = 9; // rounded down to two 4-byte chunks
+    const native = makeNative();
+    const sliceSizes = [];
+    const source = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const sliced = {
+        size: 12,
+        type: 'application/json',
+        arrayBuffer() { throw new Error('the whole Blob must not be read'); },
+        slice(start, end) {
+            sliceSizes.push(end - start);
+            return new Blob([source.slice(start, end)]);
+        }
+    };
+    await exportWith(native, sliced);
+    assert.deepEqual(sliceSizes, [8, 4]);
+    assert.deepEqual(native.offsets, [0, 4, 8]);
+    assert.deepEqual(native.received.map((chunk) => chunk.length), [4, 4, 4]);
+    assert.deepEqual([...Buffer.concat(native.received)], [...source]);
+    runtime.NATIVE_EXPORT_READ_WINDOW_BYTES = 4 * 1024 * 1024;
 }
 
 // A Blob that WebView cannot read back (e.g. its disk-backed storage is full) gets its own code.
@@ -258,16 +368,82 @@ for (const [value, code] of [
     const unreadable = {
         size: 12,
         type: 'application/json',
-        arrayBuffer() {
-            const error = new Error('The requested file could not be read');
-            error.name = 'NotReadableError';
-            return Promise.reject(error);
+        slice() {
+            return {
+                arrayBuffer() {
+                    const error = new Error('The requested file could not be read');
+                    error.name = 'NotReadableError';
+                    return Promise.reject(error);
+                }
+            };
         }
     };
     const error = await rejectsWithCode(exportWith(native, unreadable), 'EXPORT_READ_FAILED');
     assert.equal(error.exportDetails.errorName, 'NotReadableError');
     assert.equal(native.calls.includes('appendExportChunk'), false);
     assert.equal(native.calls.at(-1), 'cancelExport');
+}
+
+// A short slice is never sent as if it were the full chunk.
+{
+    const native = makeNative();
+    const short = { size: 12, type: 'application/json', slice() { return new Blob([new Uint8Array(3)]); } };
+    const error = await rejectsWithCode(exportWith(native, short), 'EXPORT_READ_FAILED');
+    assert.equal(error.exportDetails.reason, 'short_read');
+    assert.equal(native.calls.includes('appendExportChunk'), false);
+}
+
+// ---------------------------------------------------------------- a save that outlived its page
+async function resumeWith(native, pending) {
+    runtime.window.OpenTavernNative = native;
+    storage.clear();
+    if (pending) storage.set(PENDING_KEY, JSON.stringify(pending));
+    runtime.backups = 0;
+    await runtime.resumePendingNativeExport();
+    return alerts.splice(0);
+}
+
+{
+    // Nothing remembered: nothing asked, nothing shown.
+    const native = makeNative();
+    assert.deepEqual(await resumeWith(native, null), []);
+    assert.equal(native.calls.length, 0);
+}
+{
+    // A saved backup: reported once, and only now recorded as a backup.
+    const shown = await resumeWith(makeNative(), { id: 'exp_9', filename: 'b.json', recordsBackup: true, at: Date.now() });
+    assert.equal(shown.length, 1);
+    assert.match(shown[0], /^export_android_previous_saved\nexport_android_saved_downloads/);
+    assert.equal(runtime.backups, 1);
+    assert.equal(pendingExport(), null);
+}
+{
+    // A saved file that was not a backup does not touch the backup time.
+    await resumeWith(makeNative(), { id: 'exp_9', filename: 'card.json', recordsBackup: false, at: Date.now() });
+    assert.equal(runtime.backups, 0);
+}
+{
+    // Interrupted by process death: reported with its reason and any file left behind.
+    const shown = await resumeWith(makeNative({}, [{ state: 'failed', result: { success: false, code: 'EXPORT_INTERRUPTED',
+        residue: { target: 'saf', filename: 'b.json' } } }]), { id: 'exp_9', filename: 'b.json', recordsBackup: true, at: Date.now() });
+    assert.deepEqual(shown, ['previous_failed export_android_interrupted\nexport_android_residue']);
+    assert.equal(runtime.backups, 0);
+    assert.equal(pendingExport(), null);
+}
+{
+    // No record any more: say so and stop asking.
+    const shown = await resumeWith(makeNative({}, [{ state: 'unknown' }]), { id: 'exp_9', filename: 'b.json', at: Date.now() });
+    assert.deepEqual(shown, ['export_android_previous_unknown']);
+    assert.equal(pendingExport(), null);
+}
+{
+    // The bridge does not answer: keep the record and ask again next start, unless it is a day old.
+    const lost = () => Promise.reject(new Error('Native bridge timeout'));
+    assert.deepEqual(await resumeWith(makeNative({}, [lost]), { id: 'exp_9', filename: 'b.json', at: Date.now() }), []);
+    assert.equal(pendingExport().id, 'exp_9');
+    const stale = await resumeWith(makeNative({}, [lost]), { id: 'exp_9', filename: 'b.json', at: Date.now() - 25 * 60 * 60 * 1000 });
+    assert.deepEqual(stale, ['export_android_previous_unknown']);
+    assert.equal(pendingExport(), null);
 }
 
 // A bridge rejection during transfer is rethrown and the session is cancelled.
@@ -298,11 +474,16 @@ assert.equal(format('EXPORT_SOMETHING_NEW', {}), 'export_android_failed_unknown'
 
 const distinct = ['EXPORT_TOO_LARGE', 'EXPORT_SESSION_MISSING', 'EXPORT_INVALID_CHUNK', 'EXPORT_WRITE_FAILED',
     'EXPORT_SIZE_MISMATCH', 'EXPORT_READ_FAILED', 'EXPORT_INVALID_REQUEST', 'EXPORT_CANCELLED', 'EXPORT_SAVE_BUSY',
-    'EXPORT_SAVE_UNCONFIRMED', 'EXPORT_PREPARE_FAILED', 'EXPORT_FAILED'].map((code) => format(code, { limitBytes: 1 }));
+    'EXPORT_SAVE_UNCONFIRMED', 'EXPORT_PREPARE_FAILED', 'EXPORT_INTERRUPTED', 'EXPORT_FAILED'].map((code) => format(code, { limitBytes: 1 }));
 assert.equal(new Set(distinct).size, distinct.length, 'each export failure needs its own diagnosis');
 for (const message of distinct) {
     assert.doesNotMatch(message, /appendExportChunk|finishExport|beginExport/, 'internal method names are not an explanation');
 }
+
+// A target the native side could not remove is named so it can be deleted by hand.
+assert.equal(format('EXPORT_SAVE_FAILED', { stage: 'save', target: 'saf', residue: { target: 'saf', filename: 'b.json' } }),
+    'save_failed export_android_target_saf\nexport_android_residue');
+assert.equal(format('EXPORT_CANCELLED', { residue: { target: 'app', filename: 'b.json' } }), 'export_android_cancelled\nexport_android_residue');
 
 const timeout = new Error('Native bridge timeout');
 timeout.code = 'BRIDGE_TIMEOUT';
@@ -435,41 +616,83 @@ assert.equal(exportAllRuntime.backups, 1);
     assert.deepEqual(posted[2].args, ['exp_1', { title: 'T' }]);
     timers.at(-1)();
     await assert.rejects(finish, (error) => error.code === 'BRIDGE_TIMEOUT' && error.action === 'finishExport');
+
+    bridge.appendExportChunk('exp_1', 'AAAA', 480);
+    assert.deepEqual(posted[3].args, ['exp_1', 'AAAA', 480]);
+    const status = bridge.getExportStatus('exp_1');
+    assert.equal(posted[4].action, 'getExportStatus');
+    transport.onmessage({ data: JSON.stringify({ id: posted[4].id, ok: true, result: { state: 'active', phase: 'awaiting_picker' } }) });
+    assert.equal((await status).phase, 'awaiting_picker');
 }
+// finishExport only starts the save, so no bridge call waits for a picker.
+assert.doesNotMatch(bootstrapSource, /5 \* 60 \* 1000/);
 
 // ---------------------------------------------------------------- native source guards
 // Runtime behaviour of these is covered by ExportProtocolTest (JVM) and emulator runs.
 assert.match(protocolSource, /MAX_EXPORT_BYTES = 200L \* 1024L \* 1024L/);
 assert.doesNotMatch(nativeBridgeSource, /long MAX_EXPORT_BYTES/, 'the limit has a single native definition');
 
-const beginSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('public JSONObject beginExport('), nativeBridgeSource.indexOf('public JSONObject appendExportChunk('));
-assert.ok(beginSource.indexOf('parseExpectedBytes') < beginSource.indexOf('new FileOutputStream'), 'validate the declared size before creating the cache file');
+function javaMethod(source, signature) {
+    const start = source.indexOf(signature);
+    assert.notEqual(start, -1, 'Missing ' + signature);
+    const next = source.slice(start + signature.length).search(/\n    (?:@RequiresApi\([^)]*\)\n    )?(?:public |private |static |JSONObject |void |Outcome )[^\n]*\(/);
+    return next === -1 ? source.slice(start) : source.slice(start, start + signature.length + next);
+}
+
+const beginSource = javaMethod(nativeBridgeSource, 'void beginExport(');
+assert.ok(beginSource.indexOf('parseExpectedBytes') < beginSource.indexOf('new FileOutputStream'), 'validate the declared size before creating the temporary file');
 assert.ok(beginSource.indexOf('ExportProtocol.TOO_LARGE') < beginSource.indexOf('new FileOutputStream'));
+assert.ok(beginSource.indexOf('hasRoomForTemp') < beginSource.indexOf('new FileOutputStream'), 'check the export volume before writing');
+assert.ok(beginSource.indexOf('transferExecutor.execute') < beginSource.indexOf('new FileOutputStream'), 'file work runs off the UI thread');
 
-const appendSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('public JSONObject appendExportChunk('), nativeBridgeSource.indexOf('public void finishExport('));
-assert.ok(appendSource.indexOf('checkAppend') < appendSource.indexOf('pe.out.write(chunk)'));
-assert.ok(appendSource.indexOf('pe.out.write(chunk)') < appendSource.indexOf('pe.written += chunk.length'), 'count bytes only after they are written');
+const appendSource = javaMethod(nativeBridgeSource, 'private Outcome append(');
+assert.ok(appendSource.indexOf('isNextChunk') < appendSource.indexOf('out.write(chunk)'), 'a repeated or reordered chunk is rejected before writing');
+assert.ok(appendSource.indexOf('checkAppend') < appendSource.indexOf('out.write(chunk)'));
+assert.ok(appendSource.indexOf('out.write(chunk)') < appendSource.indexOf('session.recordWrite(chunk.length'), 'count bytes only after they are written');
+assert.match(javaMethod(nativeBridgeSource, 'void appendExportChunk('), /transferExecutor\.execute/);
 
-const finishSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('public void finishExport('), nativeBridgeSource.indexOf('public void cancelExport('));
-assert.match(finishSource, /pe\.written != pe\.expected/);
-assert.match(finishSource, /confirmSaveAsFallback\(/, 'a failed Downloads save must ask before opening the picker');
+const finishSource = javaMethod(nativeBridgeSource, 'void finishExport(');
+assert.match(finishSource, /session\.written\(\) != session\.expected/);
+assert.match(finishSource, /moveTo\(Phase\.SAVING\)[\s\S]*saveExecutor\.execute\(\(\) -> runSave\(session\)\)/, 'the session keeps its identity while it saves');
+assert.doesNotMatch(finishSource, /sessions\.remove/, 'finishExport must not drop the session before the save ends');
+
+assert.match(javaMethod(nativeBridgeSource, 'private void runSave('), /offerChoice\(session, failed\)/, 'a failed Downloads save must ask before opening the picker');
 assert.match(nativeBridgeSource, /if \(!ExportProtocol\.canRetryDownloadTarget\(e\)\)[\s\S]{0,160}throw e;/, 'same-volume retries only for rejected inserts');
-const insertSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('private Uri insertDownload('), nativeBridgeSource.indexOf('private void copyToUri('));
-assert.ok(insertSource.indexOf('resolver.insert(') < insertSource.indexOf('new TargetWriteException(e)'), 'failures after insert are target write failures');
-assert.ok(insertSource.indexOf('IS_PENDING, 0') < insertSource.indexOf('new TargetWriteException(e)'), 'publish failures are not retried either');
-assert.match(protocolSource, /canRetryDownloadTarget[\s\S]*TargetWriteException[\s\S]*isNoSpace/);
+const writeDownloadSource = javaMethod(nativeBridgeSource, 'private void writeDownload(');
+assert.ok(writeDownloadSource.indexOf('beginCommit()') < writeDownloadSource.indexOf('IS_PENDING, 0'), 'publishing is the Downloads commit point');
+assert.match(writeDownloadSource, /rows != 1/, 'the publish result is checked');
+assert.match(writeDownloadSource, /new TargetWriteException\(e\)/);
+assert.match(protocolSource, /canRetryDownloadTarget[\s\S]*TargetWriteException[\s\S]*CancelledException[\s\S]*isNoSpace/);
+
+const documentSource = javaMethod(nativeBridgeSource, 'private void copyToDocument(');
+assert.ok(documentSource.indexOf('documentLength(uri)') < documentSource.indexOf('beginCommit()'), 'the saved document length is checked after closing, before the commit point');
+assert.match(documentSource, /deleteDocument\(uri\)/);
+assert.match(javaMethod(nativeBridgeSource, 'private OutputStream openForOverwrite('), /openOutputStream\(uri, "wt"\)/);
+const appDirSource = javaMethod(nativeBridgeSource, 'private void saveToAppDir(');
+assert.ok(appDirSource.indexOf('.partial') < appDirSource.indexOf('renameTo(dest)'), 'the app directory copy is renamed into place');
+assert.match(appDirSource, /dest\.exists\(\) \|\| !partial\.renameTo\(dest\)/, 'an existing file is never replaced');
 
 // Declining the fallback dialog is a cancel; being unable to show it keeps the Downloads failure.
-const fallbackSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('private void confirmSaveAsFallback('), nativeBridgeSource.indexOf('private void launchSaveAs('));
-assert.match(fallbackSource, /Runnable cancel = [\s\S]*?outcome\(ExportProtocol\.CANCELLED,[\s\S]*?"declinedFallback"/);
-assert.match(fallbackSource, /setNegativeButton\([^\n]*cancel\.run\(\)\)/);
-assert.match(fallbackSource, /setOnCancelListener\(dialog -> cancel\.run\(\)\)/);
-assert.match(fallbackSource, /isDestroyed\(\)\) \{\s*fail\.run\(\);/);
-assert.match(fallbackSource, /catch \(Exception e\) \{[\s\S]*?fail\.run\(\);/);
+assert.match(javaMethod(nativeBridgeSource, 'private void declineChoice('), /Outcome\.of\(ExportProtocol\.CANCELLED,[\s\S]*?"declinedFallback"/);
+const choiceSource = javaMethod(nativeBridgeSource, 'private void showPendingChoice(');
+assert.match(choiceSource, /setNegativeButton\([^\n]*declineChoice\(choice\)\)/);
+assert.match(choiceSource, /setOnCancelListener\(dialog -> declineChoice\(choice\)\)/);
+assert.match(choiceSource, /catch \(Exception e\) \{[\s\S]*?finishSession\(choice\.session, Phase\.FAILED, choice\.failed\)/);
+
+// A late picker result for a finished session removes the document the picker just created.
+assert.match(javaMethod(nativeBridgeSource, 'public void onSaveDocumentResult('), /session == null \|\| session\.phase\(\) != Phase\.AWAITING_PICKER[\s\S]*deleteDocument\(uri\)/);
+// Temporary files leave cacheDir, which the system clears under storage pressure.
+assert.match(nativeBridgeSource, /getNoBackupFilesDir\(\), "exports"/);
+assert.match(javaMethod(nativeBridgeSource, 'private void recoverAfterRestart('), /deleteChildren\(exportsDir\)/);
+assert.doesNotMatch(nativeBridgeSource, /shutdownNow/, 'saves are stopped cooperatively, not by interrupting the executor');
 
 assert.match(mainActivitySource, /case "getExportCapabilities":/);
-assert.match(mainActivitySource, /beginExport\(args\.optString\(0, ""\), args\.optString\(1, ""\), args\.opt\(2\)\)/);
-assert.match(mainActivitySource, /finishExport\(args\.optString\(0, ""\), args\.optJSONObject\(1\)/);
+assert.match(mainActivitySource, /case "getExportStatus":/);
+assert.match(mainActivitySource, /beginExport\(args\.optString\(0, ""\), args\.optString\(1, ""\), args\.opt\(2\), reply\)/);
+assert.match(mainActivitySource, /appendExportChunk\(args\.optString\(0, ""\), args\.optString\(1, ""\), args\.opt\(2\), reply\)/);
+assert.match(mainActivitySource, /finishExport\(args\.optString\(0, ""\), args\.optJSONObject\(1\), reply\)/);
+assert.match(mainActivitySource, /OtAndroidBridge\.get\(this\)\.onSaveDocumentResult/, 'picker results reach the process-wide export service');
+assert.match(mainActivitySource, /nativeBridge\.detach\(exportHost\)/);
 assert.doesNotMatch(mainActivitySource, /finishRequestId, false, null, error/, 'finish failures travel as business results');
 
 console.log('android-export-protocol: all assertions passed');

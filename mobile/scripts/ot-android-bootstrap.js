@@ -27,9 +27,10 @@
     var sequence = 0;
     var pending = Object.create(null);
 
+    // finishExport only starts the save; its result is followed with getExportStatus,
+    // so no call has to outlast a save-as picker left open.
     function timeoutMsForAction(action) {
-      if (action === 'finishExport') return 5 * 60 * 1000;
-      if (action === 'appendExportChunk') return 60 * 1000;
+      if (action === 'appendExportChunk' || action === 'finishExport') return 60 * 1000;
       return 30 * 1000;
     }
 
@@ -78,8 +79,9 @@
     window.OpenTavernNative = Object.freeze({
       getExportCapabilities: function () { return call('getExportCapabilities', []); },
       beginExport: function (filename, mimeType, expectedBytes) { return call('beginExport', [filename, mimeType, expectedBytes]); },
-      appendExportChunk: function (exportId, chunk) { return call('appendExportChunk', [exportId, chunk]); },
+      appendExportChunk: function (exportId, chunk, offset) { return call('appendExportChunk', [exportId, chunk, offset]); },
       finishExport: function (exportId, fallbackText) { return call('finishExport', [exportId, fallbackText || null]); },
+      getExportStatus: function (exportId) { return call('getExportStatus', [exportId]); },
       cancelExport: function (exportId) { return call('cancelExport', [exportId]); }
     });
   }

@@ -73,6 +73,28 @@ public class ExportProtocolTest {
     }
 
     @Test
+    public void cancelledCopiesAreNeverRetried() {
+        assertFalse(ExportProtocol.canRetryDownloadTarget(new ExportProtocol.CancelledException()));
+    }
+
+    @Test
+    public void chunksMustContinueExactlyWhereTheLastEnded() {
+        assertTrue(ExportProtocol.isNextChunk(0, 0));
+        assertTrue(ExportProtocol.isNextChunk(245760, 245760));
+        assertFalse("a repeated chunk", ExportProtocol.isNextChunk(0, 245760));
+        assertFalse("a skipped chunk", ExportProtocol.isNextChunk(491520, 245760));
+        assertFalse("a missing offset", ExportProtocol.isNextChunk(-1, 0));
+    }
+
+    @Test
+    public void theTemporaryFileNeedsItsSizePlusAMargin() {
+        long margin = ExportProtocol.TEMP_SPACE_MARGIN_BYTES;
+        assertTrue(ExportProtocol.hasRoomForTemp(100 + margin, 100));
+        assertFalse(ExportProtocol.hasRoomForTemp(100 + margin - 1, 100));
+        assertFalse(ExportProtocol.hasRoomForTemp(0, 0));
+    }
+
+    @Test
     public void wrappedTargetFailuresKeepNoSpaceEvidence() {
         assertTrue(ExportProtocol.isNoSpace(new ExportProtocol.TargetWriteException(
                 new IOException("write failed: ENOSPC (No space left on device)"))));
