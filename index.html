@@ -15856,7 +15856,8 @@ function exportCurrentStorageSnapshot() {
         type: 'opentavern-full-export',
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         exported_at: new Date().toISOString(),
-        settings: getSafeSettingsForPersist(),
+        // An emergency copy never carries API Keys; there is no chance to warn about them here.
+        settings: backupSettings(false),
         conversations: state.conversationOrder.map(function(id) { return state.conversations[id]; }).filter(Boolean),
         conversationOrder: state.conversationOrder || [],
         worldBookOrder: state.worldBookOrder || [],
@@ -32841,14 +32842,61 @@ function isFullBackupData(data) {
         !Array.isArray(data.conversations) && !!(data.settings || data.characters || data.worldBooks);
 }
 
+// Conversations in their saved order. An id-keyed map (stored snapshots) follows its
+// conversationOrder first, then any conversation the order does not list.
 function backupConversationList(data) {
     if (Array.isArray(data.conversations)) return data.conversations;
-    if (!data.conversations || typeof data.conversations !== 'object') return [];
-    return Object.keys(data.conversations).map(function(id) {
-        var conv = data.conversations[id];
-        if (conv && !conv.id) conv.id = id;
+    var map = data.conversations;
+    if (!map || typeof map !== 'object') return [];
+    var ids = [];
+    var listed = {};
+    (Array.isArray(data.conversationOrder) ? data.conversationOrder : []).forEach(function(id) {
+        if (typeof id !== 'string' || listed[id] || !Object.prototype.hasOwnProperty.call(map, id)) return;
+        listed[id] = true;
+        ids.push(id);
+    });
+    Object.keys(map).forEach(function(id) {
+        if (!listed[id]) ids.push(id);
+    });
+    return ids.map(function(id) {
+        var conv = map[id];
+        if (conv && typeof conv === 'object' && !conv.id) conv.id = id;
         return conv;
     });
+}
+
+// Normalizes one imported conversation before anything is added, so a malformed entry is
+// skipped instead of failing the import halfway. Returns false when it cannot be used.
+function prepareImportedConversation(conv) {
+    if (!conv || typeof conv !== 'object' || !conv.id || !Array.isArray(conv.messages)) return false;
+    try {
+        normalizeConversation(conv, { recoverPendingRegeneration: true });
+        return true;
+    } catch (e) {
+        console.warn('[Import] skipped a conversation that could not be normalized:', e && e.message);
+        return false;
+    }
+}
+
+// Character cards referenced by conversations (single chats and group members), keyed like
+// the character library. Used where a backup has no library of its own to trust.
+function charactersFromConversations(conversations) {
+    var found = [];
+    var seen = {};
+    function add(character) {
+        if (!character || typeof character !== 'object' || typeof character.name !== 'string') return;
+        var key = character.name.trim().toLowerCase();
+        if (!key || isUnsafePersistenceKey(key) || seen[key]) return;
+        seen[key] = true;
+        found.push({ key: key, value: JSON.parse(JSON.stringify(character)) });
+    }
+    conversations.forEach(function(conv) {
+        add(conv.character);
+        if (conv.group && Array.isArray(conv.group.members)) {
+            conv.group.members.forEach(function(member) { add(member && member.character); });
+        }
+    });
+    return found;
 }
 
 // Works out what a full backup adds to this device without changing anything. Merge policy:
@@ -32872,16 +32920,34 @@ function planFullBackupRestore(data) {
             plan.existingConversations++;
             return;
         }
-        seen[id] = true;
         conv.id = id;
+        if (!prepareImportedConversation(conv)) {
+            plan.invalidConversations++;
+            return;
+        }
+        seen[id] = true;
         plan.conversations.push(conv);
     });
+    var planned = {};
+    function planCharacter(key, value) {
+        if (planned[key]) return;
+        planned[key] = true;
+        if (state.characters && state.characters[key]) plan.existingCharacters++;
+        else plan.characters.push({ key: key, value: value });
+    }
     var characters = data.characters && typeof data.characters === 'object' ? data.characters : {};
     Object.keys(characters).forEach(function(key) {
         if (isUnsafePersistenceKey(key) || !characters[key] || typeof characters[key] !== 'object') return;
-        if (state.characters && state.characters[key]) plan.existingCharacters++;
-        else plan.characters.push({ key: key, value: characters[key] });
+        planCharacter(key, characters[key]);
     });
+    // A backup made after the library migration lists its cards explicitly: a card deleted from
+    // the library must not come back from an old conversation. Older backups still get the cards
+    // their conversations use.
+    if (!data.charactersMigrated) {
+        charactersFromConversations(plan.conversations).forEach(function(entry) {
+            planCharacter(entry.key, entry.value);
+        });
+    }
     var worldBooks = data.worldBooks && typeof data.worldBooks === 'object' ? data.worldBooks : {};
     var importedBookIds = [];
     Object.keys(worldBooks).forEach(function(id) {
@@ -32894,8 +32960,10 @@ function planFullBackupRestore(data) {
         importedBookIds.push(id);
     });
     plan.worldBookOrder = Array.isArray(data.worldBookOrder)
-        ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
-        : importedBookIds;
+        ? data.worldBookOrder.filter(function(id, index, order) {
+            return importedBookIds.indexOf(id) !== -1 && order.indexOf(id) === index;
+        })
+        : importedBookIds.slice();
     importedBookIds.forEach(function(id) {
         if (plan.worldBookOrder.indexOf(id) === -1) plan.worldBookOrder.push(id);
     });
@@ -32911,32 +32979,47 @@ function planFullBackupRestore(data) {
     return plan;
 }
 
-// The parts of state an import may change. Maps are copied (their entries are shared), so the
-// copy is exactly what was there before; settings are replaced, never edited in place.
-function captureRestorableState() {
-    return {
-        conversations: Object.assign({}, state.conversations),
-        conversationOrder: state.conversationOrder.slice(),
-        characters: Object.assign({}, state.characters || {}),
-        worldBooks: Object.assign({}, state.worldBooks || {}),
-        worldBookOrder: (state.worldBookOrder || []).slice(),
-        settings: state.settings,
-        activeConvId: state.activeConvId
-    };
+// Records exactly what one import added, so undoing it cannot touch anything else. Edits made
+// while the import was being saved (a new conversation, a changed setting) stay.
+function newImportChanges() {
+    return { conversations: [], characters: [], worldBooks: [], settings: null, activeConv: null };
 }
 
-// An import that could not be saved is undone in memory, so no later autosave commits it.
-function rollbackRestorableState(before) {
-    state.conversations = before.conversations;
-    state.conversationOrder = before.conversationOrder;
-    state.characters = before.characters;
-    state.worldBooks = before.worldBooks;
-    state.worldBookOrder = before.worldBookOrder;
-    state.settings = before.settings;
-    state.activeConvId = before.activeConvId;
-    if (_persistTimeout) {
-        clearTimeout(_persistTimeout);
-        _persistTimeout = null;
+function undoImportChanges(changes) {
+    var removedConversations = {};
+    changes.conversations.forEach(function(conv) {
+        if (state.conversations[conv.id] === conv) {
+            delete state.conversations[conv.id];
+            removedConversations[conv.id] = true;
+        }
+    });
+    state.conversationOrder = state.conversationOrder.filter(function(id) { return !removedConversations[id]; });
+    changes.characters.forEach(function(entry) {
+        if (state.characters && state.characters[entry.key] === entry.value) delete state.characters[entry.key];
+    });
+    var removedBooks = {};
+    changes.worldBooks.forEach(function(entry) {
+        if (state.worldBooks && state.worldBooks[entry.id] === entry.value) {
+            delete state.worldBooks[entry.id];
+            removedBooks[entry.id] = true;
+        }
+    });
+    if (Array.isArray(state.worldBookOrder)) {
+        state.worldBookOrder = state.worldBookOrder.filter(function(id) { return !removedBooks[id]; });
+    }
+    if (changes.settings) {
+        // Put back only the settings this restore wrote and that still hold its value.
+        var reverted = Object.assign({}, state.settings);
+        Object.keys(changes.settings.written).forEach(function(key) {
+            if (!Object.is(reverted[key], changes.settings.written[key])) return;
+            if (Object.prototype.hasOwnProperty.call(changes.settings.before, key)) reverted[key] = changes.settings.before[key];
+            else delete reverted[key];
+        });
+        state.settings = reverted;
+    }
+    if (changes.activeConv && state.activeConvId === changes.activeConv.after && !state.conversations[state.activeConvId]) {
+        state.activeConvId = state.conversations[changes.activeConv.before] ? changes.activeConv.before
+            : (state.conversationOrder[0] || null);
     }
 }
 
@@ -32948,11 +33031,27 @@ function renderAfterImport() {
     requestRender('activeConvId');
 }
 
-function applyFullBackupRestore(plan, choices) {
+// Adds an import to state and saves it. Reports success only once saved; if anything fails
+// (an exception while adding, or the save itself) only this import's changes are undone.
+async function commitImportChanges(apply) {
+    var changes = newImportChanges();
+    var saved = false;
+    try {
+        apply(changes);
+        saved = await persistState(true) === true;
+    } catch (e) {
+        console.error('[Import] failed while adding or saving:', e);
+    }
+    if (!saved) undoImportChanges(changes);
+    renderAfterImport();
+    return saved;
+}
+
+function applyFullBackupRestore(plan, choices, changes) {
     var addedIds = [];
     plan.conversations.forEach(function(conv) {
-        normalizeConversation(conv, { recoverPendingRegeneration: true });
         state.conversations[conv.id] = conv;
+        changes.conversations.push(conv);
         addedIds.push(conv.id);
     });
     // Restored conversations keep the backup's order, ahead of the ones already here.
@@ -32960,17 +33059,25 @@ function applyFullBackupRestore(plan, choices) {
         return addedIds.indexOf(id) === -1;
     }));
     if (!state.characters) state.characters = {};
-    plan.characters.forEach(function(entry) { state.characters[entry.key] = entry.value; });
-    if (typeof migrateCharactersToRegistry === 'function') migrateCharactersToRegistry(plan.conversations);
+    plan.characters.forEach(function(entry) {
+        state.characters[entry.key] = entry.value;
+        changes.characters.push(entry);
+    });
     if (!state.worldBooks) state.worldBooks = {};
-    plan.worldBooks.forEach(function(entry) { state.worldBooks[entry.id] = entry.value; });
+    plan.worldBooks.forEach(function(entry) {
+        state.worldBooks[entry.id] = entry.value;
+        changes.worldBooks.push(entry);
+    });
     if (plan.worldBookOrder.length) {
         state.worldBookOrder = plan.worldBookOrder.concat((state.worldBookOrder || []).filter(function(id) {
             return plan.worldBookOrder.indexOf(id) === -1;
         }));
     }
     if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
-    if (!state.activeConvId && state.conversationOrder.length > 0) state.activeConvId = state.conversationOrder[0];
+    if (!state.activeConvId && state.conversationOrder.length > 0) {
+        changes.activeConv = { before: state.activeConvId, after: state.conversationOrder[0] };
+        state.activeConvId = state.conversationOrder[0];
+    }
     if (choices.settings) {
         var next = Object.assign({}, state.settings);
         assignOwnSafe(next, plan.settings);
@@ -32983,6 +33090,11 @@ function applyFullBackupRestore(plan, choices) {
         }
         // Whether backups include keys is a choice made on each device.
         next.backupIncludeApiKeys = !!state.settings.backupIncludeApiKeys;
+        var written = {};
+        Object.keys(next).forEach(function(key) {
+            if (!Object.is(next[key], state.settings[key])) written[key] = next[key];
+        });
+        changes.settings = { before: state.settings, written: written };
         state.settings = next;
     }
 }
@@ -33010,7 +33122,7 @@ function fullBackupRestoreSummary(plan, choices, presetsImported) {
 }
 
 // Restores a full backup by merging it into this device. Reports completion only after the
-// merged data is saved; if saving fails, the merge is undone in memory.
+// merged data is saved; if adding or saving fails, only what this restore added is undone.
 async function restoreFullBackup(data) {
     var plan = planFullBackupRestore(data);
     if (!plan.hasContent) {
@@ -33021,16 +33133,13 @@ async function restoreFullBackup(data) {
     if (plan.settings) choices.settings = confirm(t('restore_settings_confirm'));
     if (choices.settings && plan.hasApiKeys) choices.apiKeys = confirm(t('restore_api_keys_confirm'));
     if (plan.changesData || choices.settings) {
-        var before = captureRestorableState();
-        applyFullBackupRestore(plan, choices);
-        var saved = await persistState(true) === true;
+        var saved = await commitImportChanges(function(changes) {
+            applyFullBackupRestore(plan, choices, changes);
+        });
         if (!saved) {
-            rollbackRestorableState(before);
-            renderAfterImport();
             alert(t('restore_failed_not_saved'));
             return false;
         }
-        renderAfterImport();
     }
     var presetsImported = false;
     if (choices.settings && plan.hasPresetLibrary) {
@@ -33074,102 +33183,108 @@ async function importConversations(file) {
             await restoreFullBackup(data);
             return;
         }
+        await importConversationExport(data);
+    } catch(e) {
+        console.error('[Import] failed:', e);
+        alert(t('import_conv_error'));
+    }
+}
 
-        // 旧格式 (type: opentavern-export)：单个或多个对话的导出
-        var convsToImport = [];
-        if (data && Array.isArray(data.conversations)) {
-            convsToImport = data.conversations;
-        } else if (data && data.conversations && typeof data.conversations === 'object') {
-            // Older storage snapshots used an id-keyed conversation map.
-            convsToImport = backupConversationList(data).filter(Boolean);
-        } else if (data && data.id && Array.isArray(data.messages)) {
-            // Accept a bare conversation JSON from early single-chat exports.
-            convsToImport = [data];
-        } else {
-            alert(t('import_conv_error'));
-            return;
-        }
+// 旧格式 (type: opentavern-export)：单个或多个对话的导出。A colliding conversation is added
+// as a copy under a new id, as before.
+async function importConversationExport(data) {
+    var convsToImport;
+    if (data && Array.isArray(data.conversations)) {
+        convsToImport = data.conversations;
+    } else if (data && data.conversations && typeof data.conversations === 'object') {
+        // Older storage snapshots used an id-keyed conversation map.
+        convsToImport = backupConversationList(data);
+    } else if (data && data.id && Array.isArray(data.messages)) {
+        // Accept a bare conversation JSON from early single-chat exports.
+        convsToImport = [data];
+    } else {
+        alert(t('import_conv_error'));
+        return;
+    }
 
-        var before = captureRestorableState();
-        var imported = 0;
-        var skipped = 0;
-        var importedConvs = [];
-        convsToImport.forEach(function(conv) {
-            if (!conv || !conv.id || !Array.isArray(conv.messages)) return;
-            conv.id = ensureSafeStorageId(conv.id);
-            normalizeConversation(conv, { recoverPendingRegeneration: true });
+    // Everything is checked and normalized before the first change to state.
+    var prepared = convsToImport.filter(function(conv) {
+        if (!conv || typeof conv !== 'object' || !conv.id) return false;
+        conv.id = ensureSafeStorageId(conv.id);
+        return prepareImportedConversation(conv);
+    });
+    // A conversation export must contain at least one valid conversation; otherwise nothing is
+    // added, not even its character cards.
+    if (!prepared.length) {
+        alert(t('import_conv_error'));
+        return;
+    }
+    var characters = [];
+    if (data.characters && typeof data.characters === 'object') {
+        Object.keys(data.characters).forEach(function(key) {
+            if (isUnsafePersistenceKey(key) || !data.characters[key] || typeof data.characters[key] !== 'object') return;
+            characters.push({ key: key, value: data.characters[key] });
+        });
+    }
+    // 【Import Fix】导入后必须把角色卡注册到全局库，否则我的卡片库不显示
+    charactersFromConversations(prepared).forEach(function(entry) { characters.push(entry); });
+    var worldBooks = [];
+    if (data.worldBooks && typeof data.worldBooks === 'object') {
+        Object.keys(data.worldBooks).forEach(function(id) {
+            if (!isSafeStorageId(id) || !data.worldBooks[id] || typeof data.worldBooks[id] !== 'object') return;
+            worldBooks.push({ id: id, value: data.worldBooks[id] });
+        });
+    }
 
+    var imported = 0;
+    var skipped = 0;
+    var saved = await commitImportChanges(function(changes) {
+        prepared.forEach(function(conv) {
             // If a conversation with this ID already exists, generate a new ID
             if (state.conversations[conv.id]) {
                 conv.id = makeId();
                 skipped++;
             }
             state.conversations[conv.id] = conv;
-
-            // Avoid duplicates in the order list
-            if (state.conversationOrder.indexOf(conv.id) === -1) {
-                state.conversationOrder.unshift(conv.id);
-            }
-            importedConvs.push(conv);
+            changes.conversations.push(conv);
+            if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
             imported++;
         });
-
-        // A conversation export must contain at least one valid conversation; otherwise
-        // nothing is added, not even its character cards.
-        if (imported === 0) {
-            rollbackRestorableState(before);
-            alert(t('import_conv_error'));
-            return;
-        }
-
-        // 【Import Fix】导入后必须把角色卡注册到全局库（state.characters），否则我的卡片库不显示
         if (!state.characters) state.characters = {};
+        characters.forEach(function(entry) {
+            if (state.characters[entry.key]) return;
+            state.characters[entry.key] = entry.value;
+            changes.characters.push(entry);
+        });
         if (!state.worldBooks) state.worldBooks = {};
         if (!Array.isArray(state.worldBookOrder)) state.worldBookOrder = [];
-        if (data.characters && typeof data.characters === 'object') {
-            Object.keys(data.characters).forEach(function(key) {
-                if (isUnsafePersistenceKey(key)) return;
-                if (!state.characters[key]) state.characters[key] = data.characters[key];
-            });
-        }
-        if (typeof migrateCharactersToRegistry === 'function') migrateCharactersToRegistry(importedConvs);
-
-        if (data.worldBooks && typeof data.worldBooks === 'object') {
-            var importedBookIds = [];
-            Object.keys(data.worldBooks).forEach(function(wbId) {
-                if (!isSafeStorageId(wbId) || state.worldBooks[wbId]) return;
-                state.worldBooks[wbId] = data.worldBooks[wbId];
-                importedBookIds.push(wbId);
-            });
-            var importedOrder = Array.isArray(data.worldBookOrder)
-                ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
-                : importedBookIds;
-            importedOrder.slice().reverse().forEach(function(id) {
-                state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
-                state.worldBookOrder.unshift(id);
-            });
-            if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
-        }
-
+        var importedBookIds = [];
+        worldBooks.forEach(function(entry) {
+            if (state.worldBooks[entry.id]) return;
+            state.worldBooks[entry.id] = entry.value;
+            changes.worldBooks.push(entry);
+            importedBookIds.push(entry.id);
+        });
+        var importedOrder = Array.isArray(data.worldBookOrder)
+            ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
+            : importedBookIds;
+        importedOrder.slice().reverse().forEach(function(id) {
+            state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
+            state.worldBookOrder.unshift(id);
+        });
+        if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
         if (!state.activeConvId && state.conversationOrder.length > 0) {
+            changes.activeConv = { before: state.activeConvId, after: state.conversationOrder[0] };
             state.activeConvId = state.conversationOrder[0];
         }
-        // Report success only once the import is saved; otherwise undo it in memory.
-        if (await persistState(true) !== true) {
-            rollbackRestorableState(before);
-            renderAfterImport();
-            alert(t('restore_failed_not_saved'));
-            return;
-        }
-        renderAfterImport();
-
-        var msg = t('import_conv_success') + imported + t('import_conv_success_suffix');
-        if (skipped > 0) msg += ' ' + skipped + t('import_conv_duplicate');
-        alert(msg);
-    } catch(e) {
-        console.error('[Import] failed:', e);
-        alert(t('import_conv_error'));
+    });
+    if (!saved) {
+        alert(t('restore_failed_not_saved'));
+        return;
     }
+    var msg = t('import_conv_success') + imported + t('import_conv_success_suffix');
+    if (skipped > 0) msg += ' ' + skipped + t('import_conv_duplicate');
+    alert(msg);
 }
 
 function renderConversationList() {

@@ -24,10 +24,11 @@ function extractFunction(name) {
 }
 
 const FUNCTIONS = [
-    'isFullBackupData', 'backupConversationList', 'planFullBackupRestore', 'captureRestorableState',
-    'rollbackRestorableState', 'renderAfterImport', 'applyFullBackupRestore', 'fullBackupRestoreSummary',
-    'restoreFullBackup', 'importConversations', 'settingsHaveApiKeys', 'ensureSafeStorageId',
-    'isSafeStorageId', 'isUnsafePersistenceKey', 'assignOwnSafe', 'migrateCharactersToRegistry'
+    'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
+    'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
+    'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'importConversations',
+    'importConversationExport', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'isUnsafePersistenceKey', 'assignOwnSafe'
 ];
 
 function templateT(key) {
@@ -138,7 +139,7 @@ function backup(extra = {}) {
     assert.equal(runtime.presetCalls.length, 0);
     assert.equal(runtime.reloads, 0);
     assert.deepEqual(runtime.alerts, [[
-        'restore_done', 'conversations +2 =1 !2', 'characters +1 =1', 'worldBooks +1 =1',
+        'restore_done', 'conversations +2 =1 !2', 'characters +2 =1', 'worldBooks +1 =1',
         'restore_line_settings_kept', 'restore_line_presets_skipped'
     ].join('\n')]);
 }
@@ -174,16 +175,121 @@ function backup(extra = {}) {
 {
     const state = localState();
     const before = JSON.parse(JSON.stringify(state));
-    const localSettings = state.settings;
     const runtime = makeRuntime({ state, confirms: [true, true], saved: false });
     assert.equal(await runtime.restoreFullBackup(backup()), false);
     assert.equal(runtime.persistCalls, 1);
     assert.deepEqual(runtime.savedSnapshot.conversations, ['c1', 'c2', 'c3'], 'the save attempt carried the merged data');
     assert.deepEqual(JSON.parse(JSON.stringify(state)), before, 'every part is back as it was');
-    assert.equal(state.settings, localSettings);
     assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
     assert.equal(runtime.presetCalls.length, 0, 'no preset import after a failed restore');
     assert.equal(runtime.reloads, 0);
+}
+
+// ------------------------------------------------------------------ undo removes only what the restore added (audit P1)
+{
+    const state = localState();
+    let finishSave;
+    const runtime = makeRuntime({ state, confirms: [true, false], saved: () => new Promise((resolve) => { finishSave = resolve; }) });
+    const done = runtime.restoreFullBackup(backup());
+    await Promise.resolve();
+    // While the save is pending the user keeps working.
+    const mine = { id: 'mine', title: 'written meanwhile', messages: [] };
+    state.conversations.mine = mine;
+    state.conversationOrder.unshift('mine');
+    state.characters.dave = { name: 'Dave' };
+    state.settings.model = 'chosen meanwhile';
+    finishSave(false);
+    await done;
+    assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
+    assert.equal(state.conversations.mine, mine, 'a conversation created meanwhile stays');
+    assert.deepEqual([...state.conversationOrder], ['mine', 'c1']);
+    assert.equal(state.conversations.c2, undefined, 'the restored conversations are gone');
+    assert.equal(state.characters.dave.name, 'Dave');
+    assert.equal(state.characters.bob, undefined);
+    assert.equal(state.worldBooks.wb2, undefined);
+    assert.deepEqual([...state.worldBookOrder], ['wb1']);
+    assert.equal(state.settings.model, 'chosen meanwhile', 'a setting changed meanwhile stays');
+    assert.equal(state.settings.uiTheme, 'new-dark', 'settings the restore wrote are put back');
+    assert.equal(state.settings.lang, 'zh-CN');
+    assert.equal(state.activeConvId, 'c1');
+}
+
+// ------------------------------------------------------------------ a failure while adding undoes the partial import (audit P2)
+{
+    const state = localState();
+    const before = JSON.parse(JSON.stringify(state));
+    const runtime = makeRuntime({ state, confirms: [false] });
+    runtime.ensureWorldBookOrder = () => { throw new Error('boom after conversations were added'); };
+    assert.equal(await runtime.restoreFullBackup(backup()), false);
+    assert.equal(runtime.persistCalls, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(state)), before);
+    assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
+}
+{
+    // A conversation that cannot be normalized is skipped before anything changes, not half-added.
+    const state = localState();
+    const runtime = makeRuntime({ state, confirms: [false] });
+    runtime.normalizeConversation = (conv) => { if (conv.id === 'c3') throw new TypeError("Cannot read properties of undefined (reading 'trim')"); };
+    await runtime.restoreFullBackup(backup());
+    assert.equal(state.conversations.c3, undefined);
+    assert.equal(state.conversations.c2.title, 'backup c2');
+    assert.match(runtime.alerts[0], /conversations \+1 =1 !3/);
+}
+{
+    // A character with a non-text name is ignored instead of throwing.
+    const runtime = makeRuntime({ state: localState() });
+    assert.deepEqual(JSON.parse(JSON.stringify(runtime.charactersFromConversations([
+        { character: { name: 42 } }, { group: { members: [{ character: { name: ' Eve ' } }, null] } }
+    ]))), [{ key: 'eve', value: { name: ' Eve ' } }]);
+}
+
+// ------------------------------------------------------------------ cards deleted from the library stay deleted (audit P2)
+{
+    const state = { ...localState(), characters: {} };
+    const runtime = makeRuntime({ state, confirms: [false] });
+    await runtime.restoreFullBackup({ type: 'opentavern-full-export', charactersMigrated: true, characters: {},
+        conversations: [{ id: 'old', messages: [], character: { name: 'Deleted Card' } }] });
+    assert.equal(state.conversations.old.character.name, 'Deleted Card', 'the conversation keeps its copy');
+    assert.deepEqual(Object.keys(state.characters), [], 'the card is not re-created in the library');
+    assert.match(runtime.alerts[0], /characters \+0 =0/);
+}
+{
+    // Backups from before the library migration still register the cards their conversations use, and count them.
+    const state = { ...localState(), characters: {} };
+    const runtime = makeRuntime({ state, confirms: [false] });
+    await runtime.restoreFullBackup({ type: 'opentavern-full-export', characters: {},
+        conversations: [{ id: 'old', messages: [], character: { name: 'Legacy' } }] });
+    assert.equal(state.characters.legacy.name, 'Legacy');
+    assert.match(runtime.alerts[0], /characters \+1 =0/);
+}
+
+// ------------------------------------------------------------------ stored snapshots keep their conversation order (audit P2)
+{
+    const runtime = makeRuntime({ state: localState() });
+    const snapshot = { conversations: { older: { messages: [] }, newer: { messages: [] }, unlisted: { messages: [] } },
+        conversationOrder: ['newer', 'missing', 'newer', 'older'], settings: {} };
+    assert.deepEqual([...runtime.backupConversationList(snapshot)].map((conv) => conv.id), ['newer', 'older', 'unlisted']);
+    const state = { ...localState(), conversations: {}, conversationOrder: [], activeConvId: null };
+    const restoring = makeRuntime({ state, confirms: [false] });
+    await restoring.restoreFullBackup(snapshot);
+    assert.deepEqual([...state.conversationOrder], ['newer', 'older', 'unlisted']);
+}
+
+// ------------------------------------------------------------------ the emergency export never carries API Keys (audit P1)
+{
+    const exported = [];
+    const context = {
+        state: { settings: {}, conversationOrder: ['c1'], conversations: { c1: { id: 'c1', messages: [] } }, worldBookOrder: [], characters: {}, worldBooks: {} },
+        STATE_SCHEMA_VERSION: 1, MESSAGE_HISTORY_VERSION: 1, Date,
+        getSafeSettingsForPersist: () => ({ apiKey: 'sk-live', summarizeApiKey: 'sk-sum', ttsApiKey: 'sk-tts', saveApiKey: true, model: 'm' }),
+        downloadJsonFile: (data) => { exported.push(data); return Promise.resolve(); }
+    };
+    vm.createContext(context);
+    vm.runInContext(extractFunction('exportCurrentStorageSnapshot') + '\n' + extractFunction('backupSettings'), context);
+    context.state.settings.backupIncludeApiKeys = true;
+    await context.exportCurrentStorageSnapshot();
+    assert.deepEqual([exported[0].settings.apiKey, exported[0].settings.summarizeApiKey, exported[0].settings.ttsApiKey], ['', '', '']);
+    assert.equal(exported[0].settings.model, 'm');
 }
 
 // ------------------------------------------------------------------ settings and API Keys are separate choices
