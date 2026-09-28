@@ -582,7 +582,10 @@ const exportAllRuntime = {
     console: { warn() {}, error() {} },
     Promise,
     Date,
-    state: { conversationOrder: ['c1'], conversations: { c1: { id: 'c1', messages: [] } }, worldBookOrder: [], characters: {}, worldBooks: {} },
+    Blob,
+    JSON,
+    Object,
+    state: { settings: {}, conversationOrder: ['c1'], conversations: { c1: { id: 'c1', messages: [] } }, worldBookOrder: [], characters: {}, worldBooks: {} },
     pendingPresetDraft: null,
     STATE_SCHEMA_VERSION: 1,
     MESSAGE_HISTORY_VERSION: 1,
@@ -592,7 +595,7 @@ const exportAllRuntime = {
     syncActiveResponseVersion() {},
     alertExportPrepareError(error) { exportAllRuntime.prepareErrors.push(error); },
     setExportAllBusy() { exportAllRuntime.busyCalls++; },
-    downloadJsonFile() { exportAllRuntime.downloads++; return exportAllRuntime.nextDownload(); },
+    downloadBlobFile(blob) { exportAllRuntime.downloads++; exportAllRuntime.lastBlob = blob; return exportAllRuntime.nextDownload(); },
     recordBackupMade() { exportAllRuntime.backups++; },
     prepareErrors: [],
     busyCalls: 0,
@@ -600,7 +603,8 @@ const exportAllRuntime = {
     backups: 0
 };
 vm.createContext(exportAllRuntime);
-vm.runInContext(extractFunction('exportAllConversations'), exportAllRuntime);
+vm.runInContext(['exportAllConversations', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
+    'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'].map(extractFunction).join('\n'), exportAllRuntime);
 
 exportAllRuntime.getSafeSettingsForPersist = () => { throw new RangeError('Invalid string length'); };
 exportAllRuntime.exportAllConversations();
@@ -619,6 +623,67 @@ assert.equal(exportAllRuntime.backups, 0, 'an unconfirmed save must not be recor
 exportAllRuntime.nextDownload = () => Promise.resolve({ success: true });
 await exportAllRuntime.exportAllConversations();
 assert.equal(exportAllRuntime.backups, 1);
+
+// ---------------------------------------------------------------- full backup: API keys and streaming
+{
+    // API Keys stay out of full backups unless the user chose to include them, and then only
+    // after confirming the warning.
+    const keys = { apiKey: 'sk-main', summarizeApiKey: 'sk-sum', ttsApiKey: 'sk-tts', saveApiKey: true, saveTtsApiKey: true, model: 'm' };
+    exportAllRuntime.getSafeSettingsForPersist = () => JSON.parse(JSON.stringify(keys));
+    exportAllRuntime.nextDownload = () => Promise.resolve({ success: true });
+    const confirms = [];
+    exportAllRuntime.confirm = (message) => { confirms.push(message); return true; };
+
+    exportAllRuntime.state.settings = { backupIncludeApiKeys: false };
+    await exportAllRuntime.exportAllConversations();
+    let exported = JSON.parse(await exportAllRuntime.lastBlob.text());
+    assert.deepEqual([exported.settings.apiKey, exported.settings.summarizeApiKey, exported.settings.ttsApiKey], ['', '', '']);
+    assert.equal(exported.settings.model, 'm');
+    assert.deepEqual(confirms, [], 'no warning when keys stay out');
+
+    exportAllRuntime.state.settings = { backupIncludeApiKeys: true };
+    exportAllRuntime.confirm = (message) => { confirms.push(message); return false; };
+    const downloadsBefore = exportAllRuntime.downloads;
+    await exportAllRuntime.exportAllConversations();
+    assert.equal(exportAllRuntime.downloads, downloadsBefore, 'declining the warning exports nothing');
+    assert.deepEqual(confirms, ['backup_api_keys_confirm']);
+
+    exportAllRuntime.confirm = () => true;
+    await exportAllRuntime.exportAllConversations();
+    exported = JSON.parse(await exportAllRuntime.lastBlob.text());
+    assert.deepEqual([exported.settings.apiKey, exported.settings.summarizeApiKey, exported.settings.ttsApiKey], ['sk-main', 'sk-sum', 'sk-tts']);
+
+    // Choosing to include keys when none are saved asks nothing.
+    exportAllRuntime.getSafeSettingsForPersist = () => ({ apiKey: '', model: 'm' });
+    exportAllRuntime.confirm = () => { throw new Error('no warning expected'); };
+    await exportAllRuntime.exportAllConversations();
+    exportAllRuntime.confirm = () => true;
+    exportAllRuntime.state.settings = {};
+}
+{
+    // Streamed piece by piece, the backup is the same JSON as one stringify, minus runtime-only data.
+    exportAllRuntime.FULL_BACKUP_FLUSH_CHARS = 16;
+    const data = {
+        version: 4, type: 'opentavern-full-export', skipped: undefined,
+        settings: { text: '中文 🙂 "quoted"', nested: { _mvuRuntime: 1, keep: [1, null] } },
+        conversations: [
+            { id: 'c1', messages: [{ role: 'user', content: 'x'.repeat(40), mvuSnapshot: { big: true } }], _mvuRuntime: {} },
+            { id: 'c2', messages: [], streamingDraft: 'partial' }
+        ],
+        conversationOrder: ['c1', 'c2'], worldBookOrder: ['wb1'],
+        characters: { alice: { name: 'Alice' }, bob: { name: 'Bob', dropped: undefined } },
+        worldBooks: { wb1: { name: 'Lore', entries: [{ key: 'k', mvuSwipeSnapshots: [] }] } },
+        charactersMigrated: true
+    };
+    const derived = new Set(['mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+    const expected = JSON.parse(JSON.stringify(data, (key, value) => derived.has(key) ? undefined : value));
+    const blob = exportAllRuntime.buildFullBackupBlob(data);
+    assert.equal(blob.type, 'application/json');
+    assert.deepEqual(JSON.parse(await blob.text()), expected);
+    const empty = { conversations: [], characters: {}, worldBooks: {} };
+    assert.deepEqual(JSON.parse(await exportAllRuntime.buildFullBackupBlob(empty).text()), empty);
+    exportAllRuntime.FULL_BACKUP_FLUSH_CHARS = 4 * 1024 * 1024;
+}
 
 // ---------------------------------------------------------------- bootstrap transport
 {
