@@ -78,8 +78,8 @@ assert.equal(Object.prototype.hasOwnProperty.call(context.state.worldBooks, 'gon
 assert.equal(context.state.worldBookOrder.indexOf('gone'), -1);
 assert.equal(ids(context.ensureWorldBookOrder()), 'a,b,c');
 
-const persistStart = source.indexOf('function persistState(immediate)');
-const persistEnd = source.indexOf('function ', persistStart + 'function persistState'.length);
+const persistStart = source.indexOf('function buildCurrentPersistenceSnapshot(presetLibrary)');
+const persistEnd = source.indexOf('function ', persistStart + 'function buildCurrentPersistenceSnapshot'.length);
 assert.match(source.slice(persistStart, persistEnd > persistStart ? persistEnd : persistStart + 800), /worldBookOrder:\s*state\.worldBookOrder/);
 assert.match(source, /function renderWorldBookList\(filter\)[\s\S]*getOrderedWorldBooks\(filter\)/);
 assert.match(source, /world-book-up-btn/);

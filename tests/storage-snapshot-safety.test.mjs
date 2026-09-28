@@ -38,7 +38,6 @@ vm.createContext(context);
     'prepareLiteRecoverySnapshot',
     'summarizeStorageInspection',
     'shouldArmStorageSaves',
-    'shouldPromoteFallbackToCanonical',
     'shouldRefuseEmptySnapshotWrite',
     'pickBestStorageSnapshot',
     'scrubDisabledSnapshotSecrets'
@@ -150,7 +149,6 @@ assert.equal(inspectionHydrated.status, 'uncertain', 'an IndexedDB read error mu
 assert.equal(inspectionHydrated.substantial, true);
 assert.equal(inspectionHydrated.canonicalError, true);
 assert.equal(context.shouldArmStorageSaves(inspectionHydrated), false);
-assert.equal(context.shouldPromoteFallbackToCanonical('localStorage', inspectionHydrated), false);
 
 const idbEmptyLsReal = context.summarizeStorageInspection([
     { backend: 'idb', data: null },
@@ -159,8 +157,6 @@ const idbEmptyLsReal = context.summarizeStorageInspection([
 assert.equal(idbEmptyLsReal.status, 'hydrated');
 assert.equal(idbEmptyLsReal.canonicalEmpty, true);
 assert.equal(context.shouldArmStorageSaves(idbEmptyLsReal), true);
-assert.equal(context.shouldPromoteFallbackToCanonical('localStorage', idbEmptyLsReal), true);
-assert.equal(context.shouldPromoteFallbackToCanonical('idb', idbEmptyLsReal), false);
 
 const inspectionUncertain = context.summarizeStorageInspection([
     { backend: 'idb', error: true },
@@ -206,7 +202,8 @@ assert.match(loadSource, /pickBestStorageSnapshot/);
 assert.match(loadSource, /sanitizeLoadedSnapshot/);
 assert.match(loadSource, /_needsRecoveryPersist/);
 assert.match(loadSource, /_loadStatus/);
-assert.match(loadSource, /shouldPromoteFallbackToCanonical/);
+assert.match(loadSource, /this\._needsRecoveryPersist = false/);
+assert.match(loadSource, /if \(picked\.backend !== 'idb'\) \{[\s\S]*?this\._savesArmed = false/);
 assert.match(loadSource, /shouldArmStorageSaves/);
 assert.doesNotMatch(loadSource, /_needsRecoveryPersist = picked\.backend !== 'idb' && this\._loadedHadUserData/);
 assert.match(loadSource, /this\._idbAvailable \|\| \(typeof indexedDB !== 'undefined'\)/);
@@ -222,12 +219,12 @@ assert.match(source.slice(saveAllStart, saveStart), /_savesArmed === false && !o
 assert.match(source, /saveAll\(dataToSave, \{ force: true \}\)/);
 assert.match(source, /showUncertainStorageBanner/);
 
-const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes)');
-const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data)', lsWriteStart);
+const lsWriteStart = source.indexOf('_tryWriteLocalSnapshot(data, estimatedBytes, confirmedEmptyDeletion)');
+const lsWriteEnd = source.indexOf('_tryWriteLiteSnapshot(data, confirmedEmptyDeletion)', lsWriteStart);
 assert.match(source.slice(lsWriteStart, lsWriteEnd), /_localSnapshotHasSubstantialCopy/);
 assert.doesNotMatch(source.slice(lsWriteStart, lsWriteEnd), /removeItem\(STORAGE_KEY\)/);
 
-const persistSource = extractFunction('persistState');
+const persistSource = extractFunction('buildCurrentPersistenceSnapshot') + extractFunction('queueStatePersistence');
 assert.match(persistSource, /preparePersistableSnapshot/);
 assert.match(persistSource, /_savesArmed === false/);
 assert.doesNotMatch(persistSource, /isDangerouslyEmptySnapshot\(dataToSave\)/, 'disarmed persist must skip every snapshot, not only empty ones');

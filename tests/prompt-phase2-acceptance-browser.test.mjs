@@ -429,6 +429,27 @@ try {
             localStorage.setItem('opentavern-data-v1', raw);
         }, JSON.stringify(snapshot));
         await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'domcontentloaded' });
+        // This suite checks prompt behavior against a confirmed primary archive.
+        // A localStorage-only copy now waits for explicit recovery approval.
+        await page.waitForFunction(() => document.querySelector('.conv-item'));
+        await page.evaluate(async (data) => {
+            const db = await new Promise((resolve, reject) => {
+                const req = indexedDB.open('OpenTavernSnapshotDB');
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction('snapshots', 'readwrite');
+                    tx.oncomplete = resolve;
+                    tx.onerror = () => reject(tx.error);
+                    tx.objectStore('snapshots').put({ data, lastSaved: data.lastSaved }, 'main');
+                });
+            } finally {
+                db.close();
+            }
+        }, snapshot);
+        await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => typeof window.showGlassConfirm === 'function');
         await dismissStartup(page);
         return { context, page, errors, requests };
