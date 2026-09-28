@@ -34,6 +34,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.hajimides.opentavern.ExportProtocol.SourceReadException;
+import com.hajimides.opentavern.ExportProtocol.TargetWriteException;
+
 /**
  * JS bridge for saving exported files from the WebView.
  *
@@ -100,13 +103,6 @@ public final class OtAndroidBridge {
             this.mimeType = mimeType;
             this.fallbackReason = fallbackReason;
             this.callback = callback;
-        }
-    }
-
-    /** Reading the cached export failed; switching save targets cannot help. */
-    private static final class SourceReadException extends IOException {
-        SourceReadException(IOException cause) {
-            super("Export cache read failed", cause);
         }
     }
 
@@ -325,14 +321,24 @@ public final class OtAndroidBridge {
                                        JSONObject text, ResultCallback callback) {
         boolean noSpace = ExportProtocol.NO_SPACE.equals(failed.optString("code"));
         AtomicBoolean settled = new AtomicBoolean(false);
-        Runnable decline = () -> {
+        // The user saw why Downloads failed and chose not to save elsewhere: that is a cancel.
+        // The original failure stays available for diagnostics.
+        Runnable cancel = () -> {
+            if (settled.compareAndSet(false, true)) {
+                deleteQuietly(file);
+                reply(callback, outcome(ExportProtocol.CANCELLED,
+                        "stage", "save", "declinedFallback", failed.optString("code")));
+            }
+        };
+        // No dialog could be shown, so the user never decided: report the Downloads failure itself.
+        Runnable fail = () -> {
             if (settled.compareAndSet(false, true)) {
                 deleteQuietly(file);
                 reply(callback, failed);
             }
         };
         if (activity.isFinishing() || activity.isDestroyed()) {
-            decline.run();
+            fail.run();
             return;
         }
         try {
@@ -348,12 +354,12 @@ public final class OtAndroidBridge {
                             launchSaveAs(file, filename, mime, noSpace ? "no_space" : "downloads_failed", callback);
                         }
                     })
-                    .setNegativeButton(uiText(text, "cancelLabel", "Cancel"), (dialog, which) -> decline.run())
-                    .setOnCancelListener(dialog -> decline.run())
+                    .setNegativeButton(uiText(text, "cancelLabel", "Cancel"), (dialog, which) -> cancel.run())
+                    .setOnCancelListener(dialog -> cancel.run())
                     .show();
         } catch (Exception e) {
             Log.e(TAG, "export stage=save fallback dialog failed error=" + e.getClass().getSimpleName());
-            decline.run();
+            fail.run();
         }
     }
 
@@ -488,8 +494,8 @@ public final class OtAndroidBridge {
                     Uri uri = insertDownload(displayName, tryMime, relativePath, source);
                     return new SaveResult(uri, displayName);
                 } catch (Exception e) {
-                    if (e instanceof SourceReadException || ExportProtocol.isNoSpace(e)) {
-                        // Another path or MIME type on the same volume cannot fix this.
+                    if (!ExportProtocol.canRetryDownloadTarget(e)) {
+                        // Only a rejected insert depends on the path or MIME type; anything else would copy again.
                         throw e;
                     }
                     last = e;
@@ -511,22 +517,25 @@ public final class OtAndroidBridge {
         if (item == null) {
             throw new Exception("MediaStore insert failed");
         }
-        try (FileInputStream in = openSource(source);
-             OutputStream os = resolver.openOutputStream(item)) {
-            if (os == null) {
-                throw new Exception("openOutputStream failed");
+        // Past this point the target exists: any failure is a write/publish failure, not a path or MIME problem.
+        try {
+            try (FileInputStream in = openSource(source);
+                 OutputStream os = resolver.openOutputStream(item)) {
+                if (os == null) {
+                    throw new Exception("openOutputStream failed");
+                }
+                copyStream(in, os);
             }
-            copyStream(in, os);
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(item, values, null, null);
         } catch (Exception e) {
             try {
                 resolver.delete(item, null, null);
             } catch (Exception ignored) {
             }
-            throw e;
+            throw e instanceof SourceReadException ? e : new TargetWriteException(e);
         }
-        values.clear();
-        values.put(MediaStore.Downloads.IS_PENDING, 0);
-        resolver.update(item, values, null, null);
         return item;
     }
 

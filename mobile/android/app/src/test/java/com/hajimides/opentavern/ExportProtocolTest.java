@@ -57,6 +57,30 @@ public class ExportProtocolTest {
     }
 
     @Test
+    public void onlyRejectedInsertsMayRetryAnotherDownloadTarget() {
+        // Insert rejected for this path/MIME type: another combination may work.
+        assertTrue(ExportProtocol.canRetryDownloadTarget(new IllegalArgumentException("Primary directory not allowed")));
+        assertTrue(ExportProtocol.canRetryDownloadTarget(new Exception("MediaStore insert failed")));
+        // Write, close or publish failures on an existing target would copy the whole file again.
+        assertFalse(ExportProtocol.canRetryDownloadTarget(
+                new ExportProtocol.TargetWriteException(new IOException("write failed: EIO (I/O error)"))));
+        assertFalse(ExportProtocol.canRetryDownloadTarget(
+                new ExportProtocol.TargetWriteException(new Exception("openOutputStream failed"))));
+        assertFalse(ExportProtocol.canRetryDownloadTarget(
+                new ExportProtocol.SourceReadException(new IOException("read failed"))));
+        assertFalse(ExportProtocol.canRetryDownloadTarget(
+                new IOException("write failed: ENOSPC (No space left on device)")));
+    }
+
+    @Test
+    public void wrappedTargetFailuresKeepNoSpaceEvidence() {
+        assertTrue(ExportProtocol.isNoSpace(new ExportProtocol.TargetWriteException(
+                new IOException("write failed: ENOSPC (No space left on device)"))));
+        assertFalse(ExportProtocol.isNoSpace(new ExportProtocol.TargetWriteException(
+                new IOException("write failed: EIO (I/O error)"))));
+    }
+
+    @Test
     public void isNoSpaceNeedsEvidence() {
         assertTrue(ExportProtocol.isNoSpace(new IOException("write failed: ENOSPC (No space left on device)")));
         assertTrue(ExportProtocol.isNoSpace(new IOException("wrapper", new IOException("No space left on device"))));

@@ -1,5 +1,7 @@
 package com.hajimides.opentavern;
 
+import java.io.IOException;
+
 /**
  * Export bridge protocol constants and checks.
  *
@@ -25,7 +27,32 @@ final class ExportProtocol {
     static final String SAVE_FAILED = "EXPORT_SAVE_FAILED";
     static final String SAVE_BUSY = "EXPORT_SAVE_BUSY";
 
+    /** Reading the cached export failed; switching save targets cannot help. */
+    static final class SourceReadException extends IOException {
+        SourceReadException(IOException cause) {
+            super("Export cache read failed", cause);
+        }
+    }
+
+    /** A save target accepted the file but writing, closing or publishing it failed. */
+    static final class TargetWriteException extends IOException {
+        TargetWriteException(Exception cause) {
+            super("Export target write failed", cause);
+        }
+    }
+
     private ExportProtocol() {
+    }
+
+    /**
+     * Only a rejected insert (path or MIME type not accepted) may be retried with another
+     * Downloads path or MIME type. Write, close and publish failures and unreadable sources
+     * would just copy the whole file again on the same volume.
+     */
+    static boolean canRetryDownloadTarget(Throwable error) {
+        return !(error instanceof SourceReadException)
+                && !(error instanceof TargetWriteException)
+                && !isNoSpace(error);
     }
 
     /**

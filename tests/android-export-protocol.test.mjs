@@ -453,7 +453,19 @@ assert.ok(appendSource.indexOf('pe.out.write(chunk)') < appendSource.indexOf('pe
 const finishSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('public void finishExport('), nativeBridgeSource.indexOf('public void cancelExport('));
 assert.match(finishSource, /pe\.written != pe\.expected/);
 assert.match(finishSource, /confirmSaveAsFallback\(/, 'a failed Downloads save must ask before opening the picker');
-assert.match(nativeBridgeSource, /SourceReadException \|\| ExportProtocol\.isNoSpace\(e\)[\s\S]{0,120}throw e;/, 'same-volume retries stop on no-space or unreadable source');
+assert.match(nativeBridgeSource, /if \(!ExportProtocol\.canRetryDownloadTarget\(e\)\)[\s\S]{0,160}throw e;/, 'same-volume retries only for rejected inserts');
+const insertSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('private Uri insertDownload('), nativeBridgeSource.indexOf('private void copyToUri('));
+assert.ok(insertSource.indexOf('resolver.insert(') < insertSource.indexOf('new TargetWriteException(e)'), 'failures after insert are target write failures');
+assert.ok(insertSource.indexOf('IS_PENDING, 0') < insertSource.indexOf('new TargetWriteException(e)'), 'publish failures are not retried either');
+assert.match(protocolSource, /canRetryDownloadTarget[\s\S]*TargetWriteException[\s\S]*isNoSpace/);
+
+// Declining the fallback dialog is a cancel; being unable to show it keeps the Downloads failure.
+const fallbackSource = nativeBridgeSource.slice(nativeBridgeSource.indexOf('private void confirmSaveAsFallback('), nativeBridgeSource.indexOf('private void launchSaveAs('));
+assert.match(fallbackSource, /Runnable cancel = [\s\S]*?outcome\(ExportProtocol\.CANCELLED,[\s\S]*?"declinedFallback"/);
+assert.match(fallbackSource, /setNegativeButton\([^\n]*cancel\.run\(\)\)/);
+assert.match(fallbackSource, /setOnCancelListener\(dialog -> cancel\.run\(\)\)/);
+assert.match(fallbackSource, /isDestroyed\(\)\) \{\s*fail\.run\(\);/);
+assert.match(fallbackSource, /catch \(Exception e\) \{[\s\S]*?fail\.run\(\);/);
 
 assert.match(mainActivitySource, /case "getExportCapabilities":/);
 assert.match(mainActivitySource, /beginExport\(args\.optString\(0, ""\), args\.optString\(1, ""\), args\.opt\(2\)\)/);
