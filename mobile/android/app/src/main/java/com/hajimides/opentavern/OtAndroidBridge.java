@@ -36,8 +36,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -914,42 +916,18 @@ public final class OtAndroidBridge {
     }
 
     /**
-     * Looks the entry up by URI, or by the name registered before the insert when the process
-     * died before the URI was recorded.
+     * Looks the entry up by its recorded URI. When the process died before the URI was
+     * recorded, only the export's own empty insert may be found by name; see
+     * {@link ExportRecovery#unwrittenInsert}.
      */
     @RequiresApi(Build.VERSION_CODES.Q)
     private Probe probeDownload(JSONObject target, long expected) {
         String location = target.optString("location", "");
-        String displayName = target.optString("displayName", "");
-        if (location.isEmpty() && displayName.isEmpty()) {
-            return Probe.of(TargetState.UNKNOWN);
+        if (location.isEmpty()) {
+            return probeUnwrittenDownload(target);
         }
-        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-        Uri queryUri = location.isEmpty() ? collection : Uri.parse(location);
-        String selection = location.isEmpty()
-                ? MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=?"
-                : null;
-        String[] selectionArgs = location.isEmpty() ? new String[] { displayName, app.getPackageName() } : null;
-        String[] projection = new String[] {
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.IS_PENDING,
-                MediaStore.MediaColumns.SIZE,
-                MediaStore.MediaColumns.DISPLAY_NAME
-        };
-        ContentResolver resolver = app.getContentResolver();
-        Cursor cursor;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Bundle query = new Bundle();
-            query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-            if (selection != null) {
-                query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
-                query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
-            }
-            cursor = resolver.query(queryUri, projection, query, null);
-        } else {
-            //noinspection deprecation
-            cursor = resolver.query(MediaStore.setIncludePending(queryUri), projection, selection, selectionArgs, null);
-        }
+        Uri uri = Uri.parse(location);
+        Cursor cursor = queryDownloads(uri, null, null);
         if (cursor == null) {
             // A null cursor is a provider failure, not "no such entry".
             return Probe.of(ExportRecovery.downloadState(false, false, false, 0, expected));
@@ -958,12 +936,68 @@ public final class OtAndroidBridge {
             if (!cursor.moveToFirst()) {
                 return Probe.of(ExportRecovery.downloadState(true, false, false, 0, expected));
             }
-            Uri uri = location.isEmpty() ? ContentUris.withAppendedId(collection, cursor.getLong(0)) : queryUri;
             return new Probe(ExportRecovery.downloadState(true, true, cursor.getInt(1) != 0, cursor.getLong(2), expected),
                     uri, cursor.getString(3));
         } finally {
             cursor.close();
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private Probe probeUnwrittenDownload(JSONObject target) {
+        String displayName = target.optString("displayName", "");
+        long registeredAt = target.optLong("registeredAt", -1);
+        if (displayName.isEmpty() || registeredAt < 0) {
+            return Probe.of(TargetState.UNKNOWN);
+        }
+        Cursor cursor = queryDownloads(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=?",
+                new String[] { displayName, app.getPackageName() });
+        if (cursor == null) {
+            return Probe.of(TargetState.UNKNOWN);
+        }
+        List<Long> ids = new ArrayList<>();
+        List<ExportRecovery.NamedEntry> entries = new ArrayList<>();
+        try {
+            while (cursor.moveToNext()) {
+                ids.add(cursor.getLong(0));
+                entries.add(new ExportRecovery.NamedEntry(cursor.getInt(1) != 0, cursor.getLong(2),
+                        cursor.getLong(4), cursor.getString(5)));
+            }
+        } finally {
+            cursor.close();
+        }
+        ExportRecovery.Match match = ExportRecovery.unwrittenInsert(entries,
+                target.optString("relativePath", ""), registeredAt);
+        Uri uri = match.index >= 0
+                ? ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ids.get(match.index))
+                : null;
+        return new Probe(match.state, uri, displayName);
+    }
+
+    /** Includes pending entries; returns null when the provider fails. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private Cursor queryDownloads(Uri uri, String selection, String[] selectionArgs) {
+        String[] projection = new String[] {
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.IS_PENDING,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.RELATIVE_PATH
+        };
+        ContentResolver resolver = app.getContentResolver();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bundle query = new Bundle();
+            query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            if (selection != null) {
+                query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+                query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+            }
+            return resolver.query(uri, projection, query, null);
+        }
+        //noinspection deprecation
+        return resolver.query(MediaStore.setIncludePending(uri), projection, selection, selectionArgs, null);
     }
 
     private boolean removeTarget(JSONObject target, Probe probe) {
@@ -1080,8 +1114,9 @@ public final class OtAndroidBridge {
     }
 
     private static JSONObject downloadsTarget(String location, String displayName, String relativePath) {
+        // registeredAt lets recovery tell this export's insert from an older same-named entry.
         return json("kind", "downloads", "location", location, "displayName", displayName,
-                "relativePath", relativePath);
+                "relativePath", relativePath, "registeredAt", System.currentTimeMillis());
     }
 
     private static String uiText(JSONObject text, String key, String fallback) {

@@ -19,7 +19,70 @@ final class ExportRecovery {
         UNKNOWN
     }
 
+    /** One Downloads entry found by name while its export had not recorded a URI yet. */
+    static final class NamedEntry {
+        final boolean pending;
+        final long size;
+        final long dateAddedSeconds;
+        final String relativePath;
+
+        NamedEntry(boolean pending, long size, long dateAddedSeconds, String relativePath) {
+            this.pending = pending;
+            this.size = size;
+            this.dateAddedSeconds = dateAddedSeconds;
+            this.relativePath = relativePath;
+        }
+    }
+
+    /** Which entry, if any, is the export's own unwritten insert; see {@link #unwrittenInsert}. */
+    static final class Match {
+        final TargetState state;
+        final int index;
+
+        Match(TargetState state, int index) {
+            this.state = state;
+            this.index = index;
+        }
+    }
+
     private ExportRecovery() {
+    }
+
+    /**
+     * An export records the entry's URI before writing anything into it. So when only the
+     * name was recorded, the export's own entry can at most be an empty pending insert in
+     * the registered folder, created no earlier than the registration. A same-named entry
+     * that is published, has data, sits elsewhere or is older belongs to another export and
+     * is not touched. Such an export is never reported as saved: nothing was written.
+     */
+    static Match unwrittenInsert(java.util.List<NamedEntry> entries, String registeredPath, long registeredAtMillis) {
+        String folder = trimSlashes(registeredPath);
+        long registeredAtSeconds = registeredAtMillis / 1000;
+        int found = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            NamedEntry entry = entries.get(i);
+            boolean ours = entry.pending
+                    && entry.size == 0
+                    && entry.dateAddedSeconds >= registeredAtSeconds
+                    && folder.equals(trimSlashes(entry.relativePath));
+            if (!ours) {
+                continue;
+            }
+            if (found >= 0) {
+                // Two candidates: cannot tell which one this export created.
+                return new Match(TargetState.UNKNOWN, -1);
+            }
+            found = i;
+        }
+        return found >= 0 ? new Match(TargetState.INCOMPLETE, found) : new Match(TargetState.GONE, -1);
+    }
+
+    private static String trimSlashes(String path) {
+        String value = path == null ? "" : path;
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value;
     }
 
     /**

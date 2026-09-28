@@ -748,6 +748,13 @@ assert.match(recoverSource, /default:[\s\S]*?journal\.markUnconfirmed\(/);
 const unknownCase = recoverSource.slice(recoverSource.indexOf('default:'), recoverSource.indexOf('break;', recoverSource.indexOf('default:')));
 assert.doesNotMatch(unknownCase, /removeTarget|delete/, 'an unchecked target is never removed');
 assert.match(javaMethod(nativeBridgeSource, 'private Probe probeDownload('), /cursor == null[\s\S]*?downloadState\(false/);
+// Found only by name (no URI recorded yet): nothing was written, so it is never "saved", and
+// only this export's own empty insert may be removed.
+const unwrittenSource = javaMethod(nativeBridgeSource, 'private Probe probeUnwrittenDownload(');
+assert.match(unwrittenSource, /ExportRecovery\.unwrittenInsert\(/);
+assert.doesNotMatch(unwrittenSource, /downloadState|SAVED/);
+assert.match(unwrittenSource, /registeredAt < 0\)[\s\S]*?TargetState\.UNKNOWN/);
+assert.match(javaMethod(nativeBridgeSource, 'private static JSONObject downloadsTarget('), /"registeredAt", System\.currentTimeMillis\(\)/);
 
 // Temporary files leave cacheDir, which the system clears under storage pressure.
 assert.match(nativeBridgeSource, /getNoBackupFilesDir\(\), "exports"/);
