@@ -15870,8 +15870,10 @@ async function commitPresetDraft() {
 
 function discardPresetDraft() {
     if (pendingPresetDraft && pendingPresetDraft.status === 'saving') return false;
+    var wasEditing = pendingPresetDraft && pendingPresetDraft.status === 'editing';
     pendingPresetDraft = null;
-    renderSillyTavernPresetSettings();
+    if (wasEditing) closeSillyTavernPromptEditor();
+    else renderSillyTavernPresetSettings();
     return true;
 }
 
@@ -31118,17 +31120,7 @@ function openSillyTavernPromptEditor(index) {
     dom.stPromptEditorName.focus();
 }
 
-function saveSillyTavernPromptEditor() {
-    var index = stPresetEditingIndex;
-    if (index == null) return false;
-    var sourcePreset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
-        ? pendingPresetDraft.library.items.find(function(item) { return item.id === pendingPresetDraft.library.activeId; }).preset
-        : ensureSillyTavernPresetSettings();
-    if (!sourcePreset.prompts[index]) return false;
-    var preset = editableSillyTavernPreset('edit');
-    if (!preset) return false;
-    var prompt = index == null ? null : preset.prompts[index];
-    if (!prompt) return;
+function copySillyTavernPromptEditorFields(prompt) {
     var markerId = normalizeSillyTavernMarkerId(prompt.identifier || prompt.id);
     var dynamic = ['dialogueexamples', 'chathistory'].indexOf(markerId) !== -1;
     if (!prompt.marker) {
@@ -31142,6 +31134,20 @@ function saveSillyTavernPromptEditor() {
     } else if (!dynamic) {
         prompt.content = dom.stPromptEditorContent.value;
     }
+}
+
+function saveSillyTavernPromptEditor() {
+    var index = stPresetEditingIndex;
+    if (index == null) return false;
+    var sourcePreset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
+        ? pendingPresetDraft.library.items.find(function(item) { return item.id === pendingPresetDraft.library.activeId; }).preset
+        : ensureSillyTavernPresetSettings();
+    if (!sourcePreset.prompts[index]) return false;
+    var preset = editableSillyTavernPreset('edit');
+    if (!preset) return false;
+    var prompt = preset.prompts[index];
+    if (!prompt) return false;
+    copySillyTavernPromptEditorFields(prompt);
     closeSillyTavernPromptEditor();
     return persistSillyTavernPresetChange();
 }
@@ -31448,6 +31454,13 @@ function exportPresetLibrary(draftOnly) {
     var currentLibrary = ensureSillyTavernPresetLibrary();
     var library = draftOnly && pendingPresetDraft ? pendingPresetDraft.library :
         (presetLibraryIsReadOnly() ? unsupportedPresetLibraryRef : currentLibrary);
+    if (draftOnly && pendingPresetDraft && pendingPresetDraft.status === 'editing' &&
+        dom.stPromptEditor && !dom.stPromptEditor.classList.contains('hidden') && stPresetEditingIndex != null) {
+        library = JSON.parse(JSON.stringify(library));
+        var item = library.items.find(function(candidate) { return candidate.id === library.activeId; });
+        var prompt = item && item.preset.prompts[stPresetEditingIndex];
+        if (prompt) copySillyTavernPromptEditorFields(prompt);
+    }
     return downloadJsonFile({ type: 'opentavern-preset-library', version: 1,
         exported_at: new Date().toISOString(), library: library },
         (draftOnly ? 'opentavern-preset-draft-' : 'opentavern-preset-library-') + new Date().toISOString().slice(0, 10) + '.json');

@@ -342,6 +342,45 @@ try {
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getActiveContent()), 'Legacy prompt survives');
     await legacyPage.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
+        document.getElementById('stPromptEditorName').value = 'Exported draft name';
+        document.getElementById('stPromptEditorRole').value = 'user';
+        document.getElementById('stPromptEditorPlacement').value = 'in_chat';
+        document.getElementById('stPromptEditorDepth').value = '3';
+        document.getElementById('stPromptEditorContent').value = 'Unsaved export body';
+    });
+    const beforeDraftExport = await legacyPage.evaluate(() => JSON.stringify({
+        draft: window.__presetTest.getDraft(), library: window.__presetTest.state.settings.sillyTavernPresetLibrary,
+        meta: window.__presetTest.StorageService._idbExpectedMeta
+    }));
+    const draftDownloadPromise = legacyPage.waitForEvent('download');
+    await legacyPage.evaluate(() => document.getElementById('stPresetDraftExportBtn').click());
+    const draftDownload = await draftDownloadPromise;
+    const exportedDraft = JSON.parse(fs.readFileSync(await draftDownload.path(), 'utf8')).library;
+    const exportedPrompt = exportedDraft.items.find(item => item.id === exportedDraft.activeId).preset.prompts.at(-1);
+    assert.deepEqual({ name: exportedPrompt.name, role: exportedPrompt.role, content: exportedPrompt.content,
+        position: exportedPrompt.position, injection_position: exportedPrompt.injection_position,
+        depth: exportedPrompt.depth, injection_depth: exportedPrompt.injection_depth },
+    { name: 'Exported draft name', role: 'user', content: 'Unsaved export body',
+        position: 'in_chat', injection_position: 'in_chat', depth: 3, injection_depth: 3 });
+    assert.equal(await legacyPage.evaluate(() => JSON.stringify({
+        draft: window.__presetTest.getDraft(), library: window.__presetTest.state.settings.sillyTavernPresetLibrary,
+        meta: window.__presetTest.StorageService._idbExpectedMeta
+    })), beforeDraftExport, 'export copies editor fields without modifying or committing the live draft');
+    assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), false);
+    await legacyPage.evaluate(() => document.getElementById('stPresetDraftDiscardBtn').click());
+    assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), true,
+        'direct discard closes the editor for the removed prompt');
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()), null);
+    assert.equal(await legacyPage.locator('#stPresetAddBtn').isDisabled(), false);
+    await legacyPage.evaluate(() => document.getElementById('stPromptEditorSaveBtn').click());
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()), null,
+        'discard clears the editing index so stale editor actions cannot create a new draft');
+    assert.equal(await legacyPage.evaluate(() => {
+        const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
+        return library.items.find(item => item.id === library.activeId).preset.prompts.length;
+    }), 1, 'direct discard preserves the committed preset');
+    await legacyPage.evaluate(() => {
+        document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorContent').value = 'Draft prompt body';
     });
     assert.match(await legacyPage.locator('#stPresetDraftStatus').textContent(), /正在编辑|編輯中|Editing/);
