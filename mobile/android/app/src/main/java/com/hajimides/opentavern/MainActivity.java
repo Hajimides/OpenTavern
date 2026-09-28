@@ -178,9 +178,14 @@ public class MainActivity extends BridgeActivity {
 
             boolean respondNow = true;
             Object result = JSONObject.NULL;
+            // Export actions report business failures inside result ({success:false, code});
+            // ok=false is reserved for the bridge call itself failing.
             switch (action) {
+                case "getExportCapabilities":
+                    result = nativeBridge.getExportCapabilities();
+                    break;
                 case "beginExport":
-                    result = nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""));
+                    result = nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""), args.opt(2));
                     break;
                 case "appendExportChunk":
                     result = nativeBridge.appendExportChunk(args.optString(0, ""), args.optString(1, ""));
@@ -188,17 +193,8 @@ public class MainActivity extends BridgeActivity {
                 case "finishExport":
                     respondNow = false;
                     final String finishRequestId = requestId;
-                    nativeBridge.finishExport(args.optString(0, ""), new OtAndroidBridge.ResultCallback() {
-                        @Override
-                        public void onSuccess(JSONObject finishResult) {
-                            postNativeBridgeResponse(replyProxy, finishRequestId, true, finishResult, null);
-                        }
-
-                        @Override
-                        public void onError(String error) {
-                            postNativeBridgeResponse(replyProxy, finishRequestId, false, null, error);
-                        }
-                    });
+                    nativeBridge.finishExport(args.optString(0, ""), args.optJSONObject(1),
+                            finishResult -> postNativeBridgeResponse(replyProxy, finishRequestId, true, finishResult, null));
                     break;
                 case "cancelExport":
                     nativeBridge.cancelExport(args.optString(0, ""));
