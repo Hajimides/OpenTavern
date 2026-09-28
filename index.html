@@ -6670,6 +6670,8 @@ var i18n = {
         preset_library_replace_final: '替换会覆盖当前预设库。确认继续？',
         preset_editor_save_first: '编辑器仍打开。确定先保存当前提示词并切换？取消后可选择放弃编辑。',
         preset_editor_discard: '放弃编辑并切换？',
+        preset_editor_save_before_refresh: '编辑器仍打开。先保存当前提示词再刷新？取消后可选择放弃编辑。',
+        preset_editor_discard_before_refresh: '放弃编辑并刷新？',
         preset_backup_excludes_draft: '完整备份只包含已保存的预设。待保存草稿需单独导出。继续？',
         preset_next_request: '下一次请求使用',
         preset_backup_size_warning: '预设库较大，应急镜像可能无法保存；建议导出完整备份。',
@@ -7525,6 +7527,8 @@ var i18n = {
         preset_library_replace_final: '取代會覆蓋目前預設庫。確認繼續？',
         preset_editor_save_first: '編輯器仍開啟。確定先儲存目前提示詞並切換？取消後可選擇放棄編輯。',
         preset_editor_discard: '放棄編輯並切換？',
+        preset_editor_save_before_refresh: '編輯器仍開啟。先儲存目前提示詞再重新整理？取消後可選擇放棄編輯。',
+        preset_editor_discard_before_refresh: '放棄編輯並重新整理？',
         preset_backup_excludes_draft: '完整備份僅包含已儲存的預設。待儲存草稿需另行匯出。繼續？',
         preset_next_request: '下一次請求使用',
         preset_backup_size_warning: '預設庫較大，緊急備份可能無法儲存；建議匯出完整備份。',
@@ -8333,6 +8337,8 @@ var i18n = {
         preset_library_replace_final: 'Replace will overwrite the current preset library. Continue?',
         preset_editor_save_first: 'The editor is open. Save this prompt before switching? Cancel lets you discard the edit.',
         preset_editor_discard: 'Discard the edit and switch?',
+        preset_editor_save_before_refresh: 'The editor is open. Save this prompt before refreshing? Cancel lets you discard the edit.',
+        preset_editor_discard_before_refresh: 'Discard the edit and refresh?',
         preset_backup_excludes_draft: 'The full backup includes only saved presets. Export the pending draft separately. Continue?',
         preset_next_request: 'Next request uses',
         preset_backup_size_warning: 'The preset library is large; an emergency mirror may not fit. Export a full backup.',
@@ -31378,12 +31384,12 @@ function mergeSillyTavernRegexPack(raw) {
     return incoming.length;
 }
 
-async function resolvePresetEditorBeforeSwitch() {
+async function resolvePresetEditorBeforeSwitch(action) {
     if (!dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden')) return true;
-    if (confirm(t('preset_editor_save_first'))) {
+    if (confirm(t(action === 'refresh' ? 'preset_editor_save_before_refresh' : 'preset_editor_save_first'))) {
         return await saveSillyTavernPromptEditor() === true;
     }
-    if (!confirm(t('preset_editor_discard'))) return false;
+    if (!confirm(t(action === 'refresh' ? 'preset_editor_discard_before_refresh' : 'preset_editor_discard'))) return false;
     if (pendingPresetDraft && pendingPresetDraft.status === 'editing') discardPresetDraft();
     closeSillyTavernPromptEditor();
     return true;
@@ -39768,7 +39774,8 @@ function bindEvents() {
             else if (dom.composerPlusBtn) dom.composerPlusBtn.focus();
         }
     });
-    if (dom.stPresetRefreshBtn) dom.stPresetRefreshBtn.addEventListener('click', function() {
+    if (dom.stPresetRefreshBtn) dom.stPresetRefreshBtn.addEventListener('click', async function() {
+        if (!await resolvePresetEditorBeforeSwitch('refresh')) return;
         closeSillyTavernPromptEditor();
         renderSillyTavernPresetSettings();
     });

@@ -326,8 +326,9 @@ try {
     const legacyContext = await browser.newContext();
     const legacyPage = await legacyContext.newPage();
     const legacyErrors = [];
+    const legacyDialogChoices = [];
     legacyPage.on('pageerror', error => legacyErrors.push(error.message));
-    legacyPage.on('dialog', dialog => dialog.accept());
+    legacyPage.on('dialog', dialog => legacyDialogChoices.shift() === false ? dialog.dismiss() : dialog.accept());
     await legacyPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await legacyPage.waitForFunction(() => window.__presetTest && window.__presetTest.StorageService._idbExpectedKnown);
     await legacyPage.evaluate(() => document.getElementById('sidebarSettingsBtn').click());
@@ -350,13 +351,67 @@ try {
     await legacyPage.evaluate(() => document.getElementById('stPresetDraftRetryBtn').click());
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()?.status), 'editing',
         'retry cannot commit editor text that has not been copied into the draft');
-    await legacyPage.evaluate(() => document.getElementById('stPromptEditorSaveBtn').click());
+    legacyDialogChoices.push(false, false);
+    await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
+    assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), false,
+        'cancelling refresh keeps the editor open');
+    assert.equal(await legacyPage.locator('#stPromptEditorContent').inputValue(), 'Draft prompt body');
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()?.status), 'editing');
+    await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
     await legacyPage.waitForFunction(() => !window.__presetTest.getDraft());
     assert.equal(await legacyPage.evaluate(() => {
         const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
         return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
             prompt.content === 'Draft prompt body');
     }), true);
+    assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), true,
+        'refresh saves editor text before closing it');
+
+    await legacyPage.evaluate(() => {
+        document.getElementById('stPresetAddBtn').click();
+        document.getElementById('stPromptEditorContent').value = 'Discard this refresh draft';
+    });
+    legacyDialogChoices.push(false, true);
+    await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
+    await legacyPage.waitForFunction(() => !window.__presetTest.getDraft() &&
+        document.getElementById('stPromptEditor').classList.contains('hidden'));
+    assert.equal(await legacyPage.evaluate(() => {
+        const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
+        return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
+            prompt.content === 'Discard this refresh draft');
+    }), false, 'confirmed discard leaves no stranded editing draft');
+
+    await legacyPage.evaluate(() => {
+        document.getElementById('stPresetAddBtn').click();
+        document.getElementById('stPromptEditorContent').value = 'Retry this refresh draft';
+        window.__originalRefreshSave = window.__presetTest.StorageService.saveAll;
+        window.__presetTest.StorageService.saveAll = async () => false;
+        document.getElementById('stPresetRefreshBtn').click();
+    });
+    await legacyPage.waitForFunction(() => window.__presetTest.getDraft()?.status === 'failed');
+    assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft().library.items.find(item =>
+        item.id === window.__presetTest.getDraft().library.activeId).preset.prompts.some(prompt =>
+        prompt.content === 'Retry this refresh draft')), true, 'failed refresh preserves text in the retryable draft');
+    assert.equal(await legacyPage.evaluate(() => {
+        const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
+        return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
+            prompt.content === 'Retry this refresh draft');
+    }), false, 'failed refresh does not publish the draft');
+    await legacyPage.evaluate(() => {
+        window.__presetTest.StorageService.saveAll = window.__originalRefreshSave;
+        document.getElementById('stPresetDraftRetryBtn').click();
+    });
+    await legacyPage.waitForFunction(() => !window.__presetTest.getDraft());
+    const legacyReloadReady = legacyPage.waitForEvent('console', {
+        predicate: message => message.text().includes('[Storage] Final load state after init'), timeout: 20000
+    });
+    await legacyPage.reload();
+    await legacyReloadReady;
+    assert.equal(await legacyPage.evaluate(() => {
+        const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
+        return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
+            prompt.content === 'Retry this refresh draft');
+    }), true, 'retried refresh draft survives reload');
     assert.deepEqual(legacyErrors, []);
     await legacyContext.close();
     assert.deepEqual(errors, []);
