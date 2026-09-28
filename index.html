@@ -6819,7 +6819,9 @@ var i18n = {
         export_android_no_space_save: '{target}的存储空间不足，备份未保存。请清理空间后重试，或改存到其他位置。',
         export_android_save_failed: '无法将备份保存到{target}，备份未保存。请重试，或改存到其他位置。',
         export_android_source_unreadable: '临时导出文件无法读取，备份未保存。请重新导出。',
-        export_android_save_busy: '另一个导出正在等待选择保存位置。请先完成或取消它，再重试。',
+        export_android_save_busy: '另一个导出尚未完成（可能正在等待你选择保存位置）。请先完成或取消它，再重试。',
+        export_android_residue_after_save: '备份已保存，但另一个位置未完成的文件「{filename}」（位于{target}）未能删除，请手动删除。',
+        export_android_previous_unconfirmed: '无法确认上次导出是否已保存，相关文件已保留。应用会在下次启动时再次检查；也可以到「下载 / OpenTavern」或你选择的位置查看。',
         export_android_save_unconfirmed: '保存结果暂时无法确认：与原生保存模块的通信中断，文件可能仍在保存或已经保存。应用下次启动时会再次确认；在此之前请勿重复导出，也可以到「下载 / OpenTavern」或你选择的位置查看。本次暂不记录为已备份。',
         export_android_interrupted: '导出因应用被关闭而中断，备份未保存。请重新导出。',
         export_android_residue: '可能残留未完成的文件「{filename}」（位于{target}），请手动删除。',
@@ -7711,7 +7713,9 @@ var i18n = {
         export_android_no_space_save: '{target}的儲存空間不足，備份未儲存。請清理空間後重試，或改存到其他位置。',
         export_android_save_failed: '無法將備份儲存到{target}，備份未儲存。請重試，或改存到其他位置。',
         export_android_source_unreadable: '暫存匯出檔案無法讀取，備份未儲存。請重新匯出。',
-        export_android_save_busy: '另一個匯出正在等待選擇儲存位置。請先完成或取消它，再重試。',
+        export_android_save_busy: '另一個匯出尚未完成（可能正在等待你選擇儲存位置）。請先完成或取消它，再重試。',
+        export_android_residue_after_save: '備份已儲存，但另一個位置未完成的檔案「{filename}」（位於{target}）未能刪除，請手動刪除。',
+        export_android_previous_unconfirmed: '無法確認上次匯出是否已儲存，相關檔案已保留。應用程式會在下次啟動時再次檢查；也可以到「下載 / OpenTavern」或你選擇的位置查看。',
         export_android_save_unconfirmed: '儲存結果暫時無法確認：與原生儲存模組的通訊中斷，檔案可能仍在儲存或已經儲存。應用程式下次啟動時會再次確認；在此之前請勿重複匯出，也可以到「下載 / OpenTavern」或你選擇的位置查看。本次暫不記錄為已備份。',
         export_android_interrupted: '匯出因應用程式被關閉而中斷，備份未儲存。請重新匯出。',
         export_android_residue: '可能殘留未完成的檔案「{filename}」（位於{target}），請手動刪除。',
@@ -8556,7 +8560,9 @@ var i18n = {
         export_android_no_space_save: 'Not enough storage space in {target}. The backup was not saved. Free up space and try again, or save it somewhere else.',
         export_android_save_failed: 'Could not save the backup to {target}. The backup was not saved. Try again, or save it somewhere else.',
         export_android_source_unreadable: 'The temporary export file could not be read. The backup was not saved. Please export again.',
-        export_android_save_busy: 'Another export is waiting for a save location. Finish or cancel it, then try again.',
+        export_android_save_busy: 'Another export has not finished yet (it may be waiting for you to choose a save location). Finish or cancel it, then try again.',
+        export_android_residue_after_save: 'The backup was saved, but an incomplete file named "{filename}" in {target} could not be deleted. Please delete it manually.',
+        export_android_previous_unconfirmed: 'Whether the previous export was saved cannot be confirmed, so its file was kept. The app checks again the next time it starts; you can also look in Downloads / OpenTavern or the location you chose.',
         export_android_save_unconfirmed: 'The save result cannot be confirmed yet: communication with the native save module was lost, and the file may still be saving or may already be saved. The app checks again the next time it starts. Until then, do not export again; you can also look in Downloads / OpenTavern or the location you chose. This export is not recorded as a backup for now.',
         export_android_interrupted: 'The export was interrupted because the app was closed, and the backup was not saved. Please export again.',
         export_android_residue: 'An incomplete file named "{filename}" may be left in {target}. Please delete it manually.',
@@ -32154,24 +32160,33 @@ var NATIVE_EXPORT_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // The Blob is read a few MiB at a time: memory stays bounded without one async read per chunk.
 var NATIVE_EXPORT_READ_WINDOW_BYTES = 4 * 1024 * 1024;
 
-function readPendingNativeExport() {
+// A list, so one export whose result is still unconfirmed is not lost when another starts.
+function readPendingNativeExports() {
     try {
-        var record = JSON.parse(localStorage.getItem(NATIVE_EXPORT_PENDING_KEY) || 'null');
-        return record && typeof record.id === 'string' ? record : null;
+        var stored = JSON.parse(localStorage.getItem(NATIVE_EXPORT_PENDING_KEY) || '[]');
+        return (Array.isArray(stored) ? stored : []).filter(function(record) {
+            return record && typeof record.id === 'string';
+        });
     } catch (_) {
-        return null;
+        return [];
     }
 }
 
+function writePendingNativeExports(records) {
+    try {
+        if (records.length) localStorage.setItem(NATIVE_EXPORT_PENDING_KEY, JSON.stringify(records));
+        else localStorage.removeItem(NATIVE_EXPORT_PENDING_KEY);
+    } catch (_) {}
+}
+
 function rememberPendingNativeExport(record) {
-    try { localStorage.setItem(NATIVE_EXPORT_PENDING_KEY, JSON.stringify(record)); } catch (_) {}
+    writePendingNativeExports(readPendingNativeExports().filter(function(other) {
+        return other.id !== record.id;
+    }).concat([record]).slice(-5));
 }
 
 function forgetPendingNativeExport(id) {
-    try {
-        var record = readPendingNativeExport();
-        if (!record || record.id === id) localStorage.removeItem(NATIVE_EXPORT_PENDING_KEY);
-    } catch (_) {}
+    writePendingNativeExports(readPendingNativeExports().filter(function(record) { return record.id !== id; }));
 }
 
 // Reads one window at a time so the whole backup never sits in a second ArrayBuffer.
@@ -32195,6 +32210,10 @@ function nativeExportTerminalResult(status) {
     }
     if (!status || status.state === 'unknown') {
         throw makeExportError('EXPORT_SAVE_UNCONFIRMED', { state: 'unknown' });
+    }
+    if (status.state === 'unconfirmed') {
+        // After a restart the native side could not check the target, so it kept it.
+        throw makeExportError('EXPORT_SAVE_UNCONFIRMED', Object.assign({}, result || {}, { state: 'unconfirmed' }));
     }
     throw nativeExportResultError(result, 'save');
 }
@@ -32222,20 +32241,33 @@ async function waitForNativeExport(native, id, onProgress) {
 // On start, report how a remembered native save ended; only a confirmed save that was a
 // backup updates the backup time.
 async function resumePendingNativeExport() {
-    var pending = readPendingNativeExport();
     var native = window.OpenTavernNative;
-    if (!pending || !native || typeof native.getExportStatus !== 'function') return;
+    if (!native || typeof native.getExportStatus !== 'function') return;
+    var pendingExports = readPendingNativeExports();
+    for (var i = 0; i < pendingExports.length; i++) {
+        await resumeOnePendingNativeExport(native, pendingExports[i]);
+    }
+}
+
+async function resumeOnePendingNativeExport(native, pending) {
     var result;
     try {
         result = await waitForNativeExport(native, pending.id);
     } catch (error) {
-        var unknown = error && error.exportCode === 'EXPORT_SAVE_UNCONFIRMED';
-        if (unknown && error.exportDetails.state !== 'unknown' && Date.now() - (pending.at || 0) < NATIVE_EXPORT_PENDING_MAX_AGE_MS) {
-            return; // The bridge did not answer; ask again on the next start.
+        var unconfirmed = error && error.exportCode === 'EXPORT_SAVE_UNCONFIRMED';
+        var state = unconfirmed ? error.exportDetails.state : '';
+        var fresh = Date.now() - (pending.at || 0) < NATIVE_EXPORT_PENDING_MAX_AGE_MS;
+        if (unconfirmed && state !== 'unknown' && fresh) {
+            // Kept for the next start. Say so when the native side kept the file; stay quiet
+            // when only the bridge did not answer.
+            if (state === 'unconfirmed') {
+                try { alert(t('export_android_previous_unconfirmed')); } catch (_) {}
+            }
+            return;
         }
         forgetPendingNativeExport(pending.id);
         try {
-            alert(unknown
+            alert(unconfirmed
                 ? t('export_android_previous_unknown')
                 : t('export_android_previous_failed').replace('{reason}', formatAndroidExportError(error)));
         } catch (_) {}
@@ -32345,11 +32377,11 @@ var ANDROID_EXPORT_ERROR_KEYS = {
 };
 
 // A target the native side could not remove after a failure is named, so it can be deleted by hand.
-function describeExportResidue(details) {
+function describeExportResidue(details, key) {
     var residue = details && details.residue;
     if (!residue || typeof residue !== 'object') return '';
     var target = t('export_android_target_' + (residue.target === 'saf' || residue.target === 'app' ? residue.target : 'downloads'));
-    return '\n' + t('export_android_residue')
+    return '\n' + t(key || 'export_android_residue')
         .replace('{filename}', String(residue.filename || ''))
         .replace('{target}', target);
 }
@@ -32407,6 +32439,8 @@ function showAndroidExportSuccess(result, filename, prefix) {
         picker_unavailable: 'export_android_fallback_saved_picker_unavailable'
     }[result && result.fallbackReason];
     if (fallbackKey) msg += '\n' + t(fallbackKey);
+    // A save can succeed on a fallback target while the first target could not be removed.
+    msg += describeExportResidue(result, 'export_android_residue_after_save');
     if (prefix) msg = prefix + '\n' + msg;
     try { alert(msg); } catch (e) {}
 }

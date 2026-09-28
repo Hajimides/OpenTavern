@@ -16,9 +16,13 @@ import java.util.List;
  * Small persistent record of native exports.
  *
  * Active entries name the save target an export is writing, so a later process can
- * finish or remove it after the app was killed. Terminal entries keep each export's
- * result queryable by id after the page reloads or the Activity is recreated; they
- * expire after {@link ExportProtocol#RECORD_RETENTION_MILLIS}.
+ * finish or remove it after the app was killed. They are written with commit() and the
+ * caller checks the result before writing any external file: an entry that only reached
+ * memory cannot guide recovery. Terminal entries keep each export's result queryable by
+ * id after the page reloads or the Activity is recreated; they expire after
+ * {@link ExportProtocol#RECORD_RETENTION_MILLIS}. An unconfirmed entry keeps its target
+ * because recovery could not tell whether the file was saved; it is checked again on the
+ * next start until it expires.
  */
 final class ExportJournal {
     private static final String TAG = "OTExportJournal";
@@ -29,12 +33,17 @@ final class ExportJournal {
     static final String COMPLETED = "completed";
     static final String FAILED = "failed";
     static final String CANCELLED = "cancelled";
+    static final String UNCONFIRMED = "unconfirmed";
 
     private final SharedPreferences prefs;
     private final JSONObject records;
 
     ExportJournal(Context context) {
-        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE));
+    }
+
+    ExportJournal(SharedPreferences prefs) {
+        this.prefs = prefs;
         JSONObject loaded;
         try {
             loaded = new JSONObject(prefs.getString(KEY, "{}"));
@@ -45,24 +54,28 @@ final class ExportJournal {
         records = loaded;
     }
 
-    synchronized void markActive(String id, long expected, String filename) {
+    /** Returns false when the record did not reach disk; the export must not start then. */
+    synchronized boolean markActive(String id, long expected, String filename) {
         JSONObject record = new JSONObject();
         put(record, "state", ACTIVE);
         put(record, "at", System.currentTimeMillis());
         put(record, "expected", expected);
         put(record, "filename", filename);
         put(records, id, record);
-        save();
+        return saveNow();
     }
 
-    /** Names the target an active export is writing, so a new process can clean it up. */
-    synchronized void setTarget(String id, JSONObject target) {
+    /**
+     * Names the target an active export is about to write, so a new process can finish or
+     * remove it. Returns false when that did not reach disk; the target must not be written.
+     */
+    synchronized boolean setTarget(String id, JSONObject target) {
         JSONObject record = records.optJSONObject(id);
         if (record == null || !ACTIVE.equals(record.optString("state"))) {
-            return;
+            return false;
         }
         put(record, "target", target);
-        save();
+        return saveNow();
     }
 
     synchronized void clearTarget(String id) {
@@ -72,6 +85,25 @@ final class ExportJournal {
         }
     }
 
+    /** Recovery could not tell whether the target was saved: keep it for the next start. */
+    synchronized void markUnconfirmed(String id, JSONObject result) {
+        JSONObject record = records.optJSONObject(id);
+        if (record == null) {
+            return;
+        }
+        if (!UNCONFIRMED.equals(record.optString("state"))) {
+            // Expiry counts from the first failed check, not from each retry.
+            put(record, "at", System.currentTimeMillis());
+        }
+        put(record, "state", UNCONFIRMED);
+        put(record, "result", result);
+        saveNow();
+    }
+
+    /**
+     * Terminal results are written asynchronously: if one is lost, recovery checks the
+     * target again and reaches the same result.
+     */
     synchronized void markTerminal(String id, String state, JSONObject result) {
         JSONObject record = records.optJSONObject(id);
         if (record == null) {
@@ -98,14 +130,15 @@ final class ExportJournal {
         }
     }
 
-    /** Copies of every record still active, each with its id under "id". */
-    synchronized List<JSONObject> activeRecords() {
+    /** Copies of every record a new process must settle (active or unconfirmed), each with its id under "id". */
+    synchronized List<JSONObject> recordsToRecover() {
         List<JSONObject> active = new ArrayList<>();
         Iterator<String> keys = records.keys();
         while (keys.hasNext()) {
             String id = keys.next();
             JSONObject record = find(id);
-            if (record != null && ACTIVE.equals(record.optString("state"))) {
+            String state = record == null ? "" : record.optString("state");
+            if (ACTIVE.equals(state) || UNCONFIRMED.equals(state)) {
                 put(record, "id", id);
                 active.add(record);
             }
@@ -116,6 +149,15 @@ final class ExportJournal {
     private void save() {
         purge(System.currentTimeMillis());
         prefs.edit().putString(KEY, records.toString()).apply();
+    }
+
+    private boolean saveNow() {
+        purge(System.currentTimeMillis());
+        boolean saved = prefs.edit().putString(KEY, records.toString()).commit();
+        if (!saved) {
+            Log.e(TAG, "Export journal write failed");
+        }
+        return saved;
     }
 
     private void purge(long now) {

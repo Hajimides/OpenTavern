@@ -36,6 +36,8 @@ final class ExportProtocol {
     static final String SAVE_FAILED = "EXPORT_SAVE_FAILED";
     static final String SAVE_BUSY = "EXPORT_SAVE_BUSY";
     static final String INTERRUPTED = "EXPORT_INTERRUPTED";
+    // Recovery could not tell whether a target was saved; it is kept and checked again later.
+    static final String UNCONFIRMED = "EXPORT_SAVE_UNCONFIRMED";
 
     /** Reading the cached export failed; switching save targets cannot help. */
     static final class SourceReadException extends IOException {
@@ -48,6 +50,13 @@ final class ExportProtocol {
     static final class TargetWriteException extends IOException {
         TargetWriteException(Exception cause) {
             super("Export target write failed", cause);
+        }
+    }
+
+    /** The export journal could not record a target, so the target must not be written. */
+    static final class JournalWriteException extends IOException {
+        JournalWriteException() {
+            super("Export journal write failed");
         }
     }
 
@@ -70,6 +79,7 @@ final class ExportProtocol {
         return !(error instanceof SourceReadException)
                 && !(error instanceof TargetWriteException)
                 && !(error instanceof CancelledException)
+                && !(error instanceof JournalWriteException)
                 && !isNoSpace(error);
     }
 

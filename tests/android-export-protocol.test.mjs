@@ -16,6 +16,7 @@ const javaDir = path.join(root, 'mobile', 'android', 'app', 'src', 'main', 'java
 const nativeBridgeSource = fs.readFileSync(path.join(javaDir, 'OtAndroidBridge.java'), 'utf8');
 const mainActivitySource = fs.readFileSync(path.join(javaDir, 'MainActivity.java'), 'utf8');
 const protocolSource = fs.readFileSync(path.join(javaDir, 'ExportProtocol.java'), 'utf8');
+const journalSource = fs.readFileSync(path.join(javaDir, 'ExportJournal.java'), 'utf8');
 const bootstrapSource = fs.readFileSync(path.join(root, 'mobile', 'scripts', 'ot-android-bootstrap.js'), 'utf8');
 
 function extractRegion(startMarker, endMarker) {
@@ -92,7 +93,8 @@ vm.runInContext(extractFunction('uint8ToBase64') + '\n' + bridgeRegion, runtime)
 runtime.NATIVE_EXPORT_POLL_MS = 1;
 runtime.NATIVE_EXPORT_MAX_POLL_MS = 1;
 const PENDING_KEY = 'opentavern-native-export-pending';
-const pendingExport = () => JSON.parse(storage.get(PENDING_KEY) || 'null');
+const pendingExports = () => JSON.parse(storage.get(PENDING_KEY) || '[]');
+const pendingExport = () => pendingExports()[0] || null;
 
 function decodeBase64(text) {
     return Buffer.from(text, 'base64');
@@ -397,7 +399,7 @@ for (const [status, code] of [
 async function resumeWith(native, pending) {
     runtime.window.OpenTavernNative = native;
     storage.clear();
-    if (pending) storage.set(PENDING_KEY, JSON.stringify(pending));
+    if (pending) storage.set(PENDING_KEY, JSON.stringify(Array.isArray(pending) ? pending : [pending]));
     runtime.backups = 0;
     await runtime.resumePendingNativeExport();
     return alerts.splice(0);
@@ -435,6 +437,46 @@ async function resumeWith(native, pending) {
     const shown = await resumeWith(makeNative({}, [{ state: 'unknown' }]), { id: 'exp_9', filename: 'b.json', at: Date.now() });
     assert.deepEqual(shown, ['export_android_previous_unknown']);
     assert.equal(pendingExport(), null);
+}
+{
+    // After a restart the native side could not check the target and kept it: say so, keep asking.
+    const shown = await resumeWith(makeNative({}, [{ state: 'unconfirmed', result: { success: false,
+        code: 'EXPORT_SAVE_UNCONFIRMED', target: 'downloads', filename: 'b.json' } }]),
+        { id: 'exp_9', filename: 'b.json', recordsBackup: true, at: Date.now() });
+    assert.deepEqual(shown, ['export_android_previous_unconfirmed']);
+    assert.equal(pendingExport().id, 'exp_9');
+    assert.equal(runtime.backups, 0);
+}
+{
+    // Every remembered export is settled, not only the last one.
+    const native = makeNative({
+        getExportStatus(id) {
+            native.calls.push(id);
+            return Promise.resolve(id === 'exp_a' ? completed
+                : { state: 'cancelled', result: { success: false, code: 'EXPORT_CANCELLED', stage: 'save' } });
+        }
+    });
+    const shown = await resumeWith(native, [
+        { id: 'exp_a', filename: 'a.json', recordsBackup: true, at: Date.now() },
+        { id: 'exp_b', filename: 'b.json', recordsBackup: true, at: Date.now() }
+    ]);
+    assert.deepEqual(native.calls, ['exp_a', 'exp_b']);
+    assert.equal(shown.length, 2);
+    assert.match(shown[0], /^export_android_previous_saved/);
+    assert.equal(shown[1], 'previous_failed export_android_cancelled');
+    assert.equal(runtime.backups, 1);
+    assert.deepEqual(pendingExports(), []);
+}
+{
+    // A new pending record never replaces an older one that is still unsettled.
+    storage.clear();
+    runtime.rememberPendingNativeExport({ id: 'exp_old', at: 1 });
+    runtime.rememberPendingNativeExport({ id: 'exp_new', at: 2 });
+    runtime.rememberPendingNativeExport({ id: 'exp_old', at: 3 });
+    assert.deepEqual(pendingExports().map((record) => record.id), ['exp_new', 'exp_old']);
+    runtime.forgetPendingNativeExport('exp_new');
+    assert.deepEqual(pendingExports().map((record) => record.id), ['exp_old']);
+    storage.clear();
 }
 {
     // The bridge does not answer: keep the record and ask again next start, unless it is a day old.
@@ -496,7 +538,11 @@ assert.match(alerts.pop(), /export_android_saved_saf[\s\S]*export_android_fallba
 runtime.showAndroidExportSuccess({ success: true, where: 'app', filename: 'a.json', fallbackReason: 'picker_unavailable' }, 'a.json');
 assert.match(alerts.pop(), /export_android_fallback_saved_picker_unavailable/);
 runtime.showAndroidExportSuccess({ success: true, where: 'downloads', filename: 'a.json' }, 'a.json');
-assert.doesNotMatch(alerts.pop(), /fallback/);
+assert.doesNotMatch(alerts.pop(), /fallback|residue/);
+// Saved on the fallback target, but the first target could not be removed: still say so.
+runtime.showAndroidExportSuccess({ success: true, where: 'saf', filename: 'a.json', fallbackReason: 'downloads_failed',
+    residue: { target: 'downloads', filename: 'a_2101.json' } }, 'a.json');
+assert.match(alerts.pop(), /export_android_fallback_saved_downloads_failed\nexport_android_residue_after_save$/);
 
 // ---------------------------------------------------------------- export preparation errors
 const prepareRuntime = {
@@ -681,6 +727,28 @@ assert.match(choiceSource, /catch \(Exception e\) \{[\s\S]*?finishSession\(choic
 
 // A late picker result for a finished session removes the document the picker just created.
 assert.match(javaMethod(nativeBridgeSource, 'public void onSaveDocumentResult('), /session == null \|\| session\.phase\(\) != Phase\.AWAITING_PICKER[\s\S]*deleteDocument\(uri\)/);
+// One unfinished export at a time, checked where exports start.
+assert.ok(beginSource.indexOf('hasUnfinishedExport()') < beginSource.indexOf('new FileOutputStream'));
+assert.match(beginSource, /hasUnfinishedExport\(\)\) \{[\s\S]*?ExportProtocol\.SAVE_BUSY/);
+assert.match(javaMethod(nativeBridgeSource, 'private void offerChoice('), /pendingChoice\.session != session[\s\S]*?SAVE_BUSY/, 'a pending choice is never replaced');
+// Journal records that recovery depends on reach disk before any external write.
+assert.match(beginSource, /if \(!journal\.markActive\(/);
+assert.ok(javaMethod(nativeBridgeSource, 'private SaveResult saveToPublicDownloads(').indexOf('journal.setTarget') <
+    javaMethod(nativeBridgeSource, 'private SaveResult saveToPublicDownloads(').indexOf('resolver.insert('), 'the Downloads name is registered before the insert');
+assert.ok(writeDownloadSource.indexOf('journal.setTarget') < writeDownloadSource.indexOf('openOutputStream(item)'));
+assert.ok(documentSource.indexOf('journal.setTarget') < documentSource.indexOf('openForOverwrite(uri)'));
+assert.ok(appDirSource.indexOf('journal.setTarget') < appDirSource.indexOf('new FileOutputStream(partial)'));
+assert.match(journalSource, /boolean markActive\([\s\S]*?return saveNow\(\);/);
+assert.match(journalSource, /boolean setTarget\([\s\S]*?return saveNow\(\);/);
+assert.match(journalSource, /private boolean saveNow\(\) \{[\s\S]*?\.commit\(\)/);
+// Recovery removes only what it positively saw as incomplete.
+const recoverSource = javaMethod(nativeBridgeSource, 'private void recoverAfterRestart(');
+assert.match(recoverSource, /case INCOMPLETE:[\s\S]*?removeTarget\(/);
+assert.match(recoverSource, /default:[\s\S]*?journal\.markUnconfirmed\(/);
+const unknownCase = recoverSource.slice(recoverSource.indexOf('default:'), recoverSource.indexOf('break;', recoverSource.indexOf('default:')));
+assert.doesNotMatch(unknownCase, /removeTarget|delete/, 'an unchecked target is never removed');
+assert.match(javaMethod(nativeBridgeSource, 'private Probe probeDownload('), /cursor == null[\s\S]*?downloadState\(false/);
+
 // Temporary files leave cacheDir, which the system clears under storage pressure.
 assert.match(nativeBridgeSource, /getNoBackupFilesDir\(\), "exports"/);
 assert.match(javaMethod(nativeBridgeSource, 'private void recoverAfterRestart('), /deleteChildren\(exportsDir\)/);

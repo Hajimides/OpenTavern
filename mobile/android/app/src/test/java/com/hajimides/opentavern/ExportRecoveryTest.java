@@ -1,0 +1,40 @@
+package com.hajimides.opentavern;
+
+import static org.junit.Assert.assertEquals;
+
+import com.hajimides.opentavern.ExportRecovery.TargetState;
+
+import org.junit.Test;
+
+public class ExportRecoveryTest {
+    private static final long EXPECTED = 38_806_464L;
+
+    @Test
+    public void aFailedDownloadsQueryNeverLooksLikeAMissingOrIncompleteEntry() {
+        // A null cursor is a provider failure; the entry may be a published backup.
+        assertEquals(TargetState.UNKNOWN, ExportRecovery.downloadState(false, false, false, 0, EXPECTED));
+    }
+
+    @Test
+    public void downloadsEntriesAreClassifiedFromWhatTheQueryReturned() {
+        assertEquals(TargetState.GONE, ExportRecovery.downloadState(true, false, false, 0, EXPECTED));
+        assertEquals(TargetState.SAVED, ExportRecovery.downloadState(true, true, false, EXPECTED, EXPECTED));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.downloadState(true, true, true, EXPECTED, EXPECTED));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.downloadState(true, true, false, EXPECTED - 1, EXPECTED));
+    }
+
+    @Test
+    public void documentsAreSavedOnlyAtTheExpectedLength() {
+        assertEquals(TargetState.SAVED, ExportRecovery.documentState(EXPECTED, EXPECTED));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.documentState(0, EXPECTED));
+    }
+
+    @Test
+    public void anAppDirectoryFileThatIsNotProvablyOursIsKept() {
+        assertEquals(TargetState.SAVED, ExportRecovery.appDirState(true, EXPECTED, false, EXPECTED));
+        assertEquals(TargetState.UNKNOWN, ExportRecovery.appDirState(true, 12, false, EXPECTED));
+        assertEquals(TargetState.UNKNOWN, ExportRecovery.appDirState(true, EXPECTED, true, EXPECTED));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.appDirState(false, 0, true, EXPECTED));
+        assertEquals(TargetState.GONE, ExportRecovery.appDirState(false, 0, false, EXPECTED));
+    }
+}

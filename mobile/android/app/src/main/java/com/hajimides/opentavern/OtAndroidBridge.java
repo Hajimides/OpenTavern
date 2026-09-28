@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -45,8 +46,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import com.hajimides.opentavern.ExportProtocol.CancelledException;
+import com.hajimides.opentavern.ExportProtocol.JournalWriteException;
 import com.hajimides.opentavern.ExportProtocol.SourceReadException;
 import com.hajimides.opentavern.ExportProtocol.TargetWriteException;
+import com.hajimides.opentavern.ExportRecovery.TargetState;
 import com.hajimides.opentavern.ExportSession.Outcome;
 import com.hajimides.opentavern.ExportSession.Phase;
 
@@ -210,6 +213,13 @@ public final class OtAndroidBridge {
         }
         transferExecutor.execute(() -> {
             expireIdleTransfers();
+            // One export at a time: the fallback choice, the picker and the page's pending
+            // record each serve a single export.
+            if (hasUnfinishedExport()) {
+                Log.w(TAG, "export stage=begin rejected: another export is unfinished");
+                respond(reply, outcome(ExportProtocol.SAVE_BUSY, "stage", "begin"));
+                return;
+            }
             try {
                 if (!exportsDir.exists() && !exportsDir.mkdirs()) {
                     Log.e(TAG, "export stage=begin cannot create export dir");
@@ -233,8 +243,14 @@ public final class OtAndroidBridge {
                 File file = new File(exportsDir, id + ".part");
                 ExportSession session = new ExportSession(id, safe, mime, file, new FileOutputStream(file),
                         expected, System.currentTimeMillis());
+                if (!journal.markActive(id, expected, safe)) {
+                    // Without a durable record a killed process could not settle this export.
+                    closeQuietly(session.takeStream());
+                    deleteQuietly(file);
+                    respond(reply, outcome(ExportProtocol.WRITE_FAILED, "stage", "begin", "reason", "journal"));
+                    return;
+                }
                 sessions.put(id, session);
-                journal.markActive(id, expected, safe);
                 respond(reply, outcome(null, "exportId", id, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
             } catch (Exception e) {
                 Log.e(TAG, "export stage=begin failed error=" + e.getClass().getSimpleName(), e);
@@ -389,6 +405,15 @@ public final class OtAndroidBridge {
         return Outcome.of(null, "writtenBytes", session.written());
     }
 
+    private boolean hasUnfinishedExport() {
+        for (ExportSession session : sessions.values()) {
+            if (!session.phase().isTerminal()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Outcome notTransferring(String exportId, ExportSession session) {
         if (session != null && session.phase().isTerminal() && session.outcome() != null) {
             return session.outcome();
@@ -459,6 +484,11 @@ public final class OtAndroidBridge {
         Exception last = null;
         for (String relativePath : paths) {
             for (String tryMime : mimes) {
+                // Registered before the entry exists, so a process killed right after the insert
+                // still leaves recovery a way to find it.
+                if (!journal.setTarget(session.id, downloadsTarget(null, displayName, relativePath))) {
+                    throw new JournalWriteException();
+                }
                 Uri item;
                 try {
                     ContentValues values = new ContentValues();
@@ -479,7 +509,7 @@ public final class OtAndroidBridge {
                     Log.w(TAG, "MediaStore insert failed path=" + relativePath + " mime=" + tryMime + ": " + e.getMessage());
                     continue;
                 }
-                writeDownload(session, item, displayName);
+                writeDownload(session, item, displayName, relativePath);
                 return new SaveResult(item, displayName);
             }
         }
@@ -488,10 +518,13 @@ public final class OtAndroidBridge {
 
     /** Copies into a pending Downloads entry and publishes it; the publish is the commit point. */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private void writeDownload(ExportSession session, Uri item, String displayName) throws Exception {
+    private void writeDownload(ExportSession session, Uri item, String displayName, String relativePath)
+            throws Exception {
         ContentResolver resolver = app.getContentResolver();
-        journal.setTarget(session.id, target("downloads", item.toString(), null));
         try {
+            if (!journal.setTarget(session.id, downloadsTarget(item.toString(), displayName, relativePath))) {
+                throw new JournalWriteException();
+            }
             try (FileInputStream in = openSource(session.file);
                  OutputStream os = resolver.openOutputStream(item)) {
                 if (os == null) {
@@ -517,7 +550,8 @@ public final class OtAndroidBridge {
             } else {
                 markResidue(session, "downloads", displayName);
             }
-            throw e instanceof SourceReadException || e instanceof CancelledException ? e : new TargetWriteException(e);
+            throw e instanceof SourceReadException || e instanceof CancelledException
+                    || e instanceof JournalWriteException ? e : new TargetWriteException(e);
         }
     }
 
@@ -527,6 +561,12 @@ public final class OtAndroidBridge {
      */
     private void offerChoice(ExportSession session, Outcome failed) {
         if (session.phase() != Phase.AWAITING_CHOICE) {
+            return;
+        }
+        if (pendingChoice != null && pendingChoice.session != session) {
+            // Only one export runs at a time, so this should not happen; never replace a choice
+            // that another export is still waiting on.
+            finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SAVE_BUSY, "stage", "save"));
             return;
         }
         pendingChoice = new PendingChoice(session, failed);
@@ -656,8 +696,10 @@ public final class OtAndroidBridge {
             }
             return;
         }
-        journal.setTarget(session.id, target("saf", uri.toString(), null));
         try {
+            if (!journal.setTarget(session.id, target("saf", uri.toString(), null))) {
+                throw new JournalWriteException();
+            }
             try (FileInputStream in = openSource(session.file);
                  OutputStream os = openForOverwrite(uri)) {
                 long copied = copyStream(in, os, session);
@@ -710,7 +752,9 @@ public final class OtAndroidBridge {
             }
             dest = unusedFile(dir, uniqueExportFilename(session.filename));
             partial = new File(dir, dest.getName() + ".partial");
-            journal.setTarget(session.id, target("app", partial.getPath(), dest.getPath()));
+            if (!journal.setTarget(session.id, target("app", partial.getPath(), dest.getPath()))) {
+                throw new JournalWriteException();
+            }
             try (FileInputStream in = openSource(session.file);
                  FileOutputStream out = new FileOutputStream(partial)) {
                 long copied = copyStream(in, out, session);
@@ -784,88 +828,110 @@ public final class OtAndroidBridge {
     }
 
     private void markResidue(ExportSession session, String target, String filename) {
-        Map<String, Object> residue = new LinkedHashMap<>();
-        residue.put("target", target);
-        residue.put("filename", filename);
-        residues.put(session.id, residue);
+        residues.put(session.id, residue(target, filename));
     }
 
     // ------------------------------------------------------------------ restart recovery
 
+    private static final class Probe {
+        final TargetState state;
+        final Uri uri;
+        final String filename;
+
+        Probe(TargetState state, Uri uri, String filename) {
+            this.state = state;
+            this.uri = uri;
+            this.filename = filename;
+        }
+
+        static Probe of(TargetState state) {
+            return new Probe(state, null, null);
+        }
+    }
+
     private void recoverAfterRestart() {
-        for (JSONObject record : journal.activeRecords()) {
+        for (JSONObject record : journal.recordsToRecover()) {
             String id = record.optString("id");
-            Outcome result = recoverTarget(record);
-            journal.markTerminal(id, result.isSuccess() ? ExportJournal.COMPLETED : ExportJournal.FAILED, toJson(result));
-            Log.i(TAG, "export id=" + id + " recovered after restart code=" + result.code);
+            JSONObject target = record.optJSONObject("target");
+            String filename = record.optString("filename");
+            String kind = target == null ? "" : target.optString("kind");
+            Probe probe = target == null ? Probe.of(TargetState.GONE) : probeTarget(target, record.optLong("expected", -1));
+            Outcome interrupted = Outcome.of(ExportProtocol.INTERRUPTED);
+            switch (probe.state) {
+                case SAVED:
+                    journal.markTerminal(id, ExportJournal.COMPLETED, toJson(Outcome.of(null, "where", kind,
+                            "filename", probe.filename != null ? probe.filename : filename, "recovered", true)));
+                    break;
+                case INCOMPLETE:
+                    journal.markTerminal(id, ExportJournal.FAILED, toJson(removeTarget(target, probe)
+                            ? interrupted : interrupted.with("residue", residue(kind, filename))));
+                    break;
+                case GONE:
+                    journal.markTerminal(id, ExportJournal.FAILED, toJson(interrupted));
+                    break;
+                default:
+                    // Never remove what could not be checked: it may be a finished backup.
+                    journal.markUnconfirmed(id, toJson(Outcome.of(ExportProtocol.UNCONFIRMED,
+                            "target", kind, "filename", filename)));
+                    break;
+            }
+            Log.i(TAG, "export id=" + id + " recovered after restart target=" + kind + " state=" + probe.state);
         }
         // No session of this process exists yet, so every temporary file is left over.
         deleteChildren(exportsDir);
         deleteChildren(new File(app.getCacheDir(), "exports"));
     }
 
-    /**
-     * Decides from the target itself whether an export interrupted by process death had
-     * already been saved, and removes it otherwise.
-     */
-    private Outcome recoverTarget(JSONObject record) {
-        JSONObject target = record.optJSONObject("target");
-        if (target == null) {
-            return Outcome.of(ExportProtocol.INTERRUPTED);
-        }
-        long expected = record.optLong("expected", -1);
+    /** Checks a target without changing it; any failure of the check itself is UNKNOWN. */
+    private Probe probeTarget(JSONObject target, long expected) {
         String kind = target.optString("kind");
-        String location = target.optString("location");
-        String filename = record.optString("filename");
-        boolean cleaned;
         try {
-            if ("downloads".equals(kind) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                Uri uri = Uri.parse(location);
-                String published = publishedDownloadName(uri, expected);
-                if (published != null) {
-                    return Outcome.of(null, "where", "downloads", "filename", published, "recovered", true);
-                }
-                cleaned = deleteDownload(uri);
-            } else if ("saf".equals(kind)) {
-                Uri uri = Uri.parse(location);
+            if ("downloads".equals(kind)) {
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? probeDownload(target, expected)
+                        : Probe.of(TargetState.UNKNOWN);
+            }
+            if ("saf".equals(kind)) {
+                Uri uri = Uri.parse(target.optString("location"));
                 long length;
                 try {
                     length = documentLength(uri);
                 } catch (FileNotFoundException gone) {
-                    return Outcome.of(ExportProtocol.INTERRUPTED);
+                    return Probe.of(TargetState.GONE);
                 }
-                if (length == expected) {
-                    return Outcome.of(null, "where", "saf", "filename", filename, "recovered", true);
-                }
-                cleaned = deleteDocument(uri);
-            } else if ("app".equals(kind)) {
-                File partial = new File(location);
+                return new Probe(ExportRecovery.documentState(length, expected), uri, null);
+            }
+            if ("app".equals(kind)) {
+                File partial = new File(target.optString("location"));
                 File dest = new File(target.optString("finalPath"));
-                if (!partial.exists() && dest.exists() && dest.length() == expected) {
-                    return Outcome.of(null, "where", "app", "filename", dest.getName(), "recovered", true);
-                }
-                cleaned = deleteIfExists(partial);
-            } else {
-                cleaned = false;
+                return new Probe(ExportRecovery.appDirState(dest.exists(), dest.length(), partial.exists(), expected),
+                        null, dest.getName());
             }
         } catch (Exception e) {
-            Log.w(TAG, "export recovery failed kind=" + kind + " error=" + e.getClass().getSimpleName());
-            cleaned = false;
+            Log.w(TAG, "export recovery check failed target=" + kind + " error=" + e.getClass().getSimpleName());
         }
-        Outcome interrupted = Outcome.of(ExportProtocol.INTERRUPTED);
-        if (cleaned) {
-            return interrupted;
-        }
-        Map<String, Object> residue = new LinkedHashMap<>();
-        residue.put("target", kind);
-        residue.put("filename", filename);
-        return interrupted.with("residue", residue);
+        return Probe.of(TargetState.UNKNOWN);
     }
 
-    /** The display name of a published Downloads entry of the expected size, else null. */
+    /**
+     * Looks the entry up by URI, or by the name registered before the insert when the process
+     * died before the URI was recorded.
+     */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private String publishedDownloadName(Uri uri, long expected) {
+    private Probe probeDownload(JSONObject target, long expected) {
+        String location = target.optString("location", "");
+        String displayName = target.optString("displayName", "");
+        if (location.isEmpty() && displayName.isEmpty()) {
+            return Probe.of(TargetState.UNKNOWN);
+        }
+        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Uri queryUri = location.isEmpty() ? collection : Uri.parse(location);
+        String selection = location.isEmpty()
+                ? MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=?"
+                : null;
+        String[] selectionArgs = location.isEmpty() ? new String[] { displayName, app.getPackageName() } : null;
         String[] projection = new String[] {
+                MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.IS_PENDING,
                 MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DISPLAY_NAME
@@ -873,24 +939,49 @@ public final class OtAndroidBridge {
         ContentResolver resolver = app.getContentResolver();
         Cursor cursor;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Bundle args = new Bundle();
-            args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-            cursor = resolver.query(uri, projection, args, null);
+            Bundle query = new Bundle();
+            query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            if (selection != null) {
+                query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+                query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+            }
+            cursor = resolver.query(queryUri, projection, query, null);
         } else {
             //noinspection deprecation
-            cursor = resolver.query(MediaStore.setIncludePending(uri), projection, null, null, null);
+            cursor = resolver.query(MediaStore.setIncludePending(queryUri), projection, selection, selectionArgs, null);
         }
         if (cursor == null) {
-            return null;
+            // A null cursor is a provider failure, not "no such entry".
+            return Probe.of(ExportRecovery.downloadState(false, false, false, 0, expected));
         }
         try {
-            if (!cursor.moveToFirst() || cursor.getInt(0) != 0 || cursor.getLong(1) != expected) {
-                return null;
+            if (!cursor.moveToFirst()) {
+                return Probe.of(ExportRecovery.downloadState(true, false, false, 0, expected));
             }
-            return cursor.getString(2);
+            Uri uri = location.isEmpty() ? ContentUris.withAppendedId(collection, cursor.getLong(0)) : queryUri;
+            return new Probe(ExportRecovery.downloadState(true, true, cursor.getInt(1) != 0, cursor.getLong(2), expected),
+                    uri, cursor.getString(3));
         } finally {
             cursor.close();
         }
+    }
+
+    private boolean removeTarget(JSONObject target, Probe probe) {
+        String kind = target.optString("kind");
+        if ("downloads".equals(kind)) {
+            return probe.uri != null && deleteDownload(probe.uri);
+        }
+        if ("saf".equals(kind)) {
+            return probe.uri != null && deleteDocument(probe.uri);
+        }
+        return "app".equals(kind) && deleteIfExists(new File(target.optString("location")));
+    }
+
+    private static Map<String, Object> residue(String target, String filename) {
+        Map<String, Object> residue = new LinkedHashMap<>();
+        residue.put("target", target);
+        residue.put("filename", filename);
+        return residue;
     }
 
     // ------------------------------------------------------------------ status
@@ -932,6 +1023,9 @@ public final class OtAndroidBridge {
     private static Outcome saveFailure(String target, Exception e) {
         if (e instanceof SourceReadException) {
             return Outcome.of(ExportProtocol.SAVE_FAILED, "stage", "save", "target", target, "reason", "source");
+        }
+        if (e instanceof JournalWriteException) {
+            return Outcome.of(ExportProtocol.SAVE_FAILED, "stage", "save", "target", target, "reason", "journal");
         }
         return Outcome.of(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.SAVE_FAILED,
                 "stage", "save", "target", target);
@@ -983,6 +1077,11 @@ public final class OtAndroidBridge {
 
     private static JSONObject target(String kind, String location, String finalPath) {
         return json("kind", kind, "location", location, "finalPath", finalPath);
+    }
+
+    private static JSONObject downloadsTarget(String location, String displayName, String relativePath) {
+        return json("kind", "downloads", "location", location, "displayName", displayName,
+                "relativePath", relativePath);
     }
 
     private static String uiText(JSONObject text, String key, String fallback) {

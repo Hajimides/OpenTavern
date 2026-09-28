@@ -122,6 +122,7 @@ vm.runInContext(
     extractFunction('isAndroidShellDownload') + '\n' +
     extractFunction('stringifyExportJson') + '\n' +
     extractFunction('formatAndroidExportError') + '\n' +
+    extractFunction('describeExportResidue') + '\n' +
     extractFunction('showAndroidExportSuccess'),
     runtime
 );
