@@ -141,6 +141,8 @@ try {
     });
     assert.equal(greetingInView, true, 'Current-chat search should scroll to the matching bubble');
 
+    // Archive lives in the top bar's "more" menu (UI-07).
+    await page.locator('#chatMoreBtn').click();
     await page.locator('#archiveBtn').click();
     await page.locator('#messagesContainer .msg-wrapper').first().hover();
     await page.locator('.msg-action-btn.edit-btn').first().click();

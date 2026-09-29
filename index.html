@@ -1210,13 +1210,6 @@ body.low-power .stream-anim-unit {
     /* Search stays in the compact chat header; settings remain in the sidebar. */
     #topSettingsBtn { display: none !important; }
 
-    /* Keep the archive action accessible in mobile chat; language can still be changed in the library. */
-    #chatTopBar .chat-language-switcher {
-        display: none !important;
-    }
-    #archiveBtn {
-        display: inline-flex !important;
-    }
 
     .modal-overlay .glass.rounded-3xl {
         width: 96%; max-width: 100%; border-radius: 20px; padding: 16px;
@@ -1528,29 +1521,6 @@ body.low-power .stream-anim-unit {
     #wiBackToEntriesBtn { display: none !important; }
 }
 
-/* Desktop: localized text pill. Compact: 32×32 "Sum" square.
-   Phone landscape is often 800px+ wide, so max-width:767px alone is not enough. */
-#summarizeBtn .summarize-label-compact {
-    display: none;
-}
-@media (max-width: 767px), (max-width: 1024px) and (max-height: 540px) {
-    #summarizeBtn {
-        width: 32px;
-        height: 32px;
-        min-width: 32px;
-        padding: 0;
-        font-size: 16px;
-        flex-shrink: 0;
-        box-sizing: border-box;
-        border-radius: 12px;
-    }
-    #summarizeBtn .summarize-label-full {
-        display: none !important;
-    }
-    #summarizeBtn .summarize-label-compact {
-        display: inline !important;
-    }
-}
 
 .hamburger-btn {
     display: none;
@@ -3038,6 +3008,37 @@ body.theme-momotalk .continue-btn:hover {
     color: #34d399 !important;
 }
 
+/* ===== UI-07: chat top bar "more" menu ===== */
+.chat-more-wrap { position: relative; display: inline-flex; }
+.chat-more-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 30;
+    min-width: 184px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-radius: 14px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.28);
+}
+.chat-more-menu[hidden] { display: none !important; }
+.chat-more-menu .composer-plus-menu-item svg { flex-shrink: 0; opacity: 0.8; }
+.sidebar-row-icon { flex-shrink: 0; color: var(--ot-ink-muted, rgb(161 161 170)); }
+/* Narrow phones: the title already names the character, so its avatar gives way to the title. */
+@media (max-width: 420px) {
+    #chatTopBar #charAvatar { display: none !important; }
+}
+
+/* Storage badge: themed instead of fixed blue/amber inline colours. */
+[data-storage-backend] { background: rgba(59,130,246,0.15); color: #93c5fd; }
+[data-storage-backend="fallback"] { background: rgba(245,158,11,0.15); color: #fbbf24; }
+body.theme-new-light [data-storage-backend],
+body.theme-new-dark [data-storage-backend] { background: var(--ot-accent-soft) !important; color: var(--ot-ink-muted) !important; }
+body.theme-new-light [data-storage-backend="fallback"],
+body.theme-new-dark [data-storage-backend="fallback"] { color: var(--ot-brand-text) !important; }
+
 /* ===== UI-06: actions reachable without hover, touch-sized targets =====
    Actions that appear on hover also appear while a control inside has keyboard focus, and are
    always shown when the device cannot hover (phones, tablets of any width). */
@@ -3903,6 +3904,18 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
             </section>
 
             <section class="settings-panel" data-settings-panel="interface" role="tabpanel">
+            <!-- UI-07: 界面语言（原先在聊天顶栏） -->
+            <hr class="border-white/5">
+            <div>
+                <label id="settingsLanguageLabel" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_language_label">界面语言</label>
+                <p class="text-[10px] text-zinc-500 mt-0.5" data-i18n="settings_language_hint">切换界面文字语言，不会改变对话内容或提示词。</p>
+                <div id="settingsLanguageSwitcher" class="mt-2 inline-flex items-center glass rounded-xl p-0.5 border-white/5" role="group" aria-labelledby="settingsLanguageLabel">
+                    <button type="button" class="lang-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="zh-CN" aria-label="简体中文" aria-pressed="false">简体中文</button>
+                    <button type="button" class="lang-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="zh-TW" aria-label="繁體中文" aria-pressed="false">繁體中文</button>
+                    <button type="button" class="lang-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="en" aria-label="English" aria-pressed="false">English</button>
+                </div>
+            </div>
+
             <!-- 界面主题（从 index_new.html 迁移为额外可选项） -->
             <hr class="border-white/5">
             <div>
@@ -5200,7 +5213,7 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
 
             <!-- World Book quick access (below Character Card) -->
             <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
-                <span class="text-zinc-400 flex-shrink-0 text-[10px] font-semibold uppercase tracking-wider">WI</span>
+                <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7"/></svg>
                 <span class="flex-1 text-zinc-300 truncate" data-i18n="world_book">World Book</span>
                 <span id="wiEntryCount" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0"></span>
                 <button type="button" id="wiActivationOverrideBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="wi_activation_override_btn" data-i18n-title="wi_activation_override_title" aria-pressed="false" aria-haspopup="dialog">策略</button>
@@ -5208,8 +5221,8 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
             </div>
 
             <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
-                <span class="text-zinc-400 flex-shrink-0 text-[10px] font-semibold uppercase tracking-wider">AN</span>
-                <span class="flex-1 text-zinc-300 truncate" data-i18n="authors_note">Author's Note</span>
+                <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <span class="flex-1 text-zinc-300 truncate" data-i18n="authors_note_sidebar" title="Author's Note">作者注释</span>
                 <span id="authorsNoteStatus" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0 hidden"></span>
                 <button type="button" id="authorsNoteBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="authors_note_btn">编辑</button>
             </div>
@@ -5229,7 +5242,7 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     <span data-i18n="settings">Settings</span>
                 </button>
                 <button id="viewPromptBtn" class="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[10px] text-zinc-500 glass hover:text-zinc-300 hover:bg-white/5 transition-all" data-i18n-title="view_prompt_title">
-                    <span class="text-[10px] font-semibold uppercase tracking-wider">Prompt</span>
+                    <span data-i18n="view_prompt_short">提示词</span>
                 </button>
             </div>
         </div>
@@ -5330,19 +5343,6 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
             </div>
             <div class="flex items-center gap-2 flex-shrink-0 topbar-actions">
                 <button id="chatPresetSwitchBtn" type="button" class="mobile-hide-sm px-2 py-1.5 rounded-xl text-xs glass text-amber-300 max-w-32 truncate" data-i18n-title="preset_quick_switch" data-i18n-aria-label="preset_quick_switch" aria-haspopup="menu" aria-controls="chatPresetSwitchMenu"></button>
-                <!-- Language Switcher -->
-                <div class="chat-language-switcher flex items-center glass rounded-xl p-0.5 border-white/5">
-                    <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 active text-zinc-900" data-lang="zh-CN" aria-label="简体中文" aria-pressed="false">简</button>
-                    <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="zh-TW" aria-label="繁體中文" aria-pressed="false">繁</button>
-                    <button class="lang-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 text-zinc-400" data-lang="en" aria-label="English" aria-pressed="false">EN</button>
-                </div>
-                <button id="summarizeBtn" 
-                        class="px-2 sm:px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all flex items-center justify-center"
-                        data-i18n-title="summary_manager_title">
-                    <span data-i18n="summary_btn" class="summarize-label-full">总结</span>
-                    <span class="summarize-label-compact text-[10px] font-semibold uppercase leading-none">Sum</span>
-                </button>
-                <button id="archiveBtn" class="mobile-hide-sm px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-500 glass hover:text-zinc-300 hover:bg-white/10 transition-all" data-i18n="archive" data-i18n-title="archive_title">Archive</button>
                 <button id="chatMessageSearchBtn" type="button"
                         class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
                         data-i18n-title="message_search_title_current" data-i18n-aria-label="message_search_title_current"
@@ -5361,7 +5361,27 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     </svg>
                     <span id="favoritesCountBadge" class="hidden" aria-hidden="true">0</span>
                 </button>
-                <button id="topSettingsBtn" class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors" aria-label="设置" title="设置" data-i18n-aria-label="settings" data-i18n-title="settings">Set</button>
+                <div class="chat-more-wrap">
+                    <button id="chatMoreBtn" type="button"
+                            class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-colors"
+                            aria-haspopup="menu" aria-expanded="false" aria-controls="chatMoreMenu"
+                            title="更多操作" aria-label="更多操作" data-i18n-title="chat_more_actions" data-i18n-aria-label="chat_more_actions">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+                    </button>
+                    <div id="chatMoreMenu" class="chat-more-menu glass" role="menu" aria-labelledby="chatMoreBtn" hidden>
+                        <button id="summarizeBtn" type="button" role="menuitem" class="composer-plus-menu-item" data-i18n-title="summary_manager_title">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h7"/></svg>
+                            <span data-i18n="summary_btn">总结</span>
+                        </button>
+                        <button id="archiveBtn" type="button" role="menuitem" class="composer-plus-menu-item" data-i18n-title="archive_title">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/></svg>
+                            <span data-i18n="archive">存档</span>
+                        </button>
+                    </div>
+                </div>
+                <button id="topSettingsBtn" type="button" class="w-8 h-8 rounded-xl glass flex items-center justify-center text-zinc-400 hover:text-zinc-200 transition-colors" aria-label="设置" title="设置" data-i18n-aria-label="settings" data-i18n-title="settings">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+                </button>
             </div>
         </div>
 
@@ -7541,7 +7561,13 @@ var i18n = {
         library_search_label: '搜索卡片',
         library_tabs_label: '卡片库分类',
         settings_close_aria: '关闭设置',
-        settings_tabs_label: '设置分类'
+        settings_tabs_label: '设置分类',
+        // UI-07: header and sidebar structure
+        chat_more_actions: '更多操作',
+        settings_language_label: '界面语言',
+        settings_language_hint: '切换界面文字语言，不会改变对话内容或提示词。',
+        view_prompt_short: '提示词',
+        authors_note_sidebar: '作者注释'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -8447,6 +8473,12 @@ var i18n = {
         library_tabs_label: '卡片庫分類',
         settings_close_aria: '關閉設定',
         settings_tabs_label: '設定分類',
+        // UI-07: header and sidebar structure
+        chat_more_actions: '更多操作',
+        settings_language_label: '介面語言',
+        settings_language_hint: '切換介面文字語言，不會改變對話內容或提示詞。',
+        view_prompt_short: '提示詞',
+        authors_note_sidebar: '作者註釋',
         // Previously missing in zh-TW (fell back to English)
         new_chat_picker_title: '選擇角色卡開始新對話',
         new_chat_no_character: '不使用角色卡（空白對話）',
@@ -9398,7 +9430,13 @@ var i18n = {
         library_search_label: 'Search cards',
         library_tabs_label: 'Card library sections',
         settings_close_aria: 'Close settings',
-        settings_tabs_label: 'Settings categories'
+        settings_tabs_label: 'Settings categories',
+        // UI-07: header and sidebar structure
+        chat_more_actions: 'More actions',
+        settings_language_label: 'Interface language',
+        settings_language_hint: 'Changes the interface language only; chats and prompts stay as they are.',
+        view_prompt_short: 'Prompt',
+        authors_note_sidebar: "Author's Note"
     }
 };
 
@@ -12470,13 +12508,9 @@ function getStoragePressurePercent(info) {
 
 function styleStorageBackendBadge(el, backend) {
     if (!el) return;
-    if (backend === 'idb') {
-        el.style.background = 'rgba(59,130,246,0.15)';
-        el.style.color = '#60a5fa';
-    } else {
-        el.style.background = 'rgba(245,158,11,0.15)';
-        el.style.color = '#fbbf24';
-    }
+    el.style.background = '';
+    el.style.color = '';
+    el.setAttribute('data-storage-backend', backend === 'idb' ? 'idb' : 'fallback');
 }
 
 function updateStorageCommitStatusUI(info) {
@@ -12567,6 +12601,8 @@ function updateStorageStatusUI(storageInfo) {
     const isIDB = backend === 'idb';
     el.textContent = isIDB ? 'IDB' : (backend === 'opfs' ? 'OPFS' : 'LS');
     styleStorageBackendBadge(el, backend);
+    // The normal case needs no badge next to the app name; only a fallback backend is worth flagging.
+    el.classList.toggle('hidden', isIDB);
 
     const applyInfo = function(info) {
         let tip = `\u4e3b\u5b58\u50a8\u540e\u7aef: ${getStorageBackendLabel(info.backend || backend)}`;
@@ -12577,6 +12613,7 @@ function updateStorageStatusUI(storageInfo) {
 
         const percent = getStoragePressurePercent(info);
         if (percent > 85) {
+            el.classList.remove('hidden');
             el.style.background = 'rgba(239,68,68,0.25)';
             el.style.color = '#f87171';
             tip += ` (${t('storage_high_warning') || '\u5b58\u50a8\u538b\u529b\u8f83\u9ad8'})`;
@@ -32416,6 +32453,54 @@ async function importPresetLibraryData(raw) {
     }
 }
 
+// UI-07: the chat top bar keeps its frequent actions visible; the rest live in this menu.
+function setChatMoreMenuOpen(open, options) {
+    var btn = document.getElementById('chatMoreBtn');
+    var menu = document.getElementById('chatMoreMenu');
+    if (!btn || !menu) return;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+        var first = menu.querySelector('[role="menuitem"]:not([disabled])');
+        if (first && !(options && options.keepFocus)) first.focus();
+    } else if (options && options.returnFocus) {
+        btn.focus();
+    }
+}
+
+function bindChatMoreMenu() {
+    var btn = document.getElementById('chatMoreBtn');
+    var menu = document.getElementById('chatMoreMenu');
+    if (!btn || !menu || btn._otMoreWired) return;
+    btn._otMoreWired = true;
+    btn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        setChatMoreMenuOpen(menu.hidden);
+    });
+    // Items keep their own click handlers; the menu just closes after any of them.
+    menu.addEventListener('click', function(e) {
+        if (e.target.closest('[role="menuitem"]')) setChatMoreMenuOpen(false);
+    });
+    menu.addEventListener('keydown', function(e) {
+        var items = Array.prototype.slice.call(menu.querySelectorAll('[role="menuitem"]:not([disabled])'));
+        var index = items.indexOf(document.activeElement);
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setChatMoreMenuOpen(false, { returnFocus: true });
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            var next = e.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
+            if (items[next]) items[next].focus();
+        } else if (e.key === 'Tab') {
+            setChatMoreMenuOpen(false);
+        }
+    });
+    document.addEventListener('click', function(e) {
+        if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) setChatMoreMenuOpen(false);
+    });
+}
+
 function renderPresetQuickMenu() {
     var library = ensureSillyTavernPresetLibrary();
     if (dom.chatPresetSwitchBtn) {
@@ -34578,7 +34663,16 @@ function renderTopBar() {
     var conv = getActiveConv();
     if (!conv) return;
     updateFavoritesManagerButton();
-    if (dom.chatTitle) dom.chatTitle.textContent = conv.title || t('new_chat_title');
+    if (dom.chatTitle) {
+        var fullTitle = conv.title || t('new_chat_title');
+        // A default "Chat with X" title shows just X; the avatar and subtitle already say it is a chat.
+        var shownTitle = fullTitle;
+        if (!conv.titleCustom && conv.character && conv.character.name && isDefaultCharacterChatTitle(fullTitle, conv.character.name)) {
+            shownTitle = conv.character.name;
+        }
+        dom.chatTitle.textContent = shownTitle;
+        dom.chatTitle.title = fullTitle;
+    }
 
     if (isGroupChat(conv)) {
         const members = getGroupMembers(conv);
@@ -34598,7 +34692,7 @@ function renderTopBar() {
         const src = getLatestCharacterPreviewImage(ch);
         if (dom.charAvatar) {
             if (src) {
-                dom.charAvatar.innerHTML = `<img src="${src}" class="w-full h-full object-cover rounded-xl" alt="${ch.name || ''}">`;
+                dom.charAvatar.innerHTML = `<img src="${escapeHtml(src)}" class="w-full h-full object-cover rounded-xl" alt="${escapeHtml(ch.name || '')}">`;
                 dom.charAvatar.className = 'w-9 h-9 rounded-xl overflow-hidden bg-zinc-900 flex-shrink-0 border border-white/10';
             } else {
                 dom.charAvatar.textContent = ch.name.charAt(0).toUpperCase();
@@ -41557,6 +41651,7 @@ function bindEvents() {
     if (dom.stPresetDraftExportBtn) dom.stPresetDraftExportBtn.addEventListener('click', function() { exportPresetLibrary(true); });
     if (dom.stPresetDraftDiscardBtn) dom.stPresetDraftDiscardBtn.addEventListener('click', discardPresetDraft);
     if (dom.chatPresetSwitchBtn) dom.chatPresetSwitchBtn.addEventListener('click', togglePresetQuickMenu);
+    bindChatMoreMenu();
     if (dom.composerPlusPresetItem) dom.composerPlusPresetItem.addEventListener('click', function() {
         closeComposerPlusMenu();
         togglePresetQuickMenu();

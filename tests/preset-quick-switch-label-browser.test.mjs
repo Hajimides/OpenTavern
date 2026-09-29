@@ -78,8 +78,12 @@ try {
     const afterReload = await presetButton(page);
     assert.equal(afterReload.text, 'OpenTavern 提示顺序', 'Preset switch must show the active preset after reload');
 
-    // Language change keeps it in sync.
-    await page.locator('#chatView .lang-btn[data-lang="en"]').click();
+    // Language change (now in settings) keeps it in sync.
+    await page.locator('#topSettingsBtn').click();
+    await page.locator('[data-settings-tab="interface"]').click();
+    await page.locator('#settingsLanguageSwitcher .lang-btn[data-lang="en"]').click();
+    await page.locator('#settingsCloseBtn').click();
+    await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
     assert.equal((await presetButton(page)).text, 'OpenTavern prompt order');
 
     // If it ever has no text, it is hidden instead of shown as an empty pill.
