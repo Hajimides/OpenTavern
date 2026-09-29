@@ -124,7 +124,7 @@ vm.createContext(context);
     'getMvuDataForMessage',
     'replaceMvuDataForMessage',
     'switchGreetingSwipe',
-    'renderGreetingSwipeControls',
+    'renderGreetingSwipeControls', 'otIcon',
     'handleFrontendRpc'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
 
