@@ -15479,8 +15479,8 @@ function renderGreetingSwipeControls(msg, actualIdx) {
     var manualNote = '';
     if (msg.mvuManualData && Number.isInteger(msg.mvuManualSwipeId) && msg.mvuManualSwipeId !== getActiveMvuSwipeIndex(msg)) {
         var owner = String(msg.mvuManualSwipeId + 1);
-        manualNote = '<span class="msg-swipe-note" title="' + escapeHtml(t('greeting_mvu_manual_other_swipe').replace('{n}', owner)) + '">' +
-            escapeHtml(t('greeting_mvu_manual_other_swipe_short').replace('{n}', owner)) + '</span>';
+        manualNote = '<span class="msg-swipe-note" title="' + escapeHtml(t('greeting_mvu_manual_other_swipe').replace(/\{n\}/g, owner)) + '">' +
+            escapeHtml(t('greeting_mvu_manual_other_swipe_short').replace(/\{n\}/g, owner)) + '</span>';
     }
     return '<span class="msg-swipe-controls" aria-label="Greeting swipe">' +
         '<button class="msg-action-btn" data-action="greeting-prev" data-msg-idx="' + actualIdx + '" title="Previous greeting" aria-label="Previous greeting">&#8249;</button>' +
@@ -18933,7 +18933,12 @@ function collectMvuUpdateBlocks(content) {
     var source = String(content || '').replace(/<\s*(\/?)\s*json_patch\b/gi, '<$1JSONPatch');
     var blocks = [], match;
     var re = /<(UpdateVariable|JSONPatch)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-    while ((match = re.exec(source))) blocks.push({ type: match[1].toLowerCase(), content: match[2], index: match.index });
+    while ((match = re.exec(source))) blocks.push({
+        type: match[1].toLowerCase(),
+        content: match[2],
+        index: match.index,
+        end: match.index + match[0].length
+    });
     return blocks;
 }
 
@@ -19040,6 +19045,10 @@ function applyMvuContent(baseData, content) {
         var parsedPatch = parseMvuJsonPatchOperationsWithDiagnostics(block.content);
         var patchResult = applyMvuJsonPatchToMvuData(data, parsedPatch.operations, parsedPatch.sourceIndexes);
         data = patchResult.data;
+        (patchResult.commands || []).forEach(function(command) {
+            command.blockIndex = block.index;
+            command.blockEnd = block.end;
+        });
         commands = commands.concat(patchResult.commands);
         patchErrors = patchErrors.concat(parsedPatch.errors.concat(patchResult.errors).sort(function(a, b) {
             return a.index - b.index;
@@ -19057,7 +19066,10 @@ function applyMvuContent(baseData, content) {
         var displayValue = String(command.oldValue == null ? '' : command.oldValue) + '->' + String(command.newValue == null ? '' : command.newValue);
         if (command.reason) displayValue += '(' + command.reason + ')';
         setMvuPathValue(data.display_data, path, displayValue);
-            commands.push(Object.assign({ type: 'set' }, command));
+            var appliedSet = Object.assign({ type: 'set' }, command);
+            appliedSet.blockIndex = block.index;
+            appliedSet.blockEnd = block.end;
+            commands.push(appliedSet);
         });
     });
     return { data: normalizeMvuData(data), commands: commands, patchErrors: patchErrors };
@@ -19083,7 +19095,14 @@ function emitMvuUpdateEvents(commands, data, meta) {
 
 // Event payloads keep the parsed-command shape; delta reports the requested amount.
 function toMvuEventCommand(command) {
-    if (!command || command.type !== 'json-patch') return cloneJsonData(command);
+    if (!command || command.type !== 'json-patch') {
+        var copied = cloneJsonData(command);
+        if (copied && typeof copied === 'object') {
+            delete copied.blockIndex;
+            delete copied.blockEnd;
+        }
+        return copied;
+    }
     var value = command.op === 'delta' ? command.delta : command.value;
     return {
         type: 'json-patch',
@@ -19107,7 +19126,14 @@ function emitMvuEventsForContent(conv, msg, content, options) {
         ? normalizeMvuData(opts.baseData)
         : calculateMvuSnapshotAt(conv, (conv.messages || []).indexOf(msg) - 1);
     var commands = applyMvuContent(base, text).commands;
-    if (previousText) commands = commands.slice(applyMvuContent(base, previousText).commands.length);
+    // Suffix initvar runs before earlier update blocks, so success counts are not a prefix.
+    if (previousText) {
+        var boundary = previousText.replace(/<\s*(\/?)\s*json_patch\b/gi, '<$1JSONPatch').length;
+        commands = commands.filter(function(command) {
+            if (!command || !Number.isInteger(command.blockIndex)) return false;
+            return command.blockIndex >= boundary || (Number.isInteger(command.blockEnd) && command.blockEnd > boundary);
+        });
+    }
     if (commands.length || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(text.slice(previousText.length))) {
         emitMvuUpdateEvents(commands.map(toMvuEventCommand), getMvuDataForMessage(conv, msg && msg.id), {
             messageId: msg && msg.id ? msg.id : null

@@ -259,6 +259,54 @@ function resetSideEffects() {
     updated = events.filter(event => event.name === 'mag_variable_updated');
     assert.deepEqual(plain(updated.map(event => event.detail.command.newValue)), [70], 'type-rejected _.set must not emit');
     assert.equal(appendConv.mvu.current.stat_data.gold, 70);
+
+    // A suffix initvar is applied before earlier updates, so command counts are not a prefix.
+    const initBase = mvu({ hp: 10, mp: 3 });
+    const initPrefix = '<JSONPatch>[{"op":"delta","path":"/hp","value":1}]</JSONPatch>';
+    const initFull = initPrefix + '<initvar>{"hp":"满"}</initvar><JSONPatch>[{"op":"delta","path":"/mp","value":1}]</JSONPatch>';
+    const initConv = {
+        id: 'f12-initvar',
+        mvu: { version: 1, initial: initBase, current: structuredClone(initBase) },
+        messages: [{ role: 'assistant', id: 'a3', content: initFull }]
+    };
+    context.rebuildMvuSnapshots(initConv);
+    resetSideEffects();
+    context.emitMvuEventsForContent(initConv, initConv.messages[0], initFull, { previousContent: initPrefix });
+    updated = events.filter(event => event.name === 'mag_variable_updated');
+    assert.deepEqual(plain(updated.map(event => event.detail.command.path)), ['/mp'], 'new command after a suffix initvar must still emit');
+    assert.equal(Object.hasOwn(updated[0].detail.command, 'blockIndex'), false, 'block position stays off the event');
+    assert.equal(initConv.mvu.current.stat_data.hp, '满');
+    assert.equal(initConv.mvu.current.stat_data.mp, 4);
+
+    const nameBase = mvu({ name: 1 });
+    const namePrefix = "<UpdateVariable>_.set('name', 1, 'Alice');</UpdateVariable>";
+    const nameFull = namePrefix + '<initvar>{"name":"x"}</initvar>';
+    const nameConv = {
+        id: 'f12-prefix-set',
+        mvu: { version: 1, initial: nameBase, current: structuredClone(nameBase) },
+        messages: [{ role: 'assistant', id: 'a4', content: nameFull }]
+    };
+    context.rebuildMvuSnapshots(nameConv);
+    resetSideEffects();
+    context.emitMvuEventsForContent(nameConv, nameConv.messages[0], nameFull, { previousContent: namePrefix });
+    assert.equal(events.filter(event => event.name === 'mag_variable_updated').length, 0, 'a prefix command must not be re-emitted when suffix initvar makes it succeed');
+    assert.equal(events.some(event => event.name === 'mag_variable_update_ended'), true);
+    assert.equal(nameConv.mvu.current.stat_data.name, 'Alice');
+
+    const splitPrefix = '<JSONPatch>[{"op":"delta","path":"/hp","value":1}';
+    const splitFull = splitPrefix + ']</JSONPatch>';
+    const splitBase = mvu({ hp: 10 });
+    const splitConv = {
+        id: 'f12-split-block',
+        mvu: { version: 1, initial: splitBase, current: structuredClone(splitBase) },
+        messages: [{ role: 'assistant', id: 'a5', content: splitFull }]
+    };
+    context.rebuildMvuSnapshots(splitConv);
+    resetSideEffects();
+    context.emitMvuEventsForContent(splitConv, splitConv.messages[0], splitFull, { previousContent: splitPrefix });
+    updated = events.filter(event => event.name === 'mag_variable_updated');
+    assert.deepEqual(plain(updated.map(event => [event.detail.command.path, event.detail.command.value])), [['/hp', 1]], 'a block closed by the new segment must emit');
+    assert.equal(splitConv.mvu.current.stat_data.hp, 11);
 }
 
 // ---- F10: Mvu.patch does not pin a snapshot when nothing applied ----
@@ -336,6 +384,33 @@ function resetSideEffects() {
     const plain = { id: 'plain', mvu: { version: 1, initial: mvu({ hp: 1 }), current: mvu({ hp: 1 }) }, messages: [{ role: 'assistant', id: 'p0', content: 'x' }] };
     assert.equal(context.replaceMvuDataForMessage(plain, 'p0', mvu({ hp: 2 })), true);
     assert.equal(Object.hasOwn(plain.messages[0], 'mvuManualSwipeId'), false, 'messages without swipes get no ownership tag');
+
+    const noteMsg = {
+        role: 'assistant',
+        swipe_id: 1,
+        swipes: ['A', 'B'],
+        mvuManualData: mvu({ hp: 1 }),
+        mvuManualSwipeId: 0
+    };
+    const longCopy = {
+        'zh-CN': '手动变量修改属于第 {n} 条开场白，当前开场白使用自身初值；切回第 {n} 条后恢复。',
+        'zh-TW': '手動變數修改屬於第 {n} 條開場白，目前開場白使用自身初值；切回第 {n} 條後恢復。',
+        en: 'Manual variable edits belong to greeting {n}; this greeting uses its own initial values. Switch back to greeting {n} to restore them.'
+    };
+    const expectedTitle = {
+        'zh-CN': '手动变量修改属于第 1 条开场白，当前开场白使用自身初值；切回第 1 条后恢复。',
+        'zh-TW': '手動變數修改屬於第 1 條開場白，目前開場白使用自身初值；切回第 1 條後恢復。',
+        en: 'Manual variable edits belong to greeting 1; this greeting uses its own initial values. Switch back to greeting 1 to restore them.'
+    };
+    const previousT = context.t;
+    Object.keys(longCopy).forEach(lang => {
+        context.t = key => key === 'greeting_mvu_manual_other_swipe' ? longCopy[lang] : 'manual:{n}';
+        const html = context.renderGreetingSwipeControls(noteMsg, 0);
+        assert.equal(html.includes('{n}'), false, lang + ' tooltip must replace every {n}');
+        assert.equal(html.includes('title="' + expectedTitle[lang] + '"'), true, lang);
+        assert.equal(html.includes('>manual:1<'), true, lang);
+    });
+    context.t = previousT;
 }
 
 console.log('mvu-a0-fixes: all assertions passed');
