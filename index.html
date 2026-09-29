@@ -3106,6 +3106,46 @@ body.theme-new-dark [data-storage-backend="fallback"] { color: var(--ot-brand-te
     .settings-footer-actions > * { flex: 1 1 0; }
 }
 
+/* ===== UI-09: reading width, message text size, type floor ===== */
+/* The message column is centred and limited to the chosen width (em of the message text), by
+   padding the scroll container rather than resizing each bubble, so alignment rules still work. */
+body[data-reading-width] #messagesContainer {
+    padding-left: max(12px, calc((100% - var(--ot-reading-width)) / 2)) !important;
+    padding-right: max(12px, calc((100% - var(--ot-reading-width)) / 2)) !important;
+}
+body[data-reading-width="narrow"] { --ot-reading-width: 38em; }
+body[data-reading-width="medium"] { --ot-reading-width: 46em; }
+body[data-reading-width="wide"] { --ot-reading-width: 60em; }
+body[data-chat-font-size] #messagesContainer .msg-bubble { font-size: var(--ot-chat-font-size) !important; }
+body[data-chat-font-size="14"] { --ot-chat-font-size: 14px; }
+body[data-chat-font-size="15"] { --ot-chat-font-size: 15px; }
+body[data-chat-font-size="16"] { --ot-chat-font-size: 16px; }
+body[data-chat-font-size="18"] { --ot-chat-font-size: 18px; }
+
+/* Type floor: nothing below 10px, captions at least 11px, controls at least 12px. */
+.text-\[9px\] { font-size: 10px !important; }
+.text-\[10px\] { font-size: 11px !important; }
+button.text-\[10px\],
+button.text-\[11px\],
+button .text-\[10px\],
+button .text-\[11px\],
+select.text-\[10px\],
+select.text-\[11px\] { font-size: 12px !important; }
+.msg-sender-row .msg-sender-name,
+.msg-swipe-count,
+.msg-history-count { font-size: 11px; }
+
+/* Long names wrap to two lines instead of cutting off after a few characters. */
+.ot-name-clamp {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+}
+
 /* ===== UI-06: actions reachable without hover, touch-sized targets =====
    Actions that appear on hover also appear while a control inside has keyboard focus, and are
    always shown when the device cannot hover (phones, tablets of any width). */
@@ -3982,6 +4022,32 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     <option value="new-dark" data-i18n="settings_ui_theme_new_dark">新版低亮度工作区</option>
                     <option value="momotalk" data-i18n="settings_ui_theme_momotalk">桃信</option>
                 </select>
+            </div>
+            <hr class="border-white/5">
+            <div>
+                <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_reading_label">阅读排版</label>
+                <p class="text-[10px] text-zinc-600 mt-0.5" data-i18n="settings_reading_hint">只影响聊天气泡的显示，不影响发送给模型的内容。</p>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2">
+                    <div>
+                        <label for="readingWidth" class="text-[11px] text-zinc-400" data-i18n="settings_reading_width">阅读宽度</label>
+                        <select id="readingWidth" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="narrow" data-i18n="settings_reading_width_narrow">窄（约 38 字）</option>
+                            <option value="medium" data-i18n="settings_reading_width_medium">中（约 46 字，推荐）</option>
+                            <option value="wide" data-i18n="settings_reading_width_wide">宽（约 60 字）</option>
+                            <option value="full" data-i18n="settings_reading_width_full">铺满</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="chatFontSize" class="text-[11px] text-zinc-400" data-i18n="settings_chat_font_size">正文字号</label>
+                        <select id="chatFontSize" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="default" data-i18n="settings_chat_font_size_default">默认</option>
+                            <option value="14">14 px</option>
+                            <option value="15">15 px</option>
+                            <option value="16">16 px</option>
+                            <option value="18">18 px</option>
+                        </select>
+                    </div>
+                </div>
             </div>
             <hr class="border-white/5">
             <div>
@@ -7656,7 +7722,17 @@ var i18n = {
         clear_all_confirm_prompt: '这会永久删除所有角色卡、对话、世界书和 WebLLM 模型缓存，无法恢复，页面随后会重新加载。\n\n请输入“{word}”确认：',
         clear_all_confirm_title: '清除所有用户数据',
         clear_all_confirm_ok: '永久删除',
-        clear_all_confirm_mismatch: '输入不一致，未删除任何数据。'
+        clear_all_confirm_mismatch: '输入不一致，未删除任何数据。',
+        // UI-09: reading comfort
+        settings_reading_label: '阅读排版',
+        settings_reading_hint: '只影响聊天气泡的显示，不影响发送给模型的内容。',
+        settings_reading_width: '阅读宽度',
+        settings_reading_width_narrow: '窄（约 38 字）',
+        settings_reading_width_medium: '中（约 46 字，推荐）',
+        settings_reading_width_wide: '宽（约 60 字）',
+        settings_reading_width_full: '铺满',
+        settings_chat_font_size: '正文字号',
+        settings_chat_font_size_default: '默认'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -8580,6 +8656,16 @@ var i18n = {
         clear_all_confirm_title: '清除所有使用者資料',
         clear_all_confirm_ok: '永久刪除',
         clear_all_confirm_mismatch: '輸入不一致，未刪除任何資料。',
+        // UI-09: reading comfort
+        settings_reading_label: '閱讀排版',
+        settings_reading_hint: '只影響聊天氣泡的顯示，不影響傳送給模型的內容。',
+        settings_reading_width: '閱讀寬度',
+        settings_reading_width_narrow: '窄（約 38 字）',
+        settings_reading_width_medium: '中（約 46 字，推薦）',
+        settings_reading_width_wide: '寬（約 60 字）',
+        settings_reading_width_full: '鋪滿',
+        settings_chat_font_size: '正文字號',
+        settings_chat_font_size_default: '預設',
         // Previously missing in zh-TW (fell back to English)
         new_chat_picker_title: '選擇角色卡開始新對話',
         new_chat_no_character: '不使用角色卡（空白對話）',
@@ -9549,7 +9635,17 @@ var i18n = {
         clear_all_confirm_prompt: 'This permanently deletes all character cards, chats, world books and the WebLLM model cache. It cannot be undone and the page will reload.\n\nType "{word}" to confirm:',
         clear_all_confirm_title: 'Delete all user data',
         clear_all_confirm_ok: 'Delete permanently',
-        clear_all_confirm_mismatch: 'The text did not match. Nothing was deleted.'
+        clear_all_confirm_mismatch: 'The text did not match. Nothing was deleted.',
+        // UI-09: reading comfort
+        settings_reading_label: 'Reading layout',
+        settings_reading_hint: 'Affects how chat bubbles are displayed only, not what is sent to the model.',
+        settings_reading_width: 'Reading width',
+        settings_reading_width_narrow: 'Narrow (~38 characters)',
+        settings_reading_width_medium: 'Medium (~46 characters, recommended)',
+        settings_reading_width_wide: 'Wide (~60 characters)',
+        settings_reading_width_full: 'Full width',
+        settings_chat_font_size: 'Message text size',
+        settings_chat_font_size_default: 'Default'
     }
 };
 
@@ -9876,6 +9972,28 @@ function applyPerformanceMode(enabled) {
 }
 
 // ==================== 界面主题应用函数（独立于效能模式） ====================
+// UI-09: reading layout lives on <body> data attributes; CSS maps them to the message column.
+var READING_WIDTHS = ['narrow', 'medium', 'wide', 'full'];
+var CHAT_FONT_SIZES = ['default', '14', '15', '16', '18'];
+
+function normalizeReadingWidth(value) {
+    return READING_WIDTHS.indexOf(String(value)) !== -1 ? String(value) : 'medium';
+}
+
+function normalizeChatFontSize(value) {
+    return CHAT_FONT_SIZES.indexOf(String(value)) !== -1 ? String(value) : 'default';
+}
+
+function applyReadingSettings(settings) {
+    if (!document.body) return;
+    var width = normalizeReadingWidth(settings && settings.readingWidth);
+    var size = normalizeChatFontSize(settings && settings.chatFontSize);
+    if (width === 'full') document.body.removeAttribute('data-reading-width');
+    else document.body.setAttribute('data-reading-width', width);
+    if (size === 'default') document.body.removeAttribute('data-chat-font-size');
+    else document.body.setAttribute('data-chat-font-size', size);
+}
+
 function applyUiTheme(theme) {
     var value = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(theme) : (theme || 'new-light');
     if (typeof cacheUiTheme === 'function') cacheUiTheme(value);
@@ -13369,6 +13487,10 @@ function defaultSettings() {
         // 界面主题（classic / new-light / new-dark / momotalk）
         uiTheme: 'new-light',
 
+        // 阅读排版（只影响显示）：消息列宽 narrow / medium / wide / full，正文字号 default / 14 / 15 / 16 / 18
+        readingWidth: 'medium',
+        chatFontSize: 'default',
+
         // User-imported background, normalized to a compact JPEG data URL.
         customBackgroundImage: '',
 
@@ -16264,6 +16386,7 @@ async function initState() {
     if (typeof applyUiTheme === 'function') {
         applyUiTheme(state.settings.uiTheme);
     }
+    if (typeof applyReadingSettings === 'function') applyReadingSettings(state.settings);
 
     // 启动时应用已保存的效能模式（立即暂停 shader + 应用 CSS 降级）
     if (typeof applyPerformanceMode === 'function') {
@@ -30619,8 +30742,9 @@ function renderMyCards() {
         const info = document.createElement('div');
         info.className = 'p-2';
         const name = document.createElement('div');
-        name.className = 'text-sm font-medium text-zinc-100 truncate';
+        name.className = 'text-sm font-medium text-zinc-100 ot-name-clamp';
         name.textContent = char.name || 'Unnamed';
+        name.title = char.name || '';
 
         const tags = document.createElement('div');
         tags.className = 'text-[10px] text-zinc-400 mt-0.5 truncate';
@@ -30761,8 +30885,9 @@ function renderPublicSeriesCards() {
         const info = document.createElement('div');
         info.className = 'p-2';
         const name = document.createElement('div');
-        name.className = 'text-sm font-medium text-zinc-100 truncate';
+        name.className = 'text-sm font-medium text-zinc-100 ot-name-clamp';
         name.textContent = card.name || 'Unnamed';
+        name.title = card.name || '';
 
         const tags = document.createElement('div');
         tags.className = 'text-[10px] text-zinc-400 mt-0.5 truncate';
@@ -31332,7 +31457,7 @@ function cacheDom() {
         'wiImportFile',
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
-        'uiTheme','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
+        'uiTheme','readingWidth','chatFontSize','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
         'streamEnabled',
         'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
         'streamTextAnimDuration','streamTextAnimDurationVal',
@@ -32623,6 +32748,7 @@ function renderPresetQuickMenu() {
     var library = ensureSillyTavernPresetLibrary();
     if (dom.chatPresetSwitchBtn) {
         dom.chatPresetSwitchBtn.textContent = getActiveSillyTavernPreset().name || t('settings_st_preset_default_name');
+        dom.chatPresetSwitchBtn.title = dom.chatPresetSwitchBtn.textContent + ' · ' + t('preset_quick_switch');
         dom.chatPresetSwitchBtn.disabled = !!(presetLibraryIsReadOnly() || state.isGenerating || pendingPresetDraft);
     }
     if (!dom.chatPresetSwitchMenu) return;
@@ -34155,6 +34281,7 @@ var _settingsReplacedStamp = 0;
 // colours) and everything that follows 'settings' (top bar, preset quick menu).
 function applySettingsToPage() {
     if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme);
+    if (typeof applyReadingSettings === 'function') applyReadingSettings(state.settings);
     if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
     if (typeof updateInputState === 'function') updateInputState();
     if (typeof renderTokenBar === 'function') renderTokenBar();
@@ -34394,7 +34521,7 @@ function renderConversationList() {
         var safeId = escapeHtml(id);
         html += '<div class="conv-item group flex items-center gap-2.5 px-3 py-2.5 rounded-xl cursor-pointer ' + (isActive ? 'active' : '') + '" data-conv-id="' + safeId + '">';
         html += '<div class="flex-1 min-w-0" data-conv-id="' + safeId + '">';
-        html += '<p class="text-xs font-medium text-zinc-300 truncate">' + escapeHtml(title) + '</p>';
+        html += '<p class="text-xs font-medium text-zinc-300 truncate" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</p>';
         html += '<p class="text-[10px] text-zinc-500 truncate">' + escapeHtml(charName || t('no_character')) + ' &middot; ' + escapeHtml(date) + '</p>';
         html += '</div>';
         html += '<button class="conv-rename-btn flex-shrink-0 w-5 h-5 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-300 hover:bg-amber-500/10 transition-all text-[11px] opacity-0 group-hover:opacity-100" data-rename-id="' + safeId + '" title="' + t('conv_rename_title') + '" aria-label="' + t('conv_rename_title') + '">&#9998;</button>';
@@ -41158,6 +41285,8 @@ function bindEvents() {
         if (dom.uiTheme) {
             dom.uiTheme.value = state.settings.uiTheme || 'new-light';
         }
+        if (dom.readingWidth) dom.readingWidth.value = normalizeReadingWidth(state.settings.readingWidth);
+        if (dom.chatFontSize) dom.chatFontSize.value = normalizeChatFontSize(state.settings.chatFontSize);
 
         // 效能模式（低功耗）
         if (dom.lowPowerMode) {
@@ -41476,6 +41605,7 @@ function bindEvents() {
     function discardSettings() {
         dom.settingsModal.classList.add('hidden');
         if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
+        applyReadingSettings(state.settings);
     }
     function closeSettings() {
         if (settingsFormStamp !== _settingsReplacedStamp) {
@@ -41570,6 +41700,9 @@ function bindEvents() {
         // 界面主题
         state.settings.uiTheme = dom.uiTheme ? (dom.uiTheme.value || 'new-light') : 'new-light';
         state.settings.uiTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(state.settings.uiTheme) : state.settings.uiTheme;
+        if (dom.readingWidth) state.settings.readingWidth = normalizeReadingWidth(dom.readingWidth.value);
+        if (dom.chatFontSize) state.settings.chatFontSize = normalizeChatFontSize(dom.chatFontSize.value);
+        applyReadingSettings(state.settings);
         if (typeof cacheUiTheme === 'function') cacheUiTheme(state.settings.uiTheme);
 
         // 效能模式（低功耗）
@@ -41719,9 +41852,18 @@ function bindEvents() {
     if (settingsDoneBtn) settingsDoneBtn.addEventListener('click', closeSettings);
     var settingsDiscardBtn = document.getElementById('settingsDiscardBtn');
     if (settingsDiscardBtn) settingsDiscardBtn.addEventListener('click', discardSettings);
-    // Theme applies as soon as it is picked; Discard puts the saved one back.
+    // Theme and reading layout apply as soon as they are picked; Discard puts the saved ones back.
     if (dom.uiTheme) dom.uiTheme.addEventListener('change', function() {
         if (typeof applyUiTheme === 'function') applyUiTheme(dom.uiTheme.value);
+    });
+    [dom.readingWidth, dom.chatFontSize].forEach(function(select) {
+        if (!select) return;
+        select.addEventListener('change', function() {
+            applyReadingSettings({
+                readingWidth: dom.readingWidth && dom.readingWidth.value,
+                chatFontSize: dom.chatFontSize && dom.chatFontSize.value
+            });
+        });
     });
     if (typeof bindUserPersonaControls === 'function') bindUserPersonaControls();
     if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
