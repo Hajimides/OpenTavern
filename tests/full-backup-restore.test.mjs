@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'hasStreamingDraft', 'hasOpenEditor', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -650,6 +650,66 @@ async function settle() {
     await runtime.restoreFullBackup(data);
     assert.equal(runtime.reloads, 0);
     assert.deepEqual(runtime.alerts.slice(1), ['restore_reload_deferred']);
+}
+{
+    // Audit round 5: work that is not in the saved state yet keeps the page. Each case is set up
+    // while the ordinary save is awaited.
+    const cases = {
+        'a reply is being generated': (runtime, state) => { state.isGenerating = true; },
+        'a streamed reply is not committed': (runtime, state) => { state.conversations.c1.streamingDraft = { content: 'partial reply' }; },
+        'the preset prompt editor is open': (runtime) => { runtime.dom = { stPromptEditor: { classList: { contains: () => false } } }; },
+        'the character editor is open': (runtime) => { runtime.dom = { charEditorModal: { classList: { contains: () => false } } }; },
+        'a message is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.msg-edit-form' ? {} : null); }
+    };
+    for (const [name, open] of Object.entries(cases)) {
+        const state = localState();
+        const saves = deferredSaves();
+        const data = backup();
+        delete data.settings.sillyTavernPresetLibrary;
+        const runtime = makeRuntime({ state, confirms: [true, false], saved: saves.next });
+        const restoring = runtime.restoreFullBackup(data);
+        await settle();
+        runtime.persistState();
+        saves.pending[0](true);
+        await settle();
+        open(runtime, state);
+        saves.pending[1](true);
+        await restoring;
+        assert.equal(runtime.reloads, 0, name + ': no reload');
+        assert.match(runtime.alerts[0], /restore_reload_deferred$/, name);
+    }
+    // Closed editors (hidden) do not count.
+    const state = localState();
+    const data = backup();
+    delete data.settings.sillyTavernPresetLibrary;
+    const runtime = makeRuntime({ state, confirms: [true, false] });
+    runtime.dom = { stPromptEditor: { classList: { contains: (c) => c === 'hidden' } }, charEditorModal: null };
+    runtime.document.querySelector = () => null;
+    await runtime.restoreFullBackup(data);
+    assert.equal(runtime.reloads, 1);
+}
+{
+    // The page's alert only queues a dialog: the reload waits until the summary is closed, and checks again then.
+    for (const startsWork of [false, true]) {
+        const state = localState();
+        const data = backup();
+        delete data.settings.sillyTavernPresetLibrary;
+        const runtime = makeRuntime({ state, confirms: [true, false] });
+        let closeSummary;
+        runtime.showGlassAlert = (message) => {
+            runtime.alerts.push(String(message));
+            return new Promise((resolve) => { closeSummary = resolve; });
+        };
+        const restoring = runtime.restoreFullBackup(data);
+        await settle();
+        assert.match(runtime.alerts[0], /^restore_done/);
+        assert.equal(runtime.reloads, 0, 'no reload while the summary is shown');
+        if (startsWork) state.isGenerating = true;
+        closeSummary();
+        await restoring;
+        assert.equal(runtime.reloads, startsWork ? 0 : 1);
+        if (startsWork) assert.equal(runtime.alerts[1], 'restore_reload_deferred');
+    }
 }
 {
     // Nothing is added when saving is not armed yet.
