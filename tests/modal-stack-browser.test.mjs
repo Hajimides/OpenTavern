@@ -48,7 +48,7 @@ const appUrl = `http://127.0.0.1:${PORT}/index.html`;
 
 async function load(page) {
     await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"], .lang-btn.active') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
 }
 
 async function focusInside(page, selector) {

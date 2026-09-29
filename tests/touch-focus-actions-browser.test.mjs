@@ -51,7 +51,7 @@ async function openContext(browser, options) {
     const page = await context.newPage();
     page.on('pageerror', (err) => console.log('[pageerror]', err.message));
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForFunction(() => document.querySelector('.lang-btn.active') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
     return { context, page };
 }
 

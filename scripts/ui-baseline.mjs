@@ -260,7 +260,7 @@ async function runCombination(browser, theme, viewportName) {
     };
 
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForFunction(() => document.querySelector('.lang-btn.active') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]') && typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
     await setTheme(page, theme);
 
     await page.locator('#tabPublic').click();

@@ -39,7 +39,7 @@ await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
 async function load(page) {
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => typeof window.showOnboardingWizard === 'function', null, { timeout: 20000 });
-    await page.waitForFunction(() => document.querySelector('.lang-btn.active'), null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 10000 });
 }
 
 async function openBlankChat(page) {
