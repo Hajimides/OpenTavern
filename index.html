@@ -3039,6 +3039,73 @@ body.theme-new-dark [data-storage-backend] { background: var(--ot-accent-soft) !
 body.theme-new-light [data-storage-backend="fallback"],
 body.theme-new-dark [data-storage-backend="fallback"] { color: var(--ot-brand-text) !important; }
 
+/* ===== UI-08: settings footer, danger zone, phone layout ===== */
+#settingsFooter {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 28px 16px;
+    border-top: 1px solid var(--glass-border, rgba(255,255,255,0.1));
+}
+.settings-footer-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ot-ink-muted, rgb(161 161 170)); }
+.settings-footer-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.settings-footer-btn {
+    min-height: 36px;
+    padding: 6px 16px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid var(--glass-border, rgba(255,255,255,0.14));
+    color: var(--ot-ink, rgb(228 228 231));
+}
+.settings-footer-btn--primary { border-color: transparent; }
+.settings-danger-zone {
+    padding: 14px;
+    border-radius: 16px;
+    border: 1px solid rgba(239,68,68,0.35);
+    background: rgba(239,68,68,0.06);
+}
+.settings-danger-title { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: var(--ot-danger, #f87171); }
+.settings-danger-hint { margin: 4px 0 10px; font-size: 11px; line-height: 1.5; color: var(--ot-ink-muted, rgb(161 161 170)); }
+.settings-danger-btn {
+    width: 100%;
+    min-height: 36px;
+    margin-top: 6px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid rgba(239,68,68,0.45);
+    background: transparent;
+    color: var(--ot-danger, #f87171);
+}
+.settings-danger-btn:hover { background: rgba(239,68,68,0.1); }
+#storageUsage { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+#wiDeleteAllBtn:disabled { opacity: 0.45; cursor: not-allowed; }
+@media (max-width: 639px) {
+    /* Phones: settings is a full-screen sheet; the tab strip scrolls and fades at its edge. */
+    body #settingsModal { align-items: stretch !important; padding: 0 !important; }
+    #settingsDialog {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: 100% !important;
+        height: 100dvh !important;
+        max-height: none !important;
+        border-radius: 0 !important;
+        padding-top: var(--safe-top);
+        padding-bottom: var(--safe-bottom);
+    }
+    #settingsTabs {
+        -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
+        mask-image: linear-gradient(90deg, #000 85%, transparent);
+        padding-right: 24px;
+    }
+    #settingsFooter { flex-direction: column; align-items: stretch; padding: 10px 18px 14px; }
+    .settings-footer-actions > * { flex: 1 1 0; }
+}
+
 /* ===== UI-06: actions reachable without hover, touch-sized targets =====
    Actions that appear on hover also appear while a control inside has keyboard focus, and are
    always shown when the device cannot hover (phones, tablets of any width). */
@@ -3854,18 +3921,6 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     </button>
                 </div>
 
-                <!-- 清除按钮：IndexedDB 主数据 + localStorage 快照 + OPFS 镜像/恢复数据 -->
-                <button id="clearOPFSBtn"
-                        class="mt-2 w-full px-3 py-1.5 text-xs rounded-lg bg-red-500/10 hover:bg-red-500/20 active:bg-red-500/30 text-red-400 border border-red-500/20 transition-all font-medium flex items-center justify-center gap-1"
-                        data-i18n="clear_opfs_data">
-                    <!-- 文字由 JS 通过 t('clear_opfs_data') 动态设置 -->
-                </button>
-
-                <!-- 【Storage Fix】清除 WebLLM 缓存按钮 -->
-                <button id="clearWebLLMBtn"
-                        class="mt-1.5 w-full px-3 py-1 text-xs rounded-lg bg-amber-500/10 hover:bg-amber-500/20 active:bg-amber-500/30 text-amber-300 border border-amber-500/20 transition-all font-medium flex items-center justify-center gap-1">
-                    清除 WebLLM 模型缓存
-                </button>
 
                 <!-- 【Recovery Tool】存储恢复工具 -->
                 <hr class="border-white/5 mt-3">
@@ -4120,6 +4175,28 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                 </div>
             </div>
             </section>
+
+            <!-- UI-08: destructive actions, kept apart at the end of Interface & Data -->
+            <section class="settings-panel" data-settings-panel="interface" role="tabpanel">
+            <hr class="border-white/5">
+            <div class="settings-danger-zone" role="group" aria-labelledby="settingsDangerTitle">
+                <h3 id="settingsDangerTitle" class="settings-danger-title" data-i18n="settings_danger_title">危险操作</h3>
+                <p class="settings-danger-hint" data-i18n="settings_danger_hint">以下操作无法撤销。执行前请先用侧栏的“全部导出”备份。</p>
+                <!-- 【Storage Fix】清除 WebLLM 缓存按钮 -->
+                <button id="clearWebLLMBtn" type="button" class="settings-danger-btn" data-i18n="clear_webllm_cache">清除 WebLLM 模型缓存</button>
+                <!-- 清除按钮：IndexedDB 主数据 + localStorage 快照 + OPFS 镜像/恢复数据 -->
+                <button id="clearOPFSBtn" type="button" class="settings-danger-btn" data-i18n="clear_opfs_data">
+                    <!-- 文字由 JS 通过 t('clear_opfs_data') 动态设置 -->
+                </button>
+            </div>
+            </section>
+        </div>
+        <div id="settingsFooter">
+            <p class="settings-footer-hint" data-i18n="settings_footer_hint">点“完成”或关闭即保存表单。预设、人设、语言、背景图等操作会立即生效，不受“放弃”影响。</p>
+            <div class="settings-footer-actions">
+                <button id="settingsDiscardBtn" type="button" class="settings-footer-btn" data-i18n="settings_discard">放弃本次修改</button>
+                <button id="settingsDoneBtn" type="button" class="settings-footer-btn settings-footer-btn--primary bg-amber-500 text-white" data-i18n="settings_done">完成</button>
+            </div>
         </div>
     </div>
 </div>
@@ -7567,7 +7644,19 @@ var i18n = {
         settings_language_label: '界面语言',
         settings_language_hint: '切换界面文字语言，不会改变对话内容或提示词。',
         view_prompt_short: '提示词',
-        authors_note_sidebar: '作者注释'
+        authors_note_sidebar: '作者注释',
+        // UI-08: settings interaction
+        settings_done: '完成',
+        settings_discard: '放弃本次修改',
+        settings_footer_hint: '点“完成”或关闭即保存表单。预设、人设、语言、背景图等操作会立即生效，不受“放弃”影响。',
+        settings_danger_title: '危险操作',
+        settings_danger_hint: '以下操作无法撤销。执行前请先用侧栏的“全部导出”备份。',
+        clear_webllm_cache: '清除 WebLLM 模型缓存',
+        clear_all_confirm_word: '删除',
+        clear_all_confirm_prompt: '这会永久删除所有角色卡、对话、世界书和 WebLLM 模型缓存，无法恢复，页面随后会重新加载。\n\n请输入“{word}”确认：',
+        clear_all_confirm_title: '清除所有用户数据',
+        clear_all_confirm_ok: '永久删除',
+        clear_all_confirm_mismatch: '输入不一致，未删除任何数据。'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -8479,6 +8568,18 @@ var i18n = {
         settings_language_hint: '切換介面文字語言，不會改變對話內容或提示詞。',
         view_prompt_short: '提示詞',
         authors_note_sidebar: '作者註釋',
+        // UI-08: settings interaction
+        settings_done: '完成',
+        settings_discard: '放棄本次修改',
+        settings_footer_hint: '點「完成」或關閉即儲存表單。預設、人設、語言、背景圖等操作會立即生效，不受「放棄」影響。',
+        settings_danger_title: '危險操作',
+        settings_danger_hint: '以下操作無法復原。執行前請先用側欄的「全部匯出」備份。',
+        clear_webllm_cache: '清除 WebLLM 模型快取',
+        clear_all_confirm_word: '刪除',
+        clear_all_confirm_prompt: '這會永久刪除所有角色卡、對話、世界書和 WebLLM 模型快取，無法復原，頁面隨後會重新載入。\n\n請輸入「{word}」確認：',
+        clear_all_confirm_title: '清除所有使用者資料',
+        clear_all_confirm_ok: '永久刪除',
+        clear_all_confirm_mismatch: '輸入不一致，未刪除任何資料。',
         // Previously missing in zh-TW (fell back to English)
         new_chat_picker_title: '選擇角色卡開始新對話',
         new_chat_no_character: '不使用角色卡（空白對話）',
@@ -9436,7 +9537,19 @@ var i18n = {
         settings_language_label: 'Interface language',
         settings_language_hint: 'Changes the interface language only; chats and prompts stay as they are.',
         view_prompt_short: 'Prompt',
-        authors_note_sidebar: "Author's Note"
+        authors_note_sidebar: "Author's Note",
+        // UI-08: settings interaction
+        settings_done: 'Done',
+        settings_discard: 'Discard changes',
+        settings_footer_hint: 'Done or closing saves the form. Presets, personas, language and background apply immediately and are not undone by Discard.',
+        settings_danger_title: 'Danger zone',
+        settings_danger_hint: 'These actions cannot be undone. Export a backup from the sidebar first.',
+        clear_webllm_cache: 'Clear WebLLM model cache',
+        clear_all_confirm_word: 'DELETE',
+        clear_all_confirm_prompt: 'This permanently deletes all character cards, chats, world books and the WebLLM model cache. It cannot be undone and the page will reload.\n\nType "{word}" to confirm:',
+        clear_all_confirm_title: 'Delete all user data',
+        clear_all_confirm_ok: 'Delete permanently',
+        clear_all_confirm_mismatch: 'The text did not match. Nothing was deleted.'
     }
 };
 
@@ -22231,8 +22344,9 @@ async function deleteCurrentEntry() {
 }
 
 async function deleteAllWIEntries() {
-    if (!await showGlassConfirm(t('world_book_confirm_delete_all'), { title: '\u5220\u9664\u5168\u90e8\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
     var wi = getActiveWI();
+    if (!wi || !wi.entries || !Object.keys(wi.entries).length) return;
+    if (!await showGlassConfirm(t('world_book_confirm_delete_all'), { title: '\u5220\u9664\u5168\u90e8\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
     wi.entries = {};
     wiState.selectedUid = null;
     markWorldBookDirty();
@@ -22329,6 +22443,10 @@ function renderWIEntryList(filter) {
     var container = dom.wiEntryList;
     if (!container) return;
     container.innerHTML = '';
+    if (dom.wiDeleteAllBtn) {
+        var bookForDeleteAll = (wiState.viewMode !== 'books' && wiState.currentWorldBookId) ? getActiveWI() : null;
+        dom.wiDeleteAllBtn.disabled = !(bookForDeleteAll && bookForDeleteAll.entries && Object.keys(bookForDeleteAll.entries).length);
+    }
 
     // Phase 2: If we're in "books" mode, show the world book list instead
     if (wiState.viewMode === 'books' || !wiState.currentWorldBookId) {
@@ -41235,18 +41353,20 @@ function bindEvents() {
 
         const clearBtn = document.getElementById('clearOPFSBtn');
         if (clearBtn) {
-            clearBtn.style.display = 'flex';
             clearBtn.textContent = t('clear_opfs_data') || '清除所有用户数据（OPFS + LS 快照）';
-            if (backend === 'idb') {
-                clearBtn.style.background = 'rgba(239,68,68,0.15)';
-                clearBtn.style.color = '';
-            } else {
-                clearBtn.style.background = 'rgba(245,158,11,0.15)';
-                clearBtn.style.color = '#fbbf24';
-            }
 
             clearBtn.onclick = async function() {
-                if (!await showGlassConfirm('\u786e\u5b9a\u8981\u6c38\u4e45\u5220\u9664\u6240\u6709\u7528\u6237\u6570\u636e\u5417\uff1f\n\u5305\u62ec\u89d2\u8272\u5361\u3001\u5bf9\u8bdd\u3001\u4e16\u754c\u4e66\u3001WebLLM \u6a21\u578b\u7f13\u5b58\u7b49\u3002\n\u6b64\u64cd\u4f5c\u4e0d\u53ef\u6062\u590d\uff0c\u9875\u9762\u5c06\u91cd\u65b0\u52a0\u8f7d\u3002', { title: '\u6e05\u9664\u6240\u6709\u7528\u6237\u6570\u636e', danger: true, okText: '\u6c38\u4e45\u5220\u9664' })) {
+                // UI-08: deleting everything needs the confirmation word typed, not a single click.
+                var confirmWord = t('clear_all_confirm_word') || '删除';
+                var typed = await showGlassPrompt(String(t('clear_all_confirm_prompt') || '').replace('{word}', confirmWord), {
+                    title: t('clear_all_confirm_title'),
+                    okText: t('clear_all_confirm_ok'),
+                    danger: true,
+                    input: { value: '', placeholder: confirmWord }
+                });
+                if (typed == null) return;
+                if (String(typed).trim() !== confirmWord) {
+                    alert(t('clear_all_confirm_mismatch'));
                     return;
                 }
 
@@ -41351,6 +41471,11 @@ function bindEvents() {
         try { savedSettingsTab = localStorage.getItem(SETTINGS_TAB_STORAGE_KEY) || 'connection'; } catch (_) {}
         activateSettingsTab(savedSettingsTab, false);
         dom.settingsModal.classList.remove('hidden');
+    }
+    // Closes without copying the form into settings; the next open refills it from saved state.
+    function discardSettings() {
+        dom.settingsModal.classList.add('hidden');
+        if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
     }
     function closeSettings() {
         if (settingsFormStamp !== _settingsReplacedStamp) {
@@ -41585,7 +41710,19 @@ function bindEvents() {
             if (typeof showOnboardingWizard === 'function') showOnboardingWizard({ replay: true });
         });
     }
-    if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', closeSettings);
+    // UI-08: a stray click on the backdrop no longer commits the whole form; use Done, ×, or Escape.
+    if (dom.settingsBackdrop) dom.settingsBackdrop.addEventListener('click', function() {
+        var done = document.getElementById('settingsDoneBtn');
+        if (done) done.focus();
+    });
+    var settingsDoneBtn = document.getElementById('settingsDoneBtn');
+    if (settingsDoneBtn) settingsDoneBtn.addEventListener('click', closeSettings);
+    var settingsDiscardBtn = document.getElementById('settingsDiscardBtn');
+    if (settingsDiscardBtn) settingsDiscardBtn.addEventListener('click', discardSettings);
+    // Theme applies as soon as it is picked; Discard puts the saved one back.
+    if (dom.uiTheme) dom.uiTheme.addEventListener('change', function() {
+        if (typeof applyUiTheme === 'function') applyUiTheme(dom.uiTheme.value);
+    });
     if (typeof bindUserPersonaControls === 'function') bindUserPersonaControls();
     if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
     [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled, dom.reasoningEffortEnabled, dom.thinkingEnabled].forEach(function(toggle) {

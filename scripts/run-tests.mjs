@@ -17,6 +17,7 @@ const coreBrowserNames = new Set([
     'prompt-phase2-acceptance-browser.test.mjs',
     'prompt-phase2-browser.test.mjs',
     'prompt-viewer-diagnostics-layout-browser.test.mjs',
+    'settings-interaction-browser.test.mjs',
     'summary-xss-browser.test.mjs',
     'top-bar-layout-browser.test.mjs',
     'touch-focus-actions-browser.test.mjs',

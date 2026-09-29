@@ -1,0 +1,154 @@
+/**
+ * Browser check (UI-08): settings interaction.
+ * - Picking a theme applies it immediately; Discard restores the saved theme and form.
+ * - A click on the backdrop does not close (and so does not save) settings; Done saves.
+ * - Clearing all data sits in a danger zone after the other interface settings and needs the
+ *   confirmation word; a wrong word deletes nothing.
+ * - On a phone, settings is a full-screen sheet and all tabs are reachable.
+ * - World book "delete all" is disabled when there is nothing to delete.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(testDir, '..');
+const PORT = 8808;
+const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png'
+};
+
+const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    let rel = decodeURIComponent(url.pathname);
+    if (rel.endsWith('/')) rel += 'index.html';
+    const filePath = path.join(root, rel);
+    if (!filePath.startsWith(root) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+    res.end(fs.readFileSync(filePath));
+});
+await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
+
+async function openContext(browser, options) {
+    const context = await browser.newContext(options);
+    await context.addInitScript(() => {
+        localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
+        localStorage.setItem('opentavern-last-backup', String(Date.now()));
+    });
+    const page = await context.newPage();
+    page.on('pageerror', (err) => console.log('[pageerror]', err.message));
+    await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
+    return { context, page };
+}
+
+async function openSettings(page) {
+    await page.locator('#sidebarSettingsBtn').click();
+    await page.locator('#settingsModal:not(.hidden)').waitFor({ timeout: 8000 });
+}
+
+const bodyTheme = (page) => page.evaluate(() => document.body.className);
+
+const browser = await chromium.launch({ headless: true });
+try {
+    {
+        const { context, page } = await openContext(browser, { viewport: { width: 1280, height: 800 } });
+
+        // Live preview + discard.
+        await openSettings(page);
+        await page.locator('[data-settings-tab="interface"]').click();
+        await page.selectOption('#uiTheme', 'new-dark');
+        assert.match(await bodyTheme(page), /theme-new-dark/, 'Theme applies as soon as it is picked');
+        await page.locator('[data-settings-tab="conversation"]').click();
+        await page.fill('#systemPrompt', 'Discarded prompt');
+        await page.locator('#settingsDiscardBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+        assert.match(await bodyTheme(page), /theme-new-light/, 'Discard restores the saved theme');
+        await openSettings(page);
+        await page.locator('[data-settings-tab="conversation"]').click();
+        assert.notEqual(await page.locator('#systemPrompt').inputValue(), 'Discarded prompt', 'Discard does not save form edits');
+
+        // Backdrop click neither closes nor saves.
+        await page.fill('#systemPrompt', 'Saved prompt');
+        await page.locator('#settingsBackdrop').click({ position: { x: 5, y: 5 }, force: true });
+        assert.equal(await page.locator('#settingsModal').isHidden(), false, 'Backdrop click keeps settings open');
+        await page.locator('#settingsDoneBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+        await openSettings(page);
+        await page.locator('[data-settings-tab="conversation"]').click();
+        assert.equal(await page.locator('#systemPrompt').inputValue(), 'Saved prompt', 'Done saves the form');
+
+        // Danger zone: last in the interface tab, and a wrong word deletes nothing.
+        await page.locator('[data-settings-tab="interface"]').click();
+        const order = await page.evaluate(() => {
+            const panels = Array.from(document.querySelectorAll('[data-settings-panel="interface"]'));
+            const zone = document.querySelector('.settings-danger-zone');
+            return {
+                zoneInLastPanel: panels[panels.length - 1].contains(zone),
+                clearInZone: zone.contains(document.getElementById('clearOPFSBtn')) && zone.contains(document.getElementById('clearWebLLMBtn')),
+                backgroundOutside: !zone.contains(document.getElementById('backgroundImportBtn'))
+            };
+        });
+        assert.deepEqual(order, { zoneInLastPanel: true, clearInZone: true, backgroundOutside: true });
+        await page.locator('#clearOPFSBtn').click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 5000 });
+        await page.locator('#appDialogInput').fill('nope');
+        await page.locator('#appDialogOkBtn').click();
+        await page.locator('#appDialogMessage').getByText(/输入不一致|did not match/).waitFor({ timeout: 5000 });
+        await page.locator('#appDialogOkBtn').click();
+        assert.equal(page.url().endsWith('/index.html'), true);
+        assert.ok(await page.evaluate(() => localStorage.getItem('opentavern_disclaimer_acknowledged_v1')), 'A wrong word must not clear data');
+        await page.locator('#settingsDoneBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+
+        // World book: delete-all disabled with nothing to delete.
+        await page.locator('#tabPublic').click();
+        await page.locator('#publicSeriesGrid > *').first().click();
+        await page.locator('#publicCardsGrid > *').first().waitFor({ state: 'visible', timeout: 8000 });
+        await page.locator('#publicCardsGrid > *').first().click();
+        await page.locator('#publicDetailImport').click();
+        await page.locator('#chatView').waitFor({ state: 'visible', timeout: 15000 });
+        await page.locator('#worldBookBtn').click();
+        await page.locator('#worldBookModal:not(.hidden)').waitFor({ timeout: 8000 });
+        assert.equal(await page.locator('#wiDeleteAllBtn').isDisabled(), true, 'Delete-all is disabled without entries');
+        await context.close();
+    }
+
+    {
+        const { context, page } = await openContext(browser, { viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+        await page.locator('#libraryHamburgerBtn').click();
+        await page.locator('#sidebar.open').waitFor({ state: 'attached', timeout: 5000 });
+        await page.waitForTimeout(400);
+        await openSettings(page);
+        const box = await page.locator('#settingsDialog').boundingBox();
+        assert.ok(box.x <= 1 && box.width >= 374 && box.height >= 800, `Settings is full-screen on a phone (${JSON.stringify(box)})`);
+        for (const tab of ['connection', 'conversation', 'memory', 'extensions', 'interface']) {
+            await page.locator(`[data-settings-tab="${tab}"]`).click();
+            assert.equal(await page.locator(`[data-settings-tab="${tab}"]`).getAttribute('aria-selected'), 'true', `${tab} tab reachable`);
+        }
+        const overflow = await page.evaluate(() => {
+            const el = document.getElementById('storageUsage');
+            return el ? el.scrollWidth - el.clientWidth : 0;
+        });
+        assert.ok(overflow <= 1, 'Storage usage wraps instead of being clipped');
+        await context.close();
+    }
+
+    console.log('settings-interaction-browser: ok');
+} finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+}
