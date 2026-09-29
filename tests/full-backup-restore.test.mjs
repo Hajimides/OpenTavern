@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'askToReloadAfterRestore', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -54,6 +54,10 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         t: templateT,
         alert(message) { runtime.alerts.push(String(message)); },
         confirm(message) { runtime.confirmAsked.push(message); return confirms.shift() === true; },
+        // The page's own confirm dialog, used to ask whether to reload after restoring settings.
+        reloadQuestions: [],
+        reloadAnswer: true,
+        showGlassConfirm(message) { runtime.reloadQuestions.push(String(message)); return Promise.resolve(runtime.reloadAnswer); },
         // The real save queue runs against a stub of the storage boundary.
         StorageService: {
             _savesArmed: true,
@@ -323,8 +327,26 @@ function backup(extra = {}) {
     assert.equal(state.settings.backupIncludeApiKeys, true, 'the backup-keys choice belongs to this device');
     assert.equal(state.settings.sillyTavernPresetLibrary.activeId, 'local', 'the preset library goes through its own import');
     assert.deepEqual(runtime.presetCalls, [data]);
-    assert.equal(runtime.reloads, 1, 'restored settings are applied through a reload');
-    assert.match(runtime.alerts[0], /restore_line_settings_applied\nrestore_line_api_keys_kept\nrestore_line_presets_imported$/);
+    assert.equal(runtime.reloads, 1, 'restored settings are applied through a reload the user agreed to');
+    assert.deepEqual(runtime.alerts, [], 'the summary is part of the reload question');
+    assert.match(runtime.reloadQuestions[0], /restore_line_settings_applied\nrestore_line_api_keys_kept\nrestore_line_presets_imported\n\nrestore_reload_ask$/);
+}
+{
+    // The page is never reloaded without asking: declining keeps it, and the page follows the
+    // restored settings as far as it can without a reload.
+    const state = localState();
+    const data = backup();
+    delete data.settings.sillyTavernPresetLibrary;
+    const runtime = makeRuntime({ state, confirms: [true, false] });
+    runtime.reloadAnswer = false;
+    const applied = [];
+    runtime.applyUiTheme = (theme) => applied.push(theme);
+    await runtime.restoreFullBackup(data);
+    assert.equal(runtime.reloadQuestions.length, 1);
+    assert.equal(runtime.reloads, 0);
+    assert.deepEqual(runtime.alerts, [], 'nothing more to say after "Later"');
+    assert.deepEqual(applied, ['classic']);
+    assert.equal(state.settings.uiTheme, 'classic', 'the restored settings stay');
 }
 {
     const state = localState();
@@ -608,10 +630,12 @@ async function settle() {
         if (editSaves) {
             assert.equal(runtime.reloads, 1);
             assert.ok(runtime.storedSnapshots.at(-1).conversations.includes('newlocal'));
-            assert.doesNotMatch(runtime.alerts[0], /restore_reload_deferred/);
+            assert.deepEqual(runtime.alerts, []);
+            assert.doesNotMatch(runtime.reloadQuestions[0], /restore_reload_deferred/, 'a reload is offered');
         } else {
             assert.equal(runtime.reloads, 0, 'a failed save keeps the page');
             assert.match(runtime.alerts[0], /^restore_done\n[\s\S]*restore_reload_deferred$/);
+            assert.deepEqual(runtime.reloadQuestions, [], 'no reload is offered');
             assert.ok(state.conversations.newlocal, 'the edit is still in memory');
         }
     }
@@ -638,18 +662,20 @@ async function settle() {
     assert.match(runtime.alerts[0], /restore_reload_deferred$/);
 }
 {
-    // The last check runs right before the reload, after the summary was shown.
+    // The last check runs right before the reload, after the user agreed to it: work started
+    // while the question was shown still keeps the page.
     const state = localState();
     const data = backup();
     delete data.settings.sillyTavernPresetLibrary;
     const runtime = makeRuntime({ state, confirms: [true, false] });
-    runtime.alert = (message) => {
-        runtime.alerts.push(String(message));
+    runtime.showGlassConfirm = (message) => {
+        runtime.reloadQuestions.push(String(message));
         runtime.pendingPresetDraft = { status: 'editing' };
+        return Promise.resolve(true);
     };
     await runtime.restoreFullBackup(data);
     assert.equal(runtime.reloads, 0);
-    assert.deepEqual(runtime.alerts.slice(1), ['restore_reload_deferred']);
+    assert.deepEqual(runtime.alerts, ['restore_reload_deferred']);
 }
 {
     // Audit round 5: work that is not in the saved state yet keeps the page. Each case is set up
@@ -694,26 +720,26 @@ async function settle() {
     assert.equal(runtime.reloads, 1, 'closed editors, a blank chat input and no attachments do not keep the page');
 }
 {
-    // The page's alert only queues a dialog: the reload waits until the summary is closed, and checks again then.
+    // The page's dialogs return at once: the reload waits for the user's answer, and checks again then.
     for (const startsWork of [false, true]) {
         const state = localState();
         const data = backup();
         delete data.settings.sillyTavernPresetLibrary;
         const runtime = makeRuntime({ state, confirms: [true, false] });
-        let closeSummary;
-        runtime.showGlassAlert = (message) => {
-            runtime.alerts.push(String(message));
-            return new Promise((resolve) => { closeSummary = resolve; });
+        let answer;
+        runtime.showGlassConfirm = (message) => {
+            runtime.reloadQuestions.push(String(message));
+            return new Promise((resolve) => { answer = resolve; });
         };
         const restoring = runtime.restoreFullBackup(data);
         await settle();
-        assert.match(runtime.alerts[0], /^restore_done/);
-        assert.equal(runtime.reloads, 0, 'no reload while the summary is shown');
+        assert.match(runtime.reloadQuestions[0], /^restore_done/);
+        assert.equal(runtime.reloads, 0, 'no reload while the question is shown');
         if (startsWork) state.isGenerating = true;
-        closeSummary();
+        answer(true);
         await restoring;
         assert.equal(runtime.reloads, startsWork ? 0 : 1);
-        if (startsWork) assert.equal(runtime.alerts[1], 'restore_reload_deferred');
+        if (startsWork) assert.deepEqual(runtime.alerts, ['restore_reload_deferred']);
     }
 }
 {

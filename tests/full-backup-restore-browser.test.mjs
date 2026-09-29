@@ -4,7 +4,8 @@
  *   instead of reloading, and closing the settings panel afterwards does not copy its
  *   out-of-date form back over the restored settings (audit round 6);
  * - an unsent chat message also keeps the page, and is still there afterwards (audit round 10);
- * - with nothing unsaved, restored settings are applied through a reload.
+ * - with nothing unsaved, the summary asks whether to reload: "Reload now" reloads, "Later"
+ *   keeps the page with the restored settings saved.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -48,13 +49,11 @@ async function scenario(run) {
             }
         }
         const openSettings = () => page.evaluate(() => (document.getElementById('sidebarSettingsBtn') || document.getElementById('topSettingsBtn')).click());
-        const closeDialog = async () => {
+        // Closes the page's dialog with OK (or Cancel), returning its text.
+        const closeDialog = async (button = 'appDialogOkBtn') => {
             await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 10000 });
             const text = await page.locator('#appDialogMessage').innerText();
-            await page.evaluate(() => {
-                const buttons = [...document.querySelectorAll('#appDialogModal button')].filter((b) => b.offsetParent !== null);
-                buttons[buttons.length - 1].click();
-            });
+            await page.evaluate((id) => document.getElementById(id).click(), button);
             await page.locator('#appDialogModal.hidden').waitFor({ state: 'attached', timeout: 10000 });
             return text;
         };
@@ -100,16 +99,33 @@ try {
         assert.equal(await page.locator('#messageInput').inputValue(), 'UNSENT DRAFT TO KEEP');
     });
 
-    // Nothing unsaved: the restored settings are applied through a reload once the summary is closed.
+    // Nothing unsaved: the summary asks whether to reload, and "Reload now" does.
     await scenario(async ({ page, nav, openSettings, closeDialog }) => {
         const startNav = nav.count;
         await openSettings();
         await page.setInputFiles('#convImportFile', backupFile('restored-model-reload'));
-        const summary = await closeDialog();
-        assert.doesNotMatch(summary, /未自动刷新|not reloaded/);
+        const question = await closeDialog('appDialogOkBtn');
+        assert.match(question, /现在重新加载吗|Reload now\?/, 'the summary asks before reloading');
+        assert.doesNotMatch(question, /未自动刷新|not reloaded/);
         await page.waitForFunction(() => document.readyState === 'complete');
         await page.waitForTimeout(800);
         assert.ok(nav.count > startNav, 'the page reloaded');
+    });
+
+    // "Later" keeps the page; the restored settings are saved and shown in the settings panel.
+    await scenario(async ({ page, nav, openSettings, closeDialog }) => {
+        const startNav = nav.count;
+        await openSettings();
+        await page.setInputFiles('#convImportFile', backupFile('restored-model-later'));
+        assert.match(await closeDialog('appDialogCancelBtn'), /现在重新加载吗|Reload now\?/);
+        await page.waitForTimeout(800);
+        assert.equal(nav.count, startNav, 'no reload after "Later"');
+        await page.evaluate(() => document.getElementById('settingsCloseBtn').click());
+        await page.waitForTimeout(300);
+        // The panel was filled before the restore, so closing it says so and writes nothing back.
+        assert.match(await closeDialog(), /被备份恢复更改|backup restore changed the settings/);
+        await openSettings();
+        assert.equal(await page.locator('#modelName').inputValue(), 'restored-model-later');
     });
     console.log('full-backup-restore-browser: all assertions passed');
 } finally {

@@ -7170,6 +7170,9 @@ var i18n = {
         restore_failed_not_saved: '恢复未完成：无法保存到本机存储，本机数据保持原样。请检查存储空间后重试。',
         restore_done: '恢复完成，已保存到本机：',
         restore_partial: '恢复部分完成，以下内容已保存到本机：',
+        restore_reload_ask: '已恢复的设置需要重新加载页面后才能完全生效。现在重新加载吗？如页面上还有未发送的消息或未保存的编辑，请选择「稍后」，设置会在下次启动时完全生效。',
+        restore_reload_now: '立即重新加载',
+        restore_reload_later: '稍后',
         settings_form_replaced_by_restore: '设置面板打开期间，设置已被备份恢复更改（或因恢复失败而还原）。面板里显示的是更改前的内容，这次没有写回，以免覆盖；如需修改，请重新打开设置。',
         restore_reload_deferred: '未自动刷新页面，以免丢失尚未保存的内容（未发送的输入、未保存的编辑框、正在生成的回复，或保存失败时请先按页面提示处理）。已恢复的设置将在下次启动时完全生效；预设库如未导入，可稍后在设置中重试。',
         restore_line_conversations: '对话：新增 {added}，本机已有 {existing}（保留本机）',
@@ -8087,6 +8090,9 @@ var i18n = {
         restore_failed_not_saved: '還原未完成：無法儲存到本機儲存空間，本機資料保持原樣。請檢查儲存空間後重試。',
         restore_done: '還原完成，已儲存到本機：',
         restore_partial: '還原部分完成，以下內容已儲存到本機：',
+        restore_reload_ask: '已還原的設定需要重新載入頁面後才能完全生效。現在重新載入嗎？如頁面上還有未送出的訊息或未儲存的編輯，請選擇「稍後」，設定會在下次啟動時完全生效。',
+        restore_reload_now: '立即重新載入',
+        restore_reload_later: '稍後',
         settings_form_replaced_by_restore: '設定面板開啟期間，設定已被備份還原更改（或因還原失敗而復原）。面板裡顯示的是更改前的內容，這次沒有寫回，以免覆蓋；如需修改，請重新開啟設定。',
         restore_reload_deferred: '未自動重新整理頁面，以免遺失尚未儲存的內容（未送出的輸入、未儲存的編輯框、正在生成的回覆，或儲存失敗時請先依頁面提示處理）。已還原的設定將在下次啟動時完全生效；預設庫如未匯入，可稍後在設定中重試。',
         restore_line_conversations: '對話：新增 {added}，本機已有 {existing}（保留本機）',
@@ -8957,6 +8963,9 @@ var i18n = {
         restore_failed_not_saved: 'Restore did not finish: it could not be saved to this device\'s storage, so your data was left unchanged. Check the free storage space and try again.',
         restore_done: 'Restore finished and saved on this device:',
         restore_partial: 'Restore partly finished; this was saved on this device:',
+        restore_reload_ask: 'Restored settings take full effect after the page reloads. Reload now? If you still have an unsent message or unsaved edits on the page, choose Later; the settings take full effect the next time the app starts.',
+        restore_reload_now: 'Reload now',
+        restore_reload_later: 'Later',
         settings_form_replaced_by_restore: 'While the settings panel was open, a backup restore changed the settings (or put them back after failing). The panel still showed the earlier values, so they were not written back over them; reopen Settings to make changes.',
         restore_reload_deferred: 'The page was not reloaded so nothing unsaved is lost (an unsent message, an open editor, a reply still being generated, or a failed save: follow the notice on the page first). Restored settings take full effect the next time the app starts; if the preset library was not imported, you can retry it later in Settings.',
         restore_line_conversations: 'Conversations: {added} added, {existing} already here (kept)',
@@ -33224,28 +33233,51 @@ async function restoreFullBackup(data) {
     if (choices.settings && plan.hasPresetLibrary) {
         presetsImported = await importPresetLibraryData(data.type ? data : { type: 'opentavern-full-export', settings: data.settings }) === true;
     }
-    // Restored settings go through the same startup normalization as settings loaded from storage.
-    // A reload would throw away an unsaved preset draft (including one that just blocked the
-    // preset import) or edits made while the restore was saving, so it only happens when every
-    // step finished and everything in memory is on disk. The user can keep editing while the
-    // saves are awaited, so the state is checked again after them, and once more right before
-    // the reload with no await in between.
+    // Restored settings take full effect through the same startup normalization as settings
+    // loaded from storage, so the user is offered a reload. A reload would throw away an unsaved
+    // preset draft (including one that just blocked the preset import) or edits made while the
+    // restore was saving, so it is only offered when every step finished and everything in memory
+    // is on disk. The user can keep editing while the saves are awaited and while the question is
+    // shown, so the state is checked again after the saves, and once more right before the reload
+    // with no await in between. Until then the page follows the restored settings as far as it
+    // can without a reload (applySettingsToPage).
     var reloadDeferred = false;
     if (choices.settings) {
         reloadDeferred = (plan.hasPresetLibrary && !presetsImported) ||
             !await saveEverythingBeforeReload() || reloadWouldLoseWork();
     }
     var summary = fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred);
-    if (!choices.settings || reloadDeferred) {
+    if (!choices.settings) {
         alert(summary);
         return true;
     }
-    // window.alert only queues the glass dialog and returns at once; wait until it is closed so
-    // the summary is read before the page goes away.
-    await (typeof showGlassAlert === 'function' ? showGlassAlert(summary) : alert(summary));
-    if (reloadWouldLoseWork()) alert(t('restore_reload_deferred'));
-    else location.reload();
+    if (reloadDeferred) {
+        applySettingsToPage();
+        alert(summary);
+        return true;
+    }
+    // The page is never reloaded on its own: only the user can see everything that is still open
+    // (a message being typed, an editor, ...). The checks above only decide whether to offer it.
+    if (!await askToReloadAfterRestore(summary)) {
+        applySettingsToPage();
+        return true;
+    }
+    if (reloadWouldLoseWork()) {
+        applySettingsToPage();
+        alert(t('restore_reload_deferred'));
+    } else {
+        location.reload();
+    }
     return true;
+}
+
+// Shows the restore summary and asks whether to reload now; resolves once the user answered.
+async function askToReloadAfterRestore(summary) {
+    var message = summary + '\n\n' + t('restore_reload_ask');
+    if (typeof showGlassConfirm === 'function') {
+        return await showGlassConfirm(message, { okText: t('restore_reload_now'), cancelText: t('restore_reload_later') }) === true;
+    }
+    return confirm(message) === true;
 }
 
 // Counts every time a restore swaps state.settings: when it applies them (inside the save queue,
