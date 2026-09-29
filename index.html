@@ -3029,6 +3029,57 @@ body.theme-momotalk .msg-cot summary {
 body.theme-momotalk .continue-btn:hover {
     color: #34d399 !important;
 }
+
+/* Backup reminder: follows theme tokens (classic falls back to its dark glass palette) and
+   stays below modal overlays (z-index 100+), so it never covers a dialog's buttons. */
+.ot-backup-reminder {
+    position: fixed;
+    left: 50%;
+    bottom: calc(20px + var(--safe-bottom));
+    transform: translateX(-50%);
+    z-index: 90;
+    width: max-content;
+    max-width: min(360px, calc(100vw - 32px));
+    padding: 12px 16px;
+    border-radius: 14px;
+    background: var(--ot-panel, rgba(24,24,30,0.96));
+    color: var(--ot-ink, #f4f4f5);
+    border: 1px solid var(--ot-border, rgba(255,255,255,0.14));
+    box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: center;
+}
+.ot-backup-reminder__text { margin: 0; }
+.ot-backup-reminder__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 10px;
+}
+.ot-backup-reminder__actions button {
+    min-height: 36px;
+    padding: 6px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    cursor: pointer;
+}
+.ot-backup-reminder__primary {
+    background: var(--ot-ink, #f4f4f5);
+    color: var(--ot-panel, #18181b);
+    border: 1px solid transparent;
+    font-weight: 600;
+}
+.ot-backup-reminder__secondary {
+    background: transparent;
+    color: inherit;
+    border: 1px solid var(--ot-border-strong, rgba(255,255,255,0.24));
+}
+.ot-backup-reminder__actions button:focus-visible {
+    outline: 2px solid var(--ot-focus, #f59e0b);
+    outline-offset: 2px;
+}
 </style>
 </head>
 <body class="shimmer-enabled theme-new-light">
@@ -4702,7 +4753,6 @@ body.theme-momotalk .continue-btn:hover {
                 <h2 class="text-xl font-bold text-zinc-100" data-i18n="announce_title">免责声明</h2>
                 <p class="text-xs text-zinc-400 mt-0.5" data-i18n="announce_subtitle">使用本网站前，请阅读并确认以下内容</p>
             </div>
-            <button id="announceCloseBtn" class="w-9 h-9 rounded-full glass flex items-center justify-center text-xl text-zinc-400 hover:text-zinc-200 transition-colors leading-none" aria-label="关闭">&times;</button>
         </div>
 
         <!-- Language switcher for first-time users (very important for non-Chinese speakers) -->
@@ -10085,6 +10135,40 @@ function isPlaceholderConversation(conv) {
     return isPlaceholderConversationTitle(conv.title);
 }
 
+// 启动或删空后由系统自动生成（autoPlaceholder）、之后仍未被使用的空白对话：无消息、无角色、未改名，
+// 也没有挂任何对话级内容。用户通过“不使用角色卡（空白对话）”主动创建的对话不带该标记，不会被清理。
+function isDisposablePlaceholderConversation(conv) {
+    if (!conv || conv.autoPlaceholder !== true || !isPlaceholderConversation(conv)) return false;
+    if (conv.titleCustom) return false;
+    if (Array.isArray(conv.summaries) && conv.summaries.length) return false;
+    if (Array.isArray(conv.favoriteMessageIds) && conv.favoriteMessageIds.length) return false;
+    if (Array.isArray(conv.worldBookIds) && conv.worldBookIds.length) return false;
+    if (conv.worldInfo) return false;
+    if (conv.authorsNote) return false;
+    return true;
+}
+
+// 用户开始一段真正的对话后，移除其他仍然空白的默认对话。只在内存状态上操作，由调用方负责持久化。
+function pruneDisposablePlaceholderConversations(keepId) {
+    if (!state || !state.conversations) return 0;
+    var keep = state.conversations[keepId];
+    if (!keep || isPlaceholderConversation(keep)) return 0;
+    var removed = [];
+    Object.keys(state.conversations).forEach(function(id) {
+        if (id === keepId) return;
+        if (isDisposablePlaceholderConversation(state.conversations[id])) {
+            delete state.conversations[id];
+            removed.push(id);
+        }
+    });
+    if (removed.length && Array.isArray(state.conversationOrder)) {
+        state.conversationOrder = state.conversationOrder.filter(function(id) {
+            return removed.indexOf(id) === -1;
+        });
+    }
+    return removed.length;
+}
+
 function countSubstantialSnapshotParts(data) {
     const conversations = Object.values((data && data.conversations) || {});
     let substantialConversations = 0;
@@ -12053,35 +12137,90 @@ function recordBackupMade() {
     } catch (e) {}
 }
 
-// 温和的备份提醒
+var BACKUP_REMINDER_DELAY_MS = 4500;
+var BACKUP_REMINDER_RETRY_MS = 3000;
+var BACKUP_REMINDER_MAX_WAITS = 100;
+
+// 只有真正存在用户数据（非占位对话、角色卡、世界书或自定义预设）时才值得提醒备份。
+function hasBackupWorthyData() {
+    try {
+        var parts = countSubstantialSnapshotParts(state);
+        return (parts.conversations + parts.characters + parts.worldBooks + parts.presets) > 0;
+    } catch (e) {
+        return false;
+    }
+}
+
+function isBlockingOverlayOpen() {
+    if (document.querySelector('.modal-overlay:not(.hidden)')) return true;
+    if (document.querySelector('dialog[open], dialog.is-fallback-open')) return true;
+    return typeof isOnboardingOpen === 'function' && isOnboardingOpen();
+}
+
+function renderBackupReminder(onExport) {
+    var reminder = document.createElement('div');
+    reminder.id = 'backupReminder';
+    reminder.className = 'ot-backup-reminder';
+    reminder.setAttribute('role', 'status');
+    reminder.setAttribute('aria-live', 'polite');
+
+    var text = document.createElement('p');
+    text.className = 'ot-backup-reminder__text';
+    text.textContent = t('backup_reminder_title');
+
+    var actions = document.createElement('div');
+    actions.className = 'ot-backup-reminder__actions';
+
+    var exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.id = 'backup-reminder-btn';
+    exportBtn.className = 'ot-backup-reminder__primary';
+    exportBtn.textContent = t('backup_reminder_export_now');
+    exportBtn.addEventListener('click', function() {
+        reminder.remove();
+        onExport();
+    });
+
+    var laterBtn = document.createElement('button');
+    laterBtn.type = 'button';
+    laterBtn.id = 'backup-reminder-dismiss';
+    laterBtn.className = 'ot-backup-reminder__secondary';
+    laterBtn.textContent = t('backup_reminder_later');
+    laterBtn.addEventListener('click', function() {
+        reminder.remove();
+        // 推迟几天再提醒
+        try {
+            localStorage.setItem('opentavern-last-backup', (Date.now() - (BACKUP_REMINDER_DAYS - 2) * 86400000).toString());
+        } catch (e) {}
+    });
+
+    actions.appendChild(exportBtn);
+    actions.appendChild(laterBtn);
+    reminder.appendChild(text);
+    reminder.appendChild(actions);
+    document.body.appendChild(reminder);
+}
+
+// 温和的备份提醒：新用户没有数据时不提醒；有弹窗打开时延后，避免盖住弹窗按钮。
 function showBackupReminderIfNeeded() {
-    if (!shouldShowBackupReminder()) return;
+    if (!shouldShowBackupReminder() || !hasBackupWorthyData()) return;
 
-    setTimeout(() => {
-        const reminder = document.createElement('div');
-        reminder.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(245,158,11,0.9);color:white;padding:12px 20px;border-radius:12px;font-size:13px;z-index:99999;box-shadow:0 4px 12px rgba(0,0,0,0.3);max-width:320px;text-align:center;';
-        reminder.innerHTML = `
-            ${t('backup_reminder_title')}<br>
-            <button id="backup-reminder-btn" style="margin-top:8px;background:white;color:#b45309;border:none;padding:4px 14px;border-radius:6px;font-size:12px;cursor:pointer;">${t('backup_reminder_export_now')}</button>
-            <span id="backup-reminder-dismiss" style="margin-left:12px;cursor:pointer;opacity:0.8;">${t('backup_reminder_later')}</span>
-        `;
-        document.body.appendChild(reminder);
-
-        document.getElementById('backup-reminder-btn').onclick = () => {
-            reminder.remove();
+    var waits = 0;
+    function attempt() {
+        if (document.getElementById('backupReminder')) return;
+        if (!shouldShowBackupReminder() || !hasBackupWorthyData()) return;
+        if (isBlockingOverlayOpen()) {
+            waits += 1;
+            if (waits <= BACKUP_REMINDER_MAX_WAITS) setTimeout(attempt, BACKUP_REMINDER_RETRY_MS);
+            return;
+        }
+        renderBackupReminder(function() {
             if (typeof exportAllConversations === 'function') {
                 exportAllConversations();
             }
-        };
-
-        document.getElementById('backup-reminder-dismiss').onclick = () => {
-            reminder.remove();
-            // 推迟几天再提醒
-            try {
-                localStorage.setItem('opentavern-last-backup', (Date.now() - (BACKUP_REMINDER_DAYS - 2) * 86400000).toString());
-            } catch (e) {}
-        };
-    }, 4500);
+        });
+    }
+    setTimeout(attempt, BACKUP_REMINDER_DELAY_MS);
 }
 
 function getStorageBackendLabel(backend) {
@@ -15850,6 +15989,7 @@ async function initState() {
         if (!state.activeConvId || !state.conversations[state.activeConvId]) {
             console.log('[Storage] No valid conversations found, creating a brand new default one');
             var conv = defaultConversation();
+            conv.autoPlaceholder = true;
             state.conversations[conv.id] = conv;
             state.conversationOrder.unshift(conv.id);
             state.activeConvId = conv.id;
@@ -27039,6 +27179,7 @@ function newConversation(charOrChars) {
     state.conversations[conv.id] = conv;
     state.conversationOrder.unshift(conv.id);
     state.activeConvId = conv.id;
+    pruneDisposablePlaceholderConversations(conv.id);
     applyPreferredWorldInfoActivationOverride(conv);
     if (conv._wiBudgetWarning) conv._wiBudgetWarning = false;
     conv._lastRenderedVisibleCount = 0;
@@ -30418,6 +30559,10 @@ function loadOrCreateChatForCharacter(char) {
 
     if (recentConv) {
         loadConversation(recentConv.id);
+        if (pruneDisposablePlaceholderConversations(recentConv.id)) {
+            persistState();
+            requestRender(['conversations', 'conversationOrder']);
+        }
     } else {
         // Create new
         newConversation(char);
@@ -30562,6 +30707,7 @@ async function deleteConversation(id) {
             state.activeConvId = state.conversationOrder[0];
         } else {
             var conv = defaultConversation();
+            conv.autoPlaceholder = true;
             state.conversations[conv.id] = conv;
             state.conversationOrder.push(conv.id);
             state.activeConvId = conv.id;
@@ -30650,7 +30796,7 @@ function cacheDom() {
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
         'comfyNegativePrompt','comfyPromptTemplate','comfyImportWorkflowBtn','comfyWorkflowFile','comfyTestBtn','comfyWorkflowStatus',
         // Announcement modal
-        'announceModal','announceBackdrop','announceCloseBtn','announceDontShow','announceAckError','announceGotItBtn',
+        'announceModal','announceBackdrop','announceDontShow','announceAckError','announceGotItBtn',
         // First-run onboarding
         'onboardingDialog','onboardingSkipAllBtn','onboardingStepMeta','onboardingApiEndpoint','onboardingApiKey','onboardingSaveApiKey','onboardingModelSelect','onboardingModelListMeta','onboardingModelName','onboardingDeepseekBtn','onboardingZhipuBtn','onboardingMimoBtn','onboardingApiConnectBtn','onboardingApiStatus','onboardingUserTitle','onboardingUserName','onboardingUserDescription','onboardingPromptYesBtn','onboardingPromptNoBtn','onboardingPromptFeedback','onboardingFeaturedCards','onboardingStatus','onboardingBackBtn','onboardingSkipStepBtn','onboardingNextBtn','onboardingReplayBtn',
         // New Chat Character Picker
@@ -41636,11 +41782,6 @@ function bindEvents() {
     if (typeof bindOnboardingEvents === 'function') bindOnboardingEvents();
 
     // Announcement modal bindings
-    if (dom.announceCloseBtn) {
-        dom.announceCloseBtn.addEventListener('click', function() {
-            tryCloseAnnouncement();
-        });
-    }
     if (dom.announceBackdrop) {
         dom.announceBackdrop.addEventListener('click', function() {
             tryCloseAnnouncement();
@@ -41718,6 +41859,7 @@ async function init() {
         // 尽量保证至少有基本状态
         if (!state.conversations || Object.keys(state.conversations).length === 0) {
             const def = (typeof defaultConversation === 'function') ? defaultConversation() : { id: 'c-' + Date.now(), messages: [] };
+            def.autoPlaceholder = true;
             state.conversations = state.conversations || {};
             state.conversations[def.id] = def;
             state.activeConvId = def.id;
