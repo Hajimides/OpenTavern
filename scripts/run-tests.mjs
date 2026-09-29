@@ -10,6 +10,7 @@ const communityNames = new Set(['community-set3-compat.test.mjs', 'community-sqk
 const coreBrowserNames = new Set([
     'card-library-browser.test.mjs',
     'control-labels-browser.test.mjs',
+    'empty-states-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
     'message-search-browser.test.mjs',
     'modal-stack-browser.test.mjs',

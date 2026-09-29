@@ -3191,6 +3191,42 @@ select.text-\[11px\] { font-size: 12px !important; }
 .public-detail-chip.is-warn { background: rgba(245,158,11,0.16); color: var(--ot-brand-text, #fbbf24); }
 .public-detail-greeting { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ot-ink-muted, #d4d4d8); }
 
+/* ===== UI-11: empty states and first-run ===== */
+.composer-setup-hint {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 12px;
+    font-size: 12px;
+    line-height: 1.45;
+    background: var(--ot-accent-soft, rgba(245,158,11,0.12));
+    color: var(--ot-ink, #e4e4e7);
+}
+.composer-setup-hint[hidden] { display: none !important; }
+.composer-setup-hint span { flex: 1 1 auto; min-width: 0; }
+.composer-setup-hint button { flex-shrink: 0; min-height: 32px; padding: 4px 12px; border-radius: 10px; font-weight: 600; }
+/* The wizard keeps one height across steps so Next / Back never move. */
+#onboardingDialog .onboarding-panel { height: min(640px, 92dvh, calc(100dvh - 1.5rem)); }
+@media (max-width: 767px) {
+    #onboardingDialog .onboarding-panel { height: min(88dvh, calc(100dvh - 1.75rem - var(--safe-top) - var(--safe-bottom))); }
+}
+#onboardingDialog .onboarding-card[aria-pressed="true"] {
+    outline: 3px solid var(--ot-brand-strong, #f59e0b);
+    outline-offset: 2px;
+}
+#onboardingDialog .onboarding-card-check { width: 1.75rem; height: 1.75rem; font-size: 1rem; font-weight: 700; }
+.wi-empty { max-width: 360px; margin: 0 auto; }
+.wi-empty-icon { color: var(--ot-ink-muted, #a1a1aa); margin: 0 auto 10px; }
+.wi-empty-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--ot-ink, #e4e4e7); }
+.wi-empty-text { margin: 6px 0 14px; font-size: 13px; line-height: 1.6; color: var(--ot-ink-muted, #a1a1aa); }
+.wi-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.wi-more-wrap { position: relative; display: inline-flex; }
+.wi-more-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 170px; padding: 6px; display: flex; flex-direction: column; gap: 2px; border-radius: 14px; box-shadow: 0 12px 30px rgba(0,0,0,0.28); }
+.wi-more-menu[hidden] { display: none !important; }
+.wi-more-menu .danger { color: var(--ot-danger, #f87171) !important; }
+
 /* ===== UI-06: actions reachable without hover, touch-sized targets =====
    Actions that appear on hover also appear while a control inside has keyboard focus, and are
    always shown when the device cannot hover (phones, tablets of any width). */
@@ -4092,6 +4128,13 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                             <option value="18">18 px</option>
                         </select>
                     </div>
+                    <div>
+                        <label for="startupView" class="text-[11px] text-zinc-400" data-i18n="settings_startup_view">启动时打开</label>
+                        <select id="startupView" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                            <option value="library" data-i18n="settings_startup_view_library">卡片库</option>
+                            <option value="last-chat" data-i18n="settings_startup_view_last_chat">上次的对话</option>
+                        </select>
+                    </div>
                 </div>
             </div>
             <hr class="border-white/5">
@@ -4572,8 +4615,17 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
             <div class="flex items-center gap-2 flex-shrink-0">
                 <button id="wiNewBookBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-all" data-i18n="world_book_new">+ 新建世界书</button>
                 <button id="wiImportBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-all" data-i18n="world_book_import">导入 JSON</button>
-                <button id="wiExportBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-all" data-i18n="world_book_export">导出 JSON</button>
-                <button id="wiDeleteAllBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 transition-all" data-i18n="world_book_delete_all">一键删除全部</button>
+                <div class="wi-more-wrap">
+                    <button id="wiMoreBtn" type="button" class="w-9 h-9 rounded-xl flex items-center justify-center bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition-all"
+                            aria-haspopup="menu" aria-expanded="false" aria-controls="wiMoreMenu"
+                            title="更多世界书操作" aria-label="更多世界书操作" data-i18n-title="world_book_more_actions" data-i18n-aria-label="world_book_more_actions">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+                    </button>
+                    <div id="wiMoreMenu" class="wi-more-menu glass" role="menu" aria-labelledby="wiMoreBtn" hidden>
+                        <button id="wiExportBtn" type="button" role="menuitem" class="composer-plus-menu-item" data-i18n="world_book_export">导出 JSON</button>
+                        <button id="wiDeleteAllBtn" type="button" role="menuitem" class="composer-plus-menu-item danger" data-i18n="world_book_delete_all">一键删除全部</button>
+                    </div>
+                </div>
                 <button id="wiAddEntryBtn" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-white shadow shadow-amber-500/20 transition-all" data-i18n="world_book_add_entry">+ 新建条目</button>
                 <button id="wiCloseBtn" class="w-9 h-9 rounded-full glass flex items-center justify-center text-xl text-zinc-400 hover:text-zinc-200 transition-colors leading-none">&times;</button>
             </div>
@@ -4595,10 +4647,16 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                 <button type="button" id="wiBackToEntriesBtn" class="wi-back-to-entries hidden" data-i18n="world_book_back_to_entries">← 返回条目列表</button>
                 <div id="wiEditorScroll" class="flex-1 overflow-y-auto p-4 min-h-0">
                 <div id="wiNoSelection" class="flex-1 flex items-center justify-center text-center text-zinc-500 text-sm">
-                    <div>
-                        <div class="text-xs mb-3 opacity-70 uppercase tracking-wider">World Info</div>
-                        <div data-i18n="world_book_no_selection">选择左侧条目进行编辑，或点击“新建条目”</div>
+                    <div id="wiEmptyState" class="wi-empty" hidden>
+                        <svg class="wi-empty-icon" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7"/><path d="M8 11h5"/></svg>
+                        <p class="wi-empty-title" data-i18n="world_book_empty_title">还没有世界书</p>
+                        <p class="wi-empty-text" data-i18n="world_book_empty_text">世界书按关键词把设定、人物、地点等资料注入提示词。可以新建一本，或导入 SillyTavern 格式的 JSON。</p>
+                        <div class="wi-empty-actions">
+                            <button id="wiEmptyNewBtn" type="button" class="px-4 py-2 rounded-xl text-sm font-semibold bg-amber-500 text-white" data-i18n="world_book_new">+ 新建世界书</button>
+                            <button id="wiEmptyImportBtn" type="button" class="px-4 py-2 rounded-xl text-sm font-semibold glass text-zinc-300 border border-white/10" data-i18n="world_book_import">导入 JSON</button>
+                        </div>
                     </div>
+                    <div id="wiSelectHint" data-i18n="world_book_no_selection">选择左侧条目进行编辑，或点击“新建条目”</div>
                 </div>
 
                 <div id="wiEditorForm" class="hidden space-y-4">
@@ -5603,6 +5661,10 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     <div id="tokenBar" class="token-bar h-full bg-amber-500/60 rounded-full" style="width:0%"></div>
                 </div>
                 <span id="tokenMax" class="text-[10px] text-zinc-500">max 10</span>
+            </div>
+            <div id="apiSetupHint" class="composer-setup-hint" role="status" hidden>
+                <span data-i18n="api_setup_hint">还没有连接模型接口，暂时无法发送消息。</span>
+                <button id="apiSetupBtn" type="button" class="bg-amber-500 text-white" data-i18n="api_setup_btn">去设置</button>
             </div>
             <div id="composerImagePreview" class="composer-image-preview" hidden></div>
             <div class="flex items-center gap-2 sm:gap-2.5">
@@ -7791,7 +7853,16 @@ var i18n = {
         card_detail_scripts: '含前端脚本（需按卡授权才会运行）',
         card_detail_remote: '会请求外部网站',
         card_detail_plain: '纯文本角色卡',
-        card_detail_greeting: '开场白预览'
+        card_detail_greeting: '开场白预览',
+        // UI-11: empty states and first-run
+        api_setup_hint: '还没有连接模型接口，暂时无法发送消息。',
+        api_setup_btn: '去设置',
+        world_book_empty_title: '还没有世界书',
+        world_book_empty_text: '世界书按关键词把设定、人物、地点等资料注入提示词。可以新建一本，或导入 SillyTavern 格式的 JSON。',
+        world_book_more_actions: '更多世界书操作',
+        settings_startup_view: '启动时打开',
+        settings_startup_view_library: '卡片库',
+        settings_startup_view_last_chat: '上次的对话'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -8739,6 +8810,15 @@ var i18n = {
         card_detail_remote: '會請求外部網站',
         card_detail_plain: '純文字角色卡',
         card_detail_greeting: '開場白預覽',
+        // UI-11: empty states and first-run
+        api_setup_hint: '尚未連接模型介面，暫時無法傳送訊息。',
+        api_setup_btn: '前往設定',
+        world_book_empty_title: '還沒有世界書',
+        world_book_empty_text: '世界書依關鍵字把設定、人物、地點等資料注入提示詞。可以新建一本，或匯入 SillyTavern 格式的 JSON。',
+        world_book_more_actions: '更多世界書操作',
+        settings_startup_view: '啟動時開啟',
+        settings_startup_view_library: '卡片庫',
+        settings_startup_view_last_chat: '上次的對話',
         // Previously missing in zh-TW (fell back to English)
         new_chat_picker_title: '選擇角色卡開始新對話',
         new_chat_no_character: '不使用角色卡（空白對話）',
@@ -9732,7 +9812,16 @@ var i18n = {
         card_detail_scripts: 'Has front-end scripts (run only if you allow them per card)',
         card_detail_remote: 'Contacts external sites',
         card_detail_plain: 'Text-only card',
-        card_detail_greeting: 'Opening message'
+        card_detail_greeting: 'Opening message',
+        // UI-11: empty states and first-run
+        api_setup_hint: 'No model API is connected yet, so messages cannot be sent.',
+        api_setup_btn: 'Set up',
+        world_book_empty_title: 'No world books yet',
+        world_book_empty_text: 'World books inject lore, characters and places into the prompt by keyword. Create one, or import a SillyTavern JSON.',
+        world_book_more_actions: 'More world book actions',
+        settings_startup_view: 'Open at start',
+        settings_startup_view_library: 'Card library',
+        settings_startup_view_last_chat: 'Last conversation'
     }
 };
 
@@ -13577,6 +13666,9 @@ function defaultSettings() {
         // 阅读排版（只影响显示）：消息列宽 narrow / medium / wide / full，正文字号 default / 14 / 15 / 16 / 18
         readingWidth: 'medium',
         chatFontSize: 'default',
+
+        // 启动时打开：library（卡片库，原有行为）/ last-chat（上次的对话）
+        startupView: 'library',
 
         // User-imported background, normalized to a compact JPEG data URL.
         customBackgroundImage: '',
@@ -22085,6 +22177,42 @@ function wireWorldBookListeners() {
         }
     });
     dom.wiExportBtn.addEventListener('click', exportCurrentWorldInfo);
+    // UI-11: the empty state repeats the two ways to start; secondary actions sit in a menu.
+    var wiEmptyNewBtn = document.getElementById('wiEmptyNewBtn');
+    if (wiEmptyNewBtn) wiEmptyNewBtn.addEventListener('click', function() { dom.wiNewBookBtn.click(); });
+    var wiEmptyImportBtn = document.getElementById('wiEmptyImportBtn');
+    if (wiEmptyImportBtn) wiEmptyImportBtn.addEventListener('click', function() { dom.wiImportBtn.click(); });
+    var wiMoreBtn = document.getElementById('wiMoreBtn');
+    var wiMoreMenu = document.getElementById('wiMoreMenu');
+    if (wiMoreBtn && wiMoreMenu) {
+        var setWiMoreOpen = function(open, returnFocus) {
+            wiMoreMenu.hidden = !open;
+            wiMoreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) {
+                var first = wiMoreMenu.querySelector('[role="menuitem"]:not([disabled])');
+                if (first) first.focus();
+            } else if (returnFocus) {
+                wiMoreBtn.focus();
+            }
+        };
+        wiMoreBtn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            setWiMoreOpen(wiMoreMenu.hidden);
+        });
+        wiMoreMenu.addEventListener('click', function(e) {
+            if (e.target.closest('[role="menuitem"]')) setWiMoreOpen(false);
+        });
+        wiMoreMenu.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setWiMoreOpen(false, true);
+            }
+        });
+        document.addEventListener('click', function(e) {
+            if (!wiMoreMenu.hidden && !wiMoreMenu.contains(e.target) && e.target !== wiMoreBtn) setWiMoreOpen(false);
+        });
+    }
     dom.wiDeleteAllBtn.addEventListener('click', deleteAllWIEntries);
 
     if (dom.wiImportFile) {
@@ -22659,6 +22787,11 @@ function renderWIEntryList(filter) {
         var bookForDeleteAll = (wiState.viewMode !== 'books' && wiState.currentWorldBookId) ? getActiveWI() : null;
         dom.wiDeleteAllBtn.disabled = !(bookForDeleteAll && bookForDeleteAll.entries && Object.keys(bookForDeleteAll.entries).length);
     }
+    var hasWorldBooks = !!(state.worldBooks && Object.keys(state.worldBooks).length);
+    var wiEmptyState = document.getElementById('wiEmptyState');
+    var wiSelectHint = document.getElementById('wiSelectHint');
+    if (wiEmptyState) wiEmptyState.hidden = hasWorldBooks;
+    if (wiSelectHint) wiSelectHint.hidden = !hasWorldBooks;
 
     // Phase 2: If we're in "books" mode, show the world book list instead
     if (wiState.viewMode === 'books' || !wiState.currentWorldBookId) {
@@ -31695,7 +31828,7 @@ function cacheDom() {
         'wiImportFile',
         'worldInfoBudgetEnabled','worldInfoBudget','worldInfoBudgetVal',
         'wiBudgetWarning','wiBudgetWarningText','wiBudgetWarningDismiss',
-        'uiTheme','readingWidth','chatFontSize','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
+        'uiTheme','readingWidth','chatFontSize','startupView','lowPowerMode','showReplyAvatar','showMsgTokenUsage','submitWithCmdEnter',
         'streamEnabled',
         'streamTextAnimEnabled','streamTextAnimEffect','streamTextAnimUnit',
         'streamTextAnimDuration','streamTextAnimDurationVal',
@@ -35887,6 +36020,8 @@ function updateInputState() {
     var canComfy = !!getActiveConv() && showComfy && !!state.settings.comfyWorkflow && !state.isGenerating && !comfyIsGenerating && !presetCommitInProgress();
     dom.messageInput.disabled = !canSend || state.isGenerating || presetCommitInProgress();
     dom.sendBtn.disabled = !canSend || state.isGenerating || presetCommitInProgress();
+    var apiSetupHint = document.getElementById('apiSetupHint');
+    if (apiSetupHint) apiSetupHint.hidden = !!canSend;
     if (dom.composerPlusBtn) {
         dom.composerPlusBtn.disabled = !!state.isGenerating;
     }
@@ -41525,6 +41660,7 @@ function bindEvents() {
         }
         if (dom.readingWidth) dom.readingWidth.value = normalizeReadingWidth(state.settings.readingWidth);
         if (dom.chatFontSize) dom.chatFontSize.value = normalizeChatFontSize(state.settings.chatFontSize);
+        if (dom.startupView) dom.startupView.value = state.settings.startupView === 'last-chat' ? 'last-chat' : 'library';
 
         // 效能模式（低功耗）
         if (dom.lowPowerMode) {
@@ -41940,6 +42076,7 @@ function bindEvents() {
         state.settings.uiTheme = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(state.settings.uiTheme) : state.settings.uiTheme;
         if (dom.readingWidth) state.settings.readingWidth = normalizeReadingWidth(dom.readingWidth.value);
         if (dom.chatFontSize) state.settings.chatFontSize = normalizeChatFontSize(dom.chatFontSize.value);
+        if (dom.startupView) state.settings.startupView = dom.startupView.value === 'last-chat' ? 'last-chat' : 'library';
         applyReadingSettings(state.settings);
         if (typeof cacheUiTheme === 'function') cacheUiTheme(state.settings.uiTheme);
 
@@ -42169,6 +42306,14 @@ function bindEvents() {
     if (dom.stPresetDraftDiscardBtn) dom.stPresetDraftDiscardBtn.addEventListener('click', discardPresetDraft);
     if (dom.chatPresetSwitchBtn) dom.chatPresetSwitchBtn.addEventListener('click', togglePresetQuickMenu);
     bindChatMoreMenu();
+    var apiSetupBtn = document.getElementById('apiSetupBtn');
+    if (apiSetupBtn) apiSetupBtn.addEventListener('click', function() {
+        // Opens settings on the Connection tab.
+        if (dom.topSettingsBtn) dom.topSettingsBtn.click();
+        var connectionTab = document.querySelector('[data-settings-tab="connection"]');
+        if (connectionTab) connectionTab.click();
+        if (dom.apiEndpoint) dom.apiEndpoint.focus();
+    });
     if (dom.composerPlusPresetItem) dom.composerPlusPresetItem.addEventListener('click', function() {
         closeComposerPlusMenu();
         togglePresetQuickMenu();
@@ -42845,6 +42990,8 @@ function bindEvents() {
     // Capture phase: runs before per-dialog listeners, while the top overlay is still open.
     document.addEventListener('keydown', function(e) {
         if (e.key !== 'Escape' || e.defaultPrevented) return;
+        // A menu that has focus closes itself first (it returns focus to its button).
+        if (e.target && e.target.closest && e.target.closest('[role="menu"]')) return;
         syncModalStack();
         var top = getTopModal();
         if (!top) {
@@ -42939,6 +43086,17 @@ async function init() {
     }
     if (typeof switchView === 'function') {
         switchView('library');
+        // Optionally resume the last real conversation instead of the library.
+        var resumeConv = state.settings.startupView === 'last-chat' ? getActiveConv() : null;
+        if (resumeConv && !isPlaceholderConversation(resumeConv)) {
+            try {
+                await loadConversation(resumeConv.id);
+                switchView('chat');
+            } catch (e) {
+                console.warn('[init] Could not resume last conversation:', e && e.message);
+                switchView('library');
+            }
+        }
     }
 
     var useLocal = isWebLLMBackend();
