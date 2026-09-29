@@ -22,6 +22,7 @@ const coreBrowserNames = new Set([
     'reading-layout-browser.test.mjs',
     'settings-interaction-browser.test.mjs',
     'summary-xss-browser.test.mjs',
+    'theme-tokens-browser.test.mjs',
     'top-bar-layout-browser.test.mjs',
     'touch-focus-actions-browser.test.mjs',
     'ui-theme-momotalk-browser.test.mjs',

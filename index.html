@@ -22,6 +22,22 @@ tailwind.config = {
     theme: {
         extend: {
             fontFamily: { sans: ['"SF Pro Display"','"SF Pro"','-apple-system','BlinkMacSystemFont','"Segoe UI"','sans-serif'] },
+            // UI-13: semantic colours backed by the --ot-* tokens, so one class works in every theme
+            // (e.g. bg-surface text-ink border-line, bg-brand-strong text-on-brand).
+            colors: {
+                surface: 'var(--ot-panel)',
+                'surface-muted': 'var(--ot-panel-muted)',
+                line: 'var(--ot-border)',
+                'line-strong': 'var(--ot-border-strong)',
+                ink: 'var(--ot-ink)',
+                'ink-muted': 'var(--ot-ink-muted)',
+                'ink-faint': 'var(--ot-ink-faint)',
+                brand: 'var(--ot-brand)',
+                'brand-text': 'var(--ot-brand-text)',
+                'brand-strong': 'var(--ot-brand-strong)',
+                'on-brand': 'var(--ot-on-brand)',
+                danger: 'var(--ot-danger)'
+            },
             animation: {
                 'fade-in': 'fadeIn 0.3s ease-out',
                 'slide-up': 'slideUp 0.4s cubic-bezier(0.4,0,0.2,1)',
@@ -56,6 +72,27 @@ tailwind.config = {
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
     --ot-chat-header-h: 3.5rem;
+    /* UI-13: semantic tokens. These are the classic theme's values; the workspace themes
+       (body.theme-new-light / new-dark / momotalk) override the same names. New UI should use
+       these tokens (or the Tailwind colours mapped to them) instead of raw palette classes. */
+    --ot-bg: #09090b;
+    --ot-bg-soft: #111114;
+    --ot-panel: rgba(24,24,30,0.96);
+    --ot-panel-muted: rgba(255,255,255,0.06);
+    --ot-border: rgba(255,255,255,0.14);
+    --ot-border-strong: rgba(255,255,255,0.24);
+    --ot-ink: #e4e4e7;
+    --ot-ink-muted: #a1a1aa;
+    --ot-ink-faint: #8f8f99;
+    --ot-accent-soft: rgba(255,255,255,0.08);
+    --ot-focus: #f59e0b;
+    --ot-danger: #f87171;
+    --ot-brand: #f59e0b;
+    --ot-brand-hot: #fbbf24;
+    --ot-brand-rgb: 245, 158, 11;
+    --ot-brand-text: #fbbf24;
+    --ot-brand-strong: #f59e0b;
+    --ot-on-brand: #1c1917;
     --ot-composer-h: 5.75rem;
     --ot-frontend-viewport-h: 70dvh;
 }
@@ -914,16 +951,15 @@ body.has-custom-background #backgroundImportBtn {
     padding: 0 2px;
     font: inherit;
 }
-body.theme-new-light .msg-search-item,
-body.theme-new-dark .msg-search-item {
+body.theme-workspace .msg-search-item {
     border-color: var(--ot-border);
     background: var(--ot-bg-soft);
 }
-body.theme-new-light .msg-search-sender { color: var(--ot-ink); }
-body.theme-new-light .msg-search-preview,
-body.theme-new-light .msg-search-pos,
-body.theme-new-light .msg-search-conv { color: var(--ot-ink-muted); }
-body.theme-new-light .msg-search-hit { background: rgba(217,119,6,0.28); }
+body.theme-light .msg-search-sender { color: var(--ot-ink); }
+body.theme-light .msg-search-preview,
+body.theme-light .msg-search-pos,
+body.theme-light .msg-search-conv { color: var(--ot-ink-muted); }
+body.theme-light .msg-search-hit { background: rgba(217,119,6,0.28); }
 .fav-manager-item {
     display: flex;
     gap: 8px;
@@ -992,11 +1028,11 @@ body.theme-new-light .msg-search-hit { background: rgba(217,119,6,0.28); }
 .msg-edit-btn.primary { border-color: rgba(245,158,11,0.38); background: rgba(245,158,11,0.16); color: #fbbf24; }
 .msg-edit-btn.primary:hover { background: rgba(245,158,11,0.24); }
 .msg-edit-btn:disabled { cursor: not-allowed; opacity: 0.45; }
-body.theme-new-light .msg-edit-textarea { border-color: rgba(39,39,42,0.22); background: rgba(255,255,255,0.72); color: #27272a; }
-body.theme-new-light .msg-edit-btn { border-color: rgba(39,39,42,0.16); background: rgba(255,255,255,0.68); color: #3f3f46; }
-body.theme-new-light .msg-edit-btn:hover { background: rgba(255,255,255,0.92); }
-body.theme-new-light .msg-edit-btn.primary { border-color: rgba(180,83,9,0.32); background: rgba(217,119,6,0.14); color: #92400e; }
-body.theme-new-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.22); }
+body.theme-light .msg-edit-textarea { border-color: rgba(39,39,42,0.22); background: rgba(255,255,255,0.72); color: #27272a; }
+body.theme-light .msg-edit-btn { border-color: rgba(39,39,42,0.16); background: rgba(255,255,255,0.68); color: #3f3f46; }
+body.theme-light .msg-edit-btn:hover { background: rgba(255,255,255,0.92); }
+body.theme-light .msg-edit-btn.primary { border-color: rgba(180,83,9,0.32); background: rgba(217,119,6,0.14); color: #92400e; }
+body.theme-light .msg-edit-btn.primary:hover { background: rgba(217,119,6,0.22); }
 
 .scroll-to-bottom-btn {
     position: absolute;
@@ -1554,8 +1590,8 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance:none; width:16px;
     transition: all 0.2s ease;
 }
 .lang-btn.active {
-    background: var(--accent);
-    color: #000;
+    background: var(--ot-brand-strong);
+    color: var(--ot-on-brand);
 }
 
 /* Announcement modal language switcher - slightly more visible on glass background */
@@ -1693,52 +1729,41 @@ body.theme-new-dark {
     color: var(--ot-ink) !important;
 }
 
-body.theme-new-light *,
-body.theme-new-dark * { letter-spacing: 0 !important; }
+body.theme-workspace * { letter-spacing: 0 !important; }
 
-body.theme-new-light #shaderCanvas,
-body.theme-new-light #vignetteOverlay,
-body.theme-new-dark #shaderCanvas,
-body.theme-new-dark #vignetteOverlay { display: none !important; }
+body.theme-workspace #shaderCanvas,
+body.theme-workspace #vignetteOverlay { display: none !important; }
 
-body.theme-new-light #main-layout,
-body.theme-new-dark #main-layout {
+body.theme-workspace #main-layout {
     background: linear-gradient(90deg, var(--ot-bg-soft) 0 270px, var(--ot-bg) 270px 100%), var(--ot-bg) !important;
 }
 
-body.has-custom-background.theme-new-light #customBackgroundLayer::after {
+body.has-custom-background.theme-light #customBackgroundLayer::after {
     background: rgba(247,245,239,0.24);
 }
-body.has-custom-background.theme-new-dark #customBackgroundLayer::after {
+body.has-custom-background.theme-dark #customBackgroundLayer::after {
     background: rgba(18,17,15,0.38);
 }
-body.has-custom-background.theme-new-light #main-layout,
-body.has-custom-background.theme-new-dark #main-layout {
+body.has-custom-background.theme-workspace #main-layout {
     background: transparent !important;
 }
-body.has-custom-background.theme-new-light #messagesContainer {
+body.has-custom-background.theme-light #messagesContainer {
     background: rgba(247,245,239,0.76) !important;
     backdrop-filter: blur(3px);
     -webkit-backdrop-filter: blur(3px);
 }
-body.has-custom-background.theme-new-dark #messagesContainer {
+body.has-custom-background.theme-dark #messagesContainer {
     background: rgba(31,30,27,0.72) !important;
     backdrop-filter: blur(3px);
     -webkit-backdrop-filter: blur(3px);
 }
 
-body.theme-new-light .glass,
-body.theme-new-light .msg-bubble,
-body.theme-new-light input,
-body.theme-new-light textarea,
-body.theme-new-light select,
-body.theme-new-light .modal-overlay .relative.glass,
-body.theme-new-dark .glass,
-body.theme-new-dark .msg-bubble,
-body.theme-new-dark input,
-body.theme-new-dark textarea,
-body.theme-new-dark select,
-body.theme-new-dark .modal-overlay .relative.glass {
+body.theme-workspace .glass,
+body.theme-workspace .msg-bubble,
+body.theme-workspace input,
+body.theme-workspace textarea,
+body.theme-workspace select,
+body.theme-workspace .modal-overlay .relative.glass {
     background: var(--ot-panel) !important;
     color: var(--ot-ink) !important;
     border: 1px solid var(--ot-border) !important;
@@ -1747,150 +1772,91 @@ body.theme-new-dark .modal-overlay .relative.glass {
     -webkit-backdrop-filter: none !important;
 }
 
-body.theme-new-light .glass-hover:hover,
-body.theme-new-light .glass:hover,
-body.theme-new-light .hover\:bg-white\/10:hover,
-body.theme-new-light .hover\:bg-white\/15:hover,
-body.theme-new-light .hover\:bg-white\/5:hover,
-body.theme-new-dark .glass-hover:hover,
-body.theme-new-dark .glass:hover,
-body.theme-new-dark .hover\:bg-white\/10:hover,
-body.theme-new-dark .hover\:bg-white\/15:hover,
-body.theme-new-dark .hover\:bg-white\/5:hover {
+body.theme-workspace .glass-hover:hover,
+body.theme-workspace .glass:hover,
+body.theme-workspace .hover\:bg-white\/10:hover,
+body.theme-workspace .hover\:bg-white\/15:hover,
+body.theme-workspace .hover\:bg-white\/5:hover {
     background: var(--ot-panel-muted) !important;
     border-color: var(--ot-border-strong) !important;
 }
 
-body.theme-new-light .glass-active,
-body.theme-new-light .conv-item.active,
-body.theme-new-light .tab-btn.active,
-body.theme-new-dark .glass-active,
-body.theme-new-dark .conv-item.active,
-body.theme-new-dark .tab-btn.active {
+body.theme-workspace .glass-active,
+body.theme-workspace .conv-item.active {
     background: var(--ot-accent-soft) !important;
     border-color: var(--ot-border-strong) !important;
 }
+/* The active library tab keeps its brand underline (border-brand); only the fill is themed. */
+body.theme-workspace .tab-btn.active { background: var(--ot-accent-soft) !important; }
 
-body.theme-new-light .text-zinc-100,
-body.theme-new-light .text-zinc-200,
-body.theme-new-light .text-zinc-300,
-body.theme-new-dark .text-zinc-100,
-body.theme-new-dark .text-zinc-200,
-body.theme-new-dark .text-zinc-300 { color: var(--ot-ink) !important; }
+body.theme-workspace .text-zinc-100,
+body.theme-workspace .text-zinc-200,
+body.theme-workspace .text-zinc-300 { color: var(--ot-ink) !important; }
 
-body.theme-new-light .text-zinc-400,
-body.theme-new-light .text-zinc-500,
-body.theme-new-light .text-zinc-600,
-body.theme-new-dark .text-zinc-400,
-body.theme-new-dark .text-zinc-500,
-body.theme-new-dark .text-zinc-600 { color: var(--ot-ink-muted) !important; }
+body.theme-workspace .text-zinc-400,
+body.theme-workspace .text-zinc-500,
+body.theme-workspace .text-zinc-600 { color: var(--ot-ink-muted) !important; }
 
-body.theme-new-light .text-amber-200,
-body.theme-new-light .text-amber-300,
-body.theme-new-light .text-amber-400,
-body.theme-new-light .text-amber-500,
-body.theme-new-light .text-amber-400\/90,
-body.theme-new-light .text-amber-300\/90,
-body.theme-new-light .hover\:text-amber-300:hover,
-body.theme-new-light .hover\:text-amber-400:hover,
-body.theme-new-dark .text-amber-200,
-body.theme-new-dark .text-amber-300,
-body.theme-new-dark .text-amber-400,
-body.theme-new-dark .text-amber-500,
-body.theme-new-dark .text-amber-400\/90,
-body.theme-new-dark .text-amber-300\/90,
-body.theme-new-dark .hover\:text-amber-300:hover,
-body.theme-new-dark .hover\:text-amber-400:hover { color: var(--ot-brand-text) !important; }
+body.theme-workspace .text-amber-200,
+body.theme-workspace .text-amber-300,
+body.theme-workspace .text-amber-400,
+body.theme-workspace .text-amber-500,
+body.theme-workspace .text-amber-400\/90,
+body.theme-workspace .text-amber-300\/90,
+body.theme-workspace .hover\:text-amber-300:hover,
+body.theme-workspace .hover\:text-amber-400:hover { color: var(--ot-brand-text) !important; }
 
-body.theme-new-light .text-red-400,
-body.theme-new-light .hover\:text-red-400:hover,
-body.theme-new-dark .text-red-400,
-body.theme-new-dark .hover\:text-red-400:hover { color: var(--ot-danger) !important; }
+body.theme-workspace .text-red-400,
+body.theme-workspace .hover\:text-red-400:hover { color: var(--ot-danger) !important; }
 
-body.theme-new-light .bg-zinc-950\/15,
-body.theme-new-light .bg-zinc-950\/25,
-body.theme-new-light .bg-black\/30,
-body.theme-new-light .bg-white\/5,
-body.theme-new-light .bg-white\/10,
-body.theme-new-light .bg-white\/15,
-body.theme-new-dark .bg-zinc-950\/15,
-body.theme-new-dark .bg-zinc-950\/25,
-body.theme-new-dark .bg-black\/30,
-body.theme-new-dark .bg-white\/5,
-body.theme-new-dark .bg-white\/10,
-body.theme-new-dark .bg-white\/15 { background-color: var(--ot-accent-soft) !important; }
+body.theme-workspace .bg-zinc-950\/15,
+body.theme-workspace .bg-zinc-950\/25,
+body.theme-workspace .bg-black\/30,
+body.theme-workspace .bg-white\/5,
+body.theme-workspace .bg-white\/10,
+body.theme-workspace .bg-white\/15 { background-color: var(--ot-accent-soft) !important; }
 
-body.theme-new-light .bg-amber-500\/10,
-body.theme-new-light .bg-amber-500\/15,
-body.theme-new-light .bg-amber-500\/20,
-body.theme-new-light .bg-amber-500\/30,
-body.theme-new-light .hover\:bg-amber-500\/20:hover,
-body.theme-new-light .active\:bg-amber-500\/30:active,
-body.theme-new-dark .bg-amber-500\/10,
-body.theme-new-dark .bg-amber-500\/15,
-body.theme-new-dark .bg-amber-500\/20,
-body.theme-new-dark .bg-amber-500\/30,
-body.theme-new-dark .hover\:bg-amber-500\/20:hover,
-body.theme-new-dark .active\:bg-amber-500\/30:active { background-color: rgba(var(--ot-brand-rgb),0.15) !important; }
+body.theme-workspace .bg-amber-500\/10,
+body.theme-workspace .bg-amber-500\/15,
+body.theme-workspace .bg-amber-500\/20,
+body.theme-workspace .bg-amber-500\/30,
+body.theme-workspace .hover\:bg-amber-500\/20:hover,
+body.theme-workspace .active\:bg-amber-500\/30:active { background-color: rgba(var(--ot-brand-rgb),0.15) !important; }
 
-body.theme-new-light .bg-amber-500,
-body.theme-new-light .hover\:bg-amber-400:hover,
-body.theme-new-light .active\:bg-amber-600:active,
-body.theme-new-dark .bg-amber-500,
-body.theme-new-dark .hover\:bg-amber-400:hover,
-body.theme-new-dark .active\:bg-amber-600:active { background-color: var(--ot-brand-strong) !important; }
-body.theme-new-light .bg-amber-500.text-white,
-body.theme-new-dark .bg-amber-500.text-white { color: var(--ot-on-brand) !important; }
+body.theme-workspace .bg-amber-500,
+body.theme-workspace .hover\:bg-amber-400:hover,
+body.theme-workspace .active\:bg-amber-600:active { background-color: var(--ot-brand-strong) !important; }
+body.theme-workspace .bg-amber-500.text-white { color: var(--ot-on-brand) !important; }
 
-body.theme-new-light .border-white\/5,
-body.theme-new-light .border-white\/10,
-body.theme-new-dark .border-white\/5,
-body.theme-new-dark .border-white\/10 { border-color: var(--ot-border-strong) !important; }
+body.theme-workspace .border-white\/5,
+body.theme-workspace .border-white\/10 { border-color: var(--ot-border-strong) !important; }
 
-body.theme-new-light .border-amber-400,
-body.theme-new-light .border-amber-500,
-body.theme-new-light .border-amber-500\/20,
-body.theme-new-light .border-amber-500\/30,
-body.theme-new-light .border-amber-500\/50,
-body.theme-new-light .hover\:border-amber-500\/40:hover,
-body.theme-new-light .hover\:border-amber-500\/50:hover,
-body.theme-new-dark .border-amber-400,
-body.theme-new-dark .border-amber-500,
-body.theme-new-dark .border-amber-500\/20,
-body.theme-new-dark .border-amber-500\/30,
-body.theme-new-dark .border-amber-500\/50,
-body.theme-new-dark .hover\:border-amber-500\/40:hover,
-body.theme-new-dark .hover\:border-amber-500\/50:hover { border-color: var(--ot-brand) !important; }
+body.theme-workspace .border-amber-400,
+body.theme-workspace .border-amber-500,
+body.theme-workspace .border-amber-500\/20,
+body.theme-workspace .border-amber-500\/30,
+body.theme-workspace .border-amber-500\/50,
+body.theme-workspace .hover\:border-amber-500\/40:hover,
+body.theme-workspace .hover\:border-amber-500\/50:hover { border-color: var(--ot-brand) !important; }
 
-body.theme-new-light button,
-body.theme-new-light .lang-btn,
-body.theme-new-light .tab-btn,
-body.theme-new-light .filter-btn,
-body.theme-new-light .msg-action-btn,
-body.theme-new-dark button,
-body.theme-new-dark .lang-btn,
-body.theme-new-dark .tab-btn,
-body.theme-new-dark .filter-btn,
-body.theme-new-dark .msg-action-btn { border-radius: 8px !important; }
+body.theme-workspace button,
+body.theme-workspace .lang-btn,
+body.theme-workspace .tab-btn,
+body.theme-workspace .filter-btn,
+body.theme-workspace .msg-action-btn { border-radius: 8px !important; }
 
-body.theme-new-light input::placeholder,
-body.theme-new-light textarea::placeholder,
-body.theme-new-dark input::placeholder,
-body.theme-new-dark textarea::placeholder { color: var(--ot-ink-faint) !important; }
+body.theme-workspace input::placeholder,
+body.theme-workspace textarea::placeholder { color: var(--ot-ink-faint) !important; }
 
-body.theme-new-light input:focus,
-body.theme-new-light textarea:focus,
-body.theme-new-light select:focus,
-body.theme-new-dark input:focus,
-body.theme-new-dark textarea:focus,
-body.theme-new-dark select:focus {
+body.theme-workspace input:focus,
+body.theme-workspace textarea:focus,
+body.theme-workspace select:focus {
     outline: 0 !important;
     border-color: var(--ot-focus) !important;
     box-shadow: inset 0 0 0 1px var(--ot-focus), 0 0 0 3px rgba(47, 42, 37, 0.08) !important;
 }
 
-body.theme-new-light input[type="range"],
-body.theme-new-dark input[type="range"] {
+body.theme-workspace input[type="range"] {
     -webkit-appearance: none !important;
     appearance: none !important;
     height: 22px !important;
@@ -1900,16 +1866,14 @@ body.theme-new-dark input[type="range"] {
     accent-color: var(--ot-accent) !important;
 }
 
-body.theme-new-light input[type="range"]::-webkit-slider-runnable-track,
-body.theme-new-dark input[type="range"]::-webkit-slider-runnable-track {
+body.theme-workspace input[type="range"]::-webkit-slider-runnable-track {
     height: 6px;
     border-radius: 999px;
     background: var(--ot-border);
     border: 1px solid var(--ot-border-strong);
 }
 
-body.theme-new-light input[type="range"]::-webkit-slider-thumb,
-body.theme-new-dark input[type="range"]::-webkit-slider-thumb {
+body.theme-workspace input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 18px;
     height: 18px;
@@ -1920,8 +1884,7 @@ body.theme-new-dark input[type="range"]::-webkit-slider-thumb {
     box-shadow: 0 1px 2px rgba(39, 35, 31, 0.22);
 }
 
-body.theme-new-light input.peer + div,
-body.theme-new-dark input.peer + div {
+body.theme-workspace input.peer + div {
     width: 44px !important;
     height: 24px !important;
     background: var(--ot-border) !important;
@@ -1929,8 +1892,7 @@ body.theme-new-dark input.peer + div {
     box-shadow: inset 0 1px 2px rgba(39, 35, 31, 0.08) !important;
 }
 
-body.theme-new-light input.peer + div::after,
-body.theme-new-dark input.peer + div::after {
+body.theme-workspace input.peer + div::after {
     width: 18px !important;
     height: 18px !important;
     top: 2px !important;
@@ -1940,65 +1902,51 @@ body.theme-new-dark input.peer + div::after {
     box-shadow: 0 1px 2px rgba(39, 35, 31, 0.18) !important;
 }
 
-body.theme-new-light input.peer:checked + div,
-body.theme-new-dark input.peer:checked + div {
+body.theme-workspace input.peer:checked + div {
     background: var(--ot-brand) !important;
     border-color: var(--ot-brand) !important;
 }
 
-body.theme-new-light input.peer:checked + div::after,
-body.theme-new-dark input.peer:checked + div::after { transform: translateX(20px) !important; }
-body.theme-new-dark input.peer:checked + div::after { background: #24211d !important; }
+body.theme-workspace input.peer:checked + div::after { transform: translateX(20px) !important; }
+body.theme-dark input.peer:checked + div::after { background: #24211d !important; }
 
-body.theme-new-light #sidebar,
-body.theme-new-dark #sidebar {
+body.theme-workspace #sidebar {
     background: var(--ot-bg-soft) !important;
     border-right: 1px solid var(--ot-border) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 
-body.theme-new-light #libraryView > .flex-shrink-0,
-body.theme-new-light #chatTopBar,
-body.theme-new-light #chatView > .flex-shrink-0:last-child,
-body.theme-new-dark #libraryView > .flex-shrink-0,
-body.theme-new-dark #chatTopBar,
-body.theme-new-dark #chatView > .flex-shrink-0:last-child {
+body.theme-workspace #libraryView > .flex-shrink-0,
+body.theme-workspace #chatTopBar,
+body.theme-workspace #chatView > .flex-shrink-0:last-child {
     background: var(--ot-bg-soft) !important;
     border-color: var(--ot-border) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 
-body.theme-new-light #newChatBtn,
-body.theme-new-light #announceGotItBtn,
-body.theme-new-light #summaryGenerateBtn,
-body.theme-new-light #quickNewChatWithCurrentBtn,
-body.theme-new-light #sendBtn,
-body.theme-new-dark #newChatBtn,
-body.theme-new-dark #announceGotItBtn,
-body.theme-new-dark #summaryGenerateBtn,
-body.theme-new-dark #quickNewChatWithCurrentBtn,
-body.theme-new-dark #sendBtn {
+body.theme-workspace #newChatBtn,
+body.theme-workspace #announceGotItBtn,
+body.theme-workspace #summaryGenerateBtn,
+body.theme-workspace #quickNewChatWithCurrentBtn,
+body.theme-workspace #sendBtn {
     background: var(--ot-brand-strong) !important;
     color: var(--ot-on-brand) !important;
     border: 1px solid var(--ot-brand) !important;
 }
 
-body.theme-new-light #messagesContainer,
-body.theme-new-dark #messagesContainer {
+body.theme-workspace #messagesContainer {
     background: var(--ot-bg) !important;
     padding-left: clamp(12px, 1.4vw, 24px) !important;
     padding-right: clamp(12px, 1.4vw, 24px) !important;
 }
 
-body.theme-new-light #messagesContainer .msg-wrapper,
-body.theme-new-dark #messagesContainer .msg-wrapper {
+body.theme-workspace #messagesContainer .msg-wrapper {
     max-width: min(100%, 1540px) !important;
 }
 
-body.theme-new-light .scroll-to-bottom-btn,
-body.theme-new-dark .scroll-to-bottom-btn {
+body.theme-workspace .scroll-to-bottom-btn {
     background: var(--ot-brand-strong) !important;
     color: var(--ot-on-brand) !important;
     border-color: var(--ot-brand) !important;
@@ -2006,390 +1954,305 @@ body.theme-new-dark .scroll-to-bottom-btn {
     box-shadow: 0 6px 18px rgba(var(--ot-brand-rgb),0.24) !important;
 }
 
-body.theme-new-light #tokenBar,
-body.theme-new-dark #tokenBar {
+body.theme-workspace #tokenBar {
     background: var(--ot-brand) !important;
 }
 
-body.theme-new-light #tokenBar {
+body.theme-light #tokenBar {
     opacity: 0.68;
 }
 
-body.theme-new-dark #tokenBar {
+body.theme-dark #tokenBar {
     opacity: 0.76;
 }
 
-body.theme-new-light .msg-token-meta {
+body.theme-light .msg-token-meta {
     color: #9ca3af;
 }
 
-body.theme-new-dark .msg-token-meta {
+body.theme-dark .msg-token-meta {
     color: #71717a;
 }
 
-body.theme-new-light .msg-wrapper,
-body.theme-new-dark .msg-wrapper { animation: none !important; }
+body.theme-workspace .msg-wrapper { animation: none !important; }
 
-body.theme-new-light .msg-bubble,
-body.theme-new-dark .msg-bubble {
+body.theme-workspace .msg-bubble {
     border-radius: 12px !important;
     padding: 13px 16px !important;
     line-height: 1.72;
     font-size: 0.95rem;
 }
 
-body.theme-new-light .msg-user .msg-bubble {
+body.theme-light .msg-user .msg-bubble {
     background: #ece4d7 !important;
     border-color: #d9ccbd !important;
 }
-body.theme-new-dark .msg-user .msg-bubble {
+body.theme-dark .msg-user .msg-bubble {
     background: #39352f !important;
     border-color: #565044 !important;
 }
 
-body.theme-new-light .dialogue-highlight,
-body.theme-new-dark .dialogue-highlight { color: var(--ot-brand-text) !important; }
+body.theme-workspace .dialogue-highlight { color: var(--ot-brand-text) !important; }
 
-body.theme-new-light .msg-action-btn,
-body.theme-new-dark .msg-action-btn {
+body.theme-workspace .msg-action-btn {
     background: transparent !important;
     border-color: transparent !important;
     color: var(--ot-ink-faint) !important;
 }
-body.theme-new-light .msg-action-btn:hover,
-body.theme-new-dark .msg-action-btn:hover {
+body.theme-workspace .msg-action-btn:hover {
     color: var(--ot-ink) !important;
     border-color: var(--ot-border-strong) !important;
     background: var(--ot-accent-soft) !important;
 }
-body.theme-new-light .msg-action-btn.copy-btn:hover,
-body.theme-new-dark .msg-action-btn.copy-btn:hover {
+body.theme-workspace .msg-action-btn.copy-btn:hover {
     color: #60a5fa !important;
     border-color: rgba(96,165,250,0.3) !important;
     background: rgba(96,165,250,0.08) !important;
 }
-body.theme-new-light .msg-action-btn.edit-btn:hover,
-body.theme-new-dark .msg-action-btn.edit-btn:hover {
+body.theme-workspace .msg-action-btn.edit-btn:hover {
     color: #a78bfa !important;
     border-color: rgba(167,139,250,0.3) !important;
     background: rgba(167,139,250,0.08) !important;
 }
-body.theme-new-light .msg-action-btn.del-btn:hover,
-body.theme-new-dark .msg-action-btn.del-btn:hover {
+body.theme-workspace .msg-action-btn.del-btn:hover {
     color: #f87171 !important;
     border-color: rgba(248,113,113,0.3) !important;
     background: rgba(248,113,113,0.08) !important;
 }
-body.theme-new-light .msg-action-btn.speak-btn:hover,
-body.theme-new-dark .msg-action-btn.speak-btn:hover,
-body.theme-new-light .msg-action-btn.speak-btn.speaking,
-body.theme-new-dark .msg-action-btn.speak-btn.speaking {
+body.theme-workspace .msg-action-btn.speak-btn:hover,
+body.theme-workspace .msg-action-btn.speak-btn.speaking {
     color: #34d399 !important;
     border-color: rgba(52,211,153,0.3) !important;
     background: rgba(52,211,153,0.08) !important;
 }
-body.theme-new-light .msg-action-btn.retry-btn:hover,
-body.theme-new-dark .msg-action-btn.retry-btn:hover {
+body.theme-workspace .msg-action-btn.retry-btn:hover {
     color: var(--ot-brand) !important;
     border-color: rgba(var(--ot-brand-rgb),0.3) !important;
     background: rgba(var(--ot-brand-rgb),0.08) !important;
 }
-body.theme-new-light .msg-action-btn.continue-btn:hover,
-body.theme-new-dark .msg-action-btn.continue-btn:hover {
+body.theme-workspace .msg-action-btn.continue-btn:hover {
     color: #34d399 !important;
     border-color: rgba(52,211,153,0.3) !important;
     background: rgba(52,211,153,0.08) !important;
 }
-body.theme-new-light .msg-action-btn.fav-btn:hover,
-body.theme-new-dark .msg-action-btn.fav-btn:hover,
-body.theme-new-light .msg-action-btn.fav-btn.is-on,
-body.theme-new-dark .msg-action-btn.fav-btn.is-on {
+body.theme-workspace .msg-action-btn.fav-btn:hover,
+body.theme-workspace .msg-action-btn.fav-btn.is-on {
     color: var(--ot-brand) !important;
     border-color: rgba(var(--ot-brand-rgb),0.3) !important;
     background: rgba(var(--ot-brand-rgb),0.08) !important;
 }
 
 /* === brand accent overrides for new workspace themes === */
-body.theme-new-light .accent-amber-500,
-body.theme-new-dark .accent-amber-500 { accent-color: var(--ot-brand) !important; }
+body.theme-workspace .accent-amber-500 { accent-color: var(--ot-brand) !important; }
 
-body.theme-new-light .focus\:ring-amber-500\/30:focus,
-body.theme-new-light .focus\:ring-amber-500\/40:focus,
-body.theme-new-dark .focus\:ring-amber-500\/30:focus,
-body.theme-new-dark .focus\:ring-amber-500\/40:focus { --tw-ring-color: rgba(var(--ot-brand-rgb),0.3) !important; }
+body.theme-workspace .focus\:ring-amber-500\/30:focus,
+body.theme-workspace .focus\:ring-amber-500\/40:focus { --tw-ring-color: rgba(var(--ot-brand-rgb),0.3) !important; }
 
-body.theme-new-light .shadow-amber-500\/20,
-body.theme-new-light .shadow-amber-500\/30,
-body.theme-new-light .hover\:shadow-amber-500\/35:hover,
-body.theme-new-dark .shadow-amber-500\/20,
-body.theme-new-dark .shadow-amber-500\/30,
-body.theme-new-dark .hover\:shadow-amber-500\/35:hover { --tw-shadow-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace .shadow-amber-500\/20,
+body.theme-workspace .shadow-amber-500\/30,
+body.theme-workspace .hover\:shadow-amber-500\/35:hover { --tw-shadow-color: rgba(var(--ot-brand-rgb),0.2) !important; }
 
 /* Tab active: border + text */
-body.theme-new-light .tab-btn.active,
-body.theme-new-dark .tab-btn.active { border-color: var(--ot-brand) !important; color: var(--ot-brand-text) !important; }
 
 /* Filter buttons active */
-body.theme-new-light .filter-btn.bg-amber-500\/20,
-body.theme-new-dark .filter-btn.bg-amber-500\/20 { background-color: rgba(var(--ot-brand-rgb),0.2) !important; color: var(--ot-brand-text) !important; }
+body.theme-workspace .filter-btn.bg-amber-500\/20 { background-color: rgba(var(--ot-brand-rgb),0.2) !important; color: var(--ot-brand-text) !important; }
 
 /* Create/Import card dashed borders */
-body.theme-new-light .border-dashed.border-amber-500\/50,
-body.theme-new-dark .border-dashed.border-amber-500\/50 { border-color: rgba(var(--ot-brand-rgb),0.5) !important; }
+body.theme-workspace .border-dashed.border-amber-500\/50 { border-color: rgba(var(--ot-brand-rgb),0.5) !important; }
 
 /* Mention pill in chat input */
-body.theme-new-light #mentionPill,
-body.theme-new-dark #mentionPill { background-color: rgba(var(--ot-brand-rgb),0.15) !important; border-color: rgba(var(--ot-brand-rgb),0.35) !important; color: var(--ot-brand-text) !important; }
-body.theme-new-light #mentionPillClear,
-body.theme-new-dark #mentionPillClear { color: var(--ot-brand) !important; }
+body.theme-workspace #mentionPill { background-color: rgba(var(--ot-brand-rgb),0.15) !important; border-color: rgba(var(--ot-brand-rgb),0.35) !important; color: var(--ot-brand-text) !important; }
+body.theme-workspace #mentionPillClear { color: var(--ot-brand) !important; }
 
 /* Composer + menu button hover */
-body.theme-new-light #composerPlusBtn:hover,
-body.theme-new-dark #composerPlusBtn:hover { color: var(--ot-brand) !important; }
-body.theme-new-light .composer-plus-menu-item,
-body.theme-new-dark .composer-plus-menu-item { color: var(--ot-ink) !important; }
-body.theme-new-light .composer-plus-menu-item:hover,
-body.theme-new-light .composer-plus-menu-item:focus,
-body.theme-new-dark .composer-plus-menu-item:hover,
-body.theme-new-dark .composer-plus-menu-item:focus {
+body.theme-workspace #composerPlusBtn:hover { color: var(--ot-brand) !important; }
+body.theme-workspace .composer-plus-menu-item { color: var(--ot-ink) !important; }
+body.theme-workspace .composer-plus-menu-item:hover,
+body.theme-workspace .composer-plus-menu-item:focus {
     background: var(--ot-accent-soft) !important;
     color: var(--ot-ink) !important;
 }
 
 /* ComfyUI image button hover */
-body.theme-new-light #comfyGenerateBtn:hover,
-body.theme-new-dark #comfyGenerateBtn:hover { color: var(--ot-brand) !important; }
+body.theme-workspace #comfyGenerateBtn:hover { color: var(--ot-brand) !important; }
 
 /* Edit buttons hover (character card + summary) */
-body.theme-new-light #charEditBtn:hover,
-body.theme-new-dark #charEditBtn:hover,
-body.theme-new-light .summary-edit-btn:hover,
-body.theme-new-dark .summary-edit-btn:hover { color: var(--ot-brand) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; }
+body.theme-workspace #charEditBtn:hover,
+body.theme-workspace .summary-edit-btn:hover { color: var(--ot-brand) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; }
 
 /* World book list reorder buttons */
-body.theme-new-light .world-book-move-btn,
-body.theme-new-dark .world-book-move-btn {
+body.theme-workspace .world-book-move-btn {
     color: var(--ot-ink-muted) !important;
     background: var(--ot-accent-soft) !important;
     border-color: var(--ot-border) !important;
 }
-body.theme-new-light .world-book-move-btn:hover,
-body.theme-new-dark .world-book-move-btn:hover {
+body.theme-workspace .world-book-move-btn:hover {
     color: var(--ot-brand) !important;
     background: rgba(var(--ot-brand-rgb), 0.18) !important;
 }
 
 /* World Book button hover */
-body.theme-new-light #worldBookBtn:hover,
-body.theme-new-dark #worldBookBtn:hover,
-body.theme-new-light #wiActivationOverrideBtn:hover,
-body.theme-new-dark #wiActivationOverrideBtn:hover,
-body.theme-new-light #wiActivationOverrideBtn.is-wi-override-active,
-body.theme-new-dark #wiActivationOverrideBtn.is-wi-override-active { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
-body.theme-new-light .wi-override-option[aria-checked="true"],
-body.theme-new-dark .wi-override-option[aria-checked="true"] {
+body.theme-workspace #worldBookBtn:hover,
+body.theme-workspace #wiActivationOverrideBtn:hover,
+body.theme-workspace #wiActivationOverrideBtn.is-wi-override-active { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace .wi-override-option[aria-checked="true"] {
     border-color: var(--ot-brand) !important;
     background: rgba(var(--ot-brand-rgb), 0.16) !important;
     box-shadow: inset 3px 0 0 var(--ot-brand) !important;
 }
-body.theme-new-light .wi-override-option[aria-checked="true"]::after,
-body.theme-new-dark .wi-override-option[aria-checked="true"]::after {
+body.theme-workspace .wi-override-option[aria-checked="true"]::after {
     color: var(--ot-brand) !important;
 }
 
 /* Storage usage bar + WebLLM progress bar */
-body.theme-new-light #storageUsageBar,
-body.theme-new-dark #storageUsageBar,
-body.theme-new-light #webllmProgressBar,
-body.theme-new-dark #webllmProgressBar { background-color: var(--ot-brand) !important; }
+body.theme-workspace #storageUsageBar,
+body.theme-workspace #webllmProgressBar { background-color: var(--ot-brand) !important; }
 
 /* Toast notification */
-body.theme-new-light .fixed.bottom-4 .text-amber-300,
-body.theme-new-dark .fixed.bottom-4 .text-amber-300 { color: var(--ot-brand-text) !important; }
-body.theme-new-light .fixed.bottom-4 .border-amber-500\/30,
-body.theme-new-dark .fixed.bottom-4 .border-amber-500\/30 { border-color: rgba(var(--ot-brand-rgb),0.35) !important; }
+body.theme-workspace .fixed.bottom-4 .text-amber-300 { color: var(--ot-brand-text) !important; }
+body.theme-workspace .fixed.bottom-4 .border-amber-500\/30 { border-color: rgba(var(--ot-brand-rgb),0.35) !important; }
 
 /* Search text highlight in library/cards */
-body.theme-new-light .bg-amber-500\/30,
-body.theme-new-dark .bg-amber-500\/30 { background-color: rgba(var(--ot-brand-rgb),0.3) !important; }
+body.theme-workspace .bg-amber-500\/30 { background-color: rgba(var(--ot-brand-rgb),0.3) !important; }
 
 /* WI strategy buttons data-active state */
-body.theme-new-light [data-active="true"].data-active\:bg-amber-500\/20,
-body.theme-new-dark [data-active="true"].data-active\:bg-amber-500\/20 { background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
-body.theme-new-light [data-active="true"].data-active\:border-amber-500,
-body.theme-new-dark [data-active="true"].data-active\:border-amber-500 { border-color: var(--ot-brand) !important; }
+body.theme-workspace [data-active="true"].data-active\:bg-amber-500\/20 { background-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace [data-active="true"].data-active\:border-amber-500 { border-color: var(--ot-brand) !important; }
 
 /* WI dirty indicator */
-body.theme-new-light #wiDirtyIndicator,
-body.theme-new-dark #wiDirtyIndicator { color: var(--ot-brand-text) !important; }
+body.theme-workspace #wiDirtyIndicator { color: var(--ot-brand-text) !important; }
 
 /* App dialog icon */
-body.theme-new-light #appDialogIcon,
-body.theme-new-dark #appDialogIcon { background-color: rgba(var(--ot-brand-rgb),0.15) !important; color: var(--ot-brand) !important; }
-body.theme-new-light .ot-frontend-frame {
+body.theme-workspace #appDialogIcon { background-color: rgba(var(--ot-brand-rgb),0.15) !important; color: var(--ot-brand) !important; }
+body.theme-light .ot-frontend-frame {
     background: rgba(var(--ot-brand-rgb),0.08);
     border-color: rgba(var(--ot-brand-rgb),0.38);
 }
-body.theme-new-light .ot-frontend-frame-placeholder { color: #5c534a; }
-body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-meta-title { color: #7a3e1c; }
-body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn {
+body.theme-light .ot-frontend-frame-placeholder { color: #5c534a; }
+body.theme-light .ot-frontend-frame-placeholder .ot-frontend-meta-title { color: #7a3e1c; }
+body.theme-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn {
     background: var(--ot-brand-strong);
     color: var(--ot-on-brand);
     box-shadow: 0 8px 20px rgba(var(--ot-brand-rgb),0.28);
 }
-body.theme-new-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn:hover { background: #c45b3f; }
+body.theme-light .ot-frontend-frame-placeholder .ot-frontend-trust-btn:hover { background: #c45b3f; }
 
 /* Card image button hover/active */
-body.theme-new-light .char-img-btn:hover,
-body.theme-new-dark .char-img-btn:hover,
-body.theme-new-light .char-img-btn:active,
-body.theme-new-dark .char-img-btn:active { color: var(--ot-brand) !important; }
+body.theme-workspace .char-img-btn:hover,
+body.theme-workspace .char-img-btn:active { color: var(--ot-brand) !important; }
 
 /* New chat picker multi-select check badge */
-body.theme-new-light .bg-amber-400,
-body.theme-new-dark .bg-amber-400 { background-color: var(--ot-brand) !important; }
-body.theme-new-light .border-amber-300,
-body.theme-new-dark .border-amber-300 { border-color: rgba(var(--ot-brand-rgb),0.6) !important; }
+body.theme-workspace .bg-amber-400 { background-color: var(--ot-brand) !important; }
+body.theme-workspace .border-amber-300 { border-color: rgba(var(--ot-brand-rgb),0.6) !important; }
 
 /* Announcement step badges */
-body.theme-new-light .bg-amber-500\/20.text-amber-400,
-body.theme-new-dark .bg-amber-500\/20.text-amber-400 { background-color: rgba(var(--ot-brand-rgb),0.15) !important; color: var(--ot-brand-text) !important; }
+body.theme-workspace .bg-amber-500\/20.text-amber-400 { background-color: rgba(var(--ot-brand-rgb),0.15) !important; color: var(--ot-brand-text) !important; }
 
-body.theme-new-light #onboardingDialog .onboarding-progress span.is-done,
-body.theme-new-light #onboardingDialog .onboarding-progress span.is-current,
-body.theme-new-dark #onboardingDialog .onboarding-progress span.is-done,
-body.theme-new-dark #onboardingDialog .onboarding-progress span.is-current { background: var(--ot-brand); }
-body.theme-new-light #onboardingDialog .onboarding-choice[aria-pressed="true"],
-body.theme-new-dark #onboardingDialog .onboarding-choice[aria-pressed="true"] {
+body.theme-workspace #onboardingDialog .onboarding-progress span.is-done,
+body.theme-workspace #onboardingDialog .onboarding-progress span.is-current { background: var(--ot-brand); }
+body.theme-workspace #onboardingDialog .onboarding-choice[aria-pressed="true"] {
     border-color: rgba(var(--ot-brand-rgb),0.45);
     background: rgba(var(--ot-brand-rgb),0.12);
 }
-body.theme-new-light #onboardingDialog .onboarding-choice-mark,
-body.theme-new-dark #onboardingDialog .onboarding-choice-mark {
+body.theme-workspace #onboardingDialog .onboarding-choice-mark {
     background: rgba(16,133,88,0.14);
     color: #1f7a4d;
 }
-body.theme-new-light #onboardingDialog .onboarding-prompt-feedback,
-body.theme-new-dark #onboardingDialog .onboarding-prompt-feedback {
+body.theme-workspace #onboardingDialog .onboarding-prompt-feedback {
     border-color: rgba(16,133,88,0.28);
     background: rgba(16,133,88,0.1);
     color: #1f7a4d;
 }
-body.theme-new-light #onboardingDialog .onboarding-prompt-feedback.is-skip,
-body.theme-new-dark #onboardingDialog .onboarding-prompt-feedback.is-skip {
+body.theme-workspace #onboardingDialog .onboarding-prompt-feedback.is-skip {
     border-color: rgba(92,83,74,0.18);
     background: rgba(92,83,74,0.08);
     color: #5c534a;
 }
-body.theme-new-light #onboardingDialog .onboarding-card[aria-pressed="true"],
-body.theme-new-dark #onboardingDialog .onboarding-card[aria-pressed="true"] {
+body.theme-workspace #onboardingDialog .onboarding-card[aria-pressed="true"] {
     border-color: rgba(var(--ot-brand-rgb),0.55);
     box-shadow: 0 0 0 1px rgba(var(--ot-brand-rgb),0.35);
 }
-body.theme-new-light #onboardingDialog .onboarding-card[aria-pressed="true"] .onboarding-card-check,
-body.theme-new-dark #onboardingDialog .onboarding-card[aria-pressed="true"] .onboarding-card-check {
+body.theme-workspace #onboardingDialog .onboarding-card[aria-pressed="true"] .onboarding-card-check {
     background: var(--ot-brand);
     border-color: var(--ot-brand);
 }
 
 /* Copy prompt button */
-body.theme-new-light #copyPromptBtn,
-body.theme-new-dark #copyPromptBtn { background-color: rgba(var(--ot-brand-rgb),0.2) !important; color: var(--ot-brand-text) !important; }
+body.theme-workspace #copyPromptBtn { background-color: rgba(var(--ot-brand-rgb),0.2) !important; color: var(--ot-brand-text) !important; }
 
 /* Lang switcher active state → brand */
-body.theme-new-light .lang-btn.active,
-body.theme-new-dark .lang-btn.active { background: var(--ot-brand-strong) !important; color: var(--ot-on-brand) !important; }
 
 /* text-amber opacity shorthand classes produce rgba -- need explicit overrides */
-body.theme-new-light .text-amber-400\/90,
-body.theme-new-dark .text-amber-400\/90,
-body.theme-new-light .text-amber-300\/90,
-body.theme-new-dark .text-amber-300\/90 { color: var(--ot-brand-text) !important; }
+body.theme-workspace .text-amber-400\/90,
+body.theme-workspace .text-amber-300\/90 { color: var(--ot-brand-text) !important; }
 
 /* API test result / suggestion text (JS-generated) */
-body.theme-new-light #apiTestResult .text-amber-300\/90,
-body.theme-new-dark #apiTestResult .text-amber-300\/90,
-body.theme-new-light #apiTestResult .text-amber-400,
-body.theme-new-dark #apiTestResult .text-amber-400 { color: var(--ot-brand-text) !important; }
+body.theme-workspace #apiTestResult .text-amber-300\/90,
+body.theme-workspace #apiTestResult .text-amber-400 { color: var(--ot-brand-text) !important; }
 
 /* WI "back to book list" row */
-body.theme-new-light .text-xs.text-amber-400,
-body.theme-new-dark .text-xs.text-amber-400 { color: var(--ot-brand-text) !important; }
+body.theme-workspace .text-xs.text-amber-400 { color: var(--ot-brand-text) !important; }
 
 /* Import modal code badge */
-body.theme-new-light code.text-amber-400,
-body.theme-new-dark code.text-amber-400 { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; }
+body.theme-workspace code.text-amber-400 { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; }
 
 /* WebLLM model size descriptions */
-body.theme-new-light #webllmConfirmChoice .text-amber-300,
-body.theme-new-dark #webllmConfirmChoice .text-amber-300 { color: var(--ot-brand-text) !important; }
+body.theme-workspace #webllmConfirmChoice .text-amber-300 { color: var(--ot-brand-text) !important; }
 
 /* WebLLM "Local" badge */
-body.theme-new-light #webllmConfirmModal .text-amber-300,
-body.theme-new-dark #webllmConfirmModal .text-amber-300 { color: var(--ot-brand-text) !important; }
+body.theme-workspace #webllmConfirmModal .text-amber-300 { color: var(--ot-brand-text) !important; }
 
 /* WebLLM detect device button */
-body.theme-new-light #webllmDetectDeviceBtn,
-body.theme-new-dark #webllmDetectDeviceBtn { color: var(--ot-brand-text) !important; }
+body.theme-workspace #webllmDetectDeviceBtn { color: var(--ot-brand-text) !important; }
 
 /* Summary preview button */
-body.theme-new-light #previewRangeBtn,
-body.theme-new-dark #previewRangeBtn { color: var(--ot-brand-text) !important; }
+body.theme-workspace #previewRangeBtn { color: var(--ot-brand-text) !important; }
 
 /* Summary threshold warning */
-body.theme-new-light #summaryThresholdWarning,
-body.theme-new-dark #summaryThresholdWarning { color: var(--ot-brand-text) !important; }
+body.theme-workspace #summaryThresholdWarning { color: var(--ot-brand-text) !important; }
 
 /* New chat picker multi bar */
-body.theme-new-light #newChatPickerMultiBar,
-body.theme-new-dark #newChatPickerMultiBar { color: var(--ot-brand-text) !important; }
+body.theme-workspace #newChatPickerMultiBar { color: var(--ot-brand-text) !important; }
 
 /* New chat card "+" icon in library */
-body.theme-new-light .text-amber-400.text-4xl,
-body.theme-new-dark .text-amber-400.text-4xl { color: var(--ot-brand) !important; }
+body.theme-workspace .text-amber-400.text-4xl { color: var(--ot-brand) !important; }
 
 /* WI budget warning */
-body.theme-new-light #wiBudgetWarning,
-body.theme-new-dark #wiBudgetWarning { color: var(--ot-brand-text) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace #wiBudgetWarning { color: var(--ot-brand-text) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
 
 /* Fill roleplay prompt button */
-body.theme-new-light #fillRoleplayPromptBtn,
-body.theme-new-dark #fillRoleplayPromptBtn { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.15) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace #fillRoleplayPromptBtn { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.15) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
 
 /* WebLLM clear cache button */
-body.theme-new-light button.bg-amber-500\/10.text-amber-300,
-body.theme-new-dark button.bg-amber-500\/10.text-amber-300 { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
+body.theme-workspace button.bg-amber-500\/10.text-amber-300 { color: var(--ot-brand-text) !important; background-color: rgba(var(--ot-brand-rgb),0.1) !important; border-color: rgba(var(--ot-brand-rgb),0.2) !important; }
 
 /* mentionPill clear button hover overrides */
-body.theme-new-light #mentionPillClear:hover,
-body.theme-new-dark #mentionPillClear:hover { color: #ef4444 !important; }
+body.theme-workspace #mentionPillClear:hover { color: #ef4444 !important; }
 
-body.theme-new-light .modal-overlay,
-body.theme-new-dark .modal-overlay {
+body.theme-workspace .modal-overlay {
     padding: clamp(16px, 3vw, 32px) !important;
 }
 
-body.theme-new-light .modal-overlay .absolute.inset-0 {
+body.theme-light .modal-overlay .absolute.inset-0 {
     background: rgba(39, 35, 31, 0.26) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 
-body.theme-new-dark .modal-overlay .absolute.inset-0 {
+body.theme-dark .modal-overlay .absolute.inset-0 {
     background: rgba(9, 8, 7, 0.62) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 
-body.theme-new-light .modal-overlay .relative.glass,
-body.theme-new-dark .modal-overlay .relative.glass {
+body.theme-workspace .modal-overlay .relative.glass {
     border-radius: 24px !important;
     outline: 1px solid rgba(255, 255, 255, 0.42) !important;
     outline-offset: 8px !important;
     background-clip: padding-box !important;
 }
 
-body.theme-new-light .modal-overlay .relative.glass {
+body.theme-light .modal-overlay .relative.glass {
     background: rgba(255, 253, 248, 0.96) !important;
     border-color: rgba(191, 181, 166, 0.66) !important;
     box-shadow:
@@ -2397,7 +2260,7 @@ body.theme-new-light .modal-overlay .relative.glass {
         0 0 0 1px rgba(255, 255, 255, 0.54) inset !important;
 }
 
-body.theme-new-dark .modal-overlay .relative.glass {
+body.theme-dark .modal-overlay .relative.glass {
     background: rgba(43, 41, 37, 0.96) !important;
     border-color: rgba(102, 94, 82, 0.7) !important;
     outline-color: rgba(255, 255, 255, 0.08) !important;
@@ -2406,55 +2269,48 @@ body.theme-new-dark .modal-overlay .relative.glass {
         0 0 0 1px rgba(255, 255, 255, 0.06) inset !important;
 }
 
-body.theme-new-light .modal-overlay .rounded-3xl,
-body.theme-new-light .modal-overlay .rounded-2xl,
-body.theme-new-dark .modal-overlay .rounded-3xl,
-body.theme-new-dark .modal-overlay .rounded-2xl {
+body.theme-workspace .modal-overlay .rounded-3xl,
+body.theme-workspace .modal-overlay .rounded-2xl {
     border-radius: 24px !important;
 }
 
 @media (max-width: 767px) {
-    body.theme-new-light .modal-overlay,
-    body.theme-new-dark .modal-overlay {
+    body.theme-workspace .modal-overlay {
         padding: 12px !important;
     }
-    body.theme-new-light .modal-overlay .relative.glass,
-    body.theme-new-dark .modal-overlay .relative.glass {
+    body.theme-workspace .modal-overlay .relative.glass {
         outline-offset: 4px !important;
     }
 }
 
-body.theme-new-light .ot-avatar-fill,
-body.theme-new-light #myCardsGrid .bg-gradient-to-br,
-body.theme-new-light #publicCardsGrid .bg-gradient-to-br,
-body.theme-new-light #libraryView .bg-gradient-to-br {
+body.theme-light .ot-avatar-fill,
+body.theme-light #myCardsGrid .bg-gradient-to-br,
+body.theme-light #publicCardsGrid .bg-gradient-to-br,
+body.theme-light #libraryView .bg-gradient-to-br {
     background-image: linear-gradient(145deg, var(--ot-brand) 0%, var(--ot-brand-hot) 100%) !important;
     background-color: var(--ot-brand) !important;
 }
 
-body.theme-new-dark .ot-avatar-fill,
-body.theme-new-dark #myCardsGrid .bg-gradient-to-br,
-body.theme-new-dark #publicCardsGrid .bg-gradient-to-br,
-body.theme-new-dark #libraryView .bg-gradient-to-br {
+body.theme-dark .ot-avatar-fill,
+body.theme-dark #myCardsGrid .bg-gradient-to-br,
+body.theme-dark #publicCardsGrid .bg-gradient-to-br,
+body.theme-dark #libraryView .bg-gradient-to-br {
     background-image: linear-gradient(145deg, var(--ot-brand) 0%, var(--ot-brand-hot) 100%) !important;
     background-color: var(--ot-brand) !important;
     color: #fff !important;
 }
 
-body.theme-new-light ::-webkit-scrollbar-thumb,
-body.theme-new-dark ::-webkit-scrollbar-thumb {
+body.theme-workspace ::-webkit-scrollbar-thumb {
     background: rgba(40, 35, 31, 0.18);
     border-radius: 999px;
 }
-body.theme-new-light ::-webkit-scrollbar-thumb:hover,
-body.theme-new-dark ::-webkit-scrollbar-thumb:hover { background: rgba(40, 35, 31, 0.28); }
+body.theme-workspace ::-webkit-scrollbar-thumb:hover { background: rgba(40, 35, 31, 0.28); }
 
 /* Settings workspace: one focused category at a time. */
 #settingsDialog {
     max-height: 90vh;
 }
-body.theme-new-light .msg-action-btn.history-btn:hover,
-body.theme-new-dark .msg-action-btn.history-btn:hover {
+body.theme-workspace .msg-action-btn.history-btn:hover {
     color: #0284c7 !important;
     border-color: rgba(2,132,199,0.3) !important;
     background: rgba(2,132,199,0.08) !important;
@@ -2476,13 +2332,13 @@ body.theme-new-dark .msg-action-btn.history-btn:hover {
     position: relative;
     flex: 0 0 auto;
     padding: 10px 14px 11px;
-    color: rgb(161 161 170);
+    color: var(--ot-ink-muted);
     font-size: 13px;
     font-weight: 600;
     white-space: nowrap;
     transition: color 160ms ease, background-color 160ms ease;
 }
-.settings-tab-btn:hover { color: rgb(228 228 231); }
+.settings-tab-btn:hover { color: var(--ot-ink); }
 .settings-tab-btn::after {
     position: absolute;
     right: 12px;
@@ -2492,8 +2348,8 @@ body.theme-new-dark .msg-action-btn.history-btn:hover {
     background: transparent;
     content: '';
 }
-.settings-tab-btn.active { color: rgb(251 191 36); }
-.settings-tab-btn.active::after { background: rgb(245 158 11); }
+.settings-tab-btn.active { color: var(--ot-brand-text); }
+.settings-tab-btn.active::after { background: var(--ot-brand); }
 #settingsContent {
     display: flex;
     min-height: 0;
@@ -2595,32 +2451,22 @@ body.theme-new-dark .msg-action-btn.history-btn:hover {
         height: 44px;
     }
 }
-body.theme-new-light .user-persona-manager {
+body.theme-light .user-persona-manager {
     background: rgba(255,255,255,0.42);
     border-color: rgba(89,61,50,0.12);
 }
-body.theme-new-light .user-persona-manager__select {
+body.theme-light .user-persona-manager__select {
     background-color: rgba(255,255,255,0.58);
     border-color: rgba(89,61,50,0.13);
     color: var(--ot-ink);
 }
-body.theme-new-dark .user-persona-manager {
+body.theme-dark .user-persona-manager {
     background: rgba(20,18,16,0.38);
     border-color: var(--ot-border-strong);
 }
 
-body.theme-new-light .settings-tab-btn,
-body.theme-new-dark .settings-tab-btn { border-radius: 0 !important; }
-body.theme-new-light #settingsTabs,
-body.theme-new-dark #settingsTabs { border-color: var(--ot-border-strong) !important; }
-body.theme-new-light .settings-tab-btn,
-body.theme-new-dark .settings-tab-btn { color: var(--ot-ink-muted) !important; }
-body.theme-new-light .settings-tab-btn:hover,
-body.theme-new-dark .settings-tab-btn:hover { color: var(--ot-ink) !important; }
-body.theme-new-light .settings-tab-btn.active,
-body.theme-new-dark .settings-tab-btn.active { color: var(--ot-brand-text) !important; }
-body.theme-new-light .settings-tab-btn.active::after,
-body.theme-new-dark .settings-tab-btn.active::after { background: var(--ot-brand) !important; }
+body.theme-workspace .settings-tab-btn { border-radius: 0 !important; }
+body.theme-workspace #settingsTabs { border-color: var(--ot-border-strong) !important; }
 
 /* SillyTavern-style prompt manager */
 .st-preset-manager {
@@ -2805,7 +2651,7 @@ body.theme-new-dark .settings-tab-btn.active::after { background: var(--ot-brand
 }
 .st-prompt-editor__save:hover { border-color: var(--st-preset-accent); background: var(--st-preset-accent-soft); }
 
-body.theme-new-light .st-preset-manager {
+body.theme-light .st-preset-manager {
     --st-preset-accent: var(--ot-accent);
     --st-preset-accent-soft: var(--ot-accent-soft);
     --st-preset-accent-border: var(--ot-border-strong);
@@ -2814,25 +2660,24 @@ body.theme-new-light .st-preset-manager {
     background: rgba(255,255,255,0.46);
     border-color: rgba(89,61,50,0.12);
 }
-body.theme-new-dark .st-preset-manager {
+body.theme-dark .st-preset-manager {
     --st-preset-accent: var(--ot-accent);
     --st-preset-accent-soft: var(--ot-accent-soft);
     --st-preset-accent-border: var(--ot-border-strong);
     --st-preset-accent-contrast: var(--ot-bg);
     --st-preset-focus-shadow: rgba(216,208,194,0.14);
 }
-body.theme-new-light .st-preset-manager__select,
-body.theme-new-light .st-prompt-editor input,
-body.theme-new-light .st-prompt-editor select,
-body.theme-new-light .st-prompt-editor textarea { background: rgba(255,255,255,0.58); border-color: rgba(89,61,50,0.13); color: var(--ot-ink); }
-body.theme-new-light .st-preset-row { background: rgba(255,255,255,0.18); border-color: rgba(89,61,50,0.08); }
-body.theme-new-light .st-preset-row:hover { background: rgba(255,255,255,0.46); }
-body.theme-new-light .st-preset-row__name { color: var(--ot-ink); }
-body.theme-new-light .st-preset-row__meta,
-body.theme-new-light .st-preset-row__tokens,
-body.theme-new-light .st-preset-manager__status { color: var(--ot-ink-muted); }
-body.theme-new-light .st-prompt-editor__dynamic,
-body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
+body.theme-light .st-preset-manager__select,
+body.theme-light .st-prompt-editor input,
+body.theme-light .st-prompt-editor select,
+body.theme-light .st-prompt-editor textarea { background: rgba(255,255,255,0.58); border-color: rgba(89,61,50,0.13); color: var(--ot-ink); }
+body.theme-light .st-preset-row { background: rgba(255,255,255,0.18); border-color: rgba(89,61,50,0.08); }
+body.theme-light .st-preset-row:hover { background: rgba(255,255,255,0.46); }
+body.theme-light .st-preset-row__name { color: var(--ot-ink); }
+body.theme-light .st-preset-row__meta,
+body.theme-light .st-preset-row__tokens,
+body.theme-light .st-preset-manager__status { color: var(--ot-ink-muted); }
+body.theme-workspace .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
 
 @media (max-width: 767px) {
     #settingsDialog {
@@ -2922,23 +2767,18 @@ body.theme-new-dark .st-prompt-editor__dynamic { color: var(--ot-ink-muted); }
     .st-preset-row__tokens { min-width: 28px; }
     .st-prompt-editor__grid { grid-template-columns: 1fr; }
 
-    body.theme-new-light #main-layout,
-    body.theme-new-dark #main-layout { background: var(--ot-bg) !important; }
-    body.theme-new-light #messagesContainer,
-    body.theme-new-dark #messagesContainer {
+    body.theme-workspace #main-layout { background: var(--ot-bg) !important; }
+    body.theme-workspace #messagesContainer {
         padding-left: 12px !important;
         padding-right: 12px !important;
     }
-    body.theme-new-light #messagesContainer .msg-wrapper,
-    body.theme-new-dark #messagesContainer .msg-wrapper {
+    body.theme-workspace #messagesContainer .msg-wrapper {
         max-width: 92% !important;
     }
-    body.theme-new-light #sidebar,
-    body.theme-new-dark #sidebar {
+    body.theme-workspace #sidebar {
         box-shadow: none !important;
     }
-    body.theme-new-light #sidebarBackdrop,
-    body.theme-new-dark #sidebarBackdrop {
+    body.theme-workspace #sidebarBackdrop {
         background: transparent !important;
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
@@ -3035,10 +2875,8 @@ body.theme-momotalk .continue-btn:hover {
 /* Storage badge: themed instead of fixed blue/amber inline colours. */
 [data-storage-backend] { background: rgba(59,130,246,0.15); color: #93c5fd; }
 [data-storage-backend="fallback"] { background: rgba(245,158,11,0.15); color: #fbbf24; }
-body.theme-new-light [data-storage-backend],
-body.theme-new-dark [data-storage-backend] { background: var(--ot-accent-soft) !important; color: var(--ot-ink-muted) !important; }
-body.theme-new-light [data-storage-backend="fallback"],
-body.theme-new-dark [data-storage-backend="fallback"] { color: var(--ot-brand-text) !important; }
+body.theme-workspace [data-storage-backend] { background: var(--ot-accent-soft) !important; color: var(--ot-ink-muted) !important; }
+body.theme-workspace [data-storage-backend="fallback"] { color: var(--ot-brand-text) !important; }
 
 /* ===== UI-08: settings footer, danger zone, phone layout ===== */
 #settingsFooter {
@@ -3335,15 +3173,14 @@ select.text-\[11px\] { font-size: 12px !important; }
 .ot-on-media.ot-on-media.ot-on-media { color: #fff !important; }
 
 /* UI-04: text colours the workspace themes did not remap. */
-body.theme-new-light .text-blue-300 { color: #2f5f8a !important; }
-body.theme-new-dark .text-blue-300 { color: #9cc3ea !important; }
-body.theme-new-light .text-4xl.text-amber-400,
-body.theme-new-dark .text-4xl.text-amber-400 { color: var(--ot-brand-text) !important; }
+body.theme-light .text-blue-300 { color: #2f5f8a !important; }
+body.theme-dark .text-blue-300 { color: #9cc3ea !important; }
+body.theme-workspace .text-4xl.text-amber-400 { color: var(--ot-brand-text) !important; }
 
 /* UI-04: classic theme contrast (classic has no body theme class). */
-body:not([class*="theme-new-"]) .bg-amber-500.text-white { color: #1c1917 !important; }
-body:not([class*="theme-new-"]) .text-zinc-500 { color: #9d9da7 !important; }
-body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
+body:not(.theme-workspace) .bg-amber-500.text-white { color: var(--ot-on-brand) !important; }
+body:not(.theme-workspace) .text-zinc-500 { color: #9d9da7 !important; }
+body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
 
 /* Backup reminder: follows theme tokens (classic falls back to its dark glass palette) and
    stays below modal overlays (z-index 100+), so it never covers a dialog's buttons. */
@@ -3397,7 +3234,7 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
 }
 </style>
 </head>
-<body class="shimmer-enabled theme-new-light">
+<body class="shimmer-enabled theme-workspace theme-light theme-new-light">
 <script>
 (function() {
     var key = 'opentavern-ui-theme';
@@ -3408,11 +3245,13 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
             theme = cached;
         }
     } catch (_) {}
-    document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk');
+    // UI-13: theme-workspace + theme-light/theme-dark carry the shared styles; the per-theme class
+    // carries that theme's tokens (momotalk keeps theme-new-light for card scripts that read it).
+    document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark');
     if (theme === 'momotalk') {
-        document.body.classList.add('theme-new-light', 'theme-momotalk');
+        document.body.classList.add('theme-workspace', 'theme-light', 'theme-new-light', 'theme-momotalk');
     } else if (theme === 'new-light' || theme === 'new-dark') {
-        document.body.classList.add('theme-' + theme);
+        document.body.classList.add('theme-workspace', theme === 'new-dark' ? 'theme-dark' : 'theme-light', 'theme-' + theme);
     }
 })();
 </script>
@@ -5582,7 +5421,7 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                 </div>
                 <!-- Tabs for switching My vs Public (not simultaneous) -->
                 <div id="libraryTabs" class="mt-3 flex gap-1 border-b border-white/10" role="tablist" aria-label="卡片库分类" data-i18n-aria-label="library_tabs_label">
-                    <button id="tabMy" type="button" role="tab" aria-selected="true" tabindex="0" class="tab-btn active px-4 py-2 text-sm font-medium border-b-2 border-amber-500 text-amber-400" data-tab="my" data-i18n="tab_my_cards">我的卡片</button>
+                    <button id="tabMy" type="button" role="tab" aria-selected="true" tabindex="0" class="tab-btn active px-4 py-2 text-sm font-medium border-b-2 border-brand text-brand-text" data-tab="my" data-i18n="tab_my_cards">我的卡片</button>
                     <button id="tabPublic" type="button" role="tab" aria-selected="false" tabindex="-1" class="tab-btn px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200" data-tab="public" data-i18n="tab_public">公共卡片库</button>
                     <button id="tabContributors" type="button" role="tab" aria-selected="false" tabindex="-1" class="tab-btn px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200" data-tab="contributors" data-i18n="tab_contributors">贡献者卡片</button>
                 </div>
@@ -10140,7 +9979,7 @@ if (gl) {
         }
 
         function startShaderAnimation() {
-            var themed = document.body && (document.body.classList.contains('theme-new-light') || document.body.classList.contains('theme-new-dark'));
+            var themed = document.body && document.body.classList.contains('theme-workspace');
             if (!shaderAnimationFrame && !window.__lowPowerMode && !themed) {
                 shaderAnimationFrame = requestAnimationFrame(renderShader);
             }
@@ -10167,7 +10006,7 @@ if (gl) {
 
         // 页面可见性变化时控制动画（低功耗时不恢复）
         document.addEventListener('visibilitychange', function() {
-            var themed = document.body && (document.body.classList.contains('theme-new-light') || document.body.classList.contains('theme-new-dark'));
+            var themed = document.body && document.body.classList.contains('theme-workspace');
             if (!document.hidden && !window.__lowPowerMode && !themed) {
                 startShaderAnimation();
             }
@@ -10193,7 +10032,7 @@ function applyPerformanceMode(enabled) {
     try {
         if (isLow) {
             if (typeof window.__pauseShader === 'function') window.__pauseShader();
-        } else if (!document.body || (!document.body.classList.contains('theme-new-light') && !document.body.classList.contains('theme-new-dark'))) {
+        } else if (!document.body || !document.body.classList.contains('theme-workspace')) {
             if (typeof window.__resumeShader === 'function') window.__resumeShader();
         }
     } catch (e) {
@@ -10229,12 +10068,12 @@ function applyUiTheme(theme) {
     var value = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(theme) : (theme || 'new-light');
     if (typeof cacheUiTheme === 'function') cacheUiTheme(value);
     if (!document.body) return;
-    document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk');
+    document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark');
     if (value === 'momotalk') {
-        document.body.classList.add('theme-new-light', 'theme-momotalk');
+        document.body.classList.add('theme-workspace', 'theme-light', 'theme-new-light', 'theme-momotalk');
         try { if (typeof window.__pauseShader === 'function') window.__pauseShader(); } catch (e) {}
     } else if (value !== 'classic') {
-        document.body.classList.add('theme-' + value);
+        document.body.classList.add('theme-workspace', value === 'new-dark' ? 'theme-dark' : 'theme-light', 'theme-' + value);
         try { if (typeof window.__pauseShader === 'function') window.__pauseShader(); } catch (e) {}
     } else if (!document.body.classList.contains('low-power')) {
         try { if (typeof window.__resumeShader === 'function') window.__resumeShader(); } catch (e) {}
@@ -30726,7 +30565,7 @@ function setActiveTab(tab) {
 
     [tabMy, tabPub, tabContributors].forEach(tabEl => {
         if (!tabEl) return;
-        tabEl.classList.remove('active', 'border-b-2', 'border-amber-500', 'text-amber-400');
+        tabEl.classList.remove('active', 'border-b-2', 'border-brand', 'text-brand-text');
         const selected = tabEl.getAttribute('data-tab') === tab;
         tabEl.setAttribute('aria-selected', selected ? 'true' : 'false');
         tabEl.tabIndex = selected ? 0 : -1;
@@ -30736,12 +30575,12 @@ function setActiveTab(tab) {
         if (myGrid) myGrid.classList.remove('hidden');
         if (pubSeriesGrid) pubSeriesGrid.classList.add('hidden');
         if (pubGrid) pubGrid.classList.add('hidden');
-        if (tabMy) tabMy.classList.add('active', 'border-b-2', 'border-amber-500', 'text-amber-400');
+        if (tabMy) tabMy.classList.add('active', 'border-b-2', 'border-brand', 'text-brand-text');
         closeAcademyFilterMenu();
     } else {
         if (myGrid) myGrid.classList.add('hidden');
         const activeTabEl = tab === 'contributors' ? tabContributors : tabPub;
-        if (activeTabEl) activeTabEl.classList.add('active', 'border-b-2', 'border-amber-500', 'text-amber-400');
+        if (activeTabEl) activeTabEl.classList.add('active', 'border-b-2', 'border-brand', 'text-brand-text');
         if (previousTab !== tab) {
             publicLibraryLevel = 'series';
             activePublicSeriesId = null;
@@ -35420,7 +35259,7 @@ function renderTokenBar() {
     dom.tokenMax.textContent = 'max ' + max + ' ' + t('msgs_label');
     var pct = Math.min(100, (msgCount / max) * 100);
     dom.tokenBar.style.width = pct + '%';
-    var themed = document.body && (document.body.classList.contains('theme-new-light') || document.body.classList.contains('theme-new-dark'));
+    var themed = document.body && document.body.classList.contains('theme-workspace');
     if (themed) {
         var brand = document.body.classList.contains('theme-momotalk') ? '#FB90A4' : '#D56C4E';
         try {

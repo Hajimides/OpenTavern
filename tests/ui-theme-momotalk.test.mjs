@@ -20,15 +20,16 @@ assert.match(
     source,
     /return \(theme === 'new-light' \|\| theme === 'new-dark' \|\| theme === 'classic' \|\| theme === 'momotalk'\) \? theme : 'new-light';/
 );
-assert.match(source, /document\.body\.classList\.remove\('theme-new-light', 'theme-new-dark', 'theme-momotalk'\)/);
-assert.match(source, /document\.body\.classList\.add\('theme-new-light', 'theme-momotalk'\)/);
+// UI-13: momotalk is a workspace + light theme; theme-new-light stays on it for card scripts.
+assert.match(source, /document\.body\.classList\.remove\('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark'\)/);
+assert.match(source, /document\.body\.classList\.add\('theme-workspace', 'theme-light', 'theme-new-light', 'theme-momotalk'\)/);
 assert.match(source, /classList\.contains\('theme-momotalk'\) \? '#FB90A4' : '#D56C4E'/);
 assert.match(source, /body\.theme-momotalk \.msg-user \.msg-bubble/);
 assert.match(source, /body\.theme-new-light \{\s*[\s\S]*?--ot-brand:\s*#D56C4E;/);
 assert.match(source, /\.composer-plus-menu-item \{[^}]*color:\s*var\(--ot-ink/);
-assert.match(source, /body\.theme-new-light \.composer-plus-menu-item/);
+assert.match(source, /body\.theme-workspace \.composer-plus-menu-item/);
 assert.match(source, /\.world-book-move-btn \{[\s\S]*?color:\s*var\(--ot-ink-muted/);
-assert.match(source, /body\.theme-new-light \.world-book-move-btn/);
+assert.match(source, /body\.theme-workspace \.world-book-move-btn/);
 
 assert.doesNotMatch(source, /--ot-banner:/, 'First palette version must not introduce a banner token');
 assert.doesNotMatch(source, /id="libraryTopBar"/);
