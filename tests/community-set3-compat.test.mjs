@@ -203,6 +203,7 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'resolveDeclarativeTemplateLocals',
     'parseDeclarativeTemplateSubset',
     'extractFirstJsonArrayText',
+    'parseMvuJsonPatchOperationsWithDiagnostics',
     'parseMvuJsonPatchOperations',
     'collectMvuUpdateBlocks',
     'analyzeCharacterCardCompatibility'

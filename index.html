@@ -461,6 +461,7 @@ body.has-custom-background #backgroundImportBtn {
 .msg-actions { display: flex; gap: 4px; margin-top: 6px; opacity: 0; transition: opacity 0.2s ease; }
 .msg-swipe-controls { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; }
 .msg-swipe-count { min-width: 2.5em; text-align: center; font-size: 10px; color: rgb(161 161 170); }
+.msg-swipe-note { margin-left: 4px; font-size: 10px; color: rgb(251 191 36); white-space: nowrap; }
 .char-greeting-row { display: flex; align-items: flex-start; gap: 8px; }
 .char-greeting-row textarea { flex: 1; min-height: 4.5rem; }
 .char-greeting-row__del { flex-shrink: 0; width: 28px; height: 28px; margin-top: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04); color: #a1a1aa; }
@@ -6772,6 +6773,8 @@ var i18n = {
         reply_history_current: '当前使用',
         reply_history_use: '使用此版本',
         reply_history_empty: '暂无历史回复记录',
+        greeting_mvu_manual_other_swipe: '手动变量修改属于第 {n} 条开场白，当前开场白使用自身初值；切回第 {n} 条后恢复。',
+        greeting_mvu_manual_other_swipe_short: '手动变量属开场白 {n}',
         reply_history_user_input: '用户输入',
         reply_history_legacy_current: '旧回复 · 归于当前输入',
         import_title: '导入角色卡',
@@ -7692,6 +7695,8 @@ var i18n = {
         reply_history_current: '目前使用',
         reply_history_use: '使用此版本',
         reply_history_empty: '暫無歷史回覆記錄',
+        greeting_mvu_manual_other_swipe: '手動變數修改屬於第 {n} 條開場白，目前開場白使用自身初值；切回第 {n} 條後恢復。',
+        greeting_mvu_manual_other_swipe_short: '手動變數屬開場白 {n}',
         reply_history_user_input: '用戶輸入',
         reply_history_legacy_current: '舊回覆 · 歸於目前輸入',
         import_title: '匯入角色卡',
@@ -8565,6 +8570,8 @@ var i18n = {
         reply_history_current: 'Currently used',
         reply_history_use: 'Use this version',
         reply_history_empty: 'No reply history yet',
+        greeting_mvu_manual_other_swipe: 'Manual variable edits belong to greeting {n}; this greeting uses its own initial values. Switch back to greeting {n} to restore them.',
+        greeting_mvu_manual_other_swipe_short: 'Manual vars: greeting {n}',
         reply_history_user_input: 'User input',
         reply_history_legacy_current: 'Legacy replies · current input',
         import_title: 'Import Character Card',
@@ -15446,6 +15453,9 @@ function switchGreetingSwipe(actualIdx, delta) {
     var conv = getActiveConv();
     var msg = conv && conv.messages[actualIdx];
     if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.swipes) || msg.swipes.length < 2) return;
+    if (msg.mvuManualData && !Number.isInteger(msg.mvuManualSwipeId)) {
+        msg.mvuManualSwipeId = getActiveMvuSwipeIndex(msg);
+    }
     var next = (Number(msg.swipe_id) || 0) + delta;
     next = (next + msg.swipes.length) % msg.swipes.length;
     msg.swipe_id = next;
@@ -15466,10 +15476,17 @@ function switchGreetingSwipe(actualIdx, delta) {
 function renderGreetingSwipeControls(msg, actualIdx) {
     if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.swipes) || msg.swipes.length < 2) return '';
     var current = Math.min(msg.swipes.length, Math.max(0, Number(msg.swipe_id) || 0)) + 1;
+    var manualNote = '';
+    if (msg.mvuManualData && Number.isInteger(msg.mvuManualSwipeId) && msg.mvuManualSwipeId !== getActiveMvuSwipeIndex(msg)) {
+        var owner = String(msg.mvuManualSwipeId + 1);
+        manualNote = '<span class="msg-swipe-note" title="' + escapeHtml(t('greeting_mvu_manual_other_swipe').replace('{n}', owner)) + '">' +
+            escapeHtml(t('greeting_mvu_manual_other_swipe_short').replace('{n}', owner)) + '</span>';
+    }
     return '<span class="msg-swipe-controls" aria-label="Greeting swipe">' +
         '<button class="msg-action-btn" data-action="greeting-prev" data-msg-idx="' + actualIdx + '" title="Previous greeting" aria-label="Previous greeting">&#8249;</button>' +
         '<span class="msg-swipe-count">' + current + ' / ' + msg.swipes.length + '</span>' +
         '<button class="msg-action-btn" data-action="greeting-next" data-msg-idx="' + actualIdx + '" title="Next greeting" aria-label="Next greeting">&#8250;</button>' +
+        manualNote +
         '</span>';
 }
 function renderResponseHistoryButton(conv, msg, actualIdx) {
@@ -18709,7 +18726,7 @@ function extractFirstJsonArrayText(text) {
     return '';
 }
 
-function parseMvuJsonPatchOperations(text) {
+function parseMvuJsonPatchOperationsWithDiagnostics(text) {
     var source = String(text || '').trim();
     var parsed = parseMvuStructuredText(source);
     if (!Array.isArray(parsed) && !(isPlainObject(parsed) && (Array.isArray(parsed.patches) || Array.isArray(parsed.jsonpatch)))) {
@@ -18720,21 +18737,35 @@ function parseMvuJsonPatchOperations(text) {
         ? parsed
         : (isPlainObject(parsed) && Array.isArray(parsed.patches) ? parsed.patches
             : (isPlainObject(parsed) && Array.isArray(parsed.jsonpatch) ? parsed.jsonpatch : []));
-    return operations.slice(0, 256).filter(function(operation) {
-        if (!isPlainObject(operation)) return false;
+    var result = { operations: [], sourceIndexes: [], errors: [] };
+    operations.slice(0, 256).forEach(function(operation, index) {
+        // Arrays found inside _.set text are not patches; only objects carrying `op` are reported.
+        if (!isPlainObject(operation) || typeof operation.op === 'undefined') return;
         var op = String(operation.op || '').toLowerCase();
-        if (!/^(?:add|replace|remove|copy|move|test|delta|insert)$/.test(op)) return false;
-        if (op === 'move') return typeof operation.path === 'string' || typeof operation.to === 'string';
-        return typeof operation.path === 'string';
-    }).map(function(operation) {
+        if (!/^(?:add|replace|remove|copy|move|test|delta|insert)$/.test(op)) {
+            result.errors.push({ index: index, reason: 'unsupported op', operation: cloneJsonData(operation) });
+            return;
+        }
+        var hasPath = op === 'move'
+            ? typeof operation.path === 'string' || typeof operation.to === 'string'
+            : typeof operation.path === 'string';
+        if (!hasPath) {
+            result.errors.push({ index: index, reason: 'invalid path', operation: cloneJsonData(operation) });
+            return;
+        }
         var mapped = cloneJsonData(operation);
-        var op = String(mapped.op || '').toLowerCase();
         mapped.op = op === 'insert' ? 'add' : op;
         if (mapped.op === 'move' && (mapped.path == null || mapped.path === '') && typeof mapped.to === 'string') {
             mapped.path = mapped.to;
         }
-        return mapped;
+        result.operations.push(mapped);
+        result.sourceIndexes.push(index);
     });
+    return result;
+}
+
+function parseMvuJsonPatchOperations(text) {
+    return parseMvuJsonPatchOperationsWithDiagnostics(text).operations;
 }
 
 function parseJsonPointer(pointer) {
@@ -18820,9 +18851,16 @@ function addJsonPointerValue(root, parts, value, replaceOnly) {
     return true;
 }
 
-function applyMvuJsonPatchOperations(data, operations) {
+// Mirrors MagVarUpdate isValueWithDescription as applied by its set command
+// (pinned upstream b13b43bac24d585f2b523c12e423bb803fa9dd7c): exactly [value, 'description'].
+function isMvuValueWithDescription(value) {
+    return Array.isArray(value) && value.length === 2 && typeof value[1] === 'string' && !Array.isArray(value[0]);
+}
+
+function applyMvuJsonPatchOperations(data, operations, sourceIndexes) {
     var commands = [], errors = [];
-    (Array.isArray(operations) ? operations : []).slice(0, 256).forEach(function(operation, index) {
+    (Array.isArray(operations) ? operations : []).slice(0, 256).forEach(function(operation, position) {
+        var index = Array.isArray(sourceIndexes) && Number.isInteger(sourceIndexes[position]) ? sourceIndexes[position] : position;
         var op = String(operation.op || '').toLowerCase();
         var path = parseJsonPointer(operation.path);
         if (!path || path.length === 0) {
@@ -18835,7 +18873,7 @@ function applyMvuJsonPatchOperations(data, operations) {
         }
         var candidate = cloneJsonData(data);
         var ok = false;
-        var previousValue;
+        var previousValue, appliedDelta;
         if (op === 'add') ok = addJsonPointerValue(candidate, path, operation.value, false);
         else if (op === 'replace') ok = addJsonPointerValue(candidate, path, operation.value, true);
         else if (op === 'delta') {
@@ -18843,13 +18881,14 @@ function applyMvuJsonPatchOperations(data, operations) {
             if (existing.found) {
                 var current = existing.value;
                 var description;
-                if (Array.isArray(current) && current.length > 1 && typeof current[0] === 'number') {
+                if (isMvuValueWithDescription(current)) {
                     description = current[1];
                     current = current[0];
                 }
                 var delta = Number(operation.value);
                 if (typeof current === 'number' && Number.isFinite(current) && Number.isFinite(delta)) {
                     previousValue = current;
+                    appliedDelta = delta;
                     var next = current + delta;
                     ok = addJsonPointerValue(candidate, path, description !== undefined ? [next, description] : next, true);
                     operation = Object.assign({}, operation, { value: next });
@@ -18874,14 +18913,16 @@ function applyMvuJsonPatchOperations(data, operations) {
         }
         if (ok) {
             data = candidate;
-            commands.push({
+            var applied = {
                 type: 'json-patch',
                 op: op,
                 path: operation.path,
                 from: operation.from,
                 previous: previousValue,
                 value: typeof operation.value === 'undefined' ? undefined : cloneJsonData(operation.value)
-            });
+            };
+            if (op === 'delta') applied.delta = appliedDelta;
+            commands.push(applied);
         }
         else errors.push({ index: index, reason: 'operation rejected', operation: cloneJsonData(operation) });
     });
@@ -18944,7 +18985,7 @@ function setMvuPathValue(root, path, value) {
 }
 
 function isMvuTypeCompatible(currentValue, nextValue) {
-    var current = Array.isArray(currentValue) && currentValue.length > 1 ? currentValue[0] : currentValue;
+    var current = isMvuValueWithDescription(currentValue) ? currentValue[0] : currentValue;
     if (current == null || nextValue == null) return true;
     if (Array.isArray(current)) return Array.isArray(nextValue);
     if (isPlainObject(current)) return isPlainObject(nextValue);
@@ -18959,14 +19000,14 @@ function mvuJsonPatchUsesEnvelopePaths(operations) {
     });
 }
 
-function applyMvuJsonPatchToMvuData(data, operations) {
+function applyMvuJsonPatchToMvuData(data, operations, sourceIndexes) {
     data = normalizeMvuData(data);
     operations = Array.isArray(operations) ? operations : [];
     if (!operations.length) return { data: data, commands: [], errors: [] };
     var useEnvelope = mvuJsonPatchUsesEnvelopePaths(operations);
     var result = useEnvelope
-        ? applyMvuJsonPatchOperations(data, operations)
-        : applyMvuJsonPatchOperations(data.stat_data, operations);
+        ? applyMvuJsonPatchOperations(data, operations, sourceIndexes)
+        : applyMvuJsonPatchOperations(data.stat_data, operations, sourceIndexes);
     if (useEnvelope) data = normalizeMvuData(result.data);
     else data.stat_data = result.data;
     (result.commands || []).forEach(function(command) {
@@ -18996,17 +19037,20 @@ function applyMvuContent(baseData, content) {
     });
     var commands = [], patchErrors = [];
     collectMvuUpdateBlocks(content).forEach(function(block) {
-        var patchResult = applyMvuJsonPatchToMvuData(data, parseMvuJsonPatchOperations(block.content));
+        var parsedPatch = parseMvuJsonPatchOperationsWithDiagnostics(block.content);
+        var patchResult = applyMvuJsonPatchToMvuData(data, parsedPatch.operations, parsedPatch.sourceIndexes);
         data = patchResult.data;
         commands = commands.concat(patchResult.commands);
-        patchErrors = patchErrors.concat(patchResult.errors);
+        patchErrors = patchErrors.concat(parsedPatch.errors.concat(patchResult.errors).sort(function(a, b) {
+            return a.index - b.index;
+        }));
         if (block.type !== 'updatevariable' && block.type !== 'jsonpatch') return;
         parseMvuSetCommands(block.content).forEach(function(command) {
         var path = parseMvuPath(command.path);
         if (!path.length) return;
         var existing = getMvuPathValue(data.stat_data, path);
         if (!isMvuTypeCompatible(existing, command.newValue)) return;
-        var stored = Array.isArray(existing) && existing.length > 1 && typeof path[path.length - 1] !== 'number'
+        var stored = isMvuValueWithDescription(existing) && typeof path[path.length - 1] !== 'number'
             ? [cloneJsonData(command.newValue), existing[1]]
             : command.newValue;
         setMvuPathValue(data.stat_data, path, stored);
@@ -19037,10 +19081,35 @@ function emitMvuUpdateEvents(commands, data, meta) {
     emit('mag_variable_update_ended', detail);
 }
 
-function emitMvuEventsForContent(conv, msg, content) {
-    var commands = collectMvuUpdateCommands(content);
-    if (commands.length || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(String(content || ''))) {
-        emitMvuUpdateEvents(commands, getMvuDataForMessage(conv, msg && msg.id), {
+// Event payloads keep the parsed-command shape; delta reports the requested amount.
+function toMvuEventCommand(command) {
+    if (!command || command.type !== 'json-patch') return cloneJsonData(command);
+    var value = command.op === 'delta' ? command.delta : command.value;
+    return {
+        type: 'json-patch',
+        op: command.op,
+        path: command.path,
+        from: command.from,
+        value: typeof value === 'undefined' ? undefined : cloneJsonData(value)
+    };
+}
+
+function emitMvuEventsForContent(conv, msg, content, options) {
+    if (!conv) return;
+    ensureMvuConversation(conv);
+    if (!conv.mvu) return;
+    var opts = options || {};
+    var text = String(content || '');
+    var previousText = typeof opts.previousContent === 'string' && text.indexOf(opts.previousContent) === 0
+        ? opts.previousContent
+        : '';
+    var base = opts.baseData
+        ? normalizeMvuData(opts.baseData)
+        : calculateMvuSnapshotAt(conv, (conv.messages || []).indexOf(msg) - 1);
+    var commands = applyMvuContent(base, text).commands;
+    if (previousText) commands = commands.slice(applyMvuContent(base, previousText).commands.length);
+    if (commands.length || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(text.slice(previousText.length))) {
+        emitMvuUpdateEvents(commands.map(toMvuEventCommand), getMvuDataForMessage(conv, msg && msg.id), {
             messageId: msg && msg.id ? msg.id : null
         });
     }
@@ -19330,6 +19399,23 @@ function getActiveMvuMessageContent(msg) {
     return msg.content;
 }
 
+// Manual data on a message with swipes belongs to the swipe it was written on.
+// Untagged legacy data applies until the first swipe switch assigns an owner.
+function getActiveMvuManualData(msg) {
+    if (!msg || !msg.mvuManualData) return null;
+    if (Array.isArray(msg.swipes) && msg.swipes.length && Number.isInteger(msg.mvuManualSwipeId) &&
+        msg.mvuManualSwipeId !== getActiveMvuSwipeIndex(msg)) {
+        return null;
+    }
+    return msg.mvuManualData;
+}
+
+function getActiveMvuSwipeIndex(msg) {
+    if (!msg || !Array.isArray(msg.swipes) || !msg.swipes.length) return null;
+    var index = Number(msg.swipe_id);
+    return Number.isInteger(index) && index >= 0 && index < msg.swipes.length ? index : 0;
+}
+
 function calculateMvuSnapshotAt(conv, targetIndex) {
     if (!conv || !conv.mvu || !Array.isArray(conv.messages) || targetIndex < 0) {
         return normalizeMvuData(conv && conv.mvu ? conv.mvu.initial : null);
@@ -19353,7 +19439,8 @@ function calculateMvuSnapshotAt(conv, targetIndex) {
         if (msg.role === 'assistant') {
             current = applyMvuContent(current, getActiveMvuMessageContent(msg)).data;
         }
-        if (msg.mvuManualData) current = normalizeMvuData(msg.mvuManualData);
+        var manualData = getActiveMvuManualData(msg);
+        if (manualData) current = normalizeMvuData(manualData);
         if ((i + 1) % MVU_CHECKPOINT_INTERVAL === 0) {
             runtime.checkpoints.set(i, cloneJsonData(current));
         }
@@ -19370,7 +19457,8 @@ function updateMvuForAppendedMessage(conv, msg) {
     if (!conv || !conv.mvu || !msg) return null;
     let current = normalizeMvuData(conv.mvu.current || conv.mvu.initial);
     if (msg.role === 'assistant') current = applyMvuContent(current, getActiveMvuMessageContent(msg)).data;
-    if (msg.mvuManualData) current = normalizeMvuData(msg.mvuManualData);
+    var manualData = getActiveMvuManualData(msg);
+    if (manualData) current = normalizeMvuData(manualData);
     conv.mvu.current = cloneJsonData(current);
     invalidateMvuRuntime(conv);
     const runtime = getMvuRuntimeState(conv);
@@ -19445,22 +19533,27 @@ function getMvuDataForMessage(conv, messageRef) {
 }
 
 function replaceMvuDataForMessage(conv, messageRef, value) {
-    if (!conv || !isPlainObject(value)) return false;
+    if (!conv || messageRef == null || messageRef === '' || !isPlainObject(value)) return false;
     var serialized;
     try { serialized = JSON.stringify(value); } catch (_) { return false; }
     if (serialized.length > MVU_MAX_DATA_BYTES) return false;
+    var messages = Array.isArray(conv.messages) ? conv.messages : [];
+    var msg = null;
+    if (typeof messageRef === 'number') msg = messages[messageRef] || null;
+    else msg = messages.find(function(item, index) {
+        return item && ((item.id != null && item.id === messageRef) || String(index) === String(messageRef));
+    }) || null;
+    if (!msg) return false;
     ensureMvuConversation(conv);
     var data = normalizeMvuData(value);
-    var msg = null;
-    if (typeof messageRef === 'number') msg = conv.messages[messageRef];
-    else msg = conv.messages.find(function(item, index) { return item && (item.id === messageRef || String(index) === String(messageRef)); });
-    if (msg) {
-        msg.mvuManualData = cloneJsonData(data);
-    }
+    msg.mvuManualData = cloneJsonData(data);
+    var swipeIndex = getActiveMvuSwipeIndex(msg);
+    if (swipeIndex === null) delete msg.mvuManualSwipeId;
+    else msg.mvuManualSwipeId = swipeIndex;
     if (conv.mvu) rebuildMvuSnapshots(conv);
     conv.updated = Date.now();
     persistState();
-    emitMvuUpdateEvents([], data, { messageId: msg && msg.id ? msg.id : null, manual: true });
+    emitMvuUpdateEvents([], data, { messageId: msg.id != null ? msg.id : null, manual: true });
     return true;
 }
 
@@ -25707,9 +25800,10 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     conv.messages.push(pushObj);
     if (conv.mvu || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(fullContent)) {
         const alreadyInitialized = !!conv.mvu;
+        const mvuBase = alreadyInitialized ? normalizeMvuData(conv.mvu.current || conv.mvu.initial) : null;
         initializeMvuConversation(conv, false);
         if (alreadyInitialized) updateMvuForAppendedMessage(conv, pushObj);
-        emitMvuEventsForContent(conv, pushObj, fullContent);
+        emitMvuEventsForContent(conv, pushObj, fullContent, mvuBase ? { baseData: mvuBase } : null);
     }
     if (pending) {
         pushObj.responseVersions = Array.isArray(pending.responseVersions) ? cloneJsonData(pending.responseVersions) : [];
@@ -37297,7 +37391,19 @@ function handleFrontendRpc(event, entry, data) {
             if (!Array.isArray(patchOps)) throw new Error('Mvu.patch expects an array of operations');
             var patchCurrent = getFrontendRpcVariableData(entry);
             var patchResult = applyMvuJsonPatchToMvuData(patchCurrent, patchOps);
-            result = replaceFrontendCurrentMessageVariables(entry, patchResult.data || patchCurrent);
+            var patchErrors = (patchResult.errors || []).map(function(error) {
+                return { index: error.index, reason: error.reason };
+            });
+            var patchChanged = (patchResult.commands || []).some(function(command) { return command.op !== 'test'; });
+            if (!patchChanged) {
+                if (patchErrors.length) throw new Error('Mvu.patch rejected all operations: ' + JSON.stringify(patchErrors));
+                result = true;
+                break;
+            }
+            replaceFrontendCurrentMessageVariables(entry, patchResult.data);
+            result = patchErrors.length
+                ? { applied: patchResult.commands.length, errors: patchErrors }
+                : true;
             break;
         }
         case 'substituteMacros': result = substituteFrontendMacros(data.args && data.args[0] || '', entry); break;
@@ -38331,7 +38437,7 @@ function continueMessage(actualIdx) {
                 var contUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
                 if (contUsage) msg.usage = contUsage;
                 if (conv.mvu) rebuildMvuSnapshots(conv);
-                emitMvuEventsForContent(conv, msg, continued);
+                emitMvuEventsForContent(conv, msg, continued, { previousContent: prefix });
                 syncActiveResponseVersion(conv, msg);
                 attachStreamGeneration(msg, streamSnap && streamSnap.generationId);
                 conv.updated = Date.now();
