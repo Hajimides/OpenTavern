@@ -67,7 +67,7 @@ try {
 
     await page.evaluate(() => document.getElementById('settingsCloseBtn').click());
     await page.waitForTimeout(300);
-    assert.match(await closeDialog(), /恢复的备份替换|backup just restored/, 'closing tells the user the form was out of date');
+    assert.match(await closeDialog(), /被备份恢复更改|backup restore changed the settings/, 'closing tells the user the form was out of date');
     await openSettings();
     const after = await page.locator('#modelName').inputValue();
     assert.notEqual(before, 'restored-model-xyz');

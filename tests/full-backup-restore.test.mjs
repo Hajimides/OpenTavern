@@ -722,12 +722,29 @@ async function settle() {
     assert.equal(stamp(declined), 0, 'settings not restored');
     const failed = makeRuntime({ state: localState(), confirms: [true, false], saved: false });
     await failed.restoreFullBackup(data());
-    assert.equal(stamp(failed), 0, 'settings not saved');
+    assert.equal(stamp(failed), 2, 'applied, then put back: a form filled in between is out of date too');
     const restored = makeRuntime({ state: localState(), confirms: [true, false] });
     restored.dom = { stPromptEditor: { classList: { contains: () => false } } };
     await restored.restoreFullBackup(data());
     assert.equal(restored.reloads, 0, 'kept for the open editor');
     assert.equal(stamp(restored), 1, 'settings restored and saved');
+
+    // Audit round 7 P1: the form is out of date as soon as the restored settings are in memory,
+    // not only once their save returns. A settings panel closed while that save is running must
+    // not copy its older form back (closeSettings compares the stamp it was filled with).
+    for (const restoreSaves of [true, false]) {
+        const saves = deferredSaves();
+        const pending = makeRuntime({ state: localState(), confirms: [true, false], saved: saves.next });
+        const formStamp = stamp(pending);
+        const restoring = pending.restoreFullBackup(data());
+        await settle();
+        assert.equal(saves.pending.length, 1, 'the restore save is running');
+        assert.equal(pending.state.settings.uiTheme, 'classic', 'the restored settings are already in memory');
+        assert.notEqual(stamp(pending), formStamp, 'a form filled before is already out of date');
+        saves.pending[0](restoreSaves);
+        await restoring;
+        assert.notEqual(stamp(pending), formStamp);
+    }
 
     const openSource = source.slice(source.indexOf('    function openSettings() {'), source.indexOf('    function closeSettings() {'));
     assert.match(openSource, /^    function openSettings\(\) \{\s*settingsFormStamp = _settingsReplacedStamp;/);
