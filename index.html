@@ -3146,6 +3146,51 @@ select.text-\[11px\] { font-size: 12px !important; }
     line-height: 1.3;
 }
 
+/* ===== UI-10: card library and card detail ===== */
+.ot-library-action-tile { color: inherit; font: inherit; }
+@media (max-width: 639px) {
+    /* Phones: the two action tiles become a compact row so the user's own cards are on screen. */
+    #myCardsGrid .ot-library-action-tile {
+        aspect-ratio: auto !important;
+        min-height: 64px;
+        flex-direction: row !important;
+        justify-content: flex-start !important;
+        gap: 10px;
+        padding: 10px 12px !important;
+        text-align: left !important;
+    }
+    #myCardsGrid .ot-library-action-icon { margin: 0 !important; font-size: 24px; line-height: 1; }
+    #myCardsGrid .ot-library-action-icon svg { width: 22px; height: 22px; }
+}
+.ot-cover { background: linear-gradient(100deg, rgba(128,128,128,0.10) 30%, rgba(128,128,128,0.22) 50%, rgba(128,128,128,0.10) 70%) !important; background-size: 200% 100% !important; animation: otCoverShimmer 1.4s ease-in-out infinite; }
+.ot-cover img { opacity: 0; transition: opacity 0.25s ease; }
+.ot-cover.ot-cover-loaded { animation: none; background: transparent !important; }
+.ot-cover.ot-cover-loaded img { opacity: 1; }
+@keyframes otCoverShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .ot-cover { animation: none; } .ot-cover img { transition: none; } }
+.public-breadcrumb-root { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.public-breadcrumb-root::before { content: '← '; text-decoration: none; }
+.public-detail-panel { max-height: min(92dvh, 760px); }
+.public-detail-hero { position: relative; flex-shrink: 0; height: 180px; overflow: hidden; background: rgba(128,128,128,0.15); }
+.public-detail-hero img,
+.public-detail-hero #publicDetailCoverFallback { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+.public-detail-hero #publicDetailCoverFallback { display: flex; align-items: center; justify-content: center; font-size: 48px; font-weight: 700; color: #fff; }
+.public-detail-hero [hidden] { display: none !important; }
+.public-detail-close {
+    position: absolute; top: 10px; right: 10px;
+    width: 36px; height: 36px; border-radius: 999px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; line-height: 1; color: #fff;
+    background: rgba(0,0,0,0.5);
+}
+.public-detail-body { padding: 16px 20px 8px; overflow-y: auto; min-height: 0; }
+.public-detail-footer { flex-shrink: 0; padding: 12px 20px 18px; }
+.public-detail-features { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.public-detail-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--ot-accent-soft, rgba(255,255,255,0.08)); color: var(--ot-ink, #e4e4e7); }
+.public-detail-chip.is-muted { color: var(--ot-ink-muted, #a1a1aa); }
+.public-detail-chip.is-warn { background: rgba(245,158,11,0.16); color: var(--ot-brand-text, #fbbf24); }
+.public-detail-greeting { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ot-ink-muted, #d4d4d8); }
+
 /* ===== UI-06: actions reachable without hover, touch-sized targets =====
    Actions that appear on hover also appear while a control inside has keyboard focus, and are
    always shown when the device cannot hover (phones, tablets of any width). */
@@ -5447,7 +5492,7 @@ body:not([class*="theme-new-"]) .text-zinc-600 { color: #8f8f99 !important; }
                     </div>
                 </div>
                 <div id="publicSeriesBreadcrumb" class="hidden mt-2 text-xs text-zinc-400 px-0.5">
-                    <span id="publicSeriesBreadcrumbRoot" data-i18n="tab_public">公共卡片库</span>
+                    <button type="button" id="publicSeriesBreadcrumbRoot" class="public-breadcrumb-root" data-i18n="tab_public">公共卡片库</button>
                     <span class="mx-1 opacity-50">/</span>
                     <span id="publicSeriesBreadcrumbName" class="text-zinc-200 font-medium"></span>
                 </div>
@@ -7732,7 +7777,21 @@ var i18n = {
         settings_reading_width_wide: '宽（约 60 字）',
         settings_reading_width_full: '铺满',
         settings_chat_font_size: '正文字号',
-        settings_chat_font_size_default: '默认'
+        settings_chat_font_size_default: '默认',
+        // UI-10: card library and card detail
+        library_new_character: '新建角色',
+        library_new_character_hint: '手动创建',
+        library_import_character: '导入角色卡',
+        library_import_character_hint: '从文件',
+        card_detail_loading: '正在读取卡片信息…',
+        card_detail_info_unavailable: '暂时无法读取卡片详情',
+        card_detail_world_book: '世界书 {n} 条',
+        card_detail_regex: '正则 {n} 条',
+        card_detail_alternates: '备用开场白 {n} 条',
+        card_detail_scripts: '含前端脚本（需按卡授权才会运行）',
+        card_detail_remote: '会请求外部网站',
+        card_detail_plain: '纯文本角色卡',
+        card_detail_greeting: '开场白预览'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -8666,6 +8725,20 @@ var i18n = {
         settings_reading_width_full: '鋪滿',
         settings_chat_font_size: '正文字號',
         settings_chat_font_size_default: '預設',
+        // UI-10: card library and card detail
+        library_new_character: '新建角色',
+        library_new_character_hint: '手動建立',
+        library_import_character: '匯入角色卡',
+        library_import_character_hint: '從檔案',
+        card_detail_loading: '正在讀取卡片資訊…',
+        card_detail_info_unavailable: '暫時無法讀取卡片詳情',
+        card_detail_world_book: '世界書 {n} 條',
+        card_detail_regex: '正則 {n} 條',
+        card_detail_alternates: '備用開場白 {n} 條',
+        card_detail_scripts: '含前端腳本（需按卡授權才會執行）',
+        card_detail_remote: '會請求外部網站',
+        card_detail_plain: '純文字角色卡',
+        card_detail_greeting: '開場白預覽',
         // Previously missing in zh-TW (fell back to English)
         new_chat_picker_title: '選擇角色卡開始新對話',
         new_chat_no_character: '不使用角色卡（空白對話）',
@@ -9645,7 +9718,21 @@ var i18n = {
         settings_reading_width_wide: 'Wide (~60 characters)',
         settings_reading_width_full: 'Full width',
         settings_chat_font_size: 'Message text size',
-        settings_chat_font_size_default: 'Default'
+        settings_chat_font_size_default: 'Default',
+        // UI-10: card library and card detail
+        library_new_character: 'New character',
+        library_new_character_hint: 'Create by hand',
+        library_import_character: 'Import card',
+        library_import_character_hint: 'From a file',
+        card_detail_loading: 'Reading card details…',
+        card_detail_info_unavailable: 'Card details are unavailable right now',
+        card_detail_world_book: 'World book: {n} entries',
+        card_detail_regex: 'Regex: {n} scripts',
+        card_detail_alternates: '{n} alternate greetings',
+        card_detail_scripts: 'Has front-end scripts (run only if you allow them per card)',
+        card_detail_remote: 'Contacts external sites',
+        card_detail_plain: 'Text-only card',
+        card_detail_greeting: 'Opening message'
     }
 };
 
@@ -16902,6 +16989,8 @@ function setLanguage(lang) {
     appStore.notify('settings');
     requestFullRender();
     if (typeof updateSidebarCloseButton === 'function') updateSidebarCloseButton();
+    // Library tiles and card labels are built from t() at render time.
+    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
 }
 
 // ==================== Character Import ====================
@@ -30497,10 +30586,8 @@ function updatePublicLibraryChrome() {
     const inSeries = isCatalog && publicLibraryLevel === 'cards' && !!activePublicSeriesId;
     const series = inSeries ? getPublicSeriesById(activePublicSeriesId) : null;
 
-    if (backBtn) {
-        if (inSeries) backBtn.classList.remove('hidden');
-        else backBtn.classList.add('hidden');
-    }
+    // UI-10: the breadcrumb root leads back; the separate back button stays hidden.
+    if (backBtn) backBtn.classList.add('hidden');
     if (breadcrumb) {
         if (inSeries) breadcrumb.classList.remove('hidden');
         else breadcrumb.classList.add('hidden');
@@ -30581,6 +30668,10 @@ function openPublicSeries(seriesId) {
     updatePublicLibraryChrome();
 }
 
+document.addEventListener('click', function(e) {
+    if (e.target && e.target.closest && e.target.closest('#publicSeriesBreadcrumbRoot')) backToPublicSeriesList();
+});
+
 function backToPublicSeriesList() {
     publicLibraryLevel = 'series';
     activePublicSeriesId = null;
@@ -30634,6 +30725,33 @@ function triggerCardImageUpload(char) {
     input.click();
 }
 
+// Library cards are clickable <div>s with inner buttons (delete, cover), so they cannot be
+// <button>s themselves; give them button semantics and Enter/Space activation instead.
+function makeLibraryCardActivatable(el) {
+    if (!el || el._otActivatable) return;
+    el._otActivatable = true;
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    var nameEl = el.querySelector('.ot-name-clamp, .text-sm.font-medium, .font-semibold');
+    if (nameEl && nameEl.textContent.trim()) el.setAttribute('aria-label', nameEl.textContent.trim());
+    el.addEventListener('keydown', function(e) {
+        if (e.target !== el) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            el.click();
+        }
+    });
+}
+
+// Cover images fade in over a placeholder instead of leaving black blocks while they load.
+function markCoverLoaded(preview, img) {
+    if (!preview || !img) return;
+    preview.classList.add('ot-cover');
+    var done = function() { preview.classList.add('ot-cover-loaded'); };
+    if (img.complete && img.naturalWidth) done();
+    else img.addEventListener('load', done, { once: true });
+}
+
 function renderMyCards() {
     const grid = document.getElementById('myCardsGrid');
     if (!grid) return;
@@ -30641,12 +30759,15 @@ function renderMyCards() {
 
     // Special action cards placed at the front (as requested)
     // "Create New" tile
-    const createCard = document.createElement('div');
-    createCard.className = 'glass rounded-2xl overflow-hidden cursor-pointer hover:bg-white/5 transition-all border border-dashed border-amber-500/50 flex flex-col items-center justify-center text-center p-4 aspect-[3/4]';
+    const createCard = document.createElement('button');
+    createCard.type = 'button';
+    createCard.className = 'ot-library-action-tile glass rounded-2xl overflow-hidden cursor-pointer hover:bg-white/5 transition-all border border-dashed border-amber-500/50 flex flex-col items-center justify-center text-center p-4 aspect-[3/4]';
     createCard.innerHTML = `
-        <div class="text-4xl mb-2 text-amber-400">＋</div>
-        <div class="text-sm font-medium">新建角色</div>
-        <div class="text-[10px] text-zinc-400 mt-1">手动创建</div>
+        <span class="ot-library-action-icon text-4xl mb-2 text-amber-400" aria-hidden="true">＋</span>
+        <span class="ot-library-action-text">
+            <span class="block text-sm font-medium">${escapeHtml(t('library_new_character'))}</span>
+            <span class="block text-[10px] text-zinc-400 mt-1">${escapeHtml(t('library_new_character_hint'))}</span>
+        </span>
     `;
     createCard.addEventListener('click', () => {
         if (typeof openCharacterEditor === 'function') openCharacterEditor({ mode: 'create' });
@@ -30654,12 +30775,15 @@ function renderMyCards() {
     grid.appendChild(createCard);
 
     // "Import" tile
-    const importCard = document.createElement('div');
-    importCard.className = 'glass rounded-2xl overflow-hidden cursor-pointer hover:bg-white/5 transition-all border border-dashed border-amber-500/50 flex flex-col items-center justify-center text-center p-4 aspect-[3/4]';
+    const importCard = document.createElement('button');
+    importCard.type = 'button';
+    importCard.className = 'ot-library-action-tile glass rounded-2xl overflow-hidden cursor-pointer hover:bg-white/5 transition-all border border-dashed border-amber-500/50 flex flex-col items-center justify-center text-center p-4 aspect-[3/4]';
     importCard.innerHTML = `
-        <div class="text-xs mb-2 uppercase tracking-wider text-zinc-500">Import</div>
-        <div class="text-sm font-medium">导入角色卡</div>
-        <div class="text-[10px] text-zinc-400 mt-1">从文件</div>
+        <span class="ot-library-action-icon mb-2 text-amber-400" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></span>
+        <span class="ot-library-action-text">
+            <span class="block text-sm font-medium">${escapeHtml(t('library_import_character'))}</span>
+            <span class="block text-[10px] text-zinc-400 mt-1">${escapeHtml(t('library_import_character_hint'))}</span>
+        </span>
     `;
     importCard.addEventListener('click', () => {
         if (dom.importModal) {
@@ -30701,6 +30825,7 @@ function renderMyCards() {
                 preview.textContent = letter;
             };
             preview.appendChild(img);
+            markCoverLoaded(preview, img);
         } else {
             preview.className = 'aspect-[3/4] w-full ot-avatar-fill flex items-center justify-center text-5xl font-bold text-white rounded-t-2xl relative';
             preview.textContent = letter;
@@ -30765,6 +30890,7 @@ function renderMyCards() {
             loadOrCreateChatForCharacter(char);
         });
 
+        makeLibraryCardActivatable(cardEl);
         grid.appendChild(cardEl);
     });
 }
@@ -30812,6 +30938,7 @@ function renderPublicSeriesFolders() {
                 preview.textContent = (series.name || '?').charAt(0);
             };
             preview.appendChild(img);
+            markCoverLoaded(preview, img);
         } else {
             preview.className = 'aspect-[3/4] w-full ot-avatar-fill flex items-center justify-center text-5xl font-bold text-white rounded-t-2xl relative';
             preview.textContent = (series.name || '?').charAt(0);
@@ -30843,6 +30970,7 @@ function renderPublicSeriesFolders() {
         folder.appendChild(preview);
         folder.appendChild(info);
         folder.addEventListener('click', () => openPublicSeries(series.id));
+        makeLibraryCardActivatable(folder);
         seriesGrid.appendChild(folder);
     });
 }
@@ -30877,6 +31005,7 @@ function renderPublicSeriesCards() {
                 preview.innerHTML = `<div class="w-full h-full flex items-center justify-center text-5xl font-bold text-white ot-avatar-fill">${(card.name || '?').charAt(0).toUpperCase()}</div>`;
             };
             preview.appendChild(img);
+            markCoverLoaded(preview, img);
         } else {
             preview.innerHTML = `<div class="w-full h-full flex items-center justify-center text-5xl font-bold text-white ot-avatar-fill">${(card.name || '?').charAt(0).toUpperCase()}</div>`;
         }
@@ -30910,6 +31039,7 @@ function renderPublicSeriesCards() {
             showPublicCardDetail(card);
         });
 
+        makeLibraryCardActivatable(cardEl);
         grid.appendChild(cardEl);
     });
 }
@@ -30936,85 +31066,193 @@ function renderLibraryGrids() {
     renderPublicCards();
 }
 
-function showPublicCardDetail(card) {
-    // Reuse or create a simple detail. For now, use a new modal or alert for simplicity, but to match, we'll create a simple overlay detail.
-    // To keep simple and reuse existing style, we'll use a dedicated function that shows a glass modal-like div or reuse old detail if possible.
-    // For this, we'll create a temporary detail using existing modal pattern or simple.
+// UI-10: public card detail. The card JSON is read (and cached) to show the opening message and
+// what the card brings (world book, regex, scripts) before anything is imported. Nothing from the
+// card is executed here; text is set with textContent.
+var publicCardInfoCache = Object.create(null);
+var publicCardDetailToken = 0;
 
-    // Simple implementation: use a modal similar to old one, but in-page for now we can use alert for prototype, but better proper.
-    // Let's make a simple detail by showing in a new div or use the old cardLibraryDetailView but since it's in old modal, we'll make a new one.
+function publicCardDisplayText(text, cardName) {
+    var userName = (state && state.settings && state.settings.userName) || 'User';
+    return String(text || '')
+        .replace(/\{\{\s*user\s*\}\}/gi, userName)
+        .replace(/\{\{\s*char\s*\}\}/gi, cardName || '');
+}
 
-    // For cleanliness, create a detail modal on the fly or use JS to show info and buttons.
-    // To avoid complexity, we'll use a dedicated simple modal HTML that we can add.
+function summarizePublicCardJson(json, cardName) {
+    var payload = resolveCharacterCardPayload(json);
+    var data = payload.data || {};
+    var ext = data.extensions || {};
+    var book = data.character_book;
+    var bookEntries = 0;
+    if (book && book.entries) bookEntries = Array.isArray(book.entries) ? book.entries.length : Object.keys(book.entries).length;
+    var report = null;
+    try { report = analyzeCharacterCardCompatibility(json); } catch (_) {}
+    var firstMes = publicCardDisplayText(String(data.first_mes || ''), cardName)
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return {
+        firstMes: firstMes.length > 220 ? firstMes.slice(0, 220) + '…' : firstMes,
+        bookEntries: bookEntries,
+        regex: Array.isArray(ext.regex_scripts) ? ext.regex_scripts.length : 0,
+        alternates: Array.isArray(data.alternate_greetings) ? data.alternate_greetings.length : 0,
+        hasScripts: !!(report && ((report.scripts && report.scripts.length) || report.pinnedScriptCount)),
+        hasRemote: !!(report && report.domains && report.domains.length)
+    };
+}
 
-    // For this response, we'll implement a basic detail using a new element or reuse.
-    // To make it work, let's add a simple detail modal in HTML later, for now use console and direct import for test, but to follow, we'll make a function that opens a detail.
+function loadPublicCardInfo(card) {
+    var key = card && card.jsonUrl;
+    if (!key) return Promise.reject(new Error('no json'));
+    if (!publicCardInfoCache[key]) {
+        publicCardInfoCache[key] = fetch(key)
+            .then(function(res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+            })
+            .then(function(json) { return summarizePublicCardJson(json, card.name); })
+            .catch(function(error) {
+                delete publicCardInfoCache[key];
+                throw error;
+            });
+    }
+    return publicCardInfoCache[key];
+}
 
-    // Better: create a detail modal HTML if not, but to proceed, we'll use the old library detail by temporarily using the old functions, but to follow spec, we'll make a dedicated.
+function renderPublicCardFeatures(container, info) {
+    container.innerHTML = '';
+    var chips = [];
+    if (!info) {
+        chips.push({ text: t('card_detail_info_unavailable'), tone: 'muted' });
+    } else {
+        if (info.bookEntries) chips.push({ text: t('card_detail_world_book').replace('{n}', info.bookEntries) });
+        if (info.regex) chips.push({ text: t('card_detail_regex').replace('{n}', info.regex) });
+        if (info.alternates) chips.push({ text: t('card_detail_alternates').replace('{n}', info.alternates) });
+        if (info.hasScripts) chips.push({ text: t('card_detail_scripts'), tone: 'warn' });
+        if (info.hasRemote) chips.push({ text: t('card_detail_remote'), tone: 'warn' });
+        if (!chips.length) chips.push({ text: t('card_detail_plain'), tone: 'muted' });
+    }
+    chips.forEach(function(chip) {
+        var el = document.createElement('span');
+        el.className = 'public-detail-chip' + (chip.tone ? ' is-' + chip.tone : '');
+        el.textContent = chip.text;
+        container.appendChild(el);
+    });
+}
 
-    // For efficiency, we'll create the detail as a modal using existing glass style.
-
-    let detailModal = document.getElementById('publicCardDetailModal');
-    if (!detailModal) {
-        detailModal = document.createElement('div');
-        detailModal.id = 'publicCardDetailModal';
-        detailModal.className = 'modal-overlay fixed inset-0 z-[150] flex items-center justify-center hidden';
-        detailModal.innerHTML = `
-            <div class="absolute inset-0 bg-black/65 backdrop-blur-sm" id="publicDetailBackdrop"></div>
-            <div class="relative glass rounded-3xl w-[92%] max-w-md p-6 shadow-2xl animate-fade-in">
-                <div class="flex justify-between items-center mb-4">
-                    <h3 id="publicDetailName" class="text-xl font-bold"></h3>
-                    <button id="publicDetailClose" type="button" class="text-xl leading-none text-zinc-400 hover:text-zinc-200">&times;</button>
-                </div>
-                <div id="publicDetailAuthor" class="text-xs text-zinc-400 mb-2"></div>
-                <div class="mb-3">
+function ensurePublicCardDetailModal() {
+    var detailModal = document.getElementById('publicCardDetailModal');
+    if (detailModal) return detailModal;
+    detailModal = document.createElement('div');
+    detailModal.id = 'publicCardDetailModal';
+    detailModal.className = 'modal-overlay fixed inset-0 z-[150] flex items-center justify-center hidden';
+    detailModal.innerHTML = `
+        <div class="absolute inset-0 bg-black/65 backdrop-blur-sm" id="publicDetailBackdrop"></div>
+        <div class="public-detail-panel relative glass rounded-3xl w-[92%] max-w-lg shadow-2xl animate-fade-in overflow-hidden flex flex-col">
+            <div class="public-detail-hero">
+                <img id="publicDetailCover" alt="" referrerpolicy="no-referrer">
+                <div id="publicDetailCoverFallback" class="ot-avatar-fill"></div>
+                <button id="publicDetailClose" type="button" class="public-detail-close">&times;</button>
+            </div>
+            <div class="public-detail-body">
+                <h3 id="publicDetailName" class="text-xl font-bold"></h3>
+                <div id="publicDetailAuthor" class="text-xs text-zinc-400 mt-1"></div>
+                <div id="publicDetailFeatures" class="public-detail-features" aria-live="polite"></div>
+                <div class="mt-3">
                     <div id="publicDetailTagsLabel" class="text-[10px] text-zinc-400 uppercase mb-1"></div>
                     <div id="publicDetailTags" class="flex flex-wrap gap-1 text-xs"></div>
                 </div>
-                <div class="mb-4">
+                <div class="mt-3">
                     <div id="publicDetailDescLabel" class="text-[10px] text-zinc-400 uppercase mb-1"></div>
-                    <div id="publicDetailDesc" class="text-sm text-zinc-200 leading-relaxed max-h-40 overflow-auto"></div>
+                    <div id="publicDetailDesc" class="text-sm text-zinc-200 leading-relaxed"></div>
                 </div>
-                <div class="flex gap-3">
-                    <button id="publicDetailImport" class="flex-1 px-4 py-2.5 rounded-2xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-white shadow shadow-amber-500/30 transition-all"></button>
+                <div id="publicDetailGreetingWrap" class="mt-3 hidden">
+                    <div id="publicDetailGreetingLabel" class="text-[10px] text-zinc-400 uppercase mb-1"></div>
+                    <p id="publicDetailGreeting" class="public-detail-greeting"></p>
                 </div>
             </div>
-        `;
-        document.body.appendChild(detailModal);
-    }
+            <div class="public-detail-footer">
+                <button id="publicDetailImport" type="button" class="w-full px-4 py-2.5 rounded-2xl text-sm font-semibold bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-white shadow shadow-amber-500/30 transition-all"></button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(detailModal);
+    return detailModal;
+}
 
-    // Fill (labels are set on every open so they follow the current language)
+function showPublicCardDetail(card) {
+    var detailModal = ensurePublicCardDetailModal();
+    var token = ++publicCardDetailToken;
+
+    // Labels are set on every open so they follow the current language.
     document.getElementById('publicDetailName').textContent = card.name || '';
-    const detailClose = document.getElementById('publicDetailClose');
+    var detailClose = document.getElementById('publicDetailClose');
     detailClose.setAttribute('aria-label', t('dialog_close'));
     detailClose.title = t('dialog_close');
     document.getElementById('publicDetailTagsLabel').textContent = t('card_library_tags');
     document.getElementById('publicDetailDescLabel').textContent = t('card_library_description');
+    document.getElementById('publicDetailGreetingLabel').textContent = t('card_detail_greeting');
     document.getElementById('publicDetailImport').textContent = t('public_card_import_start');
-    const displayAuthor = activeLibraryTab === 'public' ? PUBLIC_CARD_DISPLAY_AUTHOR : (card.author || '—');
+    var displayAuthor = activeLibraryTab === 'public' ? PUBLIC_CARD_DISPLAY_AUTHOR : (card.author || '—');
     document.getElementById('publicDetailAuthor').textContent = t('card_library_author_label') + ': ' + displayAuthor;
-    const tagsDiv = document.getElementById('publicDetailTags');
+
+    var cover = document.getElementById('publicDetailCover');
+    var fallback = document.getElementById('publicDetailCoverFallback');
+    fallback.textContent = (card.name || '?').charAt(0).toUpperCase();
+    if (card.previewImage) {
+        cover.hidden = false;
+        fallback.hidden = true;
+        cover.onerror = function() { cover.hidden = true; fallback.hidden = false; };
+        cover.src = resolvePublicCardAssetUrl(card.previewImage);
+        cover.alt = card.name || '';
+    } else {
+        cover.hidden = true;
+        cover.removeAttribute('src');
+        fallback.hidden = false;
+    }
+
+    var tagsDiv = document.getElementById('publicDetailTags');
     tagsDiv.innerHTML = '';
-    (card.tags || []).forEach(tag => {
-        const s = document.createElement('span');
+    (card.tags || []).forEach(function(tag) {
+        var s = document.createElement('span');
         s.className = 'px-2 py-0.5 bg-white/10 rounded text-xs';
         s.textContent = tag;
         tagsDiv.appendChild(s);
     });
-    document.getElementById('publicDetailDesc').textContent = card.description || '';
+    document.getElementById('publicDetailDesc').textContent = publicCardDisplayText(card.description || '', card.name);
 
-    // Show
+    var features = document.getElementById('publicDetailFeatures');
+    var greetingWrap = document.getElementById('publicDetailGreetingWrap');
+    var greeting = document.getElementById('publicDetailGreeting');
+    greetingWrap.classList.add('hidden');
+    features.innerHTML = '';
+    var loading = document.createElement('span');
+    loading.className = 'public-detail-chip is-muted';
+    loading.textContent = t('card_detail_loading');
+    features.appendChild(loading);
+    loadPublicCardInfo(card).then(function(info) {
+        if (token !== publicCardDetailToken) return;
+        renderPublicCardFeatures(features, info);
+        if (info.firstMes) {
+            greeting.textContent = info.firstMes;
+            greetingWrap.classList.remove('hidden');
+        }
+    }).catch(function() {
+        if (token !== publicCardDetailToken) return;
+        renderPublicCardFeatures(features, null);
+    });
+
     detailModal.classList.remove('hidden');
 
-    // Bind
-    const close = () => detailModal.classList.add('hidden');
-    document.getElementById('publicDetailClose').onclick = close;
+    var close = function() { detailModal.classList.add('hidden'); };
+    detailClose.onclick = close;
     document.getElementById('publicDetailBackdrop').onclick = close;
-    document.getElementById('publicDetailImport').onclick = async () => {
+    document.getElementById('publicDetailImport').onclick = async function() {
         close();
         await importPublicCard(card); // reuse existing import
         // After import, the character is in state.characters, switch to chat with it
-        const importedChar = state.characters[(card.name || '').toLowerCase().trim()];
+        var importedChar = state.characters[(card.name || '').toLowerCase().trim()];
         if (importedChar) {
             loadOrCreateChatForCharacter(importedChar);
         }

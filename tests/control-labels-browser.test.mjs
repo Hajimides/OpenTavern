@@ -44,7 +44,9 @@ await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
 // - language buttons use each language's own name;
 // - the storage badge tooltip is built by the storage status code (tracked separately);
 // - labels that carry user/card data (card and conversation names).
-const CJK_ALLOWED = ['.lang-btn', '#storageStatus', '#announceCloseBtn'];
+const CJK_ALLOWED = ['.lang-btn', '#storageStatus', '#announceCloseBtn',
+    // Card and series names are data: grid cards are labelled by their name (UI-10).
+    '#publicCardsGrid [role="button"]', '#publicSeriesGrid [role="button"]', '#myCardsGrid [role="button"]', '.ot-name-clamp'];
 
 async function chineseControlLabels(page, cardName) {
     return page.evaluate(({ allowed, cardName }) => {
