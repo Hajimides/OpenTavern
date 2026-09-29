@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -615,6 +615,41 @@ async function settle() {
             assert.ok(state.conversations.newlocal, 'the edit is still in memory');
         }
     }
+}
+{
+    // Audit round 4 P1: a preset draft started while the ordinary saves are awaited is not thrown
+    // away by the reload.
+    const state = localState();
+    const saves = deferredSaves();
+    const data = backup();
+    delete data.settings.sillyTavernPresetLibrary;
+    const runtime = makeRuntime({ state, confirms: [true, false], saved: saves.next });
+    const restoring = runtime.restoreFullBackup(data);
+    await settle();
+    state.conversations.newlocal = { id: 'newlocal', messages: [] };
+    runtime.persistState();
+    saves.pending[0](true);
+    await settle();
+    assert.equal(saves.pending.length, 2, 'the ordinary save is being awaited');
+    runtime.pendingPresetDraft = { status: 'editing' };
+    saves.pending[1](true);
+    await restoring;
+    assert.equal(runtime.reloads, 0, 'the draft started meanwhile keeps the page');
+    assert.match(runtime.alerts[0], /restore_reload_deferred$/);
+}
+{
+    // The last check runs right before the reload, after the summary was shown.
+    const state = localState();
+    const data = backup();
+    delete data.settings.sillyTavernPresetLibrary;
+    const runtime = makeRuntime({ state, confirms: [true, false] });
+    runtime.alert = (message) => {
+        runtime.alerts.push(String(message));
+        runtime.pendingPresetDraft = { status: 'editing' };
+    };
+    await runtime.restoreFullBackup(data);
+    assert.equal(runtime.reloads, 0);
+    assert.deepEqual(runtime.alerts.slice(1), ['restore_reload_deferred']);
 }
 {
     // Nothing is added when saving is not armed yet.

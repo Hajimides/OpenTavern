@@ -33216,12 +33216,19 @@ async function restoreFullBackup(data) {
     // Restored settings go through the same startup normalization as settings loaded from storage.
     // A reload would throw away an unsaved preset draft (including one that just blocked the
     // preset import) or edits made while the restore was saving, so it only happens when every
-    // step finished and everything in memory is on disk.
-    var reloadDeferred = choices.settings &&
-        ((plan.hasPresetLibrary && !presetsImported) || !!pendingPresetDraft ||
-            !await saveEverythingBeforeReload());
+    // step finished and everything in memory is on disk. The user can keep editing while the
+    // saves are awaited, so the state is checked again after them, and once more right before
+    // the reload with no await in between.
+    var reloadDeferred = false;
+    if (choices.settings) {
+        reloadDeferred = (plan.hasPresetLibrary && !presetsImported) ||
+            !await saveEverythingBeforeReload() || reloadWouldLoseWork();
+    }
     alert(fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred));
-    if (choices.settings && !reloadDeferred) location.reload();
+    if (choices.settings && !reloadDeferred) {
+        if (reloadWouldLoseWork()) alert(t('restore_reload_deferred'));
+        else location.reload();
+    }
     return true;
 }
 
@@ -33234,7 +33241,13 @@ async function saveEverythingBeforeReload() {
         queueStatePersistence();
     }
     await _persistQueue.catch(function() {});
-    return !_persistTimeout && _persistCommittedRevision >= _persistRevision;
+    return !reloadWouldLoseWork();
+}
+
+// True while anything in memory is not on disk: a preset draft, a debounced autosave, or a save
+// that is queued, running or failed.
+function reloadWouldLoseWork() {
+    return !!pendingPresetDraft || !!_persistTimeout || _persistCommittedRevision < _persistRevision;
 }
 
 // Imports run one at a time, from planning through saving, undoing and the preset step. A
