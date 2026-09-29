@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -660,7 +660,9 @@ async function settle() {
         'the preset prompt editor is open': (runtime) => { runtime.dom = { stPromptEditor: { classList: { contains: () => false } } }; },
         'the character editor is open': (runtime) => { runtime.dom = { charEditorModal: { classList: { contains: () => false } } }; },
         'a message is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.msg-edit-form' ? {} : null); },
-        'a summary is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.summary-edit-textarea' ? {} : null); }
+        'a summary is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.summary-edit-textarea' ? {} : null); },
+        'a chat message is typed but not sent': (runtime) => { runtime.dom = { messageInput: { value: 'unsent draft' } }; },
+        'an image is attached but not sent': (runtime) => { runtime.pendingComposerImages = [{ id: 'img1' }]; }
     };
     for (const [name, open] of Object.entries(cases)) {
         const state = localState();
@@ -684,10 +686,12 @@ async function settle() {
     const data = backup();
     delete data.settings.sillyTavernPresetLibrary;
     const runtime = makeRuntime({ state, confirms: [true, false] });
-    runtime.dom = { stPromptEditor: { classList: { contains: (c) => c === 'hidden' } }, charEditorModal: null };
+    runtime.dom = { stPromptEditor: { classList: { contains: (c) => c === 'hidden' } }, charEditorModal: null,
+        messageInput: { value: '  \n' } };
+    runtime.pendingComposerImages = [];
     runtime.document.querySelector = () => null;
     await runtime.restoreFullBackup(data);
-    assert.equal(runtime.reloads, 1);
+    assert.equal(runtime.reloads, 1, 'closed editors, a blank chat input and no attachments do not keep the page');
 }
 {
     // The page's alert only queues a dialog: the reload waits until the summary is closed, and checks again then.
