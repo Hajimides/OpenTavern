@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'hasStreamingDraft', 'hasOpenEditor', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -741,9 +741,18 @@ async function settle() {
         assert.equal(saves.pending.length, 1, 'the restore save is running');
         assert.equal(pending.state.settings.uiTheme, 'classic', 'the restored settings are already in memory');
         assert.notEqual(stamp(pending), formStamp, 'a form filled before is already out of date');
+        // A settings panel closed now applies the restored theme to the page (see closeSettings).
+        const applied = [];
+        pending.applyUiTheme = (theme) => applied.push(['theme', theme]);
+        pending.applyPerformanceMode = (on) => applied.push(['lowPower', on]);
+        pending.updateInputState = () => applied.push(['input']);
+        pending.applySettingsToPage();
+        assert.deepEqual(applied.splice(0), [['theme', 'classic'], ['lowPower', undefined], ['input']]);
         saves.pending[0](restoreSaves);
         await restoring;
         assert.notEqual(stamp(pending), formStamp);
+        // Audit round 8 P2: when the save fails, the page follows the settings that were put back.
+        assert.deepEqual(applied, restoreSaves ? [] : [['theme', 'new-dark'], ['lowPower', undefined], ['input']]);
     }
 
     const openSource = source.slice(source.indexOf('    function openSettings() {'), source.indexOf('    function closeSettings() {'));
@@ -757,6 +766,7 @@ async function settle() {
         'a stale form is checked before any field is copied back');
     const staleBranch = closeSource.slice(guard, closeSource.indexOf('return;', guard));
     assert.doesNotMatch(staleBranch, /state\.settings\.[A-Za-z]+ =|persistState/, 'the stale branch writes nothing back');
+    assert.match(staleBranch, /applySettingsToPage\(\)/, 'and applies the settings now in memory to the page');
 }
 {
     // Nothing is added when saving is not armed yet.

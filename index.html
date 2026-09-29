@@ -33066,6 +33066,9 @@ function undoImportChanges(changes) {
         state.settings = reverted;
         // A form filled while the restored settings were in memory is out of date again.
         _settingsReplacedStamp++;
+        // A settings panel closed meanwhile may have applied the restored theme (and cached it)
+        // and performance mode; the page follows the settings that were put back.
+        applySettingsToPage();
     }
     if (changes.activeConv && state.activeConvId === changes.activeConv.after && !state.conversations[state.activeConvId]) {
         state.activeConvId = state.conversations[changes.activeConv.before] ? changes.activeConv.before
@@ -33250,6 +33253,14 @@ async function restoreFullBackup(data) {
 // when it opens and copied back when it closes; a form filled before either swap must not be
 // copied back over it (see closeSettings).
 var _settingsReplacedStamp = 0;
+
+// Applies the parts of the settings the page shows directly: the theme (also cached for the next
+// start), the performance mode and the input state.
+function applySettingsToPage() {
+    if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme);
+    if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
+    if (typeof updateInputState === 'function') updateInputState();
+}
 
 // Saves whatever is still waiting (a debounced autosave, a queued save) and reports whether all
 // of it reached storage. The pagehide save is not awaited, so a reload must not rely on it.
@@ -40534,9 +40545,7 @@ function bindEvents() {
             // may still be running) or put them back after failing. Copying the form back would
             // undo that, so nothing is written; the settings now in memory are applied instead.
             dom.settingsModal.classList.add('hidden');
-            if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme);
-            if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
-            updateInputState();
+            applySettingsToPage();
             renderTokenBar();
             appStore.notify('settings');
             alert(t('settings_form_replaced_by_restore'));
