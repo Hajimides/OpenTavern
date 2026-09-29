@@ -746,13 +746,18 @@ async function settle() {
         pending.applyUiTheme = (theme) => applied.push(['theme', theme]);
         pending.applyPerformanceMode = (on) => applied.push(['lowPower', on]);
         pending.updateInputState = () => applied.push(['input']);
+        pending.renderTokenBar = () => applied.push(['tokenBar', pending.state.settings.lang]);
+        pending.appStore = { notify: (key) => applied.push(['notify', key, pending.state.settings.lang]) };
         pending.applySettingsToPage();
-        assert.deepEqual(applied.splice(0), [['theme', 'classic'], ['lowPower', undefined], ['input']]);
+        assert.deepEqual(applied.splice(0), [['theme', 'classic'], ['lowPower', undefined], ['input'],
+            ['tokenBar', 'en'], ['notify', 'settings', 'en']]);
         saves.pending[0](restoreSaves);
         await restoring;
         assert.notEqual(stamp(pending), formStamp);
         // Audit round 8 P2: when the save fails, the page follows the settings that were put back.
-        assert.deepEqual(applied, restoreSaves ? [] : [['theme', 'new-dark'], ['lowPower', undefined], ['input']]);
+        // Audit round 9 P2: including the token bar and what follows 'settings' (top bar, preset menu).
+        assert.deepEqual(applied, restoreSaves ? [] : [['theme', 'new-dark'], ['lowPower', undefined], ['input'],
+            ['tokenBar', 'zh-CN'], ['notify', 'settings', 'zh-CN']]);
     }
 
     const openSource = source.slice(source.indexOf('    function openSettings() {'), source.indexOf('    function closeSettings() {'));
@@ -767,6 +772,7 @@ async function settle() {
     const staleBranch = closeSource.slice(guard, closeSource.indexOf('return;', guard));
     assert.doesNotMatch(staleBranch, /state\.settings\.[A-Za-z]+ =|persistState/, 'the stale branch writes nothing back');
     assert.match(staleBranch, /applySettingsToPage\(\)/, 'and applies the settings now in memory to the page');
+    assert.doesNotMatch(staleBranch, /renderTokenBar|appStore\.notify/, 'through the same helper the undo uses');
 }
 {
     // Nothing is added when saving is not armed yet.

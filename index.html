@@ -33254,12 +33254,15 @@ async function restoreFullBackup(data) {
 // copied back over it (see closeSettings).
 var _settingsReplacedStamp = 0;
 
-// Applies the parts of the settings the page shows directly: the theme (also cached for the next
-// start), the performance mode and the input state.
+// Applies what the page shows directly from the settings: the theme (also cached for the next
+// start), the performance mode, the input state, the token bar (context length, language, theme
+// colours) and everything that follows 'settings' (top bar, preset quick menu).
 function applySettingsToPage() {
     if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme);
     if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
     if (typeof updateInputState === 'function') updateInputState();
+    if (typeof renderTokenBar === 'function') renderTokenBar();
+    if (typeof appStore !== 'undefined' && appStore && typeof appStore.notify === 'function') appStore.notify('settings');
 }
 
 // Saves whatever is still waiting (a debounced autosave, a queued save) and reports whether all
@@ -40546,8 +40549,6 @@ function bindEvents() {
             // undo that, so nothing is written; the settings now in memory are applied instead.
             dom.settingsModal.classList.add('hidden');
             applySettingsToPage();
-            renderTokenBar();
-            appStore.notify('settings');
             alert(t('settings_form_replaced_by_restore'));
             return;
         }
