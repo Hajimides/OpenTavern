@@ -8,6 +8,7 @@ const testsDir = path.join(root, 'tests');
 const mode = process.argv[2] || 'core';
 const communityNames = new Set(['community-set3-compat.test.mjs', 'community-sqk-compat.test.mjs']);
 const coreBrowserNames = new Set([
+    'control-labels-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
     'message-search-browser.test.mjs',
     'preset-status-bar-render.test.mjs',

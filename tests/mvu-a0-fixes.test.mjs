@@ -404,7 +404,9 @@ function resetSideEffects() {
     };
     const previousT = context.t;
     Object.keys(longCopy).forEach(lang => {
-        context.t = key => key === 'greeting_mvu_manual_other_swipe' ? longCopy[lang] : 'manual:{n}';
+        // Stub only the two manual-note strings; other labels (e.g. the swipe buttons) keep their key.
+        context.t = key => key === 'greeting_mvu_manual_other_swipe' ? longCopy[lang]
+            : key === 'greeting_mvu_manual_other_swipe_short' ? 'manual:{n}' : key;
         const html = context.renderGreetingSwipeControls(noteMsg, 0);
         assert.equal(html.includes('{n}'), false, lang + ' tooltip must replace every {n}');
         assert.equal(html.includes('title="' + expectedTitle[lang] + '"'), true, lang);
