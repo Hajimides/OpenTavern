@@ -420,6 +420,14 @@ async function resumeWith(native, pending) {
     assert.equal(pendingExport(), null);
 }
 {
+    // A backup that was saved but not read back is reported, but not recorded as a backup.
+    const native = makeNative({}, [{ state: 'completed', result: { success: true, where: 'saf', filename: 'b.json', verified: false } }]);
+    const shown = await resumeWith(native, { id: 'exp_9', filename: 'b.json', recordsBackup: true, at: Date.now() });
+    assert.equal(shown.length, 1);
+    assert.match(shown[0], /export_android_saved_unverified$/);
+    assert.equal(runtime.backups, 0);
+}
+{
     // A saved file that was not a backup does not touch the backup time.
     await resumeWith(makeNative(), { id: 'exp_9', filename: 'card.json', recordsBackup: false, at: Date.now() });
     assert.equal(runtime.backups, 0);
@@ -513,6 +521,11 @@ assert.equal(format('EXPORT_NO_SPACE', { stage: 'save', target: 'saf' }), 'no_sp
 assert.equal(format('EXPORT_SAVE_FAILED', { stage: 'save', target: 'app' }), 'save_failed export_android_target_app');
 assert.equal(format('EXPORT_SAVE_FAILED', { stage: 'save', target: 'downloads', reason: 'source' }), 'export_android_source_unreadable');
 assert.equal(format('EXPORT_SOMETHING_NEW', {}), 'export_android_failed_unknown');
+// A document written but not shown complete (non-truncating provider that cannot be read back) is
+// explained as such, not as a lost bridge.
+assert.equal(format('EXPORT_SAVE_UNCONFIRMED', { stage: 'save', target: 'saf', state: 'unconfirmed', filename: 'b.json' }),
+    'export_android_save_unverifiable');
+assert.notEqual(format('EXPORT_SAVE_UNCONFIRMED', {}), 'export_android_save_unverifiable');
 
 const distinct = ['EXPORT_TOO_LARGE', 'EXPORT_SESSION_MISSING', 'EXPORT_INVALID_CHUNK', 'EXPORT_WRITE_FAILED',
     'EXPORT_SIZE_MISMATCH', 'EXPORT_READ_FAILED', 'EXPORT_INVALID_REQUEST', 'EXPORT_CANCELLED', 'EXPORT_SAVE_BUSY',
@@ -603,7 +616,7 @@ const exportAllRuntime = {
     backups: 0
 };
 vm.createContext(exportAllRuntime);
-vm.runInContext(['exportAllConversations', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
+vm.runInContext(['exportAllConversations', 'exportCountsAsBackup', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
     'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'].map(extractFunction).join('\n'), exportAllRuntime);
 
 exportAllRuntime.getSafeSettingsForPersist = () => { throw new RangeError('Invalid string length'); };
@@ -623,6 +636,11 @@ assert.equal(exportAllRuntime.backups, 0, 'an unconfirmed save must not be recor
 exportAllRuntime.nextDownload = () => Promise.resolve({ success: true });
 await exportAllRuntime.exportAllConversations();
 assert.equal(exportAllRuntime.backups, 1);
+
+// Saved in full but not read back: reported as saved, not recorded as a backup.
+exportAllRuntime.nextDownload = () => Promise.resolve({ success: true, where: 'saf', verified: false });
+await exportAllRuntime.exportAllConversations();
+assert.equal(exportAllRuntime.backups, 1, 'an unverified save is not recorded as a backup');
 
 // ---------------------------------------------------------------- full backup: API keys and streaming
 {
@@ -776,9 +794,18 @@ assert.match(writeDownloadSource, /new TargetWriteException\(e\)/);
 assert.match(protocolSource, /canRetryDownloadTarget[\s\S]*TargetWriteException[\s\S]*CancelledException[\s\S]*isNoSpace/);
 
 const documentSource = javaMethod(nativeBridgeSource, 'private void copyToDocument(');
-assert.ok(documentSource.indexOf('documentLength(uri)') < documentSource.indexOf('beginCommit()'), 'the saved document length is checked after closing, before the commit point');
+assert.ok(documentSource.indexOf('measureDocument(uri)') !== -1 &&
+    documentSource.indexOf('measureDocument(uri)') < documentSource.indexOf('beginCommit()'), 'the saved document length is checked after closing, before the commit point');
 assert.match(documentSource, /deleteDocument\(uri\)/);
-assert.match(javaMethod(nativeBridgeSource, 'private OutputStream openForOverwrite('), /openOutputStream\(uri, "wt"\)/);
+const overwriteSource = javaMethod(nativeBridgeSource, 'private DocumentOutput openForOverwrite(');
+assert.match(overwriteSource, /openOutputStream\(uri, "wt"\)/);
+assert.match(overwriteSource, /openOutputStream\(uri, "w"\);\s*truncates = false;/, 'the "w" fallback is known not to truncate');
+// Without truncation an old tail is only ruled out by reading the length back: an unmeasurable
+// document is then kept and left unconfirmed, never completed.
+assert.match(documentSource, /if \(!verified && !truncated\) \{\s*finishUnconfirmed\(session\);\s*return;/);
+const unconfirmedSource = javaMethod(nativeBridgeSource, 'private void finishUnconfirmed(');
+assert.match(unconfirmedSource, /journal\.markUnconfirmed\(/);
+assert.doesNotMatch(unconfirmedSource, /deleteDocument|markTerminal|releaseDocumentGrant|releaseGrantOnceRecorded/);
 const appDirSource = javaMethod(nativeBridgeSource, 'private void saveToAppDir(');
 assert.ok(appDirSource.indexOf('.partial') < appDirSource.indexOf('renameTo(dest)'), 'the app directory copy is renamed into place');
 assert.match(appDirSource, /dest\.exists\(\) \|\| !partial\.renameTo\(dest\)/, 'an existing file is never replaced');

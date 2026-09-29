@@ -771,22 +771,26 @@ public final class OtAndroidBridge {
             return;
         }
         boolean verified = false;
+        boolean truncated = false;
         try {
             if (!journal.setTarget(session.id, target("saf", uri.toString(), null))) {
                 throw new JournalWriteException();
             }
             try (FileInputStream in = openSource(session.file);
-                 OutputStream os = openForOverwrite(uri)) {
-                long copied = copyStream(in, os, session);
+                 DocumentOutput out = openForOverwrite(uri)) {
+                truncated = out.truncates;
+                long copied = copyStream(in, out.stream, session);
                 if (copied != session.expected) {
                     throw new IOException("copied " + copied + " of " + session.expected + " bytes");
                 }
             }
-            // Success needs every byte written and the stream closed without error; the length
-            // read back afterwards is an extra check. A provider that cannot be read back (the
-            // restart recovery could not read it either) is a gap in that check, not proof of a
-            // bad save: the document stays and the export completes, marked verified=false so
-            // the page can tell. Only a length that was read and is wrong counts as incomplete.
+            // With "wt", success needs every byte written and the stream closed without error;
+            // the length read back afterwards is an extra check. A provider that cannot be read
+            // back (the restart recovery could not read it either) is a gap in that check, not
+            // proof of a bad save: the document stays and the export completes, marked
+            // verified=false so the page can tell. With the "w" fallback an old tail is only
+            // ruled out by that check, so an unmeasurable document is not reported as saved.
+            // Only a length that was read and is wrong counts as incomplete.
             long length = measureDocument(uri);
             verified = length >= 0;
             if (!verified) {
@@ -811,7 +815,38 @@ public final class OtAndroidBridge {
             }
             return;
         }
+        if (!verified && !truncated) {
+            finishUnconfirmed(session);
+            return;
+        }
         complete(session, "saf", session.filename, verified);
+    }
+
+    /**
+     * A document was written but cannot be shown to be complete. It is neither removed (it may
+     * be a finished backup) nor reported as saved: its journal target stays, as after a restart
+     * check that could not decide, so the next start checks it again, and the grant is kept for
+     * that check.
+     */
+    private void finishUnconfirmed(ExportSession session) {
+        Map<String, Object> residue = residues.remove(session.id);
+        Outcome outcome = Outcome.of(ExportProtocol.UNCONFIRMED, "stage", "save", "target", "saf",
+                "filename", session.filename, "state", "unconfirmed");
+        if (residue != null) {
+            outcome = outcome.with("residue", residue);
+        }
+        if (!session.finish(Phase.FAILED, outcome)) {
+            return;
+        }
+        // Recorded before the session is dropped, so a status query never sees it as active.
+        journal.markUnconfirmed(session.id, toJson(outcome));
+        closeQuietly(session.takeStream());
+        deleteQuietly(session.file);
+        sessions.remove(session.id, session);
+        fallbackTexts.remove(session.id);
+        fallbackReasons.remove(session.id);
+        documentGrants.remove(session.id);
+        Log.i(TAG, "export id=" + session.id + " finished unconfirmed target=saf");
     }
 
     /** Writes a ".partial" file and renames it; the rename is the commit point. */
@@ -1217,21 +1252,39 @@ public final class OtAndroidBridge {
         return value.isEmpty() ? fallback : value;
     }
 
-    private OutputStream openForOverwrite(Uri uri) throws IOException {
+    /** A picked document opened for writing, and whether the provider truncates old content. */
+    private static final class DocumentOutput implements AutoCloseable {
+        final OutputStream stream;
+        final boolean truncates;
+
+        DocumentOutput(OutputStream stream, boolean truncates) {
+            this.stream = stream;
+            this.truncates = truncates;
+        }
+
+        @Override
+        public void close() throws IOException {
+            stream.close();
+        }
+    }
+
+    private DocumentOutput openForOverwrite(Uri uri) throws IOException {
         ContentResolver resolver = app.getContentResolver();
         OutputStream os;
+        boolean truncates = true;
         try {
             os = resolver.openOutputStream(uri, "wt");
         } catch (IllegalArgumentException | UnsupportedOperationException | FileNotFoundException e) {
-            // Some providers reject "wt". The picker just created this document, and the
-            // length check after closing catches any old tail, so plain "w" is safe here.
+            // Some providers reject "wt". Whether plain "w" truncates is up to the provider, so
+            // an old tail can only be ruled out by the length check after closing.
             Log.w(TAG, "export stage=save provider rejected \"wt\" error=" + e.getClass().getSimpleName());
             os = resolver.openOutputStream(uri, "w");
+            truncates = false;
         }
         if (os == null) {
             throw new IOException("openOutputStream failed");
         }
-        return os;
+        return new DocumentOutput(os, truncates);
     }
 
     /**

@@ -27,7 +27,7 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'importSillyTavernJsonlText', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
@@ -581,6 +581,38 @@ async function settle() {
         } else {
             assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
             assert.equal(state.conversations.c3, undefined);
+        }
+    }
+}
+{
+    // Audit round 3 P1: an edit made while the restore is saving is on disk before the settings reload.
+    for (const editSaves of [true, false]) {
+        const state = localState();
+        const saves = deferredSaves();
+        const data = backup();
+        delete data.settings.sillyTavernPresetLibrary;
+        const runtime = makeRuntime({ state, confirms: [true, false], saved: saves.next });
+        const restoring = runtime.restoreFullBackup(data);
+        await settle();
+        state.conversations.newlocal = { id: 'newlocal', messages: [] };
+        state.conversationOrder.unshift('newlocal');
+        runtime.persistState();
+        assert.ok(runtime._persistTimeout, 'the ordinary autosave is still debounced');
+        saves.pending[0](true);
+        await settle();
+        assert.equal(runtime.reloads, 0, 'no reload while the edit is not on disk');
+        assert.equal(saves.pending.length, 2, 'the waiting autosave is saved at once');
+        assert.ok(runtime.savedSnapshot.conversations.includes('newlocal'));
+        saves.pending[1](editSaves);
+        await restoring;
+        if (editSaves) {
+            assert.equal(runtime.reloads, 1);
+            assert.ok(runtime.storedSnapshots.at(-1).conversations.includes('newlocal'));
+            assert.doesNotMatch(runtime.alerts[0], /restore_reload_deferred/);
+        } else {
+            assert.equal(runtime.reloads, 0, 'a failed save keeps the page');
+            assert.match(runtime.alerts[0], /^restore_done\n[\s\S]*restore_reload_deferred$/);
+            assert.ok(state.conversations.newlocal, 'the edit is still in memory');
         }
     }
 }
