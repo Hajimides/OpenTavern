@@ -11,6 +11,7 @@ const coreBrowserNames = new Set([
     'control-labels-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
     'message-search-browser.test.mjs',
+    'preset-quick-switch-label-browser.test.mjs',
     'preset-status-bar-render.test.mjs',
     'prompt-phase2-acceptance-browser.test.mjs',
     'prompt-phase2-browser.test.mjs',
