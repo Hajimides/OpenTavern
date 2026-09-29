@@ -30851,6 +30851,181 @@ async function deleteConversation(id) {
     requestRender(['conversations', 'conversationOrder', 'activeConvId']);
 }
 
+// ==================== Modal stack (UI-01) ====================
+// One place that knows which overlay is on top. Overlays keep their own open/close code; the stack
+// watches them (.modal-overlay toggles "hidden", <dialog> toggles open / is-fallback-open), gives
+// them dialog semantics, keeps keyboard focus inside the top overlay, returns focus to the control
+// that opened it, and lets Escape close only the top overlay.
+var modalStack = [];
+var modalEscapeHandlers = Object.create(null);
+var modalInertApplied = [];
+var modalWatchedElements = [];
+var modalStackSyncQueued = false;
+var MODAL_FOCUSABLE_SELECTOR = 'button, [href], input:not([type="hidden"]), select, textarea, iframe, [tabindex]:not([tabindex="-1"])';
+
+function isModalOverlayElement(el) {
+    return !!el && el.nodeType === 1 && (el.tagName === 'DIALOG' || el.classList.contains('modal-overlay'));
+}
+
+function isModalOverlayOpen(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.tagName === 'DIALOG') {
+        if (el.classList.contains('is-fallback-open')) return true;
+        if (!el.open) return false;
+        try { return el.matches(':modal'); } catch (e) { return true; }
+    }
+    return !el.classList.contains('hidden');
+}
+
+function isNativeModalDialog(el) {
+    if (!el || el.tagName !== 'DIALOG' || !el.open) return false;
+    try { return el.matches(':modal'); } catch (e) { return false; }
+}
+
+function getTopModal() {
+    return modalStack.length ? modalStack[modalStack.length - 1].el : null;
+}
+
+function registerModalEscapeHandler(id, handler) {
+    modalEscapeHandlers[id] = handler;
+}
+
+function ensureModalSemantics(el) {
+    if (el.tagName === 'DIALOG') return;
+    if (!el.getAttribute('role')) el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    if (!el.getAttribute('aria-labelledby') && !el.getAttribute('aria-label')) {
+        var heading = el.querySelector('h1, h2, h3');
+        if (heading) {
+            if (!heading.id) heading.id = (el.id || 'modal') + 'Heading';
+            el.setAttribute('aria-labelledby', heading.id);
+        }
+    }
+}
+
+function watchModalElement(el) {
+    if (!isModalOverlayElement(el) || modalWatchedElements.indexOf(el) !== -1) return;
+    modalWatchedElements.push(el);
+    ensureModalSemantics(el);
+    if (typeof MutationObserver === 'function') {
+        new MutationObserver(queueModalStackSync).observe(el, { attributes: true, attributeFilter: ['class', 'open'] });
+    }
+}
+
+function queueModalStackSync() {
+    if (modalStackSyncQueued) return;
+    modalStackSyncQueued = true;
+    Promise.resolve().then(function() {
+        modalStackSyncQueued = false;
+        syncModalStack();
+    });
+}
+
+function isModalFocusable(el) {
+    if (!el || el.disabled || el.closest('[inert]')) return false;
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (!el.getClientRects().length) return false;
+    var style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+}
+
+function focusIntoModal(el) {
+    if (!isModalOverlayOpen(el) || el.contains(document.activeElement)) return;
+    var target = el.querySelector('[autofocus]');
+    if (!isModalFocusable(target)) {
+        target = Array.prototype.find.call(el.querySelectorAll(MODAL_FOCUSABLE_SELECTOR), isModalFocusable) || null;
+    }
+    if (!target) {
+        target = el.tagName === 'DIALOG' ? el : (el.querySelector('.glass, [class*="rounded"]') || el);
+        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    }
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+}
+
+function applyModalInertness() {
+    modalInertApplied.forEach(function(node) { node.inert = false; });
+    modalInertApplied = [];
+    var top = getTopModal();
+    if (!top || isNativeModalDialog(top) || !('inert' in HTMLElement.prototype)) return;
+    Array.prototype.forEach.call(document.body.children, function(child) {
+        if (child === top || child.contains(top) || child.inert) return;
+        if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE') return;
+        child.inert = true;
+        modalInertApplied.push(child);
+    });
+}
+
+function syncModalStack() {
+    var closed = [];
+    for (var i = modalStack.length - 1; i >= 0; i -= 1) {
+        if (!isModalOverlayOpen(modalStack[i].el)) closed.push(modalStack.splice(i, 1)[0]);
+    }
+    var opened = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.modal-overlay, dialog'), watchModalElement);
+    modalWatchedElements.forEach(function(el) {
+        if (!isModalOverlayOpen(el) || modalStack.some(function(entry) { return entry.el === el; })) return;
+        var active = document.activeElement;
+        var entry = { el: el, returnFocus: active && active !== document.body ? active : null };
+        modalStack.push(entry);
+        opened.push(entry);
+    });
+    if (!closed.length && !opened.length) return;
+    applyModalInertness();
+    opened.forEach(function(entry) {
+        setTimeout(function() {
+            if (getTopModal() === entry.el) focusIntoModal(entry.el);
+        }, 0);
+    });
+    closed.forEach(function(entry) {
+        var active = document.activeElement;
+        var focusLost = !active || active === document.body || entry.el.contains(active) || !!(active.closest && active.closest('[inert]'));
+        if (!focusLost) return;
+        var target = entry.returnFocus;
+        if (target && target.isConnected && isModalFocusable(target)) {
+            try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+        } else if (getTopModal()) {
+            focusIntoModal(getTopModal());
+        }
+    });
+}
+
+// Closes one overlay the way its own close control would.
+function closeModalElement(el) {
+    var handler = el.id && modalEscapeHandlers[el.id];
+    if (handler) {
+        handler(el);
+        return;
+    }
+    var closeBtn = Array.prototype.find.call(
+        el.querySelectorAll('[data-modal-close], [id$="CloseBtn"], [id$="Close"], [id$="CancelBtn"]'),
+        isModalFocusable
+    );
+    if (closeBtn) {
+        closeBtn.click();
+    } else if (el.tagName === 'DIALOG') {
+        if (typeof el.close === 'function' && el.open) el.close();
+        el.classList.remove('is-fallback-open');
+    } else {
+        el.classList.add('hidden');
+    }
+}
+
+function initModalStack() {
+    Array.prototype.forEach.call(document.querySelectorAll('.modal-overlay, dialog'), watchModalElement);
+    if (typeof MutationObserver === 'function') {
+        // Some overlays (e.g. the public card detail) are created on first use.
+        new MutationObserver(function(mutations) {
+            var added = mutations.some(function(m) {
+                return Array.prototype.some.call(m.addedNodes, function(node) {
+                    return isModalOverlayElement(node) || (node.querySelector && node.querySelector('.modal-overlay, dialog'));
+                });
+            });
+            if (added) queueModalStackSync();
+        }).observe(document.body, { childList: true });
+    }
+    syncModalStack();
+}
+
 // ==================== UI Rendering ====================
 var dom = {};
 function cacheDom() {
@@ -35653,7 +35828,7 @@ function bindOnboardingEvents() {
     dialog.addEventListener('cancel', function(event) {
         event.preventDefault();
         if (_onboardingBusy) return;
-        completeOnboarding();
+        hideOnboardingWizard();
     });
 
     if (dom.onboardingSkipAllBtn) {
@@ -41948,38 +42123,41 @@ function bindEvents() {
         });
     });
 
-    // Escape to close modals / sidebar
-    document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') {
-            if (isMobile() && dom.sidebar.classList.contains('open')) { closeSidebar(); return; }
-            if (!dom.settingsModal.classList.contains('hidden')) closeSettings();
-            if (!dom.charEditorModal.classList.contains('hidden')) closeCharacterEditor();
-            if (!dom.importModal.classList.contains('hidden')) dom.importModal.classList.add('hidden');
-            if (!dom.promptViewerModal.classList.contains('hidden')) dom.promptViewerModal.classList.add('hidden');
-            // 兼容旧引用 + 新管理器
-            if (dom.summarizeModal && !dom.summarizeModal.classList.contains('hidden')) dom.summarizeModal.classList.add('hidden');
-            if (dom.summaryHistoryModal && !dom.summaryHistoryModal.classList.contains('hidden')) dom.summaryHistoryModal.classList.add('hidden');
-            if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) dom.summaryManagerModal.classList.add('hidden');
-            if (dom.favoritesManagerDialog && (dom.favoritesManagerDialog.open || dom.favoritesManagerDialog.classList.contains('is-fallback-open'))) {
-                closeFavoritesManager();
-                return;
-            }
-            if (dom.messageSearchDialog && (dom.messageSearchDialog.open || dom.messageSearchDialog.classList.contains('is-fallback-open'))) {
-                closeMessageSearch();
-                return;
-            }
-            if (typeof isOnboardingOpen === 'function' && isOnboardingOpen()) {
-                if (typeof completeOnboarding === 'function') completeOnboarding();
-                return;
-            }
-            if (dom.wiActivationOverrideDialog && (dom.wiActivationOverrideDialog.open || dom.wiActivationOverrideDialog.classList.contains('is-fallback-open'))) {
-                closeWiActivationOverrideDialog();
-                return;
-            }
-            if (!dom.worldBookModal.classList.contains('hidden')) closeWorldBookModal();
-            if (!dom.announceModal.classList.contains('hidden')) tryCloseAnnouncement();
-        }
+    // Escape closes only the top overlay (see the modal stack). Overlays whose close has side
+    // effects register their own handler; the rest use their close button.
+    var hideOverlay = function(el) { el.classList.add('hidden'); };
+    registerModalEscapeHandler('settingsModal', function() { closeSettings(); });
+    registerModalEscapeHandler('charEditorModal', function() { closeCharacterEditor(); });
+    ['importModal', 'promptViewerModal', 'summarizeModal', 'summaryHistoryModal', 'summaryManagerModal', 'publicCardDetailModal'].forEach(function(id) {
+        registerModalEscapeHandler(id, hideOverlay);
     });
+    registerModalEscapeHandler('favoritesManagerDialog', function() { closeFavoritesManager(); });
+    registerModalEscapeHandler('messageSearchDialog', function() { closeMessageSearch(); });
+    registerModalEscapeHandler('wiActivationOverrideDialog', function() { closeWiActivationOverrideDialog(); });
+    registerModalEscapeHandler('worldBookModal', function() { closeWorldBookModal(); });
+    registerModalEscapeHandler('announceModal', function() { tryCloseAnnouncement(); });
+    // Escape means "later", not "done": the wizard closes without being marked complete.
+    registerModalEscapeHandler('onboardingDialog', function() {
+        if (typeof _onboardingBusy !== 'undefined' && _onboardingBusy) return;
+        hideOnboardingWizard();
+    });
+    // Downloads cannot be dismissed from the keyboard; glass dialogs handle Escape themselves.
+    registerModalEscapeHandler('webllmProgressModal', function() {});
+
+    // Capture phase: runs before per-dialog listeners, while the top overlay is still open.
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        syncModalStack();
+        var top = getTopModal();
+        if (!top) {
+            if (isMobile() && dom.sidebar.classList.contains('open')) closeSidebar();
+            return;
+        }
+        if (top.id === 'appDialogModal') return;
+        e.preventDefault();
+        closeModalElement(top);
+    }, true);
+    initModalStack();
 }
 
 // ==================== Initialize ====================
