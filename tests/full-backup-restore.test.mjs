@@ -90,7 +90,7 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         Promise, JSON, Object, Array, String, Error, Math, clearTimeout
     };
     vm.createContext(runtime);
-    vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve();', runtime);
+    vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve(), _settingsReplacedStamp = 0;', runtime);
     vm.runInContext(FUNCTIONS.map(extractFunction).join('\n'), runtime);
     return runtime;
 }
@@ -659,7 +659,8 @@ async function settle() {
         'a streamed reply is not committed': (runtime, state) => { state.conversations.c1.streamingDraft = { content: 'partial reply' }; },
         'the preset prompt editor is open': (runtime) => { runtime.dom = { stPromptEditor: { classList: { contains: () => false } } }; },
         'the character editor is open': (runtime) => { runtime.dom = { charEditorModal: { classList: { contains: () => false } } }; },
-        'a message is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.msg-edit-form' ? {} : null); }
+        'a message is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.msg-edit-form' ? {} : null); },
+        'a summary is being edited': (runtime) => { runtime.document.querySelector = (sel) => (sel === '.summary-edit-textarea' ? {} : null); }
     };
     for (const [name, open] of Object.entries(cases)) {
         const state = localState();
@@ -710,6 +711,35 @@ async function settle() {
         assert.equal(runtime.reloads, startsWork ? 0 : 1);
         if (startsWork) assert.equal(runtime.alerts[1], 'restore_reload_deferred');
     }
+}
+{
+    // Audit round 6 P1: a settings form filled before a restore must not be copied back over it.
+    // Only a saved restore of the settings marks such forms as out of date.
+    const stamp = (runtime) => vm.runInContext('_settingsReplacedStamp', runtime);
+    const data = () => { const d = backup(); delete d.settings.sillyTavernPresetLibrary; return d; };
+    const declined = makeRuntime({ state: localState(), confirms: [false] });
+    await declined.restoreFullBackup(data());
+    assert.equal(stamp(declined), 0, 'settings not restored');
+    const failed = makeRuntime({ state: localState(), confirms: [true, false], saved: false });
+    await failed.restoreFullBackup(data());
+    assert.equal(stamp(failed), 0, 'settings not saved');
+    const restored = makeRuntime({ state: localState(), confirms: [true, false] });
+    restored.dom = { stPromptEditor: { classList: { contains: () => false } } };
+    await restored.restoreFullBackup(data());
+    assert.equal(restored.reloads, 0, 'kept for the open editor');
+    assert.equal(stamp(restored), 1, 'settings restored and saved');
+
+    const openSource = source.slice(source.indexOf('    function openSettings() {'), source.indexOf('    function closeSettings() {'));
+    assert.match(openSource, /^    function openSettings\(\) \{\s*settingsFormStamp = _settingsReplacedStamp;/);
+    const closeStart = source.indexOf('    function closeSettings() {');
+    const closeEnd = source.indexOf("    if (dom.sidebarSettingsBtn) dom.sidebarSettingsBtn.addEventListener('click', openSettings);", closeStart);
+    assert.ok(closeStart !== -1 && closeEnd > closeStart);
+    const closeSource = source.slice(closeStart, closeEnd);
+    const guard = closeSource.indexOf('if (settingsFormStamp !== _settingsReplacedStamp)');
+    assert.ok(guard !== -1 && guard < closeSource.indexOf('state.settings.apiEndpoint ='),
+        'a stale form is checked before any field is copied back');
+    const staleBranch = closeSource.slice(guard, closeSource.indexOf('return;', guard));
+    assert.doesNotMatch(staleBranch, /state\.settings\.[A-Za-z]+ =|persistState/, 'the stale branch writes nothing back');
 }
 {
     // Nothing is added when saving is not armed yet.

@@ -1,0 +1,79 @@
+/**
+ * Full backup restore in the real page (audit round 6): with the settings panel open and an
+ * unsaved preset prompt edit, a restore keeps the page instead of reloading, and closing the
+ * settings panel afterwards does not copy its out-of-date form back over the restored settings.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const html = process.argv[2] || path.join(root, 'index.html');
+const server = http.createServer((req, res) => {
+    let rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (rel.endsWith('/')) rel += 'index.html';
+    const f = rel === '/index.html' ? html : path.join(root, rel);
+    if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': f.endsWith('.html') ? 'text/html' : f.endsWith('.js') ? 'text/javascript' : 'application/octet-stream' });
+    res.end(fs.readFileSync(f));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const port = server.address().port;
+const browser = await chromium.launch();
+const page = await browser.newPage();
+let navigations = 0;
+page.on('framenavigated', (f) => { if (f === page.mainFrame()) navigations++; });
+page.on('dialog', (d) => d.accept());
+try {
+    const ready = page.waitForEvent('console', { predicate: (m) => m.text().includes('[Storage] Final load state after init'), timeout: 20000 });
+    await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.showGlassConfirm === 'function');
+    await ready;
+    for (const id of ['#announceModal', '#onboardingDialog']) {
+        if (await page.locator(id).isVisible().catch(() => false)) {
+            await page.evaluate((sel) => document.querySelector(sel).classList.add('hidden'), id);
+        }
+    }
+    const startNav = navigations;
+    const openSettings = () => page.evaluate(() => (document.getElementById('sidebarSettingsBtn') || document.getElementById('topSettingsBtn')).click());
+    const closeDialog = async () => {
+        await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 10000 });
+        const text = await page.locator('#appDialogMessage').innerText();
+        await page.evaluate(() => {
+            const buttons = [...document.querySelectorAll('#appDialogModal button')].filter((b) => b.offsetParent !== null);
+            buttons[buttons.length - 1].click();
+        });
+        await page.locator('#appDialogModal.hidden').waitFor({ state: 'attached', timeout: 10000 });
+        return text;
+    };
+
+    await openSettings();
+    const before = await page.locator('#modelName').inputValue();
+    // An unsaved preset prompt edit keeps the page from reloading after the restore.
+    await page.evaluate(() => document.getElementById('stPresetAddBtn').click());
+    await page.locator('#stPromptEditor:not(.hidden)').waitFor({ state: 'attached', timeout: 5000 });
+    await page.evaluate(() => { document.getElementById('stPromptEditorContent').value += ' (unsaved edit)'; });
+
+    const backup = { type: 'opentavern-full-export', conversations: [{ id: 'restored-1', title: 'r', messages: [] }],
+        settings: { model: 'restored-model-xyz', apiEndpoint: 'https://restored.example/v1' } };
+    await page.setInputFiles('#convImportFile', { name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    const summary = await closeDialog();
+    assert.match(summary, /未自动刷新|not reloaded/, 'the summary says why the page was kept');
+    await page.waitForTimeout(500);
+    assert.equal(navigations, startNav, 'no reload while the prompt editor is open');
+
+    await page.evaluate(() => document.getElementById('settingsCloseBtn').click());
+    await page.waitForTimeout(300);
+    assert.match(await closeDialog(), /恢复的备份替换|backup just restored/, 'closing tells the user the form was out of date');
+    await openSettings();
+    const after = await page.locator('#modelName').inputValue();
+    assert.notEqual(before, 'restored-model-xyz');
+    assert.equal(after, 'restored-model-xyz', 'closing the stale settings form did not undo the restore');
+    console.log('full-backup-restore-browser: all assertions passed');
+} finally {
+    await browser.close();
+    server.close();
+}
