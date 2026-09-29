@@ -25,6 +25,21 @@ public class ExportRecoveryTest {
         assertEquals(TargetState.INCOMPLETE, ExportRecovery.downloadState(true, true, false, EXPECTED - 1, EXPECTED));
     }
 
+    @Test
+    public void aPickedDocumentThatCouldNotBeReadIsNeverTakenAsMissingOrIncomplete() {
+        // Providers throw FileNotFoundException for unsupported access modes too, and permissions
+        // can be gone after a device restart: only a metadata query with no row says "missing".
+        assertEquals(TargetState.UNKNOWN, ExportRecovery.documentProbeState(-1, EXPECTED, false));
+        assertEquals(TargetState.GONE, ExportRecovery.documentProbeState(-1, EXPECTED, true));
+    }
+
+    @Test
+    public void aPickedDocumentThatWasReadIsClassifiedByItsLength() {
+        assertEquals(TargetState.SAVED, ExportRecovery.documentProbeState(EXPECTED, EXPECTED, false));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.documentProbeState(EXPECTED - 1, EXPECTED, false));
+        assertEquals(TargetState.INCOMPLETE, ExportRecovery.documentProbeState(0, EXPECTED, false));
+    }
+
     private static final long REGISTERED_AT = 1_790_000_000_500L; // ms, just before the insert
     private static final long REGISTERED_SECOND = REGISTERED_AT / 1000;
     private static final String FOLDER = "Download/OpenTavern";

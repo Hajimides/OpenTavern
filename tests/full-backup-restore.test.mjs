@@ -27,8 +27,8 @@ const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
-    'importConversationExport', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
-    'isUnsafePersistenceKey', 'assignOwnSafe'
+    'importConversationExport', 'importSillyTavernJsonlText', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
+    'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
 function templateT(key) {
@@ -54,14 +54,30 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         t: templateT,
         alert(message) { runtime.alerts.push(String(message)); },
         confirm(message) { runtime.confirmAsked.push(message); return confirms.shift() === true; },
-        persistState() {
-            runtime.persistCalls++;
-            runtime.savedSnapshot = JSON.parse(JSON.stringify({
-                conversations: Object.keys(runtime.state.conversations), characters: Object.keys(runtime.state.characters),
-                worldBooks: Object.keys(runtime.state.worldBooks), settings: runtime.state.settings
-            }));
-            return typeof saved === 'function' ? saved() : Promise.resolve(saved);
+        // The real save queue runs against a stub of the storage boundary.
+        StorageService: {
+            _savesArmed: true,
+            saveAll(data) {
+                runtime.persistCalls++;
+                runtime.savedSnapshot = JSON.parse(JSON.stringify({
+                    conversations: Object.keys(data.conversations), characters: Object.keys(data.characters),
+                    worldBooks: Object.keys(data.worldBooks), settings: data.settings
+                }));
+                const outcome = typeof saved === 'function' ? saved(data) : Promise.resolve(saved);
+                return Promise.resolve(outcome).then((ok) => { if (ok === true) runtime.storedSnapshots.push(runtime.savedSnapshot); return ok; });
+            }
         },
+        storedSnapshots: [],
+        pendingPresetDraft: null,
+        STATE_SCHEMA_VERSION: 1,
+        MESSAGE_HISTORY_VERSION: 1,
+        Date,
+        getSafeSettingsForPersist() { return Object.assign({}, runtime.state.settings); },
+        updateStorageCommitStatusUI() {},
+        showStorageSaveProblem() {},
+        updateStorageInfo() {},
+        document: { getElementById() { return null; } },
+        setTimeout,
         importPresetLibraryData(data) { runtime.presetCalls.push(data); return Promise.resolve(presetImported); },
         location: { reload() { runtime.reloads++; } },
         console: { error() {}, warn() {} },
@@ -71,9 +87,10 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         makeId: (() => { let n = 0; return () => 'new-' + (++n); })(),
         API_KEY_SETTING_FIELDS: ['apiKey', 'summarizeApiKey', 'ttsApiKey', 'saveApiKey', 'saveTtsApiKey'],
         _persistTimeout: null,
-        Promise, JSON, Object, Array, String, Error, clearTimeout
+        Promise, JSON, Object, Array, String, Error, Math, clearTimeout
     };
     vm.createContext(runtime);
+    vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve();', runtime);
     vm.runInContext(FUNCTIONS.map(extractFunction).join('\n'), runtime);
     return runtime;
 }
@@ -162,7 +179,7 @@ function backup(extra = {}) {
     let finishSave;
     const runtime = makeRuntime({ state, confirms: [false], saved: () => new Promise((resolve) => { finishSave = resolve; }) });
     const done = runtime.restoreFullBackup(backup());
-    await Promise.resolve();
+    await settle();
     assert.equal(runtime.persistCalls, 1);
     assert.deepEqual(runtime.alerts, [], 'nothing is reported while the save is pending');
     finishSave(true);
@@ -191,7 +208,7 @@ function backup(extra = {}) {
     let finishSave;
     const runtime = makeRuntime({ state, confirms: [true, false], saved: () => new Promise((resolve) => { finishSave = resolve; }) });
     const done = runtime.restoreFullBackup(backup());
-    await Promise.resolve();
+    await settle();
     // While the save is pending the user keeps working.
     const mine = { id: 'mine', title: 'written meanwhile', messages: [] };
     state.conversations.mine = mine;
@@ -315,7 +332,24 @@ function backup(extra = {}) {
     await runtime.restoreFullBackup(backup());
     assert.equal(state.settings.apiKey, 'sk-backup');
     assert.equal(state.settings.summarizeApiKey, 'sk-backup-sum');
-    assert.match(runtime.alerts[0], /restore_line_api_keys_applied\nrestore_line_presets_skipped$/);
+    assert.match(runtime.alerts[0], /^restore_partial\n/, 'a skipped preset library is not reported as a finished restore');
+    assert.match(runtime.alerts[0], /restore_line_api_keys_applied\nrestore_line_presets_skipped\nrestore_reload_deferred$/);
+    assert.equal(runtime.reloads, 0, 'a failed preset import keeps the page (audit P1)');
+}
+{
+    // An unsaved preset draft is never thrown away by the reload, even when the backup has no presets.
+    const state = localState();
+    const data = backup();
+    delete data.settings.sillyTavernPresetLibrary;
+    const runtime = makeRuntime({ state, confirms: [true, false, true, false] });
+    runtime.pendingPresetDraft = { status: 'editing' };
+    await runtime.restoreFullBackup(data);
+    assert.equal(runtime.reloads, 0);
+    assert.match(runtime.alerts[0], /^restore_done\n/);
+    assert.match(runtime.alerts[0], /restore_reload_deferred$/);
+    runtime.pendingPresetDraft = null;
+    await runtime.restoreFullBackup(data);
+    assert.equal(runtime.reloads, 1, 'with nothing pending the restored settings are applied through a reload');
 }
 {
     // A backup made without keys never blanks the keys on this device.
@@ -464,6 +498,116 @@ async function settle() {
     assert.equal(state.settings.uiTheme, 'new-dark', 'both failed: the original settings remain');
     assert.deepEqual(runtime.alerts, ['restore_failed_not_saved', 'restore_failed_not_saved']);
     assert.equal(runtime.reloads, 0);
+}
+
+// ------------------------------------------------------------------ a queued ordinary save never carries an unconfirmed restore (audit P1)
+{
+    // Save A is in flight and an ordinary save B is queued when the restore starts. B runs after A
+    // and reads the state then; the restore's own save C fails. Storage must never hold the restore.
+    const state = localState();
+    const saves = deferredSaves();
+    const runtime = makeRuntime({ state, confirms: [false], saved: saves.next });
+    const a = runtime.persistState(true);
+    const b = runtime.persistState(true);
+    await settle();
+    assert.equal(saves.pending.length, 1, 'A is waiting on storage');
+    const restoring = startImport(runtime, JSON.stringify(backup()));
+    await settle();
+    assert.equal(state.conversations.c2, undefined, 'the restore has not touched the state while earlier saves are queued');
+    saves.pending[0](true);
+    await settle();
+    assert.equal(saves.pending.length, 2, 'B is waiting on storage');
+    assert.deepEqual(runtime.savedSnapshot.conversations, ['c1'], 'B was built without the restore');
+    saves.pending[1](true);
+    await settle();
+    assert.deepEqual(runtime.savedSnapshot.conversations, ['c1', 'c2', 'c3'], 'C carries the restore');
+    saves.pending[2](false);
+    await Promise.all([a, b, restoring]);
+    assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
+    assert.equal(state.conversations.c2, undefined);
+    assert.ok(runtime.storedSnapshots.length === 2 &&
+        runtime.storedSnapshots.every((stored) => !stored.conversations.includes('c2')),
+    'nothing that reached storage contains the failed restore');
+    // A save queued while the restore is being saved runs after the undo.
+    const state2 = localState();
+    const saves2 = deferredSaves();
+    const runtime2 = makeRuntime({ state: state2, confirms: [false], saved: saves2.next });
+    const restoring2 = startImport(runtime2, JSON.stringify(backup()));
+    await settle();
+    const later = runtime2.persistState(true);
+    saves2.pending[0](false);
+    await settle();
+    assert.equal(state2.conversations.c2, undefined);
+    assert.deepEqual(runtime2.savedSnapshot.conversations, ['c1'], 'the later save was built after the undo');
+    saves2.pending[1](true);
+    await Promise.all([restoring2, later]);
+}
+{
+    // Nothing is added when saving is not armed yet.
+    const state = localState();
+    const runtime = makeRuntime({ state, confirms: [false] });
+    runtime.StorageService._savesArmed = false;
+    assert.equal(await runtime.restoreFullBackup(backup()), false);
+    assert.equal(state.conversations.c2, undefined);
+    assert.equal(runtime.persistCalls, 0);
+}
+
+// ------------------------------------------------------------------ SillyTavern chat import reports success only once saved (audit P2)
+function jsonlRuntime(options) {
+    const runtime = makeRuntime(options);
+    runtime.FileReader = FakeFileReader;
+    runtime.shouldRejectOversizedConversationImport = () => Promise.resolve(false);
+    runtime.looksLikeSillyTavernJsonl = () => true;
+    runtime.parseSillyTavernJsonl = () => ({ records: [{}], header: { character_name: 'Jo' } });
+    runtime.convertSillyTavernJsonlToConversation = () => ({ id: 'c1', title: 'ST chat', messages: [],
+        character: { name: 'Jo' }, group: null });
+    runtime.switchView = (view) => { runtime.viewed = view; };
+    return runtime;
+}
+{
+    const state = localState();
+    const before = JSON.parse(JSON.stringify(state));
+    const saves = deferredSaves();
+    const runtime = jsonlRuntime({ state, saved: saves.next });
+    const importing = runtime.importConversations({ name: 'chat.jsonl', text: 'x' });
+    await settle();
+    assert.equal(runtime.persistCalls, 1);
+    assert.deepEqual(runtime.alerts, [], 'no success while the save is pending');
+    assert.equal(runtime.viewed, undefined);
+    saves.pending[0](false);
+    await importing;
+    assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
+    assert.deepEqual(JSON.parse(JSON.stringify(state)), before, 'the chat, its card and the active chat are all undone');
+    assert.equal(runtime.viewed, undefined);
+}
+{
+    const state = localState();
+    const runtime = jsonlRuntime({ state });
+    await runtime.importConversations({ name: 'chat.jsonl', text: 'x' });
+    assert.equal(runtime.alerts.length, 1);
+    assert.match(runtime.alerts[0], /ST chat/);
+    assert.equal(state.conversations['new-1'].title, 'ST chat', 'a colliding id is replaced');
+    assert.equal(state.activeConvId, 'new-1');
+    assert.equal(state.characters.jo.name, 'Jo');
+    assert.equal(runtime.viewed, 'chat');
+}
+{
+    // The next import waits for the chat's save, then plans against what was kept or undone.
+    const state = localState();
+    const saves = deferredSaves();
+    const runtime = jsonlRuntime({ state, confirms: [false], saved: saves.next });
+    const chat = runtime.importConversations({ name: 'chat.jsonl', text: 'x' });
+    await settle();
+    runtime.looksLikeSillyTavernJsonl = () => false;
+    runtime.sanitizeLoadedSnapshot = () => {};
+    const restore = runtime.importConversations({ name: 'x.json', text: JSON.stringify(backup()) });
+    await settle();
+    assert.equal(runtime.persistCalls, 1, 'the restore waits for the chat import');
+    saves.pending[0](true);
+    await settle();
+    assert.equal(runtime.persistCalls, 2);
+    saves.pending[1](true);
+    await Promise.all([chat, restore]);
 }
 
 // ------------------------------------------------------------------ the preset library entry accepts large full backups

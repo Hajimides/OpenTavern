@@ -7167,6 +7167,8 @@ var i18n = {
         restore_nothing: '这个备份中没有可以恢复的内容。',
         restore_failed_not_saved: '恢复未完成：无法保存到本机存储，本机数据保持原样。请检查存储空间后重试。',
         restore_done: '恢复完成，已保存到本机：',
+        restore_partial: '恢复部分完成，以下内容已保存到本机：',
+        restore_reload_deferred: '未自动刷新页面，以免丢失尚未保存的编辑。已恢复的设置将在下次启动时完全生效；预设库如未导入，可稍后在设置中重试。',
         restore_line_conversations: '对话：新增 {added}，本机已有 {existing}（保留本机）',
         restore_line_invalid: '，无效 {invalid}',
         restore_line_characters: '角色卡：新增 {added}，本机已有 {existing}（保留本机）',
@@ -8079,6 +8081,8 @@ var i18n = {
         restore_nothing: '這個備份中沒有可以還原的內容。',
         restore_failed_not_saved: '還原未完成：無法儲存到本機儲存空間，本機資料保持原樣。請檢查儲存空間後重試。',
         restore_done: '還原完成，已儲存到本機：',
+        restore_partial: '還原部分完成，以下內容已儲存到本機：',
+        restore_reload_deferred: '未自動重新整理頁面，以免遺失尚未儲存的編輯。已還原的設定將在下次啟動時完全生效；預設庫如未匯入，可稍後在設定中重試。',
         restore_line_conversations: '對話：新增 {added}，本機已有 {existing}（保留本機）',
         restore_line_invalid: '，無效 {invalid}',
         restore_line_characters: '角色卡：新增 {added}，本機已有 {existing}（保留本機）',
@@ -8944,6 +8948,8 @@ var i18n = {
         restore_nothing: 'This backup contains nothing that can be restored.',
         restore_failed_not_saved: 'Restore did not finish: it could not be saved to this device\'s storage, so your data was left unchanged. Check the free storage space and try again.',
         restore_done: 'Restore finished and saved on this device:',
+        restore_partial: 'Restore partly finished; this was saved on this device:',
+        restore_reload_deferred: 'The page was not reloaded so unsaved edits are not lost. Restored settings take full effect the next time the app starts; if the preset library was not imported, you can retry it later in Settings.',
         restore_line_conversations: 'Conversations: {added} added, {existing} already here (kept)',
         restore_line_invalid: ', {invalid} invalid',
         restore_line_characters: 'Character cards: {added} added, {existing} already here (kept)',
@@ -15927,7 +15933,10 @@ function buildCurrentPersistenceSnapshot(presetLibrary) {
     return dataToSave;
 }
 
-function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
+// `staged` ({ apply, undo }) lets an import change state from inside the shared queue: earlier
+// queued saves have already run and later ones only run after a failed import is undone, so no
+// other save ever writes this import's unconfirmed changes to storage.
+function queueStatePersistence(presetLibrary, saveOptions, onCommit, staged) {
     const persistRevision = ++_persistRevision;
     updateStorageCommitStatusUI();
     if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
@@ -15939,7 +15948,19 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
     const doPersist = async () => {
         _persistInFlight += 1;
         updateStorageCommitStatusUI();
+        let stagedApplied = false;
         try {
+            if (staged) {
+                stagedApplied = true;
+                try {
+                    staged.apply();
+                } catch (applyError) {
+                    console.error('[persistState] staged change failed:', applyError);
+                    staged.undo();
+                    stagedApplied = false;
+                    return false;
+                }
+            }
             // Build inside the shared queue: no queued autosave can replay an
             // older copy of the active library after a preset commit.
             const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
@@ -15953,9 +15974,11 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
                 }
                 return true;
             }
+            if (stagedApplied) staged.undo();
             showStorageSaveProblem('STORAGE_UNCERTAIN');
             return false;
         } catch (e) {
+            if (stagedApplied) staged.undo();
             showStorageSaveProblem(e && e.code);
             // Quota 错误已在 StorageService._handleQuotaExceeded 中处理并导出备份
             if (!StorageService._isQuotaError || !StorageService._isQuotaError(e)) {
@@ -32788,27 +32811,31 @@ function convertSillyTavernJsonlToConversation(parsed, options) {
     return conv;
 }
 
-function importSillyTavernJsonlText(text, fileName) {
+// Adds the chat and saves it; returns the conversation once saved, or null if it could not
+// be saved (the addition is then undone, see commitImportChanges).
+async function importSillyTavernJsonlText(text, fileName) {
     var parsed = parseSillyTavernJsonl(text);
     if (!parsed.records.length && !(parsed.header && parsed.header.character_name)) {
         throw new Error('empty');
     }
     var conv = convertSillyTavernJsonlToConversation(parsed, { fileName: fileName });
     normalizeConversation(conv);
-    if (state.conversations[conv.id]) conv.id = makeId();
-    state.conversations[conv.id] = conv;
-    if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
-    if (conv.character && conv.character.name && typeof migrateCharactersToRegistry === 'function') {
-        migrateCharactersToRegistry([conv]);
-    } else if (conv.character && conv.character.name) {
+    var characters = charactersFromConversations([conv]);
+    var saved = await commitImportChanges(function(changes) {
+        if (state.conversations[conv.id]) conv.id = makeId();
+        state.conversations[conv.id] = conv;
+        changes.conversations.push(conv);
+        if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
         if (!state.characters) state.characters = {};
-        var key = conv.character.name.trim().toLowerCase();
-        if (!state.characters[key]) state.characters[key] = cloneJsonData(conv.character);
-    }
-    state.activeConvId = conv.id;
-    persistState(true);
-    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
-    if (typeof requestRender === 'function') requestRender('activeConvId');
+        characters.forEach(function(entry) {
+            if (state.characters[entry.key]) return;
+            state.characters[entry.key] = entry.value;
+            changes.characters.push(entry);
+        });
+        changes.activeConv = { before: state.activeConvId, after: conv.id };
+        state.activeConvId = conv.id;
+    });
+    if (!saved) return null;
     if (typeof switchView === 'function') switchView('chat');
     return conv;
 }
@@ -33031,18 +33058,21 @@ function renderAfterImport() {
     requestRender('activeConvId');
 }
 
-// Adds an import to state and saves it. Reports success only once saved; if anything fails
-// (an exception while adding, or the save itself) only this import's changes are undone.
+// Adds an import to state and saves it. Reports success only once saved. The change is made
+// inside the shared save queue (see queueStatePersistence), so an ordinary save queued earlier
+// can never write it to storage, and if adding or saving fails only this import's changes are
+// undone before any later save runs.
 async function commitImportChanges(apply) {
     var changes = newImportChanges();
     var saved = false;
     try {
-        apply(changes);
-        saved = await persistState(true) === true;
+        saved = await queueStatePersistence(null, null, null, {
+            apply: function() { apply(changes); },
+            undo: function() { undoImportChanges(changes); }
+        }) === true;
     } catch (e) {
         console.error('[Import] failed while adding or saving:', e);
     }
-    if (!saved) undoImportChanges(changes);
     renderAfterImport();
     return saved;
 }
@@ -33099,11 +33129,12 @@ function applyFullBackupRestore(plan, choices, changes) {
     }
 }
 
-function fullBackupRestoreSummary(plan, choices, presetsImported) {
+function fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred) {
     function line(key, added, existing) {
         return t(key).replace('{added}', String(added)).replace('{existing}', String(existing));
     }
-    var lines = [t('restore_done')];
+    var partial = !!(choices.settings && plan.hasPresetLibrary && !presetsImported);
+    var lines = [t(partial ? 'restore_partial' : 'restore_done')];
     var conversations = line('restore_line_conversations', plan.conversations.length, plan.existingConversations);
     if (plan.invalidConversations) conversations += t('restore_line_invalid').replace('{invalid}', String(plan.invalidConversations));
     lines.push(conversations);
@@ -33118,6 +33149,7 @@ function fullBackupRestoreSummary(plan, choices, presetsImported) {
             lines.push(t(presetsImported ? 'restore_line_presets_imported' : 'restore_line_presets_skipped'));
         }
     }
+    if (reloadDeferred) lines.push(t('restore_reload_deferred'));
     return lines.join('\n');
 }
 
@@ -33145,9 +33177,13 @@ async function restoreFullBackup(data) {
     if (choices.settings && plan.hasPresetLibrary) {
         presetsImported = await importPresetLibraryData(data.type ? data : { type: 'opentavern-full-export', settings: data.settings }) === true;
     }
-    alert(fullBackupRestoreSummary(plan, choices, presetsImported));
     // Restored settings go through the same startup normalization as settings loaded from storage.
-    if (choices.settings) location.reload();
+    // A reload would throw away an unsaved preset draft (including one that just blocked the
+    // preset import), so it only happens when every step finished and nothing is pending.
+    var reloadDeferred = choices.settings &&
+        ((plan.hasPresetLibrary && !presetsImported) || !!pendingPresetDraft);
+    alert(fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred));
+    if (choices.settings && !reloadDeferred) location.reload();
     return true;
 }
 
@@ -33183,7 +33219,11 @@ async function importConversations(file) {
     await runImportExclusively(async function() {
         try {
             if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
-                var importedChat = importSillyTavernJsonlText(rawText, file && file.name);
+                var importedChat = await importSillyTavernJsonlText(rawText, file && file.name);
+                if (!importedChat) {
+                    alert(t('restore_failed_not_saved'));
+                    return;
+                }
                 alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
                 return;
             }

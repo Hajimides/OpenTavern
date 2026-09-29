@@ -92,6 +92,24 @@ public class ExportJournalTest {
     }
 
     @Test
+    public void onlyRecordsThatStillHaveATargetKeepTheirDocumentGrant() throws Exception {
+        ExportJournal journal = new ExportJournal(new FakePrefs(new HashMap<>()));
+        journal.markActive("exp_1", 12, "a.json");
+        journal.setTarget("exp_1", target("content://doc/1"));
+        journal.markActive("exp_2", 12, "b.json");
+        journal.setTarget("exp_2", target("content://doc/2"));
+        journal.markActive("exp_3", 12, "c.json");
+        journal.setTarget("exp_3", target("content://doc/3"));
+        journal.markTerminal("exp_1", ExportJournal.COMPLETED, new JSONObject().put("success", true));
+        journal.markUnconfirmed("exp_3", new JSONObject().put("success", false));
+
+        List<String> locations = journal.documentTargetLocations();
+        assertEquals(2, locations.size());
+        assertTrue(locations.contains("content://doc/2"));
+        assertTrue(locations.contains("content://doc/3"));
+    }
+
+    @Test
     public void anActiveRecordAndItsTargetAreOnDiskBeforeTheCallReturns() throws Exception {
         FakePrefs prefs = new FakePrefs(new HashMap<>());
         ExportJournal journal = new ExportJournal(prefs);

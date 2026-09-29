@@ -106,6 +106,20 @@ final class ExportRecovery {
     }
 
     /**
+     * A picked document checked after a restart. {@code length} is negative when no way of
+     * reading it worked. That alone proves nothing: a provider may not support a particular
+     * access mode, or the permission may be gone. Only a metadata query that answered with
+     * no row ({@code confirmedMissing}) says the document is not there; anything else that
+     * could not be measured is UNKNOWN, and the document and its record are kept.
+     */
+    static TargetState documentProbeState(long length, long expected, boolean confirmedMissing) {
+        if (length >= 0) {
+            return documentState(length, expected);
+        }
+        return confirmedMissing ? TargetState.GONE : TargetState.UNKNOWN;
+    }
+
+    /**
      * The app directory: the final file appears only through a finished rename, so a final
      * file next to a leftover partial, or of the wrong size, is not provably ours.
      */

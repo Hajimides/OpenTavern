@@ -117,6 +117,21 @@ final class ExportJournal {
         save();
     }
 
+    /** Locations of the picked documents that still-recorded targets point at. */
+    synchronized List<String> documentTargetLocations() {
+        List<String> locations = new ArrayList<>();
+        purge(System.currentTimeMillis());
+        Iterator<String> keys = records.keys();
+        while (keys.hasNext()) {
+            JSONObject record = records.optJSONObject(keys.next());
+            JSONObject target = record == null ? null : record.optJSONObject("target");
+            if (target != null && "saf".equals(target.optString("kind"))) {
+                locations.add(target.optString("location"));
+            }
+        }
+        return locations;
+    }
+
     /** A copy of the record for {@code id}, or null. */
     synchronized JSONObject find(String id) {
         JSONObject record = records.optJSONObject(id);

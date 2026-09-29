@@ -8,6 +8,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -17,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
@@ -117,6 +119,8 @@ public final class OtAndroidBridge {
     private final Map<String, JSONObject> fallbackTexts = new ConcurrentHashMap<>();
     private final Map<String, String> fallbackReasons = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> residues = new ConcurrentHashMap<>();
+    // Picked documents whose persistable grant this session took; released when it finishes.
+    private final Map<String, String> documentGrants = new ConcurrentHashMap<>();
     // Begin, append, finish and cancel run here in arrival order, off the UI thread.
     private final ExecutorService transferExecutor = newSerialExecutor("ot-export-io");
     // Copies into Downloads, a picked document or the app directory.
@@ -354,7 +358,57 @@ public final class OtAndroidBridge {
             finishCancelled(session, "save");
             return;
         }
+        keepDocumentGrant(session, uri, data);
         saveExecutor.execute(() -> copyToDocument(session, uri));
+    }
+
+    /**
+     * The picker's grant lasts only until the device restarts unless it is made persistent,
+     * and a restart is when recovery needs to check this document. Best effort: a provider
+     * that does not offer a persistable grant leaves the export working, and recovery then
+     * reports an unreadable target as unconfirmed rather than as missing or incomplete.
+     */
+    private void keepDocumentGrant(ExportSession session, Uri uri, Intent data) {
+        documentGrants.put(session.id, uri.toString());
+        int flags = data.getFlags()
+                & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            app.getContentResolver().takePersistableUriPermission(uri, flags);
+        } catch (Exception e) {
+            Log.w(TAG, "export stage=save persistable grant unavailable error=" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Frees a persistable grant once no record needs the document; the number of grants is limited. */
+    private void releaseDocumentGrant(String location) {
+        try {
+            ContentResolver resolver = app.getContentResolver();
+            for (UriPermission permission : resolver.getPersistedUriPermissions()) {
+                if (!permission.getUri().toString().equals(location)) {
+                    continue;
+                }
+                int flags = (permission.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)
+                        | (permission.isWritePermission() ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
+                resolver.releasePersistableUriPermission(permission.getUri(), flags);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "export could not release document grant error=" + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Releases every grant this app holds that no recorded target points at any more. */
+    private void releaseUnusedDocumentGrants() {
+        try {
+            List<String> inUse = journal.documentTargetLocations();
+            for (UriPermission permission : app.getContentResolver().getPersistedUriPermissions()) {
+                String location = permission.getUri().toString();
+                if (!inUse.contains(location)) {
+                    releaseDocumentGrant(location);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "export could not list document grants error=" + e.getClass().getSimpleName());
+        }
     }
 
     // ------------------------------------------------------------------ transfer
@@ -693,6 +747,8 @@ public final class OtAndroidBridge {
     private void copyToDocument(ExportSession session, Uri uri) {
         if (!session.moveTo(Phase.COPYING)) {
             deleteDocument(uri);
+            documentGrants.remove(session.id);
+            releaseDocumentGrant(uri.toString());
             if (!session.phase().isTerminal()) {
                 finishCancelled(session, "save");
             }
@@ -709,8 +765,13 @@ public final class OtAndroidBridge {
                     throw new IOException("copied " + copied + " of " + session.expected + " bytes");
                 }
             }
-            long length = documentLength(uri);
-            if (length != session.expected) {
+            // Every byte was written and the stream closed without error. If the provider then
+            // cannot be read back, that is a gap in the check, not proof of a bad save: the
+            // document stays. Only a length that was read and is wrong counts as incomplete.
+            long length = measureDocument(uri);
+            if (length < 0) {
+                Log.w(TAG, "export stage=save id=" + session.id + " saved document could not be measured");
+            } else if (length != session.expected) {
                 throw new IOException("saved document has " + length + " of " + session.expected + " bytes");
             }
             if (!session.beginCommit()) {
@@ -823,7 +884,11 @@ public final class OtAndroidBridge {
         sessions.remove(session.id, session);
         fallbackTexts.remove(session.id);
         fallbackReasons.remove(session.id);
+        String documentLocation = documentGrants.remove(session.id);
         journal.markTerminal(session.id, journalState(terminal), toJson(outcome));
+        if (documentLocation != null) {
+            releaseDocumentGrant(documentLocation);
+        }
         Log.i(TAG, "export id=" + session.id + " finished state=" + terminal
                 + (outcome.code != null ? " code=" + outcome.code : ""));
         return outcome;
@@ -879,6 +944,8 @@ public final class OtAndroidBridge {
             }
             Log.i(TAG, "export id=" + id + " recovered after restart target=" + kind + " state=" + probe.state);
         }
+        // Settled records no longer need their documents; unconfirmed ones keep their grants.
+        releaseUnusedDocumentGrants();
         // No session of this process exists yet, so every temporary file is left over.
         deleteChildren(exportsDir);
         deleteChildren(new File(app.getCacheDir(), "exports"));
@@ -895,13 +962,9 @@ public final class OtAndroidBridge {
             }
             if ("saf".equals(kind)) {
                 Uri uri = Uri.parse(target.optString("location"));
-                long length;
-                try {
-                    length = documentLength(uri);
-                } catch (FileNotFoundException gone) {
-                    return Probe.of(TargetState.GONE);
-                }
-                return new Probe(ExportRecovery.documentState(length, expected), uri, null);
+                long length = measureDocument(uri);
+                boolean missing = length < 0 && documentConfirmedMissing(uri);
+                return new Probe(ExportRecovery.documentProbeState(length, expected, missing), uri, null);
             }
             if ("app".equals(kind)) {
                 File partial = new File(target.optString("location"));
@@ -1141,30 +1204,44 @@ public final class OtAndroidBridge {
         return os;
     }
 
-    /** Length of a document after it was closed; counts the bytes when the provider has no size. */
-    private long documentLength(Uri uri) throws IOException {
+    /**
+     * Length of a document after it was closed, or -1 when no way of reading it worked. Each
+     * way is tried in turn, and a failure of one (including FileNotFoundException, which
+     * providers also throw for an access mode they do not support) is not an answer.
+     */
+    private long measureDocument(Uri uri) {
         ContentResolver resolver = app.getContentResolver();
         try (ParcelFileDescriptor descriptor = resolver.openFileDescriptor(uri, "r")) {
             long size = descriptor == null ? -1 : descriptor.getStatSize();
             if (size >= 0) {
                 return size;
             }
-        } catch (FileNotFoundException e) {
-            throw e;
         } catch (Exception e) {
             Log.w(TAG, "export document stat unavailable error=" + e.getClass().getSimpleName());
         }
         try (InputStream in = resolver.openInputStream(uri)) {
-            if (in == null) {
-                throw new IOException("openInputStream failed");
+            if (in != null) {
+                byte[] buf = new byte[64 * 1024];
+                long total = 0;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                }
+                return total;
             }
-            byte[] buf = new byte[64 * 1024];
-            long total = 0;
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                total += n;
-            }
-            return total;
+        } catch (Exception e) {
+            Log.w(TAG, "export document read unavailable error=" + e.getClass().getSimpleName());
+        }
+        return -1;
+    }
+
+    /** True only when the provider answered a metadata query with no row for the document. */
+    private boolean documentConfirmedMissing(Uri uri) {
+        try (Cursor cursor = app.getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME },
+                null, null, null)) {
+            return cursor != null && !cursor.moveToFirst();
+        } catch (Exception e) {
+            return false;
         }
     }
 
