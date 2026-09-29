@@ -3094,7 +3094,14 @@ body.theme-momotalk .continue-btn:hover {
                         <span data-i18n="settings_save_api_key">将 API Key 保存到浏览器本地存储</span>
                     </label>
                     <div class="mt-1 ml-5 text-[10px] text-amber-400/90 leading-snug" data-i18n="settings_save_api_key_warn">
-                        请仅在完全信任的私人设备上启用。API Key 会以明文写入本机 IndexedDB / OPFS / localStorage，导出备份也会包含密钥；公共或共享设备请勿勾选。
+                        请仅在完全信任的私人设备上启用。API Key 会以明文写入本机 IndexedDB / OPFS / localStorage；公共或共享设备请勿勾选。完整备份默认不含 API Key，可在下方选择包含。
+                    </div>
+                    <label class="mt-2 flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                        <input type="checkbox" id="backupIncludeApiKeys" class="accent-amber-500 w-3.5 h-3.5 flex-shrink-0">
+                        <span data-i18n="settings_backup_include_api_keys">完整备份包含 API Key</span>
+                    </label>
+                    <div class="mt-1 ml-5 text-[10px] text-amber-400/90 leading-snug" data-i18n="settings_backup_include_api_keys_warn">
+                        默认不含。勾选后，“全部导出”生成的备份会以明文包含 API Key；备份保存在公共下载目录或你选择的位置，请妥善保管，不要分享给他人。
                     </div>
                 </div>
             </div>
@@ -6799,6 +6806,8 @@ var i18n = {
         export_android_hint: '导出已触发。若未出现系统分享面板，请到「下载」文件夹查看，或更新 APK。',
         export_android_saved_downloads: '已保存到「下载 / OpenTavern / {filename}」',
         export_android_saved_saf: '已保存：{filename}',
+        export_android_saved_unverified: '文件已完整写入，但所选位置无法读回，未能核对文件大小，因此本次暂不记录为已备份。如有疑问，请打开该文件确认。',
+        export_android_save_unverifiable: '无法确认「{filename}」是否完整：所选位置不支持覆盖时清空旧内容，也无法读回核对大小。文件已保留，应用下次启动时会再次检查；本次暂不记录为已备份。建议改存到「下载」或其他位置后再导出一次。',
         export_android_saved_app: '已保存到应用目录：{filename}',
         export_android_unsupported: '当前 WebView 不支持原生导出。请更新 Android System WebView 或 APK。',
         export_android_working: '导出中…',
@@ -6806,6 +6815,43 @@ var i18n = {
         export_android_saving: '正在保存…',
         export_android_cancelled: '已取消保存。',
         export_android_failed: '导出失败：{error}',
+        export_prepare_failed: '无法生成备份：数据量可能过大，或可用内存不足。请关闭其他应用后重试；若仍失败，可分别导出单个对话、角色卡或世界书，或删除不需要的大型内容后再试。',
+        export_android_too_large: '备份大小为 {size}（{bytes} 字节），超过当前 APK 单个导出文件的上限 {limit}，未开始导出。可分别导出单个对话、角色卡或世界书，或删除不需要的大型内容（如图片、历史版本）后再试。',
+        export_android_too_large_limit: '备份超过当前 APK 单个导出文件的上限 {limit}，已停止导出，未保存任何文件。可分别导出单个对话、角色卡或世界书，或删除不需要的大型内容后再试。',
+        export_android_invalid_request: '导出请求无效，未保存任何文件。请更新 APK 后重试。',
+        export_android_session_missing: '导出会话已失效（可能因应用切到后台或页面重新加载），未保存任何文件。请重新导出。',
+        export_android_invalid_chunk: '导出数据块校验失败，未保存任何文件。请重试；若反复出现，请更新 APK 并反馈。',
+        export_android_size_mismatch: '导出文件长度与预期不一致，已丢弃未完成的文件。请重试。',
+        export_android_read_failed: '无法读取待导出的备份数据，未保存任何文件。设备存储空间或可用内存不足时可能出现此问题，请清理空间或关闭其他应用后重试。',
+        export_android_write_failed: '写入临时导出文件失败，未保存任何文件。请确认设备存储可用后重试。',
+        export_android_no_space_transfer: '设备存储空间不足，无法写入临时导出文件，未保存任何文件。请清理空间后重试。',
+        export_android_no_space_save: '{target}的存储空间不足，备份未保存。请清理空间后重试，或改存到其他位置。',
+        export_android_save_failed: '无法将备份保存到{target}，备份未保存。请重试，或改存到其他位置。',
+        export_android_source_unreadable: '临时导出文件无法读取，备份未保存。请重新导出。',
+        export_android_save_busy: '另一个导出尚未完成（可能正在等待你选择保存位置）。请先完成或取消它，再重试。',
+        export_android_residue_after_save: '备份已保存，但另一个位置未完成的文件「{filename}」（位于{target}）未能删除，请手动删除。',
+        export_android_previous_unconfirmed: '无法确认上次导出是否已保存，相关文件已保留。应用会在下次启动时再次检查；也可以到「下载 / OpenTavern」或你选择的位置查看。',
+        export_android_save_unconfirmed: '保存结果暂时无法确认：与原生保存模块的通信中断，文件可能仍在保存或已经保存。应用下次启动时会再次确认；在此之前请勿重复导出，也可以到「下载 / OpenTavern」或你选择的位置查看。本次暂不记录为已备份。',
+        export_android_interrupted: '导出因应用被关闭而中断，备份未保存。请重新导出。',
+        export_android_residue: '可能残留未完成的文件「{filename}」（位于{target}），请手动删除。',
+        export_android_awaiting_location: '请选择保存位置…',
+        export_android_awaiting_choice: '等待确认保存方式…',
+        export_android_previous_saved: '上次导出已完成。',
+        export_android_previous_failed: '上次导出未完成：{reason}',
+        export_android_previous_unknown: '无法确认上次导出的结果（记录可能已过期）。请到「下载 / OpenTavern」或你选择的位置查看，必要时重新导出。',
+        export_android_bridge_failed: '与 Android 原生导出模块通信失败，导出未完成。请重试；若反复出现，请重启应用或更新 APK。',
+        export_android_failed_unknown: '导出失败：原生模块未返回可识别的结果，未保存任何文件。请重试；若反复出现，请更新 APK。',
+        export_android_target_downloads: '「下载」目录',
+        export_android_target_saf: '所选位置',
+        export_android_target_app: '应用目录',
+        export_android_fallback_title: '无法保存到「下载」目录',
+        export_android_fallback_no_space: '「下载」目录的存储空间不足。可以选择其他存储位置（如 SD 卡或云盘）保存备份，或取消后清理空间再试。',
+        export_android_fallback_downloads_failed: '备份无法保存到「下载」目录。可以选择其他位置保存，或取消。',
+        export_android_fallback_choose: '选择位置',
+        export_android_fallback_cancel: '取消',
+        export_android_fallback_saved_downloads_failed: '（无法保存到「下载」目录，已改为保存到你选择的位置。）',
+        export_android_fallback_saved_no_space: '（「下载」目录空间不足，已改为保存到你选择的位置。）',
+        export_android_fallback_saved_picker_unavailable: '（系统没有可用的“另存为”界面，已改为保存到应用目录。）',
         import_conv_error: '无效的对话导出文件。需要 OpenTavern JSON 备份或 SillyTavern .jsonl 聊天记录。',
         import_file_too_large: '导入文件过大（上限 50MB）。',
         import_conv_success: '已导入',
@@ -7114,7 +7160,31 @@ var i18n = {
         settings_summarize_api_key: 'API Key',
         settings_summarize_model: 'Model',
         settings_save_api_key: '将 API Key 保存到浏览器本地存储',
-        settings_save_api_key_warn: '请仅在完全信任的私人设备上启用。API Key 会以明文写入本机 IndexedDB / OPFS / localStorage，导出备份也会包含密钥；公共或共享设备请勿勾选。',
+        settings_save_api_key_warn: '请仅在完全信任的私人设备上启用。API Key 会以明文写入本机 IndexedDB / OPFS / localStorage；公共或共享设备请勿勾选。完整备份默认不含 API Key，可在下方选择包含。',
+        settings_backup_include_api_keys: '完整备份包含 API Key',
+        settings_backup_include_api_keys_warn: '默认不含。勾选后，“全部导出”生成的备份会以明文包含 API Key；备份保存在公共下载目录或你选择的位置，请妥善保管，不要分享给他人。',
+        backup_api_keys_confirm: '本次备份将以明文包含 API Key。文件会保存在公共下载目录或你选择的位置，请妥善保管，不要分享给他人。\n\n继续导出吗？',
+        restore_settings_confirm: '备份包含设置和预设库。要用备份中的设置覆盖本机设置，并导入其中的预设库吗？\n\n选择“取消”则只恢复对话、角色卡和世界书，本机设置不变。',
+        restore_api_keys_confirm: '备份中包含 API Key。要用它覆盖本机的 API Key 吗？\n\n选择“取消”则保留本机的 API Key。',
+        restore_nothing: '这个备份中没有可以恢复的内容。',
+        restore_failed_not_saved: '恢复未完成：无法保存到本机存储，本机数据保持原样。请检查存储空间后重试。',
+        restore_done: '恢复完成，已保存到本机：',
+        restore_partial: '恢复部分完成，以下内容已保存到本机：',
+        restore_reload_ask: '已恢复的设置需要重新加载页面后才能完全生效。现在重新加载吗？如页面上还有未发送的消息或未保存的编辑，请选择「稍后」，设置会在下次启动时完全生效。',
+        restore_reload_now: '立即重新加载',
+        restore_reload_later: '稍后',
+        settings_form_replaced_by_restore: '设置面板打开期间，设置已被备份恢复更改（或因恢复失败而还原）。面板里显示的是更改前的内容，这次没有写回，以免覆盖；如需修改，请重新打开设置。',
+        restore_reload_deferred: '未自动刷新页面，以免丢失尚未保存的内容（未发送的输入、未保存的编辑框、正在生成的回复，或保存失败时请先按页面提示处理）。已恢复的设置将在下次启动时完全生效；预设库如未导入，可稍后在设置中重试。',
+        restore_line_conversations: '对话：新增 {added}，本机已有 {existing}（保留本机）',
+        restore_line_invalid: '，无效 {invalid}',
+        restore_line_characters: '角色卡：新增 {added}，本机已有 {existing}（保留本机）',
+        restore_line_world_books: '世界书：新增 {added}，本机已有 {existing}（保留本机）',
+        restore_line_settings_applied: '设置：已用备份覆盖，应用将重新加载',
+        restore_line_settings_kept: '设置：保留本机',
+        restore_line_api_keys_applied: 'API Key：已用备份覆盖',
+        restore_line_api_keys_kept: 'API Key：保留本机',
+        restore_line_presets_imported: '预设库：已导入',
+        restore_line_presets_skipped: '预设库：未导入',
         // Disclaimer modal
         announce_title: '免责声明',
         announce_subtitle: '使用本网站前，请阅读并确认以下内容',
@@ -7656,6 +7726,8 @@ var i18n = {
         export_android_hint: '匯出已觸發。若未出現系統分享面板，請到「下載」資料夾查看，或更新 APK。',
         export_android_saved_downloads: '已儲存到「下載 / OpenTavern / {filename}」',
         export_android_saved_saf: '已儲存：{filename}',
+        export_android_saved_unverified: '檔案已完整寫入，但所選位置無法讀回，未能核對檔案大小，因此本次暫不記錄為已備份。如有疑問，請開啟該檔案確認。',
+        export_android_save_unverifiable: '無法確認「{filename}」是否完整：所選位置不支援覆寫時清空舊內容，也無法讀回核對大小。檔案已保留，應用程式下次啟動時會再次檢查；本次暫不記錄為已備份。建議改存到「下載」或其他位置後再匯出一次。',
         export_android_saved_app: '已儲存到應用程式目錄：{filename}',
         export_android_unsupported: '目前 WebView 不支援原生匯出。請更新 Android System WebView 或 APK。',
         export_android_working: '匯出中…',
@@ -7663,6 +7735,43 @@ var i18n = {
         export_android_saving: '正在儲存…',
         export_android_cancelled: '已取消儲存。',
         export_android_failed: '匯出失敗：{error}',
+        export_prepare_failed: '無法產生備份：資料量可能過大，或可用記憶體不足。請關閉其他應用程式後重試；若仍失敗，可分別匯出單一對話、角色卡或世界書，或刪除不需要的大型內容後再試。',
+        export_android_too_large: '備份大小為 {size}（{bytes} 位元組），超過目前 APK 單一匯出檔案的上限 {limit}，未開始匯出。可分別匯出單一對話、角色卡或世界書，或刪除不需要的大型內容（如圖片、歷史版本）後再試。',
+        export_android_too_large_limit: '備份超過目前 APK 單一匯出檔案的上限 {limit}，已停止匯出，未儲存任何檔案。可分別匯出單一對話、角色卡或世界書，或刪除不需要的大型內容後再試。',
+        export_android_invalid_request: '匯出請求無效，未儲存任何檔案。請更新 APK 後重試。',
+        export_android_session_missing: '匯出工作階段已失效（可能因應用程式切到背景或頁面重新載入），未儲存任何檔案。請重新匯出。',
+        export_android_invalid_chunk: '匯出資料區塊驗證失敗，未儲存任何檔案。請重試；若反覆出現，請更新 APK 並回報。',
+        export_android_size_mismatch: '匯出檔案長度與預期不一致，已捨棄未完成的檔案。請重試。',
+        export_android_read_failed: '無法讀取待匯出的備份資料，未儲存任何檔案。裝置儲存空間或可用記憶體不足時可能出現此問題，請清理空間或關閉其他應用程式後重試。',
+        export_android_write_failed: '寫入暫存匯出檔案失敗，未儲存任何檔案。請確認裝置儲存空間可用後重試。',
+        export_android_no_space_transfer: '裝置儲存空間不足，無法寫入暫存匯出檔案，未儲存任何檔案。請清理空間後重試。',
+        export_android_no_space_save: '{target}的儲存空間不足，備份未儲存。請清理空間後重試，或改存到其他位置。',
+        export_android_save_failed: '無法將備份儲存到{target}，備份未儲存。請重試，或改存到其他位置。',
+        export_android_source_unreadable: '暫存匯出檔案無法讀取，備份未儲存。請重新匯出。',
+        export_android_save_busy: '另一個匯出尚未完成（可能正在等待你選擇儲存位置）。請先完成或取消它，再重試。',
+        export_android_residue_after_save: '備份已儲存，但另一個位置未完成的檔案「{filename}」（位於{target}）未能刪除，請手動刪除。',
+        export_android_previous_unconfirmed: '無法確認上次匯出是否已儲存，相關檔案已保留。應用程式會在下次啟動時再次檢查；也可以到「下載 / OpenTavern」或你選擇的位置查看。',
+        export_android_save_unconfirmed: '儲存結果暫時無法確認：與原生儲存模組的通訊中斷，檔案可能仍在儲存或已經儲存。應用程式下次啟動時會再次確認；在此之前請勿重複匯出，也可以到「下載 / OpenTavern」或你選擇的位置查看。本次暫不記錄為已備份。',
+        export_android_interrupted: '匯出因應用程式被關閉而中斷，備份未儲存。請重新匯出。',
+        export_android_residue: '可能殘留未完成的檔案「{filename}」（位於{target}），請手動刪除。',
+        export_android_awaiting_location: '請選擇儲存位置…',
+        export_android_awaiting_choice: '等待確認儲存方式…',
+        export_android_previous_saved: '上次匯出已完成。',
+        export_android_previous_failed: '上次匯出未完成：{reason}',
+        export_android_previous_unknown: '無法確認上次匯出的結果（記錄可能已過期）。請到「下載 / OpenTavern」或你選擇的位置查看，必要時重新匯出。',
+        export_android_bridge_failed: '與 Android 原生匯出模組通訊失敗，匯出未完成。請重試；若反覆出現，請重新啟動應用程式或更新 APK。',
+        export_android_failed_unknown: '匯出失敗：原生模組未傳回可識別的結果，未儲存任何檔案。請重試；若反覆出現，請更新 APK。',
+        export_android_target_downloads: '「下載」資料夾',
+        export_android_target_saf: '所選位置',
+        export_android_target_app: '應用程式目錄',
+        export_android_fallback_title: '無法儲存到「下載」資料夾',
+        export_android_fallback_no_space: '「下載」資料夾的儲存空間不足。可以選擇其他儲存位置（如 SD 卡或雲端硬碟）儲存備份，或取消後清理空間再試。',
+        export_android_fallback_downloads_failed: '備份無法儲存到「下載」資料夾。可以選擇其他位置儲存，或取消。',
+        export_android_fallback_choose: '選擇位置',
+        export_android_fallback_cancel: '取消',
+        export_android_fallback_saved_downloads_failed: '（無法儲存到「下載」資料夾，已改為儲存到你選擇的位置。）',
+        export_android_fallback_saved_no_space: '（「下載」資料夾空間不足，已改為儲存到你選擇的位置。）',
+        export_android_fallback_saved_picker_unavailable: '（系統沒有可用的「另存新檔」介面，已改為儲存到應用程式目錄。）',
         import_conv_error: '無效的對話匯出檔案。需要 OpenTavern JSON 備份或 SillyTavern .jsonl 聊天記錄。',
         import_file_too_large: '匯入檔案過大（上限 50MB）。',
         import_conv_success: '已匯入',
@@ -7971,7 +8080,31 @@ var i18n = {
         settings_summarize_api_key: 'API Key',
         settings_summarize_model: 'Model',
         settings_save_api_key: '將 API Key 儲存到瀏覽器本地',
-        settings_save_api_key_warn: '請僅在完全信任的私人裝置上啟用。API Key 會以明文寫入本機 IndexedDB / OPFS / localStorage，匯出備份也會包含金鑰；公共或共享裝置請勿勾選。',
+        settings_save_api_key_warn: '請僅在完全信任的私人裝置上啟用。API Key 會以明文寫入本機 IndexedDB / OPFS / localStorage；公共或共享裝置請勿勾選。完整備份預設不含 API Key，可在下方選擇包含。',
+        settings_backup_include_api_keys: '完整備份包含 API Key',
+        settings_backup_include_api_keys_warn: '預設不含。勾選後，「全部匯出」產生的備份會以明文包含 API Key；備份儲存在公共下載資料夾或你選擇的位置，請妥善保管，不要分享給他人。',
+        backup_api_keys_confirm: '本次備份將以明文包含 API Key。檔案會儲存在公共下載資料夾或你選擇的位置，請妥善保管，不要分享給他人。\n\n繼續匯出嗎？',
+        restore_settings_confirm: '備份包含設定和預設庫。要用備份中的設定覆蓋本機設定，並匯入其中的預設庫嗎？\n\n選擇「取消」則只還原對話、角色卡和世界書，本機設定不變。',
+        restore_api_keys_confirm: '備份中包含 API Key。要用它覆蓋本機的 API Key 嗎？\n\n選擇「取消」則保留本機的 API Key。',
+        restore_nothing: '這個備份中沒有可以還原的內容。',
+        restore_failed_not_saved: '還原未完成：無法儲存到本機儲存空間，本機資料保持原樣。請檢查儲存空間後重試。',
+        restore_done: '還原完成，已儲存到本機：',
+        restore_partial: '還原部分完成，以下內容已儲存到本機：',
+        restore_reload_ask: '已還原的設定需要重新載入頁面後才能完全生效。現在重新載入嗎？如頁面上還有未送出的訊息或未儲存的編輯，請選擇「稍後」，設定會在下次啟動時完全生效。',
+        restore_reload_now: '立即重新載入',
+        restore_reload_later: '稍後',
+        settings_form_replaced_by_restore: '設定面板開啟期間，設定已被備份還原更改（或因還原失敗而復原）。面板裡顯示的是更改前的內容，這次沒有寫回，以免覆蓋；如需修改，請重新開啟設定。',
+        restore_reload_deferred: '未自動重新整理頁面，以免遺失尚未儲存的內容（未送出的輸入、未儲存的編輯框、正在生成的回覆，或儲存失敗時請先依頁面提示處理）。已還原的設定將在下次啟動時完全生效；預設庫如未匯入，可稍後在設定中重試。',
+        restore_line_conversations: '對話：新增 {added}，本機已有 {existing}（保留本機）',
+        restore_line_invalid: '，無效 {invalid}',
+        restore_line_characters: '角色卡：新增 {added}，本機已有 {existing}（保留本機）',
+        restore_line_world_books: '世界書：新增 {added}，本機已有 {existing}（保留本機）',
+        restore_line_settings_applied: '設定：已用備份覆蓋，應用程式將重新載入',
+        restore_line_settings_kept: '設定：保留本機',
+        restore_line_api_keys_applied: 'API Key：已用備份覆蓋',
+        restore_line_api_keys_kept: 'API Key：保留本機',
+        restore_line_presets_imported: '預設庫：已匯入',
+        restore_line_presets_skipped: '預設庫：未匯入',
         // Disclaimer modal
         announce_title: '免責聲明',
         announce_subtitle: '使用本網站前，請閱讀並確認以下內容',
@@ -8466,6 +8599,8 @@ var i18n = {
         export_android_hint: 'Export triggered. If no share sheet appears, check the Downloads folder or update the APK.',
         export_android_saved_downloads: 'Saved to Downloads / OpenTavern / {filename}',
         export_android_saved_saf: 'Saved: {filename}',
+        export_android_saved_unverified: 'The file was written in full, but the chosen location could not be read back, so its size was not checked and this export is not recorded as a backup. Open the file if in doubt.',
+        export_android_save_unverifiable: 'Cannot confirm that "{filename}" is complete: the chosen location does not clear old content when overwriting and cannot be read back to check the size. The file was kept and the app checks it again the next time it starts; this export is not recorded as a backup for now. Consider exporting again to Downloads or another location.',
         export_android_saved_app: 'Saved to the app directory: {filename}',
         export_android_unsupported: 'This WebView cannot export files natively. Update Android System WebView or the APK.',
         export_android_working: 'Exporting…',
@@ -8473,6 +8608,43 @@ var i18n = {
         export_android_saving: 'Saving…',
         export_android_cancelled: 'Save cancelled.',
         export_android_failed: 'Export failed: {error}',
+        export_prepare_failed: 'Could not create the backup: there may be too much data or not enough free memory. Close other apps and try again. If it still fails, export conversations, character cards or world books separately, or remove large content you no longer need.',
+        export_android_too_large: 'The backup is {size} ({bytes} bytes), which exceeds the single-file export limit of this APK ({limit}). Nothing was exported. Export conversations, character cards or world books separately, or remove large content you no longer need (such as images or old versions), then try again.',
+        export_android_too_large_limit: 'The backup exceeds the single-file export limit of this APK ({limit}). Export stopped and no file was saved. Export conversations, character cards or world books separately, or remove large content you no longer need, then try again.',
+        export_android_invalid_request: 'The export request was invalid and no file was saved. Update the APK and try again.',
+        export_android_session_missing: 'The export session expired (the app may have gone to the background or the page reloaded). No file was saved. Please export again.',
+        export_android_invalid_chunk: 'An export data chunk failed validation and no file was saved. Try again; if this keeps happening, update the APK and report it.',
+        export_android_size_mismatch: 'The exported file length did not match the expected size. The incomplete file was discarded. Please try again.',
+        export_android_read_failed: 'Could not read the backup data to export, and no file was saved. This can happen when device storage or free memory runs low. Free up space or close other apps, then try again.',
+        export_android_write_failed: 'Could not write the temporary export file. No file was saved. Check that device storage is available and try again.',
+        export_android_no_space_transfer: 'Not enough device storage to write the temporary export file. No file was saved. Free up space and try again.',
+        export_android_no_space_save: 'Not enough storage space in {target}. The backup was not saved. Free up space and try again, or save it somewhere else.',
+        export_android_save_failed: 'Could not save the backup to {target}. The backup was not saved. Try again, or save it somewhere else.',
+        export_android_source_unreadable: 'The temporary export file could not be read. The backup was not saved. Please export again.',
+        export_android_save_busy: 'Another export has not finished yet (it may be waiting for you to choose a save location). Finish or cancel it, then try again.',
+        export_android_residue_after_save: 'The backup was saved, but an incomplete file named "{filename}" in {target} could not be deleted. Please delete it manually.',
+        export_android_previous_unconfirmed: 'Whether the previous export was saved cannot be confirmed, so its file was kept. The app checks again the next time it starts; you can also look in Downloads / OpenTavern or the location you chose.',
+        export_android_save_unconfirmed: 'The save result cannot be confirmed yet: communication with the native save module was lost, and the file may still be saving or may already be saved. The app checks again the next time it starts. Until then, do not export again; you can also look in Downloads / OpenTavern or the location you chose. This export is not recorded as a backup for now.',
+        export_android_interrupted: 'The export was interrupted because the app was closed, and the backup was not saved. Please export again.',
+        export_android_residue: 'An incomplete file named "{filename}" may be left in {target}. Please delete it manually.',
+        export_android_awaiting_location: 'Choose a save location…',
+        export_android_awaiting_choice: 'Waiting for your choice…',
+        export_android_previous_saved: 'The previous export finished.',
+        export_android_previous_failed: 'The previous export did not finish: {reason}',
+        export_android_previous_unknown: 'The result of the previous export cannot be confirmed (its record may have expired). Check Downloads / OpenTavern or the location you chose, and export again if needed.',
+        export_android_bridge_failed: 'Could not communicate with the Android export module, so the export did not finish. Try again; if this keeps happening, restart the app or update the APK.',
+        export_android_failed_unknown: 'Export failed: the native module returned an unrecognized result and no file was saved. Try again; if this keeps happening, update the APK.',
+        export_android_target_downloads: 'Downloads',
+        export_android_target_saf: 'the selected location',
+        export_android_target_app: 'the app directory',
+        export_android_fallback_title: 'Could not save to Downloads',
+        export_android_fallback_no_space: 'There is not enough storage space for Downloads. Choose another location (such as an SD card or cloud drive) to save the backup, or cancel and free up space.',
+        export_android_fallback_downloads_failed: 'The backup could not be saved to Downloads. Choose another location to save it, or cancel.',
+        export_android_fallback_choose: 'Choose location',
+        export_android_fallback_cancel: 'Cancel',
+        export_android_fallback_saved_downloads_failed: '(Could not save to Downloads, so it was saved to the location you chose.)',
+        export_android_fallback_saved_no_space: '(Downloads was out of space, so it was saved to the location you chose.)',
+        export_android_fallback_saved_picker_unavailable: '(No system save dialog is available, so it was saved to the app directory.)',
         import_conv_error: 'Invalid conversation export. Expected an OpenTavern JSON backup or a SillyTavern .jsonl chat log.',
         import_file_too_large: 'Import file is too large (50MB limit).',
         import_conv_success: 'Imported ',
@@ -8781,7 +8953,31 @@ var i18n = {
         settings_summarize_api_key: 'API Key',
         settings_summarize_model: 'Model',
         settings_save_api_key: 'Save API Key to browser local storage',
-        settings_save_api_key_warn: 'Only enable on devices you fully trust. The API Key is stored in plaintext in IndexedDB / OPFS / localStorage, and export files will include it. Do not enable this on public or shared devices.',
+        settings_save_api_key_warn: 'Only enable on devices you fully trust. The API Key is stored in plaintext in IndexedDB / OPFS / localStorage. Do not enable this on public or shared devices. Full backups leave the API Key out unless you choose to include it below.',
+        settings_backup_include_api_keys: 'Include API Keys in full backups',
+        settings_backup_include_api_keys_warn: 'Off by default. When on, backups made with Export All contain your API Keys in plaintext. Backups are saved to the public Downloads folder or the location you choose; keep them safe and do not share them.',
+        backup_api_keys_confirm: 'This backup will contain your API Keys in plaintext. It is saved to the public Downloads folder or the location you choose; keep it safe and do not share it.\n\nContinue exporting?',
+        restore_settings_confirm: 'This backup contains settings and a preset library. Replace this device\'s settings with the backup\'s and import its preset library?\n\nChoose Cancel to restore only conversations, character cards and world books, keeping this device\'s settings.',
+        restore_api_keys_confirm: 'This backup contains API Keys. Replace the API Keys on this device with them?\n\nChoose Cancel to keep this device\'s API Keys.',
+        restore_nothing: 'This backup contains nothing that can be restored.',
+        restore_failed_not_saved: 'Restore did not finish: it could not be saved to this device\'s storage, so your data was left unchanged. Check the free storage space and try again.',
+        restore_done: 'Restore finished and saved on this device:',
+        restore_partial: 'Restore partly finished; this was saved on this device:',
+        restore_reload_ask: 'Restored settings take full effect after the page reloads. Reload now? If you still have an unsent message or unsaved edits on the page, choose Later; the settings take full effect the next time the app starts.',
+        restore_reload_now: 'Reload now',
+        restore_reload_later: 'Later',
+        settings_form_replaced_by_restore: 'While the settings panel was open, a backup restore changed the settings (or put them back after failing). The panel still showed the earlier values, so they were not written back over them; reopen Settings to make changes.',
+        restore_reload_deferred: 'The page was not reloaded so nothing unsaved is lost (an unsent message, an open editor, a reply still being generated, or a failed save: follow the notice on the page first). Restored settings take full effect the next time the app starts; if the preset library was not imported, you can retry it later in Settings.',
+        restore_line_conversations: 'Conversations: {added} added, {existing} already here (kept)',
+        restore_line_invalid: ', {invalid} invalid',
+        restore_line_characters: 'Character cards: {added} added, {existing} already here (kept)',
+        restore_line_world_books: 'World books: {added} added, {existing} already here (kept)',
+        restore_line_settings_applied: 'Settings: replaced with the backup\'s; the app will reload',
+        restore_line_settings_kept: 'Settings: kept this device\'s',
+        restore_line_api_keys_applied: 'API Keys: replaced with the backup\'s',
+        restore_line_api_keys_kept: 'API Keys: kept this device\'s',
+        restore_line_presets_imported: 'Preset library: imported',
+        restore_line_presets_skipped: 'Preset library: not imported',
         // Disclaimer modal
         announce_title: 'Disclaimer',
         announce_subtitle: 'Please read and acknowledge the following before using this website',
@@ -12628,6 +12824,7 @@ function defaultSettings() {
         apiEndpoint: 'https://api.openai.com/v1/chat/completions',
         apiKey: '',
         saveApiKey: false,
+        backupIncludeApiKeys: false,   // 完整备份默认不含 API Key；勾选后才写入
         ollamaCompatMode: false,
         promptPostProcessingMode: 'none',
         model: 'gpt-4o',
@@ -15683,7 +15880,8 @@ function exportCurrentStorageSnapshot() {
         type: 'opentavern-full-export',
         messageHistoryVersion: MESSAGE_HISTORY_VERSION,
         exported_at: new Date().toISOString(),
-        settings: getSafeSettingsForPersist(),
+        // An emergency copy never carries API Keys; there is no chance to warn about them here.
+        settings: backupSettings(false),
         conversations: state.conversationOrder.map(function(id) { return state.conversations[id]; }).filter(Boolean),
         conversationOrder: state.conversationOrder || [],
         worldBookOrder: state.worldBookOrder || [],
@@ -15753,7 +15951,10 @@ function buildCurrentPersistenceSnapshot(presetLibrary) {
     return dataToSave;
 }
 
-function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
+// `staged` ({ apply, undo }) lets an import change state from inside the shared queue: earlier
+// queued saves have already run and later ones only run after a failed import is undone, so no
+// other save ever writes this import's unconfirmed changes to storage.
+function queueStatePersistence(presetLibrary, saveOptions, onCommit, staged) {
     const persistRevision = ++_persistRevision;
     updateStorageCommitStatusUI();
     if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
@@ -15765,7 +15966,19 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
     const doPersist = async () => {
         _persistInFlight += 1;
         updateStorageCommitStatusUI();
+        let stagedApplied = false;
         try {
+            if (staged) {
+                stagedApplied = true;
+                try {
+                    staged.apply();
+                } catch (applyError) {
+                    console.error('[persistState] staged change failed:', applyError);
+                    staged.undo();
+                    stagedApplied = false;
+                    return false;
+                }
+            }
             // Build inside the shared queue: no queued autosave can replay an
             // older copy of the active library after a preset commit.
             const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
@@ -15779,9 +15992,11 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit) {
                 }
                 return true;
             }
+            if (stagedApplied) staged.undo();
             showStorageSaveProblem('STORAGE_UNCERTAIN');
             return false;
         } catch (e) {
+            if (stagedApplied) staged.undo();
             showStorageSaveProblem(e && e.code);
             // Quota 错误已在 StorageService._handleQuotaExceeded 中处理并导出备份
             if (!StorageService._isQuotaError || !StorageService._isQuotaError(e)) {
@@ -22013,8 +22228,8 @@ function exportCurrentWorldInfo() {
     var wi = getActiveWI();
     var data = entriesToSTFormat(wi);
     var name = (wi.name || 'world_info').replace(/[^a-zA-Z0-9一-鿿]/g, '_');
-    return Promise.resolve(downloadJsonFile(data, name + '.json')).then(function() {
-        recordBackupMade();
+    return Promise.resolve(downloadJsonFile(data, name + '.json', null, { recordsBackup: true })).then(function(result) {
+        if (exportCountsAsBackup(result)) recordBackupMade();
     }).catch(function() {});
 }
 
@@ -26448,7 +26663,7 @@ function editSummary(id) {
     var currentText = s.text;
     textEl.textContent = '';
     var textarea = document.createElement('textarea');
-    textarea.className = 'w-full min-h-[80px] px-3 py-2 glass rounded-xl text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none';
+    textarea.className = 'summary-edit-textarea w-full min-h-[80px] px-3 py-2 glass rounded-xl text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none';
     textarea.value = currentText == null ? '' : String(currentText);
     textEl.appendChild(textarea);
     textarea.focus();
@@ -30244,7 +30459,7 @@ function cacheDom() {
         'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerPlusPresetItem','chatPresetSwitchBtn','chatPresetSwitchMenu','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
-        'apiEndpoint','apiKey','saveApiKey','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
+        'apiEndpoint','apiKey','saveApiKey','backupIncludeApiKeys','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
@@ -31467,11 +31682,28 @@ function exportPresetLibrary(draftOnly) {
 }
 
 async function importPresetLibraryFile(file) {
-    if (!file || rejectOversizedImportFile(file)) return false;
+    if (!file) return false;
+    // A full backup may exceed the plain JSON limit, as in the conversation import.
+    if (await shouldRejectOversizedConversationImport(file)) {
+        rejectOversizedImportFile(file);
+        return false;
+    }
+    var raw;
+    try {
+        raw = JSON.parse(await file.text());
+    } catch (err) {
+        alert(t('preset_library_invalid') + ': ' + (err.message || err));
+        return false;
+    }
+    return importPresetLibraryData(raw);
+}
+
+// Shared by preset library files and the full backup restore; returns true only once the
+// imported library is saved.
+async function importPresetLibraryData(raw) {
     if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
         !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) return false;
     try {
-        var raw = JSON.parse(await file.text());
         var librarySource = raw.type === 'opentavern-full-export' && raw.settings
             ? raw.settings.sillyTavernPresetLibrary ||
                 (raw.settings.sillyTavernPreset
@@ -31878,47 +32110,144 @@ function exportAllConversations() {
         .filter(function(conv) { return conv && !isPlaceholderConversation(conv); });
     if (convs.length === 0 && !snapshotHasSubstantialUserData(state)) { alert(t('nothing_to_archive')); return; }
     if (pendingPresetDraft && !confirm(t('preset_backup_excludes_draft'))) return;
-    convs.forEach(function(conv) {
-        normalizeConversation(conv);
-        (conv.messages || []).forEach(function(msg) {
-            if (msg && msg.role === 'assistant') syncActiveResponseVersion(conv, msg);
+    var exportData;
+    var backupBlob;
+    try {
+        var includeApiKeys = !!state.settings.backupIncludeApiKeys && settingsHaveApiKeys(getSafeSettingsForPersist());
+        if (includeApiKeys && !confirm(t('backup_api_keys_confirm'))) return;
+        convs.forEach(function(conv) {
+            normalizeConversation(conv);
+            (conv.messages || []).forEach(function(msg) {
+                if (msg && msg.role === 'assistant') syncActiveResponseVersion(conv, msg);
+            });
         });
-    });
 
-    // 【Export Fix】导出完整备份：包含全局角色卡库、WorldBook、对话等
-    // 旧格式仍兼容（只导 conversations），新格式带完整数据
-    var exportData = {
-        version: 4,
-        stateSchemaVersion: STATE_SCHEMA_VERSION,
-        type: 'opentavern-full-export',
-        messageHistoryVersion: MESSAGE_HISTORY_VERSION,
-        exported_at: new Date().toISOString(),
-        settings: getSafeSettingsForPersist(),
-        conversations: convs,
-        conversationOrder: convs.map(function(conv) { return conv.id; }),
-        worldBookOrder: state.worldBookOrder || [],
-        characters: state.characters || {},          // 全局卡片库
-        worldBooks: state.worldBooks || {},
-        charactersMigrated: !!state._charactersMigrated
-    };
+        // 【Export Fix】导出完整备份：包含全局角色卡库、WorldBook、对话等
+        // 旧格式仍兼容（只导 conversations），新格式带完整数据
+        exportData = {
+            version: 4,
+            stateSchemaVersion: STATE_SCHEMA_VERSION,
+            type: 'opentavern-full-export',
+            messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+            exported_at: new Date().toISOString(),
+            settings: backupSettings(includeApiKeys),
+            conversations: convs,
+            conversationOrder: convs.map(function(conv) { return conv.id; }),
+            worldBookOrder: state.worldBookOrder || [],
+            characters: state.characters || {},          // 全局卡片库
+            worldBooks: state.worldBooks || {},
+            charactersMigrated: !!state._charactersMigrated
+        };
+        backupBlob = buildFullBackupBlob(exportData);
+    } catch (e) {
+        // The settings snapshot deep-copies via JSON and can hit the same memory limits as serialization.
+        alertExportPrepareError(e);
+        return;
+    }
 
     var filename = 'opentavern_all_' + new Date().toISOString().slice(0, 10) + '.json';
     setExportAllBusy(true, t('export_android_working') || '导出中…');
-    return Promise.resolve(downloadJsonFile(exportData, filename, function(phase, current, total) {
+    return Promise.resolve(downloadBlobFile(backupBlob, filename, function(phase, current, total) {
         if (phase === 'transfer' && total) {
             setExportAllBusy(true, (t('export_android_transfer') || '导出中 {current}/{total}')
                 .replace('{current}', String(current))
                 .replace('{total}', String(total)));
         } else if (phase === 'saving') {
-            setExportAllBusy(true, t('export_android_saving') || '正在保存…');
+            // current carries the native save phase while the save continues in the background.
+            var savingKey = current === 'awaiting_picker' ? 'export_android_awaiting_location'
+                : current === 'awaiting_choice' ? 'export_android_awaiting_choice' : 'export_android_saving';
+            setExportAllBusy(true, t(savingKey) || '正在保存…');
         }
-    })).then(function() {
-        recordBackupMade();
+    }, { recordsBackup: true })).then(function(result) {
+        if (exportCountsAsBackup(result)) recordBackupMade();
     }).catch(function() {
         // downloadJsonFile already surfaces the error
     }).then(function() {
         setExportAllBusy(false);
     });
+}
+
+var API_KEY_SETTING_FIELDS = ['apiKey', 'summarizeApiKey', 'ttsApiKey', 'saveApiKey', 'saveTtsApiKey'];
+
+function settingsHaveApiKeys(settings) {
+    return !!(settings && (settings.apiKey || settings.summarizeApiKey || settings.ttsApiKey));
+}
+
+// Full backups leave API Keys out unless the user chose to include them.
+function backupSettings(includeApiKeys) {
+    var settings = getSafeSettingsForPersist();
+    if (!includeApiKeys) {
+        settings.apiKey = '';
+        settings.summarizeApiKey = '';
+        settings.ttsApiKey = '';
+    }
+    return settings;
+}
+
+// Runtime-only data is left out of backups, as it is out of the stored snapshot.
+function backupJsonReplacer(key, value) {
+    return isDerivedPersistenceKey(key) || isUnsafePersistenceKey(key) ? undefined : value;
+}
+
+// Parts are folded into the Blob every few MiB so their strings can be freed as the backup grows.
+var FULL_BACKUP_FLUSH_CHARS = 4 * 1024 * 1024;
+
+// Writes the same JSON as one JSON.stringify of the backup, but piece by piece: each
+// conversation, character card and world book is serialized on its own and handed to the
+// Blob, so no single string ever holds the whole backup. Runs without yielding, so the
+// backup is one consistent view of the data.
+function buildFullBackupBlob(exportData) {
+    var blob = new Blob([], { type: 'application/json' });
+    var parts = [];
+    var pendingChars = 0;
+    function flush() {
+        if (!parts.length) return;
+        blob = new Blob([blob].concat(parts), { type: 'application/json' });
+        parts = [];
+        pendingChars = 0;
+    }
+    function emit(text) {
+        parts.push(text);
+        pendingChars += text.length;
+        if (pendingChars >= FULL_BACKUP_FLUSH_CHARS) flush();
+    }
+    function emitEntries(open, close, entries) {
+        emit(open);
+        var first = true;
+        entries.forEach(function(entry) {
+            var json = JSON.stringify(entry.value, backupJsonReplacer);
+            if (json === undefined) {
+                if (entry.key !== null) return;
+                json = 'null';
+            }
+            emit((first ? '' : ',') + (entry.key !== null ? JSON.stringify(entry.key) + ':' : '') + json);
+            first = false;
+        });
+        emit(close);
+    }
+    function objectEntries(value) {
+        return Object.keys(value).filter(function(key) { return !isUnsafePersistenceKey(key); })
+            .map(function(key) { return { key: key, value: value[key] }; });
+    }
+    var firstField = true;
+    emit('{');
+    Object.keys(exportData).forEach(function(field) {
+        var value = exportData[field];
+        if (value === undefined) return;
+        emit((firstField ? '' : ',') + JSON.stringify(field) + ':');
+        firstField = false;
+        if (field === 'conversations' && Array.isArray(value)) {
+            emitEntries('[', ']', value.map(function(item) { return { key: null, value: item }; }));
+        } else if ((field === 'characters' || field === 'worldBooks') && value && typeof value === 'object' && !Array.isArray(value)) {
+            emitEntries('{', '}', objectEntries(value));
+        } else {
+            var json = JSON.stringify(value, backupJsonReplacer);
+            emit(json === undefined ? 'null' : json);
+        }
+    });
+    emit('}');
+    flush();
+    return blob;
 }
 
 function setExportAllBusy(busy, label) {
@@ -31974,42 +32303,250 @@ function fallbackAnchorDownload(blob, filename) {
     }, 1500);
 }
 
-async function downloadViaNativeBridge(blob, filename, onProgress) {
+// Older APKs without getExportCapabilities keep their fixed native cap; an unknown cap never means unlimited.
+var NATIVE_EXPORT_LEGACY_MAX_BYTES = 200 * 1024 * 1024;
+var NATIVE_EXPORT_LEGACY_CHUNK_BYTES = 240 * 1024;
+
+function makeExportError(code, details) {
+    var error = new Error(code);
+    error.exportCode = code;
+    error.exportDetails = details || {};
+    return error;
+}
+
+// Structured results count only with success === true; the legacy boolean branch accepts only true.
+function isNativeExportSuccess(result) {
+    return result === true || !!(result && typeof result === 'object' && result.success === true);
+}
+
+function nativeExportResultError(result, stage) {
+    if (result && typeof result === 'object' && typeof result.code === 'string') {
+        return makeExportError(result.code, result);
+    }
+    return makeExportError('EXPORT_FAILED', { stage: stage });
+}
+
+function isPositiveSafeInteger(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+async function readNativeExportCapabilities(native) {
+    var caps = { maxExportBytes: NATIVE_EXPORT_LEGACY_MAX_BYTES, chunkBytes: NATIVE_EXPORT_LEGACY_CHUNK_BYTES };
+    if (typeof native.getExportCapabilities !== 'function') return caps;
+    var reported;
+    try {
+        reported = await native.getExportCapabilities();
+    } catch (_) {
+        return caps;
+    }
+    if (!reported || typeof reported !== 'object') return caps;
+    if (isPositiveSafeInteger(reported.maxExportBytes)) caps.maxExportBytes = reported.maxExportBytes;
+    if (isPositiveSafeInteger(reported.chunkBytes) && reported.chunkBytes <= 1024 * 1024) caps.chunkBytes = reported.chunkBytes;
+    return caps;
+}
+
+// Text for the native dialog shown when Downloads fails, so any other location is the user's choice.
+function nativeExportFallbackText() {
+    return {
+        title: t('export_android_fallback_title'),
+        noSpaceMessage: t('export_android_fallback_no_space'),
+        downloadsFailedMessage: t('export_android_fallback_downloads_failed'),
+        chooseLabel: t('export_android_fallback_choose'),
+        cancelLabel: t('export_android_fallback_cancel')
+    };
+}
+
+// Remembered from the start of a native save until its result is known, so a page that
+// reloads (or a recreated Activity) can still report how the save ended.
+var NATIVE_EXPORT_PENDING_KEY = 'opentavern-native-export-pending';
+// Polls start quickly (a Downloads save usually ends within moments) and back off while a
+// dialog or the picker waits for the user.
+var NATIVE_EXPORT_POLL_MS = 100;
+var NATIVE_EXPORT_MAX_POLL_MS = 1000;
+var NATIVE_EXPORT_MAX_POLL_FAILURES = 5;
+var NATIVE_EXPORT_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// The Blob is read a few MiB at a time: memory stays bounded without one async read per chunk.
+var NATIVE_EXPORT_READ_WINDOW_BYTES = 4 * 1024 * 1024;
+
+// A list, so one export whose result is still unconfirmed is not lost when another starts.
+function readPendingNativeExports() {
+    try {
+        var stored = JSON.parse(localStorage.getItem(NATIVE_EXPORT_PENDING_KEY) || '[]');
+        return (Array.isArray(stored) ? stored : []).filter(function(record) {
+            return record && typeof record.id === 'string';
+        });
+    } catch (_) {
+        return [];
+    }
+}
+
+function writePendingNativeExports(records) {
+    try {
+        if (records.length) localStorage.setItem(NATIVE_EXPORT_PENDING_KEY, JSON.stringify(records));
+        else localStorage.removeItem(NATIVE_EXPORT_PENDING_KEY);
+    } catch (_) {}
+}
+
+function rememberPendingNativeExport(record) {
+    writePendingNativeExports(readPendingNativeExports().filter(function(other) {
+        return other.id !== record.id;
+    }).concat([record]).slice(-5));
+}
+
+function forgetPendingNativeExport(id) {
+    writePendingNativeExports(readPendingNativeExports().filter(function(record) { return record.id !== id; }));
+}
+
+// Reads one window at a time so the whole backup never sits in a second ArrayBuffer.
+function readExportBlobSlice(blob, start, end) {
+    var part = blob.slice(start, end);
+    if (part.arrayBuffer) {
+        return part.arrayBuffer().then(function(buffer) { return new Uint8Array(buffer); });
+    }
+    return new Promise(function(resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function() { resolve(new Uint8Array(reader.result)); };
+        reader.onerror = function() { reject(reader.error || new Error('FileReader failed')); };
+        reader.readAsArrayBuffer(part);
+    });
+}
+
+function nativeExportTerminalResult(status) {
+    var result = status && status.result;
+    if (status && status.state === 'completed' && result && typeof result === 'object' && result.success === true) {
+        return result;
+    }
+    if (!status || status.state === 'unknown') {
+        throw makeExportError('EXPORT_SAVE_UNCONFIRMED', { state: 'unknown' });
+    }
+    if (status.state === 'unconfirmed') {
+        // After a restart the native side could not check the target, so it kept it.
+        throw makeExportError('EXPORT_SAVE_UNCONFIRMED', Object.assign({}, result || {}, { state: 'unconfirmed' }));
+    }
+    throw nativeExportResultError(result, 'save');
+}
+
+// Follows a save that continues natively (Downloads, the fallback choice, the picker) until it
+// ends. A picker left open is not an error; only a bridge that stops answering is.
+async function waitForNativeExport(native, id, onProgress) {
+    var failures = 0;
+    var delay = NATIVE_EXPORT_POLL_MS;
+    while (true) {
+        var status = null;
+        try {
+            status = await native.getExportStatus(id);
+            failures = 0;
+        } catch (_) {
+            if (++failures >= NATIVE_EXPORT_MAX_POLL_FAILURES) throw makeExportError('EXPORT_SAVE_UNCONFIRMED');
+        }
+        if (status && status.state !== 'active') return nativeExportTerminalResult(status);
+        if (status && typeof onProgress === 'function') onProgress('saving', status.phase);
+        await new Promise(function(resolve) { setTimeout(resolve, delay); });
+        delay = Math.min(NATIVE_EXPORT_MAX_POLL_MS, Math.round(delay * 1.5));
+    }
+}
+
+// On start, report how a remembered native save ended; only a confirmed save that was a
+// backup updates the backup time.
+async function resumePendingNativeExport() {
+    var native = window.OpenTavernNative;
+    if (!native || typeof native.getExportStatus !== 'function') return;
+    var pendingExports = readPendingNativeExports();
+    for (var i = 0; i < pendingExports.length; i++) {
+        await resumeOnePendingNativeExport(native, pendingExports[i]);
+    }
+}
+
+async function resumeOnePendingNativeExport(native, pending) {
+    var result;
+    try {
+        result = await waitForNativeExport(native, pending.id);
+    } catch (error) {
+        var unconfirmed = error && error.exportCode === 'EXPORT_SAVE_UNCONFIRMED';
+        var state = unconfirmed ? error.exportDetails.state : '';
+        var fresh = Date.now() - (pending.at || 0) < NATIVE_EXPORT_PENDING_MAX_AGE_MS;
+        if (unconfirmed && state !== 'unknown' && fresh) {
+            // Kept for the next start. Say so when the native side kept the file; stay quiet
+            // when only the bridge did not answer.
+            if (state === 'unconfirmed') {
+                try { alert(t('export_android_previous_unconfirmed')); } catch (_) {}
+            }
+            return;
+        }
+        forgetPendingNativeExport(pending.id);
+        try {
+            alert(unconfirmed
+                ? t('export_android_previous_unknown')
+                : t('export_android_previous_failed').replace('{reason}', formatAndroidExportError(error)));
+        } catch (_) {}
+        return;
+    }
+    forgetPendingNativeExport(pending.id);
+    if (pending.recordsBackup && exportCountsAsBackup(result)) recordBackupMade();
+    showAndroidExportSuccess(result, pending.filename, t('export_android_previous_saved'));
+}
+
+async function downloadViaNativeBridge(blob, filename, onProgress, options) {
     var native = window.OpenTavernNative;
     if (!native || typeof native.beginExport !== 'function') {
         throw new Error('OpenTavernNative bridge unavailable');
     }
+    var caps = await readNativeExportCapabilities(native);
+    var totalBytes = blob.size;
+    // Reject before a native session exists, so no chunk is ever transferred.
+    if (!(totalBytes <= caps.maxExportBytes)) {
+        throw makeExportError('EXPORT_TOO_LARGE', { sizeBytes: totalBytes, limitBytes: caps.maxExportBytes });
+    }
     var id = '';
+    var finishing = false;
     try {
         var mime = (blob && blob.type) || 'application/octet-stream';
-        id = await native.beginExport(filename || 'download.bin', mime);
-        if (!id) throw new Error('beginExport failed');
+        var begun = await native.beginExport(filename || 'download.bin', mime, totalBytes);
+        if (typeof begun === 'string') id = begun;
+        else if (isNativeExportSuccess(begun) && typeof begun.exportId === 'string') id = begun.exportId;
+        if (!id) throw nativeExportResultError(begun, 'begin');
 
-        // Prefer arrayBuffer; fall back to FileReader for older WebViews.
-        var bytes = blob.arrayBuffer
-            ? new Uint8Array(await blob.arrayBuffer())
-            : await new Promise(function(resolve, reject) {
-                var reader = new FileReader();
-                reader.onload = function() { resolve(new Uint8Array(reader.result)); };
-                reader.onerror = function() { reject(reader.error || new Error('FileReader failed')); };
-                reader.readAsArrayBuffer(blob);
-            });
-
-        // ~240 KiB raw becomes ~320 KiB base64 and stays below Binder limits.
-        var chunkSize = 240 * 1024;
-        var totalChunks = Math.max(1, Math.ceil(bytes.length / chunkSize) || 1);
-        for (var i = 0, chunkIndex = 0; i < bytes.length; i += chunkSize, chunkIndex++) {
-            var slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-            if (typeof onProgress === 'function') onProgress('transfer', chunkIndex + 1, totalChunks);
-            if (!await native.appendExportChunk(id, uint8ToBase64(slice))) {
-                throw new Error('appendExportChunk failed');
+        // The native side reports its chunk size (~240 KiB raw, ~320 KiB base64 per message).
+        // Each chunk carries its byte offset, so a repeated chunk is rejected, not written twice.
+        var chunkSize = caps.chunkBytes;
+        var totalChunks = Math.max(1, Math.ceil(totalBytes / chunkSize) || 1);
+        var windowBytes = Math.max(chunkSize, Math.floor(NATIVE_EXPORT_READ_WINDOW_BYTES / chunkSize) * chunkSize);
+        for (var windowStart = 0, chunkIndex = 0; windowStart < totalBytes; windowStart += windowBytes) {
+            var windowEnd = Math.min(windowStart + windowBytes, totalBytes);
+            var windowData;
+            try {
+                windowData = await readExportBlobSlice(blob, windowStart, windowEnd);
+            } catch (readError) {
+                // WebView may keep large Blobs in its own disk storage; reading them back can fail when space or memory runs out.
+                throw makeExportError('EXPORT_READ_FAILED', { errorName: readError && readError.name });
+            }
+            if (windowData.length !== windowEnd - windowStart) throw makeExportError('EXPORT_READ_FAILED', { reason: 'short_read' });
+            for (var offset = windowStart; offset < windowEnd; offset += chunkSize, chunkIndex++) {
+                var bytes = windowData.subarray(offset - windowStart, Math.min(offset + chunkSize, windowEnd) - windowStart);
+                if (typeof onProgress === 'function') onProgress('transfer', chunkIndex + 1, totalChunks);
+                var appended = await native.appendExportChunk(id, uint8ToBase64(bytes), offset);
+                if (!isNativeExportSuccess(appended)) throw nativeExportResultError(appended, 'transfer');
             }
         }
         if (typeof onProgress === 'function') onProgress('saving');
-        var result = await native.finishExport(id);
-        if (!result) throw new Error('finishExport failed');
+        rememberPendingNativeExport({ id: id, filename: filename || 'download.bin',
+            recordsBackup: !!(options && options.recordsBackup), at: Date.now() });
+        finishing = true;
+        var started = await native.finishExport(id, nativeExportFallbackText());
+        if (!isNativeExportSuccess(started)) throw nativeExportResultError(started, 'save');
+        var result = await waitForNativeExport(native, id, onProgress);
+        forgetPendingNativeExport(id);
         return result;
     } catch (error) {
+        // Once the save has started it ends natively; only its recorded result settles it.
+        if (finishing && !(error && error.code === 'BRIDGE_REJECTED')) {
+            // A save that timed out may still finish natively: it is unconfirmed, not failed or cancelled.
+            if (error && error.code === 'BRIDGE_TIMEOUT') error = makeExportError('EXPORT_SAVE_UNCONFIRMED');
+            // An unconfirmed save stays remembered so the next start can report how it ended.
+            if (!error || error.exportCode !== 'EXPORT_SAVE_UNCONFIRMED') forgetPendingNativeExport(id);
+            throw error;
+        }
+        forgetPendingNativeExport(id);
         if (id && typeof native.cancelExport === 'function') {
             try { await native.cancelExport(id); } catch (_) {}
         }
@@ -32017,14 +32554,93 @@ async function downloadViaNativeBridge(blob, filename, onProgress) {
     }
 }
 
+function formatExportBytes(bytes) {
+    var value = Number(bytes) || 0;
+    var units = ['B', 'KiB', 'MiB', 'GiB'];
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return String(Math.round(value * 100) / 100) + ' ' + units[unit];
+}
+
+function groupExportBytes(bytes) {
+    return String(Math.floor(Number(bytes) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+var ANDROID_EXPORT_ERROR_KEYS = {
+    EXPORT_PREPARE_FAILED: 'export_prepare_failed',
+    EXPORT_INVALID_REQUEST: 'export_android_invalid_request',
+    EXPORT_SESSION_MISSING: 'export_android_session_missing',
+    EXPORT_INVALID_CHUNK: 'export_android_invalid_chunk',
+    EXPORT_SIZE_MISMATCH: 'export_android_size_mismatch',
+    EXPORT_READ_FAILED: 'export_android_read_failed',
+    EXPORT_WRITE_FAILED: 'export_android_write_failed',
+    EXPORT_SAVE_BUSY: 'export_android_save_busy',
+    EXPORT_SAVE_UNCONFIRMED: 'export_android_save_unconfirmed',
+    EXPORT_CANCELLED: 'export_android_cancelled',
+    EXPORT_INTERRUPTED: 'export_android_interrupted',
+    EXPORT_FAILED: 'export_android_failed_unknown'
+};
+
+// A target the native side could not remove after a failure is named, so it can be deleted by hand.
+function describeExportResidue(details, key) {
+    var residue = details && details.residue;
+    if (!residue || typeof residue !== 'object') return '';
+    var target = t('export_android_target_' + (residue.target === 'saf' || residue.target === 'app' ? residue.target : 'downloads'));
+    return '\n' + t(key || 'export_android_residue')
+        .replace('{filename}', String(residue.filename || ''))
+        .replace('{target}', target);
+}
+
 function formatAndroidExportError(err) {
+    var code = err && err.exportCode;
+    if (code) {
+        return formatAndroidExportCode(code, err.exportDetails || {}) + describeExportResidue(err.exportDetails);
+    }
     var raw = err && err.message ? String(err.message) : String(err || '');
     if (!raw || raw === 'undefined') raw = 'unknown error';
     if (/cancelled/i.test(raw)) return t('export_android_cancelled') || '已取消保存。';
+    if (err && (err.code === 'BRIDGE_TIMEOUT' || err.code === 'BRIDGE_REJECTED')) return t('export_android_bridge_failed');
     return (t('export_android_failed') || '导出失败：{error}').replace('{error}', raw);
 }
 
-function showAndroidExportSuccess(result, filename) {
+function formatAndroidExportCode(code, details) {
+    var target = t('export_android_target_' + (details.target === 'saf' || details.target === 'app' ? details.target : 'downloads'));
+    if (code === 'EXPORT_TOO_LARGE') {
+        if (typeof details.sizeBytes === 'number') {
+            return t('export_android_too_large')
+                .replace('{size}', formatExportBytes(details.sizeBytes))
+                .replace('{bytes}', groupExportBytes(details.sizeBytes))
+                .replace('{limit}', formatExportBytes(details.limitBytes));
+        }
+        return t('export_android_too_large_limit').replace('{limit}', formatExportBytes(details.limitBytes));
+    }
+    if (code === 'EXPORT_NO_SPACE') {
+        return details.stage === 'save'
+            ? t('export_android_no_space_save').replace('{target}', target)
+            : t('export_android_no_space_transfer');
+    }
+    if (code === 'EXPORT_SAVE_UNCONFIRMED' && details.stage === 'save' && details.state === 'unconfirmed') {
+        // The native side wrote the document but could not show it is complete, and kept it.
+        return t('export_android_save_unverifiable').replace('{filename}', String(details.filename || ''));
+    }
+    if (code === 'EXPORT_SAVE_FAILED') {
+        return details.reason === 'source'
+            ? t('export_android_source_unreadable')
+            : t('export_android_save_failed').replace('{target}', target);
+    }
+    return t(ANDROID_EXPORT_ERROR_KEYS[code] || 'export_android_failed_unknown');
+}
+
+// A saved file counts as a backup only once its size was checked: a native save that was written
+// in full but could not be read back (verified:false) is reported as saved, not as a backup.
+function exportCountsAsBackup(result) {
+    return !(result && result.verified === false);
+}
+
+function showAndroidExportSuccess(result, filename, prefix) {
     var where = result && result.where;
     var savedName = (result && result.filename) || filename || 'export.json';
     var msg;
@@ -32035,6 +32651,17 @@ function showAndroidExportSuccess(result, filename) {
     } else {
         msg = (t('export_android_saved_saf') || '已保存：{filename}').replace('{filename}', savedName);
     }
+    var fallbackKey = {
+        downloads_failed: 'export_android_fallback_saved_downloads_failed',
+        no_space: 'export_android_fallback_saved_no_space',
+        picker_unavailable: 'export_android_fallback_saved_picker_unavailable'
+    }[result && result.fallbackReason];
+    if (fallbackKey) msg += '\n' + t(fallbackKey);
+    // Written in full and closed, but the chosen location could not be read back to check it.
+    if (result && result.verified === false) msg += '\n' + t('export_android_saved_unverified');
+    // A save can succeed on a fallback target while the first target could not be removed.
+    msg += describeExportResidue(result, 'export_android_residue_after_save');
+    if (prefix) msg = prefix + '\n' + msg;
     try { alert(msg); } catch (e) {}
 }
 
@@ -32051,7 +32678,7 @@ function downloadViaWebShare(blob, filename) {
     return navigator.share({ files: [file], title: filename || 'download' });
 }
 
-function downloadBlobFile(blob, filename, onProgress) {
+function downloadBlobFile(blob, filename, onProgress, options) {
     filename = filename || 'download.bin';
     if (!blob) return Promise.reject(new Error('empty blob'));
 
@@ -32060,11 +32687,11 @@ function downloadBlobFile(blob, filename, onProgress) {
             try { alert(t('export_android_unsupported') || '当前 WebView 不支持原生导出。请更新 Android System WebView 或 APK。'); } catch (e) {}
             return Promise.reject(new Error('OpenTavernNative unavailable'));
         }
-        return downloadViaNativeBridge(blob, filename, onProgress).then(function(result) {
+        return downloadViaNativeBridge(blob, filename, onProgress, options).then(function(result) {
             showAndroidExportSuccess(result, filename);
             return result;
         }).catch(function(err) {
-            console.warn('[download] native bridge failed:', err);
+            console.warn('[download] native bridge failed:', (err && err.exportCode) || '', (err && err.exportDetails) || '', err);
             try { alert(formatAndroidExportError(err)); } catch (e) {}
             return Promise.reject(err);
         });
@@ -32079,11 +32706,31 @@ function stringifyExportJson(data) {
     return JSON.stringify(data, null, 2);
 }
 
-function downloadJsonFile(data, filename, onProgress) {
+// String and buffer limits surface as RangeError (V8, JSC) or InternalError (Gecko).
+function isExportResourceError(error) {
+    if (!error) return false;
+    if (error.name === 'RangeError' || error.name === 'InternalError') return true;
+    return /out of memory|allocation|invalid string length|array buffer/i.test(String(error.message || ''));
+}
+
+function alertExportPrepareError(error) {
+    console.error('[export] prepare failed:', error);
+    if (!isExportResourceError(error)) {
+        try { alert((t('export_failed') || 'Export failed') + ': ' + ((error && error.message) || error)); } catch (_) {}
+        return error;
+    }
+    // Nothing has been measured yet, so do not claim the backup exceeds the native limit.
+    try { alert(t('export_prepare_failed')); } catch (_) {}
+    return makeExportError('EXPORT_PREPARE_FAILED', { errorName: error.name });
+}
+
+function downloadJsonFile(data, filename, onProgress, options) {
+    var blob = null;
     try {
-        var blob = new Blob([stringifyExportJson(data)], { type: 'application/json' });
-        return downloadBlobFile(blob, filename || 'export.json', onProgress);
+        blob = new Blob([stringifyExportJson(data)], { type: 'application/json' });
+        return downloadBlobFile(blob, filename || 'export.json', onProgress, options);
     } catch (e) {
+        if (!blob) return Promise.reject(alertExportPrepareError(e));
         console.error('[downloadJsonFile]', e);
         try { alert((t('export_failed') || 'Export failed') + ': ' + (e.message || e)); } catch (e2) {}
         return Promise.reject(e);
@@ -32194,27 +32841,31 @@ function convertSillyTavernJsonlToConversation(parsed, options) {
     return conv;
 }
 
-function importSillyTavernJsonlText(text, fileName) {
+// Adds the chat and saves it; returns the conversation once saved, or null if it could not
+// be saved (the addition is then undone, see commitImportChanges).
+async function importSillyTavernJsonlText(text, fileName) {
     var parsed = parseSillyTavernJsonl(text);
     if (!parsed.records.length && !(parsed.header && parsed.header.character_name)) {
         throw new Error('empty');
     }
     var conv = convertSillyTavernJsonlToConversation(parsed, { fileName: fileName });
     normalizeConversation(conv);
-    if (state.conversations[conv.id]) conv.id = makeId();
-    state.conversations[conv.id] = conv;
-    if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
-    if (conv.character && conv.character.name && typeof migrateCharactersToRegistry === 'function') {
-        migrateCharactersToRegistry([conv]);
-    } else if (conv.character && conv.character.name) {
+    var characters = charactersFromConversations([conv]);
+    var saved = await commitImportChanges(function(changes) {
+        if (state.conversations[conv.id]) conv.id = makeId();
+        state.conversations[conv.id] = conv;
+        changes.conversations.push(conv);
+        if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
         if (!state.characters) state.characters = {};
-        var key = conv.character.name.trim().toLowerCase();
-        if (!state.characters[key]) state.characters[key] = cloneJsonData(conv.character);
-    }
-    state.activeConvId = conv.id;
-    persistState(true);
-    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
-    if (typeof requestRender === 'function') requestRender('activeConvId');
+        characters.forEach(function(entry) {
+            if (state.characters[entry.key]) return;
+            state.characters[entry.key] = entry.value;
+            changes.characters.push(entry);
+        });
+        changes.activeConv = { before: state.activeConvId, after: conv.id };
+        state.activeConvId = conv.id;
+    });
+    if (!saved) return null;
     if (typeof switchView === 'function') switchView('chat');
     return conv;
 }
@@ -32239,160 +32890,605 @@ async function shouldRejectOversizedConversationImport(file) {
     return true;
 }
 
+// A full backup, or an older stored snapshot (no type, e.g. the storage-quota backup) that
+// carries more than conversations.
+function isFullBackupData(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    if (data.type === 'opentavern-full-export') return true;
+    return !data.type && !!data.conversations && typeof data.conversations === 'object' &&
+        !Array.isArray(data.conversations) && !!(data.settings || data.characters || data.worldBooks);
+}
+
+// Conversations in their saved order. An id-keyed map (stored snapshots) follows its
+// conversationOrder first, then any conversation the order does not list.
+function backupConversationList(data) {
+    if (Array.isArray(data.conversations)) return data.conversations;
+    var map = data.conversations;
+    if (!map || typeof map !== 'object') return [];
+    var ids = [];
+    var listed = {};
+    (Array.isArray(data.conversationOrder) ? data.conversationOrder : []).forEach(function(id) {
+        if (typeof id !== 'string' || listed[id] || !Object.prototype.hasOwnProperty.call(map, id)) return;
+        listed[id] = true;
+        ids.push(id);
+    });
+    Object.keys(map).forEach(function(id) {
+        if (!listed[id]) ids.push(id);
+    });
+    return ids.map(function(id) {
+        var conv = map[id];
+        if (conv && typeof conv === 'object' && !conv.id) conv.id = id;
+        return conv;
+    });
+}
+
+// Normalizes one imported conversation before anything is added, so a malformed entry is
+// skipped instead of failing the import halfway. Returns false when it cannot be used.
+function prepareImportedConversation(conv) {
+    if (!conv || typeof conv !== 'object' || !conv.id || !Array.isArray(conv.messages)) return false;
+    try {
+        normalizeConversation(conv, { recoverPendingRegeneration: true });
+        return true;
+    } catch (e) {
+        console.warn('[Import] skipped a conversation that could not be normalized:', e && e.message);
+        return false;
+    }
+}
+
+// Character cards referenced by conversations (single chats and group members), keyed like
+// the character library. Used where a backup has no library of its own to trust.
+function charactersFromConversations(conversations) {
+    var found = [];
+    var seen = {};
+    function add(character) {
+        if (!character || typeof character !== 'object' || typeof character.name !== 'string') return;
+        var key = character.name.trim().toLowerCase();
+        if (!key || isUnsafePersistenceKey(key) || seen[key]) return;
+        seen[key] = true;
+        found.push({ key: key, value: JSON.parse(JSON.stringify(character)) });
+    }
+    conversations.forEach(function(conv) {
+        add(conv.character);
+        if (conv.group && Array.isArray(conv.group.members)) {
+            conv.group.members.forEach(function(member) { add(member && member.character); });
+        }
+    });
+    return found;
+}
+
+// Works out what a full backup adds to this device without changing anything. Merge policy:
+// only what is missing here is added; on an id (or character key) collision the local copy
+// stays. Each part is valid on its own, so a backup without conversations still restores.
+function planFullBackupRestore(data) {
+    var plan = {
+        conversations: [], existingConversations: 0, invalidConversations: 0,
+        characters: [], existingCharacters: 0,
+        worldBooks: [], existingWorldBooks: 0, worldBookOrder: [],
+        settings: null, hasPresetLibrary: false, hasApiKeys: false
+    };
+    var seen = {};
+    backupConversationList(data).forEach(function(conv) {
+        if (!conv || typeof conv !== 'object' || !conv.id || !Array.isArray(conv.messages)) {
+            plan.invalidConversations++;
+            return;
+        }
+        var id = ensureSafeStorageId(conv.id);
+        if (state.conversations[id] || seen[id]) {
+            plan.existingConversations++;
+            return;
+        }
+        conv.id = id;
+        if (!prepareImportedConversation(conv)) {
+            plan.invalidConversations++;
+            return;
+        }
+        seen[id] = true;
+        plan.conversations.push(conv);
+    });
+    var planned = {};
+    function planCharacter(key, value) {
+        if (planned[key]) return;
+        planned[key] = true;
+        if (state.characters && state.characters[key]) plan.existingCharacters++;
+        else plan.characters.push({ key: key, value: value });
+    }
+    var characters = data.characters && typeof data.characters === 'object' ? data.characters : {};
+    Object.keys(characters).forEach(function(key) {
+        if (isUnsafePersistenceKey(key) || !characters[key] || typeof characters[key] !== 'object') return;
+        planCharacter(key, characters[key]);
+    });
+    // A backup made after the library migration lists its cards explicitly: a card deleted from
+    // the library must not come back from an old conversation. Older backups still get the cards
+    // their conversations use.
+    if (!data.charactersMigrated) {
+        charactersFromConversations(plan.conversations).forEach(function(entry) {
+            planCharacter(entry.key, entry.value);
+        });
+    }
+    var worldBooks = data.worldBooks && typeof data.worldBooks === 'object' ? data.worldBooks : {};
+    var importedBookIds = [];
+    Object.keys(worldBooks).forEach(function(id) {
+        if (!isSafeStorageId(id) || !worldBooks[id] || typeof worldBooks[id] !== 'object') return;
+        if (state.worldBooks && state.worldBooks[id]) {
+            plan.existingWorldBooks++;
+            return;
+        }
+        plan.worldBooks.push({ id: id, value: worldBooks[id] });
+        importedBookIds.push(id);
+    });
+    plan.worldBookOrder = Array.isArray(data.worldBookOrder)
+        ? data.worldBookOrder.filter(function(id, index, order) {
+            return importedBookIds.indexOf(id) !== -1 && order.indexOf(id) === index;
+        })
+        : importedBookIds.slice();
+    importedBookIds.forEach(function(id) {
+        if (plan.worldBookOrder.indexOf(id) === -1) plan.worldBookOrder.push(id);
+    });
+    if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        plan.settings = data.settings;
+        plan.hasPresetLibrary = !!(data.settings.sillyTavernPresetLibrary || data.settings.sillyTavernPreset);
+        plan.hasApiKeys = settingsHaveApiKeys(data.settings);
+    }
+    plan.hasContent = plan.conversations.length + plan.existingConversations +
+        plan.characters.length + plan.existingCharacters +
+        plan.worldBooks.length + plan.existingWorldBooks > 0 || !!plan.settings;
+    plan.changesData = plan.conversations.length + plan.characters.length + plan.worldBooks.length > 0;
+    return plan;
+}
+
+// Records exactly what one import added, so undoing it cannot touch anything else. Edits made
+// while the import was being saved (a new conversation, a changed setting) stay.
+function newImportChanges() {
+    return { conversations: [], characters: [], worldBooks: [], settings: null, activeConv: null };
+}
+
+function undoImportChanges(changes) {
+    var removedConversations = {};
+    changes.conversations.forEach(function(conv) {
+        if (state.conversations[conv.id] === conv) {
+            delete state.conversations[conv.id];
+            removedConversations[conv.id] = true;
+        }
+    });
+    state.conversationOrder = state.conversationOrder.filter(function(id) { return !removedConversations[id]; });
+    changes.characters.forEach(function(entry) {
+        if (state.characters && state.characters[entry.key] === entry.value) delete state.characters[entry.key];
+    });
+    var removedBooks = {};
+    changes.worldBooks.forEach(function(entry) {
+        if (state.worldBooks && state.worldBooks[entry.id] === entry.value) {
+            delete state.worldBooks[entry.id];
+            removedBooks[entry.id] = true;
+        }
+    });
+    if (Array.isArray(state.worldBookOrder)) {
+        state.worldBookOrder = state.worldBookOrder.filter(function(id) { return !removedBooks[id]; });
+    }
+    if (changes.settings) {
+        // Put back only the settings this restore wrote and that still hold its value.
+        var reverted = Object.assign({}, state.settings);
+        Object.keys(changes.settings.written).forEach(function(key) {
+            if (!Object.is(reverted[key], changes.settings.written[key])) return;
+            if (Object.prototype.hasOwnProperty.call(changes.settings.before, key)) reverted[key] = changes.settings.before[key];
+            else delete reverted[key];
+        });
+        state.settings = reverted;
+        // A form filled while the restored settings were in memory is out of date again.
+        _settingsReplacedStamp++;
+        // A settings panel closed meanwhile may have applied the restored theme (and cached it)
+        // and performance mode; the page follows the settings that were put back.
+        applySettingsToPage();
+    }
+    if (changes.activeConv && state.activeConvId === changes.activeConv.after && !state.conversations[state.activeConvId]) {
+        state.activeConvId = state.conversations[changes.activeConv.before] ? changes.activeConv.before
+            : (state.conversationOrder[0] || null);
+    }
+}
+
+function renderAfterImport() {
+    if (typeof updateStorageInfo === 'function') updateStorageInfo();
+    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+    if (typeof renderMyCards === 'function') renderMyCards();
+    requestRender('conversations');
+    requestRender('activeConvId');
+}
+
+// Adds an import to state and saves it. Reports success only once saved. The change is made
+// inside the shared save queue (see queueStatePersistence), so an ordinary save queued earlier
+// can never write it to storage, and if adding or saving fails only this import's changes are
+// undone before any later save runs.
+async function commitImportChanges(apply) {
+    var changes = newImportChanges();
+    var saved = false;
+    try {
+        saved = await queueStatePersistence(null, null, null, {
+            apply: function() { apply(changes); },
+            undo: function() { undoImportChanges(changes); }
+        }) === true;
+    } catch (e) {
+        console.error('[Import] failed while adding or saving:', e);
+    }
+    renderAfterImport();
+    return saved;
+}
+
+// Runs inside the save queue, possibly long after planFullBackupRestore: whatever appeared
+// here meanwhile (a card the user just created, say) is kept, and only what is really added is
+// recorded for undo. The plan is updated to what was added, so the summary counts it.
+function applyFullBackupRestore(plan, choices, changes) {
+    var addedIds = [];
+    var keptConversations = 0;
+    plan.conversations.forEach(function(conv) {
+        if (state.conversations[conv.id]) { keptConversations++; return; }
+        state.conversations[conv.id] = conv;
+        changes.conversations.push(conv);
+        addedIds.push(conv.id);
+    });
+    plan.conversations = changes.conversations.slice();
+    plan.existingConversations += keptConversations;
+    // Restored conversations keep the backup's order, ahead of the ones already here.
+    state.conversationOrder = addedIds.concat(state.conversationOrder.filter(function(id) {
+        return addedIds.indexOf(id) === -1;
+    }));
+    if (!state.characters) state.characters = {};
+    var keptCharacters = 0;
+    plan.characters.forEach(function(entry) {
+        if (state.characters[entry.key]) { keptCharacters++; return; }
+        state.characters[entry.key] = entry.value;
+        changes.characters.push(entry);
+    });
+    plan.characters = changes.characters.slice();
+    plan.existingCharacters += keptCharacters;
+    if (!state.worldBooks) state.worldBooks = {};
+    var keptBooks = 0;
+    var addedBookIds = {};
+    plan.worldBooks.forEach(function(entry) {
+        if (state.worldBooks[entry.id]) { keptBooks++; return; }
+        state.worldBooks[entry.id] = entry.value;
+        changes.worldBooks.push(entry);
+        addedBookIds[entry.id] = true;
+    });
+    plan.worldBooks = changes.worldBooks.slice();
+    plan.existingWorldBooks += keptBooks;
+    plan.worldBookOrder = plan.worldBookOrder.filter(function(id) { return addedBookIds[id]; });
+    if (plan.worldBookOrder.length) {
+        state.worldBookOrder = plan.worldBookOrder.concat((state.worldBookOrder || []).filter(function(id) {
+            return plan.worldBookOrder.indexOf(id) === -1;
+        }));
+    }
+    if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
+    if (!state.activeConvId && state.conversationOrder.length > 0) {
+        changes.activeConv = { before: state.activeConvId, after: state.conversationOrder[0] };
+        state.activeConvId = state.conversationOrder[0];
+    }
+    if (choices.settings) {
+        var next = Object.assign({}, state.settings);
+        assignOwnSafe(next, plan.settings);
+        // The preset library is imported through its own entry and confirmations.
+        next.sillyTavernPresetLibrary = state.settings.sillyTavernPresetLibrary;
+        if (typeof state.settings.sillyTavernPreset === 'undefined') delete next.sillyTavernPreset;
+        else next.sillyTavernPreset = state.settings.sillyTavernPreset;
+        if (!choices.apiKeys) {
+            API_KEY_SETTING_FIELDS.forEach(function(field) { next[field] = state.settings[field]; });
+        }
+        // Whether backups include keys is a choice made on each device.
+        next.backupIncludeApiKeys = !!state.settings.backupIncludeApiKeys;
+        var written = {};
+        Object.keys(next).forEach(function(key) {
+            if (!Object.is(next[key], state.settings[key])) written[key] = next[key];
+        });
+        changes.settings = { before: state.settings, written: written };
+        state.settings = next;
+        // Any settings form filled before this moment is now out of date, even while the save
+        // is still running (see closeSettings).
+        _settingsReplacedStamp++;
+    }
+}
+
+function fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred) {
+    function line(key, added, existing) {
+        return t(key).replace('{added}', String(added)).replace('{existing}', String(existing));
+    }
+    var partial = !!(choices.settings && plan.hasPresetLibrary && !presetsImported);
+    var lines = [t(partial ? 'restore_partial' : 'restore_done')];
+    var conversations = line('restore_line_conversations', plan.conversations.length, plan.existingConversations);
+    if (plan.invalidConversations) conversations += t('restore_line_invalid').replace('{invalid}', String(plan.invalidConversations));
+    lines.push(conversations);
+    lines.push(line('restore_line_characters', plan.characters.length, plan.existingCharacters));
+    lines.push(line('restore_line_world_books', plan.worldBooks.length, plan.existingWorldBooks));
+    if (plan.settings) {
+        lines.push(t(choices.settings ? 'restore_line_settings_applied' : 'restore_line_settings_kept'));
+        if (choices.settings && plan.hasApiKeys) {
+            lines.push(t(choices.apiKeys ? 'restore_line_api_keys_applied' : 'restore_line_api_keys_kept'));
+        }
+        if (plan.hasPresetLibrary) {
+            lines.push(t(presetsImported ? 'restore_line_presets_imported' : 'restore_line_presets_skipped'));
+        }
+    }
+    if (reloadDeferred) lines.push(t('restore_reload_deferred'));
+    return lines.join('\n');
+}
+
+// Restores a full backup by merging it into this device. Reports completion only after the
+// merged data is saved; if adding or saving fails, only what this restore added is undone.
+async function restoreFullBackup(data) {
+    var plan = planFullBackupRestore(data);
+    if (!plan.hasContent) {
+        alert(t('restore_nothing'));
+        return false;
+    }
+    var choices = { settings: false, apiKeys: false };
+    if (plan.settings) choices.settings = confirm(t('restore_settings_confirm'));
+    if (choices.settings && plan.hasApiKeys) choices.apiKeys = confirm(t('restore_api_keys_confirm'));
+    if (plan.changesData || choices.settings) {
+        var saved = await commitImportChanges(function(changes) {
+            applyFullBackupRestore(plan, choices, changes);
+        });
+        if (!saved) {
+            alert(t('restore_failed_not_saved'));
+            return false;
+        }
+    }
+    var presetsImported = false;
+    if (choices.settings && plan.hasPresetLibrary) {
+        presetsImported = await importPresetLibraryData(data.type ? data : { type: 'opentavern-full-export', settings: data.settings }) === true;
+    }
+    // Restored settings take full effect through the same startup normalization as settings
+    // loaded from storage, so the user is offered a reload. A reload would throw away an unsaved
+    // preset draft (including one that just blocked the preset import) or edits made while the
+    // restore was saving, so it is only offered when every step finished and everything in memory
+    // is on disk. The user can keep editing while the saves are awaited and while the question is
+    // shown, so the state is checked again after the saves, and once more right before the reload
+    // with no await in between. Until then the page follows the restored settings as far as it
+    // can without a reload (applySettingsToPage).
+    var reloadDeferred = false;
+    if (choices.settings) {
+        reloadDeferred = (plan.hasPresetLibrary && !presetsImported) ||
+            !await saveEverythingBeforeReload() || reloadWouldLoseWork();
+    }
+    var summary = fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred);
+    if (!choices.settings) {
+        alert(summary);
+        return true;
+    }
+    if (reloadDeferred) {
+        applySettingsToPage();
+        alert(summary);
+        return true;
+    }
+    // The page is never reloaded on its own: only the user can see everything that is still open
+    // (a message being typed, an editor, ...). The checks above only decide whether to offer it.
+    if (!await askToReloadAfterRestore(summary)) {
+        applySettingsToPage();
+        return true;
+    }
+    if (reloadWouldLoseWork()) {
+        applySettingsToPage();
+        alert(t('restore_reload_deferred'));
+    } else {
+        location.reload();
+    }
+    return true;
+}
+
+// Shows the restore summary and asks whether to reload now; resolves once the user answered.
+async function askToReloadAfterRestore(summary) {
+    var message = summary + '\n\n' + t('restore_reload_ask');
+    if (typeof showGlassConfirm === 'function') {
+        return await showGlassConfirm(message, { okText: t('restore_reload_now'), cancelText: t('restore_reload_later') }) === true;
+    }
+    return confirm(message) === true;
+}
+
+// Counts every time a restore swaps state.settings: when it applies them (inside the save queue,
+// before the save finishes) and when a failed restore puts them back. The settings form is filled
+// when it opens and copied back when it closes; a form filled before either swap must not be
+// copied back over it (see closeSettings).
+var _settingsReplacedStamp = 0;
+
+// Applies what the page shows directly from the settings: the theme (also cached for the next
+// start), the performance mode, the input state, the token bar (context length, language, theme
+// colours) and everything that follows 'settings' (top bar, preset quick menu).
+function applySettingsToPage() {
+    if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme);
+    if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
+    if (typeof updateInputState === 'function') updateInputState();
+    if (typeof renderTokenBar === 'function') renderTokenBar();
+    if (typeof appStore !== 'undefined' && appStore && typeof appStore.notify === 'function') appStore.notify('settings');
+}
+
+// Saves whatever is still waiting (a debounced autosave, a queued save) and reports whether all
+// of it reached storage. The pagehide save is not awaited, so a reload must not rely on it.
+async function saveEverythingBeforeReload() {
+    if (_persistTimeout) {
+        clearTimeout(_persistTimeout);
+        _persistTimeout = null;
+        queueStatePersistence();
+    }
+    await _persistQueue.catch(function() {});
+    return !reloadWouldLoseWork();
+}
+
+// True while anything in memory is not on disk: a preset draft, a debounced autosave, a save
+// that is queued, running or failed, a reply being generated (its streamed text is left out of
+// the saved state), an editor whose text is only written back on its own Save button, or an
+// unsent chat message.
+function reloadWouldLoseWork() {
+    return !!pendingPresetDraft || !!_persistTimeout || _persistCommittedRevision < _persistRevision ||
+        !!state.isGenerating || hasStreamingDraft() || hasOpenEditor() || hasUnsentComposerInput();
+}
+
+// Text typed into the chat input and images attached to it live only on the page until sent.
+function hasUnsentComposerInput() {
+    if (typeof dom !== 'undefined' && dom && dom.messageInput && String(dom.messageInput.value || '').trim()) return true;
+    return typeof pendingComposerImages !== 'undefined' && Array.isArray(pendingComposerImages) && pendingComposerImages.length > 0;
+}
+
+function hasStreamingDraft() {
+    return Object.keys(state.conversations || {}).some(function(id) {
+        var conv = state.conversations[id];
+        return !!(conv && conv.streamingDraft);
+    });
+}
+
+function hasOpenEditor() {
+    function shown(el) { return !!(el && el.classList && !el.classList.contains('hidden')); }
+    if (typeof dom !== 'undefined' && dom && (shown(dom.stPromptEditor) || shown(dom.charEditorModal))) return true;
+    if (typeof document === 'undefined' || !document.querySelector) return false;
+    // A message editor, or a summary being edited (written back only on blur or Enter).
+    return !!(document.querySelector('.msg-edit-form') || document.querySelector('.summary-edit-textarea'));
+}
+
+// Imports run one at a time, from planning through saving, undoing and the preset step. A
+// second import must plan against data the first has either saved or undone, never against
+// changes still waiting to be saved.
+var _importQueue = Promise.resolve();
+function runImportExclusively(task) {
+    var run = _importQueue.then(task, task);
+    _importQueue = run.catch(function() {});
+    return run;
+}
+
 async function importConversations(file) {
     if (!file) return;
     if (await shouldRejectOversizedConversationImport(file)) {
         rejectOversizedImportFile(file);
         return;
     }
-    var reader = new FileReader();
-    reader.onload = function(ev) {
+    var rawText;
+    try {
+        rawText = await new Promise(function(resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function(ev) { resolve(ev.target.result); };
+            reader.onerror = function() { reject(reader.error || new Error('FileReader failed')); };
+            reader.readAsText(file);
+        });
+    } catch (readError) {
+        console.error('[Import] read failed:', readError);
+        alert(t('import_conv_error'));
+        return;
+    }
+    await runImportExclusively(async function() {
         try {
-            var rawText = ev.target.result;
             if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
-                var importedChat = importSillyTavernJsonlText(rawText, file && file.name);
+                var importedChat = await importSillyTavernJsonlText(rawText, file && file.name);
+                if (!importedChat) {
+                    alert(t('restore_failed_not_saved'));
+                    return;
+                }
                 alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
                 return;
             }
             var data = JSON.parse(rawText);
+            rawText = null;
             if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
-
-            // 支持旧格式 (type: opentavern-export) 和新完整格式 (type: opentavern-full-export)
-            var convsToImport = [];
-            if (data && Array.isArray(data.conversations)) {
-                convsToImport = data.conversations;
-            } else if (data && data.conversations && typeof data.conversations === 'object') {
-                // Older storage snapshots used an id-keyed conversation map.
-                convsToImport = Object.keys(data.conversations).map(function(id) {
-                    var conv = data.conversations[id];
-                    if (conv && !conv.id) conv.id = id;
-                    return conv;
-                }).filter(Boolean);
-            } else if (data && data.id && Array.isArray(data.messages)) {
-                // Accept a bare conversation JSON from early single-chat exports.
-                convsToImport = [data];
-            } else {
-                alert(t('import_conv_error'));
+            if (isFullBackupData(data)) {
+                await restoreFullBackup(data);
                 return;
             }
-
-            // 额外校验：必须至少有一个有效对话
-            if (convsToImport.length === 0) {
-                alert(t('import_conv_error'));
-                return;
-            }
-
-            var imported = 0;
-            var skipped = 0;
-
-            convsToImport.forEach(function(conv) {
-                if (!conv.id || !Array.isArray(conv.messages)) return;
-                conv.id = ensureSafeStorageId(conv.id);
-                normalizeConversation(conv, { recoverPendingRegeneration: true });
-
-                // If a conversation with this ID already exists, generate a new ID
-                if (state.conversations[conv.id]) {
-                    conv.id = makeId();
-                    skipped++;
-                }
-                state.conversations[conv.id] = conv;
-
-                // Avoid duplicates in the order list
-                if (state.conversationOrder.indexOf(conv.id) === -1) {
-                    state.conversationOrder.unshift(conv.id);
-                }
-                imported++;
-            });
-
-            // 【Import Fix】导入后必须把角色卡注册到全局库（state.characters），否则我的卡片库不显示
-            // 1. 如果导出里带了顶层 characters，直接合并
-            if (data.characters && typeof data.characters === 'object') {
-                if (!state.characters) state.characters = {};
-                Object.keys(data.characters).forEach(function(key) {
-                    if (!state.characters[key]) {
-                        state.characters[key] = JSON.parse(JSON.stringify(data.characters[key]));
-                    }
-                });
-            }
-
-            // 2. 从导入的对话里提取角色卡（单聊 + 群聊），注册到全局库
-            // 复用 migrate 逻辑，确保和启动时行为一致
-            if (typeof migrateCharactersToRegistry === 'function') {
-                migrateCharactersToRegistry(convsToImport);
-            } else {
-                // 兜底：手动注册
-                if (!state.characters) state.characters = {};
-                convsToImport.forEach(function(conv) {
-                    if (conv.character && conv.character.name) {
-                        const key = conv.character.name.trim().toLowerCase();
-                        if (!state.characters[key]) {
-                            state.characters[key] = JSON.parse(JSON.stringify(conv.character));
-                        }
-                    }
-                    if (conv.group && Array.isArray(conv.group.members)) {
-                        conv.group.members.forEach(function(m) {
-                            const ch = m && m.character;
-                            if (ch && ch.name) {
-                                const key = ch.name.trim().toLowerCase();
-                                if (!state.characters[key]) {
-                                    state.characters[key] = JSON.parse(JSON.stringify(ch));
-                                }
-                            }
-                        });
-                    }
-                });
-            }
-
-            if (imported > 0) {
-                // 同时恢复 worldBooks 如果有
-                if (data.worldBooks && typeof data.worldBooks === 'object') {
-                    if (!state.worldBooks) state.worldBooks = {};
-                    var importedBookIds = [];
-                    Object.keys(data.worldBooks).forEach(function(wbId) {
-                        if (!state.worldBooks[wbId]) {
-                            state.worldBooks[wbId] = JSON.parse(JSON.stringify(data.worldBooks[wbId]));
-                            importedBookIds.push(wbId);
-                        }
-                    });
-                    var importedOrder = Array.isArray(data.worldBookOrder)
-                        ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
-                        : importedBookIds;
-                    if (!Array.isArray(state.worldBookOrder)) state.worldBookOrder = [];
-                    importedOrder.slice().reverse().forEach(function(id) {
-                        state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
-                        state.worldBookOrder.unshift(id);
-                    });
-                    if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
-                }
-
-                persistState(true);
-                if (typeof updateStorageInfo === 'function') updateStorageInfo();
-
-                // 关键：立即刷新“我的卡片”库，让用户看到导入的角色卡
-                if (typeof renderLibraryGrids === 'function') {
-                    renderLibraryGrids();
-                }
-                if (typeof renderMyCards === 'function') {
-                    renderMyCards();
-                }
-
-                // 切换到第一条导入的对话（或保持当前）
-                if (!state.activeConvId && state.conversationOrder.length > 0) {
-                    state.activeConvId = state.conversationOrder[0];
-                }
-                persistState(true);
-                requestRender('activeConvId');
-            }
-
-            var msg = t('import_conv_success') + imported + t('import_conv_success_suffix');
-            if (skipped > 0) msg += ' ' + skipped + t('import_conv_duplicate');
-            alert(msg);
+            await importConversationExport(data);
         } catch(e) {
             console.error('[Import] failed:', e);
             alert(t('import_conv_error'));
         }
-    };
-    reader.readAsText(file);
+    });
+}
+
+// 旧格式 (type: opentavern-export)：单个或多个对话的导出。A colliding conversation is added
+// as a copy under a new id, as before.
+async function importConversationExport(data) {
+    var convsToImport;
+    if (data && Array.isArray(data.conversations)) {
+        convsToImport = data.conversations;
+    } else if (data && data.conversations && typeof data.conversations === 'object') {
+        // Older storage snapshots used an id-keyed conversation map.
+        convsToImport = backupConversationList(data);
+    } else if (data && data.id && Array.isArray(data.messages)) {
+        // Accept a bare conversation JSON from early single-chat exports.
+        convsToImport = [data];
+    } else {
+        alert(t('import_conv_error'));
+        return;
+    }
+
+    // Everything is checked and normalized before the first change to state.
+    var prepared = convsToImport.filter(function(conv) {
+        if (!conv || typeof conv !== 'object' || !conv.id) return false;
+        conv.id = ensureSafeStorageId(conv.id);
+        return prepareImportedConversation(conv);
+    });
+    // A conversation export must contain at least one valid conversation; otherwise nothing is
+    // added, not even its character cards.
+    if (!prepared.length) {
+        alert(t('import_conv_error'));
+        return;
+    }
+    var characters = [];
+    if (data.characters && typeof data.characters === 'object') {
+        Object.keys(data.characters).forEach(function(key) {
+            if (isUnsafePersistenceKey(key) || !data.characters[key] || typeof data.characters[key] !== 'object') return;
+            characters.push({ key: key, value: data.characters[key] });
+        });
+    }
+    // 【Import Fix】导入后必须把角色卡注册到全局库，否则我的卡片库不显示
+    charactersFromConversations(prepared).forEach(function(entry) { characters.push(entry); });
+    var worldBooks = [];
+    if (data.worldBooks && typeof data.worldBooks === 'object') {
+        Object.keys(data.worldBooks).forEach(function(id) {
+            if (!isSafeStorageId(id) || !data.worldBooks[id] || typeof data.worldBooks[id] !== 'object') return;
+            worldBooks.push({ id: id, value: data.worldBooks[id] });
+        });
+    }
+
+    var imported = 0;
+    var skipped = 0;
+    var saved = await commitImportChanges(function(changes) {
+        prepared.forEach(function(conv) {
+            // If a conversation with this ID already exists, generate a new ID
+            if (state.conversations[conv.id]) {
+                conv.id = makeId();
+                skipped++;
+            }
+            state.conversations[conv.id] = conv;
+            changes.conversations.push(conv);
+            if (state.conversationOrder.indexOf(conv.id) === -1) state.conversationOrder.unshift(conv.id);
+            imported++;
+        });
+        if (!state.characters) state.characters = {};
+        characters.forEach(function(entry) {
+            if (state.characters[entry.key]) return;
+            state.characters[entry.key] = entry.value;
+            changes.characters.push(entry);
+        });
+        if (!state.worldBooks) state.worldBooks = {};
+        if (!Array.isArray(state.worldBookOrder)) state.worldBookOrder = [];
+        var importedBookIds = [];
+        worldBooks.forEach(function(entry) {
+            if (state.worldBooks[entry.id]) return;
+            state.worldBooks[entry.id] = entry.value;
+            changes.worldBooks.push(entry);
+            importedBookIds.push(entry.id);
+        });
+        var importedOrder = Array.isArray(data.worldBookOrder)
+            ? data.worldBookOrder.filter(function(id) { return importedBookIds.indexOf(id) !== -1; })
+            : importedBookIds;
+        importedOrder.slice().reverse().forEach(function(id) {
+            state.worldBookOrder = state.worldBookOrder.filter(function(existingId) { return existingId !== id; });
+            state.worldBookOrder.unshift(id);
+        });
+        if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
+        if (!state.activeConvId && state.conversationOrder.length > 0) {
+            changes.activeConv = { before: state.activeConvId, after: state.conversationOrder[0] };
+            state.activeConvId = state.conversationOrder[0];
+        }
+    });
+    if (!saved) {
+        alert(t('restore_failed_not_saved'));
+        return;
+    }
+    var msg = t('import_conv_success') + imported + t('import_conv_success_suffix');
+    if (skipped > 0) msg += ' ' + skipped + t('import_conv_duplicate');
+    alert(msg);
 }
 
 function renderConversationList() {
@@ -39010,12 +40106,16 @@ function bindEvents() {
         });
     }
 
+    // Which settings the open form was filled from; see _settingsReplacedStamp.
+    var settingsFormStamp = 0;
     function openSettings() {
+        settingsFormStamp = _settingsReplacedStamp;
         applyTranslations(); // 确保设置弹窗内的 data-i18n 标签（包括新增的预设标签）被正确翻译
         wireModelSelectSync();
         dom.apiEndpoint.value = state.settings.apiEndpoint;
         dom.apiKey.value = state.settings.apiKey;
         if (dom.saveApiKey) dom.saveApiKey.checked = !!state.settings.saveApiKey;
+        if (dom.backupIncludeApiKeys) dom.backupIncludeApiKeys.checked = !!state.settings.backupIncludeApiKeys;
         if (dom.ollamaCompatMode) dom.ollamaCompatMode.checked = !!state.settings.ollamaCompatMode;
         if (dom.promptPostProcessingMode) dom.promptPostProcessingMode.value = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(state.settings.promptPostProcessingMode);
         dom.modelName.value = state.settings.model;
@@ -39482,10 +40582,20 @@ function bindEvents() {
         dom.settingsModal.classList.remove('hidden');
     }
     function closeSettings() {
+        if (settingsFormStamp !== _settingsReplacedStamp) {
+            // A restore swapped the settings after this form was filled: it applied them (its save
+            // may still be running) or put them back after failing. Copying the form back would
+            // undo that, so nothing is written; the settings now in memory are applied instead.
+            dom.settingsModal.classList.add('hidden');
+            applySettingsToPage();
+            alert(t('settings_form_replaced_by_restore'));
+            return;
+        }
         var prevTtsFeatureEnabled = isTtsFeatureEnabled();
         state.settings.apiEndpoint = dom.apiEndpoint.value.trim();
         state.settings.apiKey = dom.apiKey.value.trim();
         state.settings.saveApiKey = dom.saveApiKey ? !!dom.saveApiKey.checked : false;
+        state.settings.backupIncludeApiKeys = dom.backupIncludeApiKeys ? !!dom.backupIncludeApiKeys.checked : false;
         state.settings.ollamaCompatMode = dom.ollamaCompatMode ? !!dom.ollamaCompatMode.checked : false;
         state.settings.promptPostProcessingMode = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(dom.promptPostProcessingMode && dom.promptPostProcessingMode.value);
         state.settings.model = dom.modelName.value.trim() || 'gpt-4o';
@@ -40502,6 +41612,11 @@ async function init() {
     applyTranslations();
     renderAll();
     if (typeof showUncertainStorageBanner === 'function') showUncertainStorageBanner();
+    if (isAndroidShellDownload()) {
+        resumePendingNativeExport().catch(function(e) {
+            console.warn('[export] pending native export check failed:', e && e.message);
+        });
+    }
 
     if (StorageService && StorageService._savesArmed && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
         const compactPersistedData = function() {

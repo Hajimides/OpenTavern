@@ -52,14 +52,16 @@ assert.match(androidBranch, /formatAndroidExportError/);
 assert.match(downloadBlobSource, /showAndroidExportSuccess/);
 
 assert.match(exportAllSource, /setExportAllBusy\(true/);
-assert.match(exportAllSource, /\.then\(\s*function\s*\(\s*\)\s*\{[\s\S]*recordBackupMade/);
+assert.match(exportAllSource, /\.then\(\s*function\s*\(\s*(?:result\s*)?\)\s*\{[\s\S]*recordBackupMade/);
 assert.doesNotMatch(
-    exportAllSource.replace(/\.then\(\s*function\s*\(\s*\)\s*\{[\s\S]*recordBackupMade[\s\S]*\}\s*\)/, ''),
+    exportAllSource.replace(/\.then\(\s*function\s*\(\s*(?:result\s*)?\)\s*\{[\s\S]*recordBackupMade[\s\S]*\}\s*\)/, ''),
     /recordBackupMade/,
     'Backup timestamp must wait for downloadJsonFile to succeed'
 );
 
-assert.match(worldInfoExportSource, /\.then\(\s*function\s*\(\s*\)\s*\{[\s\S]*recordBackupMade/);
+assert.match(exportAllSource, /exportCountsAsBackup\(result\)\) recordBackupMade\(\)/, 'an unverified save is not a backup');
+assert.match(worldInfoExportSource, /exportCountsAsBackup\(result\)\) recordBackupMade\(\)/);
+assert.match(worldInfoExportSource, /\.then\(\s*function\s*\(\s*(?:result\s*)?\)\s*\{[\s\S]*recordBackupMade/);
 assert.match(stringifySource, /JSON\.stringify\(data\)/);
 assert.match(stringifySource, /JSON\.stringify\(data,\s*null,\s*2\)/);
 assert.match(downloadJsonSource, /stringifyExportJson\(data\)/);
@@ -67,15 +69,15 @@ assert.match(downloadJsonSource, /stringifyExportJson\(data\)/);
 assert.match(nativeBridgeSource, /ACTION_CREATE_DOCUMENT/);
 assert.match(nativeBridgeSource, /RELATIVE_PATH/);
 assert.match(nativeBridgeSource, /DIRECTORY_DOWNLOADS \+ "\/OpenTavern"/);
-assert.match(nativeBridgeSource, /exportExecutor\.execute/);
-assert.match(nativeBridgeSource, /runOnUiThread\(\(\) -> callback\.onError/);
-assert.match(nativeBridgeSource, /callback\.onSuccess\(result\)/);
+assert.match(nativeBridgeSource, /saveExecutor\.execute/);
+assert.match(nativeBridgeSource, /transferExecutor\.execute/);
+assert.match(nativeBridgeSource, /main\.post\(\(\) -> reply\.send\(result\)\)/);
 assert.match(nativeBridgeSource, /void finishExport\(/);
-assert.match(nativeBridgeSource, /ResultCallback/);
+assert.match(nativeBridgeSource, /interface Reply/);
 assert.doesNotMatch(nativeBridgeSource, /Intent\.createChooser/);
 assert.doesNotMatch(nativeBridgeSource, /@JavascriptInterface/);
 assert.match(nativeBridgeSource, /IS_PENDING/);
-assert.match(nativeBridgeSource, /resolver\.delete\(item/);
+assert.match(nativeBridgeSource, /deleteDownload\(item\)/);
 
 assert.match(mainActivitySource, /port == 443/);
 assert.match(mainActivitySource, /Native bridge request rejected/);
@@ -85,8 +87,7 @@ assert.match(mainActivitySource, /saveDocumentLauncher/);
 assert.doesNotMatch(mainActivitySource, /addJavascriptInterface/);
 
 assert.match(androidBootstrapSource, /timeoutMsForAction/);
-assert.match(androidBootstrapSource, /5 \* 60 \* 1000/);
-assert.match(androidBootstrapSource, /appendExportChunk[\s\S]*60 \* 1000/);
+assert.match(androidBootstrapSource, /appendExportChunk' \|\| action === 'finishExport'\) return 60 \* 1000/);
 
 function i18n(key) {
     return {
@@ -123,6 +124,7 @@ vm.runInContext(
     extractFunction('isAndroidShellDownload') + '\n' +
     extractFunction('stringifyExportJson') + '\n' +
     extractFunction('formatAndroidExportError') + '\n' +
+    extractFunction('describeExportResidue') + '\n' +
     extractFunction('showAndroidExportSuccess'),
     runtime
 );
@@ -134,6 +136,11 @@ assert.equal(runtime.formatAndroidExportError(new Error('cancelled')), '已取�
 assert.equal(runtime.formatAndroidExportError(new Error('MediaStore insert failed')), '导出失败：MediaStore insert failed');
 runtime.showAndroidExportSuccess({ where: 'downloads', filename: 'opentavern_all_2026-09-21_0819.json' });
 assert.equal(alerts.pop(), '已保存到「下载 / OpenTavern / opentavern_all_2026-09-21_0819.json」');
+// A save that could not be read back says so instead of looking like a checked one.
+runtime.showAndroidExportSuccess({ where: 'saf', filename: 'b.json', verified: false });
+assert.equal(alerts.pop(), '已保存：b.json\nexport_android_saved_unverified');
+runtime.showAndroidExportSuccess({ where: 'saf', filename: 'b.json' });
+assert.equal(alerts.pop(), '已保存：b.json');
 
 const downloadRuntime = {
     window: { __OT_IS_ANDROID_SHELL__: true, OpenTavernNative: undefined },

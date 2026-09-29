@@ -33,7 +33,10 @@ const context = {
     renderTokenBar: () => {}, renderMessages: () => {}, getActiveConv: () => null,
     appStore: { notify: () => {} }, document: { getElementById: () => null },
     t: key => key, setExportAllBusy: () => {}, recordBackupMade: () => {},
-    downloadJsonFile: async data => { context.exported = data; },
+    // The full backup is streamed into a Blob; parsing it back also checks it is valid JSON.
+    Blob,
+    downloadBlobFile: async blob => { context.exported = JSON.parse(await blob.text()); },
+    alertExportPrepareError: error => { throw error; },
     setTimeout, clearTimeout,
 };
 vm.createContext(context);
@@ -45,7 +48,8 @@ for (const name of [
     'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'commitPresetDraft',
     'isPlaceholderConversationTitle', 'isPlaceholderConversation',
     'countSubstantialSnapshotParts', 'snapshotHasSubstantialUserData',
-    'exportAllConversations'
+    'exportAllConversations', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
+    'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'
 ]) vm.runInContext(extract(name), context);
 vm.runInContext('var pendingPresetDraft = null, presetLibraryMigrated = false;', context);
 

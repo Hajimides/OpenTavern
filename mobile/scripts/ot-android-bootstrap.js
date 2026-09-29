@@ -27,9 +27,10 @@
     var sequence = 0;
     var pending = Object.create(null);
 
+    // finishExport only starts the save; its result is followed with getExportStatus,
+    // so no call has to outlast a save-as picker left open.
     function timeoutMsForAction(action) {
-      if (action === 'finishExport') return 5 * 60 * 1000;
-      if (action === 'appendExportChunk') return 60 * 1000;
+      if (action === 'appendExportChunk' || action === 'finishExport') return 60 * 1000;
       return 30 * 1000;
     }
 
@@ -44,18 +45,27 @@
       if (!request) return;
       delete pending[response.id];
       clearTimeout(request.timer);
-      if (response.ok === false) request.reject(new Error(response.error || 'Native bridge request failed'));
+      if (response.ok === false) request.reject(bridgeError('BRIDGE_REJECTED', request.action, response.error || 'Native bridge request failed'));
       else request.resolve(response.result);
     };
+
+    // Transport failures carry a code so callers can tell them from export results.
+    function bridgeError(code, action, message) {
+      var error = new Error(message);
+      error.code = code;
+      error.action = action;
+      return error;
+    }
 
     function call(action, args) {
       return new Promise(function (resolve, reject) {
         var id = 'ot-native-' + (++sequence);
         var timer = setTimeout(function () {
           delete pending[id];
-          reject(new Error(action === 'finishExport' ? 'Native bridge timeout while saving' : 'Native bridge timeout'));
+          reject(bridgeError('BRIDGE_TIMEOUT', action,
+            action === 'finishExport' ? 'Native bridge timeout while saving' : 'Native bridge timeout'));
         }, timeoutMsForAction(action));
-        pending[id] = { resolve: resolve, reject: reject, timer: timer };
+        pending[id] = { resolve: resolve, reject: reject, timer: timer, action: action };
         try {
           transport.postMessage(JSON.stringify({ id: id, action: action, args: args || [] }));
         } catch (e) {
@@ -67,9 +77,11 @@
     }
 
     window.OpenTavernNative = Object.freeze({
-      beginExport: function (filename, mimeType) { return call('beginExport', [filename, mimeType]); },
-      appendExportChunk: function (exportId, chunk) { return call('appendExportChunk', [exportId, chunk]); },
-      finishExport: function (exportId) { return call('finishExport', [exportId]); },
+      getExportCapabilities: function () { return call('getExportCapabilities', []); },
+      beginExport: function (filename, mimeType, expectedBytes) { return call('beginExport', [filename, mimeType, expectedBytes]); },
+      appendExportChunk: function (exportId, chunk, offset) { return call('appendExportChunk', [exportId, chunk, offset]); },
+      finishExport: function (exportId, fallbackText) { return call('finishExport', [exportId, fallbackText || null]); },
+      getExportStatus: function (exportId) { return call('getExportStatus', [exportId]); },
       cancelExport: function (exportId) { return call('cancelExport', [exportId]); }
     });
   }
