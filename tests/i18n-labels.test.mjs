@@ -78,6 +78,15 @@ assert.doesNotMatch(source, /state\.settings\.lang === 'en' \? 'Use' : '确认�
     assert.deepEqual(untranslated, [], 'English-only labels in markup must be translatable');
 }
 
+// Icon-only buttons (UI-14) must be named: an SVG has no text to fall back on.
+{
+    const unnamedIconButtons = lines
+        .map((line, index) => ({ line, index }))
+        .filter(({ line }) => /<button/.test(line) && /<use href="#ot-i-/.test(line) && !/aria-label=|title=|id="publicDetailClose"/.test(line))
+        .map(({ line, index }) => (index + 1) + ': ' + ((line.match(/id="[^"]+"/) || ['(no id)'])[0]));
+    assert.deepEqual(unnamedIconButtons, [], 'icon-only buttons need an accessible name');
+}
+
 // Styling and click routing must not depend on localized title text.
 assert.doesNotMatch(source, /button\[title[*]?="(删除角色卡|移除角色卡)"\]/);
 
