@@ -110,6 +110,25 @@ public class ExportJournalTest {
     }
 
     @Test
+    public void aTerminalRecordIsOnDiskOnlyOnceFlushSaysSo() throws Exception {
+        FakePrefs prefs = new FakePrefs(new HashMap<>());
+        ExportJournal journal = new ExportJournal(prefs);
+        journal.markActive("exp_1", 12, "a.json");
+        journal.setTarget("exp_1", target("content://doc/1"));
+        prefs.failCommits = true;
+        journal.markTerminal("exp_1", ExportJournal.COMPLETED, new JSONObject().put("success", true));
+        // The write did not happen: a new process still recovers from the active record and its target.
+        assertFalse(journal.flush());
+        List<JSONObject> stale = new ExportJournal(prefs.restart()).recordsToRecover();
+        assertEquals(1, stale.size());
+        assertNotNull(stale.get(0).optJSONObject("target"));
+
+        prefs.failCommits = false;
+        assertTrue(journal.flush());
+        assertEquals(0, new ExportJournal(prefs.restart()).recordsToRecover().size());
+    }
+
+    @Test
     public void anActiveRecordAndItsTargetAreOnDiskBeforeTheCallReturns() throws Exception {
         FakePrefs prefs = new FakePrefs(new HashMap<>());
         ExportJournal journal = new ExportJournal(prefs);

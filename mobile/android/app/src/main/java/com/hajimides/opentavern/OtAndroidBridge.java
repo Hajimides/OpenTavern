@@ -396,6 +396,22 @@ public final class OtAndroidBridge {
         }
     }
 
+    /**
+     * The terminal record is written asynchronously. If it never reached disk the old active
+     * record, with its target, is what a new process recovers from, and it needs the grant.
+     * So the grant is released only after the records are confirmed on disk, off the calling
+     * thread; when that fails it is kept, and the next start settles the record and releases it.
+     */
+    private void releaseGrantOnceRecorded(String location) {
+        saveExecutor.execute(() -> {
+            if (journal.flush()) {
+                releaseDocumentGrant(location);
+            } else {
+                Log.w(TAG, "export keeps document grant: journal not on disk");
+            }
+        });
+    }
+
     /** Releases every grant this app holds that no recorded target points at any more. */
     private void releaseUnusedDocumentGrants() {
         try {
@@ -754,6 +770,7 @@ public final class OtAndroidBridge {
             }
             return;
         }
+        boolean verified = false;
         try {
             if (!journal.setTarget(session.id, target("saf", uri.toString(), null))) {
                 throw new JournalWriteException();
@@ -765,11 +782,14 @@ public final class OtAndroidBridge {
                     throw new IOException("copied " + copied + " of " + session.expected + " bytes");
                 }
             }
-            // Every byte was written and the stream closed without error. If the provider then
-            // cannot be read back, that is a gap in the check, not proof of a bad save: the
-            // document stays. Only a length that was read and is wrong counts as incomplete.
+            // Success needs every byte written and the stream closed without error; the length
+            // read back afterwards is an extra check. A provider that cannot be read back (the
+            // restart recovery could not read it either) is a gap in that check, not proof of a
+            // bad save: the document stays and the export completes, marked verified=false so
+            // the page can tell. Only a length that was read and is wrong counts as incomplete.
             long length = measureDocument(uri);
-            if (length < 0) {
+            verified = length >= 0;
+            if (!verified) {
                 Log.w(TAG, "export stage=save id=" + session.id + " saved document could not be measured");
             } else if (length != session.expected) {
                 throw new IOException("saved document has " + length + " of " + session.expected + " bytes");
@@ -791,7 +811,7 @@ public final class OtAndroidBridge {
             }
             return;
         }
-        complete(session, "saf", session.filename);
+        complete(session, "saf", session.filename, verified);
     }
 
     /** Writes a ".partial" file and renames it; the rename is the commit point. */
@@ -858,8 +878,13 @@ public final class OtAndroidBridge {
     }
 
     private void complete(ExportSession session, String where, String filename) {
-        Outcome done = finishSession(session, Phase.COMPLETED, Outcome.of(null,
-                "where", where, "filename", filename, "fallbackReason", fallbackReasons.get(session.id)));
+        complete(session, where, filename, true);
+    }
+
+    private void complete(ExportSession session, String where, String filename, boolean verified) {
+        Outcome result = Outcome.of(null,
+                "where", where, "filename", filename, "fallbackReason", fallbackReasons.get(session.id));
+        Outcome done = finishSession(session, Phase.COMPLETED, verified ? result : result.with("verified", false));
         if (done.isSuccess()) {
             main.post(() -> Toast.makeText(app, "Saved: " + filename, Toast.LENGTH_LONG).show());
         }
@@ -887,7 +912,7 @@ public final class OtAndroidBridge {
         String documentLocation = documentGrants.remove(session.id);
         journal.markTerminal(session.id, journalState(terminal), toJson(outcome));
         if (documentLocation != null) {
-            releaseDocumentGrant(documentLocation);
+            releaseGrantOnceRecorded(documentLocation);
         }
         Log.i(TAG, "export id=" + session.id + " finished state=" + terminal
                 + (outcome.code != null ? " code=" + outcome.code : ""));
@@ -945,7 +970,12 @@ public final class OtAndroidBridge {
             Log.i(TAG, "export id=" + id + " recovered after restart target=" + kind + " state=" + probe.state);
         }
         // Settled records no longer need their documents; unconfirmed ones keep their grants.
-        releaseUnusedDocumentGrants();
+        // Nothing is released unless the settled records are on disk.
+        if (journal.flush()) {
+            releaseUnusedDocumentGrants();
+        } else {
+            Log.w(TAG, "export keeps document grants: journal not on disk");
+        }
         // No session of this process exists yet, so every temporary file is left over.
         deleteChildren(exportsDir);
         deleteChildren(new File(app.getCacheDir(), "exports"));

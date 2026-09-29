@@ -117,6 +117,11 @@ final class ExportJournal {
         save();
     }
 
+    /** Writes every record now; true only when they reached disk (unlike the asynchronous saves). */
+    synchronized boolean flush() {
+        return saveNow();
+    }
+
     /** Locations of the picked documents that still-recorded targets point at. */
     synchronized List<String> documentTargetLocations() {
         List<String> locations = new ArrayList<>();

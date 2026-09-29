@@ -33077,27 +33077,45 @@ async function commitImportChanges(apply) {
     return saved;
 }
 
+// Runs inside the save queue, possibly long after planFullBackupRestore: whatever appeared
+// here meanwhile (a card the user just created, say) is kept, and only what is really added is
+// recorded for undo. The plan is updated to what was added, so the summary counts it.
 function applyFullBackupRestore(plan, choices, changes) {
     var addedIds = [];
+    var keptConversations = 0;
     plan.conversations.forEach(function(conv) {
+        if (state.conversations[conv.id]) { keptConversations++; return; }
         state.conversations[conv.id] = conv;
         changes.conversations.push(conv);
         addedIds.push(conv.id);
     });
+    plan.conversations = changes.conversations.slice();
+    plan.existingConversations += keptConversations;
     // Restored conversations keep the backup's order, ahead of the ones already here.
     state.conversationOrder = addedIds.concat(state.conversationOrder.filter(function(id) {
         return addedIds.indexOf(id) === -1;
     }));
     if (!state.characters) state.characters = {};
+    var keptCharacters = 0;
     plan.characters.forEach(function(entry) {
+        if (state.characters[entry.key]) { keptCharacters++; return; }
         state.characters[entry.key] = entry.value;
         changes.characters.push(entry);
     });
+    plan.characters = changes.characters.slice();
+    plan.existingCharacters += keptCharacters;
     if (!state.worldBooks) state.worldBooks = {};
+    var keptBooks = 0;
+    var addedBookIds = {};
     plan.worldBooks.forEach(function(entry) {
+        if (state.worldBooks[entry.id]) { keptBooks++; return; }
         state.worldBooks[entry.id] = entry.value;
         changes.worldBooks.push(entry);
+        addedBookIds[entry.id] = true;
     });
+    plan.worldBooks = changes.worldBooks.slice();
+    plan.existingWorldBooks += keptBooks;
+    plan.worldBookOrder = plan.worldBookOrder.filter(function(id) { return addedBookIds[id]; });
     if (plan.worldBookOrder.length) {
         state.worldBookOrder = plan.worldBookOrder.concat((state.worldBookOrder || []).filter(function(id) {
             return plan.worldBookOrder.indexOf(id) === -1;

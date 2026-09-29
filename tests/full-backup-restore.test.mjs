@@ -543,6 +543,48 @@ async function settle() {
     await Promise.all([restoring2, later]);
 }
 {
+    // Audit follow-up P1: the plan is made before the restore waits in the save queue. A card, world book or
+    // conversation the user creates meanwhile must survive both the restore and its undo.
+    for (const restoreSaves of [true, false]) {
+        const state = localState();
+        const saves = deferredSaves();
+        const runtime = makeRuntime({ state, confirms: [false], saved: saves.next });
+        const a = runtime.persistState(true);
+        await settle();
+        const restoring = startImport(runtime, JSON.stringify(backup()));
+        await settle();
+        assert.equal(state.characters.bob, undefined, 'the plan counted Bob as new');
+        const mineBob = { name: 'Bob', description: 'created meanwhile' };
+        const mineBook = { name: 'created meanwhile' };
+        const mineConv = { id: 'c2', title: 'created meanwhile', messages: [] };
+        state.characters.bob = mineBob;
+        state.worldBooks.wb2 = mineBook;
+        state.conversations.c2 = mineConv;
+        const d = runtime.persistState(true);
+        saves.pending[0](true);
+        await settle();
+        assert.equal(state.characters.bob, mineBob, 'the restore does not overwrite it');
+        assert.equal(state.worldBooks.wb2, mineBook);
+        assert.equal(state.conversations.c2, mineConv);
+        saves.pending[1](restoreSaves);
+        await settle();
+        saves.pending[2](true);
+        await Promise.all([a, d, restoring]);
+        assert.equal(state.characters.bob, mineBob, 'and neither does the undo delete it');
+        assert.equal(state.worldBooks.wb2, mineBook);
+        assert.equal(state.conversations.c2, mineConv);
+        assert.deepEqual(runtime.savedSnapshot.characters.includes('bob'), true, 'the save after it still has the card');
+        if (restoreSaves) {
+            assert.equal(state.conversations.c3.title, 'backup c3');
+            assert.match(runtime.alerts[0], /conversations \+1 =2 !2\ncharacters \+1 =2\nworldBooks \+0 =2/,
+                'the summary counts what was really added');
+        } else {
+            assert.deepEqual(runtime.alerts, ['restore_failed_not_saved']);
+            assert.equal(state.conversations.c3, undefined);
+        }
+    }
+}
+{
     // Nothing is added when saving is not armed yet.
     const state = localState();
     const runtime = makeRuntime({ state, confirms: [false] });
