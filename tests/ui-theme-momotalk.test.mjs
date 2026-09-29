@@ -18,7 +18,8 @@ assert.match(source, /--ot-bg:\s*#F7F9FB;/);
 assert.match(source, /cached === 'momotalk'/);
 assert.match(
     source,
-    /return \(theme === 'new-light' \|\| theme === 'new-dark' \|\| theme === 'classic' \|\| theme === 'momotalk'\) \? theme : 'new-light';/
+    // UI-15 adds "system", which resolves to new-light / new-dark from the OS preference.
+    /return \(theme === 'new-light' \|\| theme === 'new-dark' \|\| theme === 'classic' \|\| theme === 'momotalk' \|\| theme === 'system'\) \? theme : 'new-light';/
 );
 // UI-13: momotalk is a workspace + light theme; theme-new-light stays on it for card scripts.
 assert.match(source, /document\.body\.classList\.remove\('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark'\)/);

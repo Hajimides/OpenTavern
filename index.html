@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" class="dark">
+<html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -3107,6 +3107,11 @@ select.text-\[11px\] { font-size: 12px !important; }
 .ot-toast-close:hover { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .ot-toast { transition: none; } }
 
+/* ===== UI-15: colour scheme per theme ===== */
+body { color-scheme: dark; }
+body.theme-light { color-scheme: light; }
+body.theme-dark { color-scheme: dark; }
+
 /* ===== UI-14: icons ===== */
 .ot-icon { display: inline-block; flex-shrink: 0; vertical-align: middle; pointer-events: none; }
 #otIconSprite { position: absolute; width: 0; height: 0; overflow: hidden; }
@@ -3249,8 +3254,11 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
         var cached = localStorage.getItem(key);
         if (cached === 'new-light' || cached === 'new-dark' || cached === 'classic' || cached === 'momotalk') {
             theme = cached;
+        } else if (cached === 'system') {
+            theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'new-dark' : 'new-light';
         }
     } catch (_) {}
+    document.documentElement.style.colorScheme = (theme === 'new-dark' || theme === 'classic') ? 'dark' : 'light';
     // UI-13: theme-workspace + theme-light/theme-dark carry the shared styles; the per-theme class
     // carries that theme's tokens (momotalk keeps theme-new-light for card scripts that read it).
     document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark');
@@ -3999,6 +4007,7 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
                     <option value="new-light" data-i18n="settings_ui_theme_new_light">新版浅色工作区</option>
                     <option value="new-dark" data-i18n="settings_ui_theme_new_dark">新版低亮度工作区</option>
                     <option value="momotalk" data-i18n="settings_ui_theme_momotalk">桃信</option>
+                    <option value="system" data-i18n="settings_ui_theme_system">跟随系统（浅色 / 低亮度工作区）</option>
                 </select>
             </div>
             <hr class="border-white/5">
@@ -7752,6 +7761,7 @@ var i18n = {
         card_detail_plain: '纯文本角色卡',
         card_detail_greeting: '开场白预览',
         storage_file_protocol_notice: '提示：直接打开文件时 OPFS 不可用，已使用 localStorage 应急快照兜底。',
+        settings_ui_theme_system: '跟随系统（浅色 / 低亮度工作区）',
         // UI-11: empty states and first-run
         api_setup_hint: '还没有连接模型接口，暂时无法发送消息。',
         api_setup_btn: '去设置',
@@ -8709,6 +8719,7 @@ var i18n = {
         card_detail_plain: '純文字角色卡',
         card_detail_greeting: '開場白預覽',
         storage_file_protocol_notice: '提示：直接開啟檔案時 OPFS 不可用，已使用 localStorage 應急快照備援。',
+        settings_ui_theme_system: '跟隨系統（淺色 / 低亮度工作區）',
         // UI-11: empty states and first-run
         api_setup_hint: '尚未連接模型介面，暫時無法傳送訊息。',
         api_setup_btn: '前往設定',
@@ -9713,6 +9724,7 @@ var i18n = {
         card_detail_plain: 'Text-only card',
         card_detail_greeting: 'Opening message',
         storage_file_protocol_notice: 'Note: OPFS is unavailable when opening the file directly; a localStorage emergency snapshot is used instead.',
+        settings_ui_theme_system: 'Follow system (light / dim workspace)',
         // UI-11: empty states and first-run
         api_setup_hint: 'No model API is connected yet, so messages cannot be sent.',
         api_setup_btn: 'Set up',
@@ -10073,6 +10085,10 @@ function applyReadingSettings(settings) {
 function applyUiTheme(theme) {
     var value = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(theme) : (theme || 'new-light');
     if (typeof cacheUiTheme === 'function') cacheUiTheme(value);
+    if (typeof resolveUiTheme === 'function') value = resolveUiTheme(value);
+    if (typeof watchSystemColorScheme === 'function') watchSystemColorScheme();
+    // Native controls and scrollbars follow the theme's lightness.
+    document.documentElement.style.colorScheme = (value === 'new-dark' || value === 'classic') ? 'dark' : 'light';
     if (!document.body) return;
     document.body.classList.remove('theme-new-light', 'theme-new-dark', 'theme-momotalk', 'theme-workspace', 'theme-light', 'theme-dark');
     if (value === 'momotalk') {
@@ -10609,7 +10625,31 @@ function stripDerivedMvuData(data) {
 }
 
 function normalizeUiTheme(theme) {
-    return (theme === 'new-light' || theme === 'new-dark' || theme === 'classic' || theme === 'momotalk') ? theme : 'new-light';
+    return (theme === 'new-light' || theme === 'new-dark' || theme === 'classic' || theme === 'momotalk' || theme === 'system') ? theme : 'new-light';
+}
+
+// UI-15: "system" follows the OS light/dark preference with the two workspace themes.
+function resolveUiTheme(theme) {
+    var value = normalizeUiTheme(theme);
+    if (value !== 'system') return value;
+    try {
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'new-dark' : 'new-light';
+    } catch (e) {
+        return 'new-light';
+    }
+}
+
+var _systemColorSchemeWatch = null;
+function watchSystemColorScheme() {
+    if (_systemColorSchemeWatch || !window.matchMedia) return;
+    _systemColorSchemeWatch = window.matchMedia('(prefers-color-scheme: dark)');
+    var onChange = function() {
+        if (state && state.settings && state.settings.uiTheme === 'system' && typeof applyUiTheme === 'function') {
+            applyUiTheme('system');
+        }
+    };
+    if (typeof _systemColorSchemeWatch.addEventListener === 'function') _systemColorSchemeWatch.addEventListener('change', onChange);
+    else if (typeof _systemColorSchemeWatch.addListener === 'function') _systemColorSchemeWatch.addListener(onChange);
 }
 
 function cacheUiTheme(theme) {
