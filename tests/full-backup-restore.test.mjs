@@ -57,7 +57,12 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         // The page's own confirm dialog, used to ask whether to reload after restoring settings.
         reloadQuestions: [],
         reloadAnswer: true,
-        showGlassConfirm(message) { runtime.reloadQuestions.push(String(message)); return Promise.resolve(runtime.reloadAnswer); },
+        showGlassConfirm(message) {
+            // Restore questions (UI-12: page dialog instead of native confirm) keep their scripted answers.
+            if (message === 'restore_settings_confirm' || message === 'restore_api_keys_confirm') return Promise.resolve(runtime.confirm(message));
+            runtime.reloadQuestions.push(String(message));
+            return Promise.resolve(runtime.reloadAnswer);
+        },
         // The real save queue runs against a stub of the storage boundary.
         StorageService: {
             _savesArmed: true,
@@ -669,6 +674,7 @@ async function settle() {
     delete data.settings.sillyTavernPresetLibrary;
     const runtime = makeRuntime({ state, confirms: [true, false] });
     runtime.showGlassConfirm = (message) => {
+        if (message === 'restore_settings_confirm' || message === 'restore_api_keys_confirm') return Promise.resolve(runtime.confirm(message));
         runtime.reloadQuestions.push(String(message));
         runtime.pendingPresetDraft = { status: 'editing' };
         return Promise.resolve(true);
@@ -728,6 +734,7 @@ async function settle() {
         const runtime = makeRuntime({ state, confirms: [true, false] });
         let answer;
         runtime.showGlassConfirm = (message) => {
+            if (message === 'restore_settings_confirm' || message === 'restore_api_keys_confirm') return Promise.resolve(runtime.confirm(message));
             runtime.reloadQuestions.push(String(message));
             return new Promise((resolve) => { answer = resolve; });
         };

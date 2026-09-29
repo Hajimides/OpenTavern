@@ -120,6 +120,12 @@ try {
         await page.locator('#publicCardsGrid > [role="button"]').first().click();
         await page.locator('#publicDetailImport').click();
         await page.locator('#chatView').waitFor({ state: 'visible', timeout: 15000 });
+        // Import success is a toast (UI-12): a status message that can be dismissed.
+        const toast = page.locator('#otToastRegion .ot-toast').first();
+        await toast.waitFor({ state: 'visible', timeout: 5000 });
+        assert.equal(await toast.getAttribute('role'), 'status');
+        await toast.locator('.ot-toast-close').click();
+        await toast.waitFor({ state: 'detached', timeout: 3000 });
         await page.locator('#hamburgerBtn').click();
         await page.locator('#sidebar.open').waitFor({ state: 'attached', timeout: 5000 });
         await page.waitForTimeout(400);

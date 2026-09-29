@@ -276,7 +276,7 @@ async function runCombination(browser, theme, viewportName) {
     await page.locator('#chatView').waitFor({ state: 'visible', timeout: 15000 });
     await page.locator('#messagesContainer .msg-wrapper').first().waitFor({ state: 'attached', timeout: 8000 });
     // The import toast is transient; wait it out so captures do not depend on timing.
-    await page.waitForFunction(() => !Array.from(document.querySelectorAll('body > div.fixed'))
+    await page.waitForFunction(() => !document.querySelector('#otToastRegion .ot-toast') && !Array.from(document.querySelectorAll('body > div.fixed'))
         .some((el) => /成功导入/.test(el.textContent || '')), null, { timeout: 10000 });
     await capture('chat');
 
