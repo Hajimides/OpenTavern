@@ -61,6 +61,23 @@ assert.doesNotMatch(source, /delBtn\.title = '(Delete|移除角色卡)'/);
 assert.doesNotMatch(source, /imgBtn\.title = '导入图片'/);
 assert.doesNotMatch(source, /state\.settings\.lang === 'en' \? 'Use' : '确认使用'/);
 
+// Static markup: an English-only label must carry an i18n attribute (language endonyms excepted).
+{
+    const bodyStart = lines.findIndex((line) => /^<body/.test(line));
+    const bodyEnd = lines.findIndex((line, index) => index > bodyStart && line.trim() === '<script>');
+    const untranslated = [];
+    for (let i = bodyStart; i < bodyEnd; i += 1) {
+        const re = /(aria-label|title)="([A-Za-z][^"]*)"/g;
+        let match;
+        while ((match = re.exec(lines[i]))) {
+            if (match[2] === 'English') continue;
+            const context = lines.slice(Math.max(bodyStart, i - 3), i + 4).join(' ');
+            if (!context.includes('data-i18n-' + match[1])) untranslated.push((i + 1) + ': ' + match[0]);
+        }
+    }
+    assert.deepEqual(untranslated, [], 'English-only labels in markup must be translatable');
+}
+
 // Styling and click routing must not depend on localized title text.
 assert.doesNotMatch(source, /button\[title[*]?="(删除角色卡|移除角色卡)"\]/);
 
