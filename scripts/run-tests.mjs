@@ -11,6 +11,7 @@ const coreBrowserNames = new Set([
     'card-library-browser.test.mjs',
     'color-scheme-browser.test.mjs',
     'control-labels-browser.test.mjs',
+    'corner-radius-browser.test.mjs',
     'empty-states-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
     'icon-buttons-browser.test.mjs',
