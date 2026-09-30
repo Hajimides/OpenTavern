@@ -52,7 +52,9 @@ assert.doesNotMatch(source, /classList\.contains\('theme-new-light'\) \|\| docum
 // Migrated components read tokens directly; their per-theme colour overrides are gone.
 assert.match(css, /\.settings-tab-btn \{[^}]*color: var\(--ot-ink-muted\)/);
 assert.match(css, /\.settings-tab-btn\.active \{ color: var\(--ot-brand-text\); \}/);
-assert.match(css, /\.lang-btn\.active \{\s*background: var\(--ot-brand-strong\);\s*color: var\(--ot-on-brand\);/);
+assert.match(css, /\.lang-btn\.active \{\s*background: var\(--ot-brand-strong\);\s*color: var\(--ot-on-language\);/);
+assert.match(css, /--ot-on-language: #000000;/, 'classic language selection keeps main\'s black text');
+assert.match(css, /--ot-on-language: var\(--ot-on-brand\);/, 'workspace language selection follows its white button text');
 assert.doesNotMatch(css, /theme-workspace \.settings-tab-btn(?:\.active)?(?::hover)? \{ color:/);
 assert.doesNotMatch(css, /theme-workspace \.lang-btn\.active \{/);
 

@@ -172,7 +172,11 @@ try {
         await page.locator('#sidebar.open').waitFor({ state: 'attached', timeout: 5000 });
         await page.waitForTimeout(400);
         await openSettings(page);
-        await page.waitForTimeout(300); // wait for the dialog's opening transform before measuring margins
+        // Wait for the actual opening transform: a fixed 300ms can still land on its
+        // last frame under load and report a subpixel bottom-edge overflow.
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await page.waitForFunction(() => document.getAnimations().every((animation) =>
+            animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity), null, { timeout: 5000 });
         const box = await page.locator('#settingsDialog').boundingBox();
         assert.ok(box.x >= 12 && box.x + box.width <= 363 && box.y >= 12 && box.y + box.height <= 800,
             `Settings keeps margins on a phone (${JSON.stringify(box)})`);

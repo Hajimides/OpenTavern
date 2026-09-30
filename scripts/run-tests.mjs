@@ -14,6 +14,7 @@ const coreBrowserNames = new Set([
     'empty-states-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
     'icon-buttons-browser.test.mjs',
+    'main-palette-browser.test.mjs',
     'message-search-browser.test.mjs',
     'modal-stack-browser.test.mjs',
     'mobile-layout-browser.test.mjs',
@@ -76,6 +77,6 @@ if (failed) process.exitCode = 1;
 
 function browserTimeout(name) {
     if (mode === 'core' || mode === 'community') return 60000;
-    if (name === 'mobile-layout-browser.test.mjs') return 240000; // 40 theme/language/viewport combinations
+    if (name === 'mobile-layout-browser.test.mjs' || name === 'main-palette-browser.test.mjs') return 240000;
     return name.includes('phase') ? 180000 : 120000;
 }

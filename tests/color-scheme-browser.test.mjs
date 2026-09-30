@@ -1,6 +1,6 @@
 /**
  * Browser check (UI-15): colour scheme.
- * - Each theme sets color-scheme, so native controls and scrollbars match (classic and new-dark are dark).
+ * - Native controls retain main's default scheme; only MomoTalk declares light.
  * - "Follow system" picks new-light or new-dark from prefers-color-scheme, updates live when the
  *   OS preference changes, and is resolved by the first-paint script after a reload (no flash).
  * - <html> no longer carries the unused "dark" class.
@@ -60,10 +60,10 @@ try {
     await load(page);
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false, 'no unused dark class on <html>');
 
-    for (const [theme, expected] of [['classic', 'dark'], ['new-light', 'light'], ['new-dark', 'dark'], ['momotalk', 'light']]) {
+    for (const [theme, expected] of [['classic', 'normal'], ['new-light', 'normal'], ['new-dark', 'normal'], ['momotalk', 'light']]) {
         await pickTheme(page, theme);
         const s = await schemes(page);
-        assert.equal(s.root, expected, `${theme}: root color-scheme`);
+        assert.equal(s.root, '', `${theme}: root does not force color-scheme`);
         assert.equal(s.body, expected, `${theme}: body color-scheme`);
         assert.equal(s.select, expected, `${theme}: native controls follow`);
     }
@@ -71,11 +71,13 @@ try {
     await pickTheme(page, 'system');
     let s = await schemes(page);
     assert.match(s.classes, /theme-new-light/, 'system + light OS -> new-light');
-    assert.equal(s.root, 'light');
+    assert.equal(s.root, '');
+    assert.equal(s.body, 'normal');
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => document.body.classList.contains('theme-new-dark'), null, { timeout: 5000 });
     s = await schemes(page);
-    assert.equal(s.root, 'dark', 'system follows a live OS change');
+    assert.equal(s.root, '', 'OS changes do not force a native colour scheme');
+    assert.equal(s.body, 'normal');
     assert.equal(await page.locator('#uiTheme').inputValue(), 'system');
 
     // First paint after reload resolves "system" before the app script runs.
@@ -84,7 +86,7 @@ try {
     await page.waitForFunction(() => document.body && document.body.className.includes('theme-'), null, { timeout: 10000 });
     const firstPaint = await page.evaluate(() => ({ classes: document.body.className, root: document.documentElement.style.colorScheme }));
     assert.match(firstPaint.classes, /theme-new-dark/, 'first-paint script resolves system to the OS preference');
-    assert.equal(firstPaint.root, 'dark');
+    assert.equal(firstPaint.root, '', 'first paint keeps main\'s native-control scheme');
 
     await context.close();
     console.log('color-scheme-browser: ok');
