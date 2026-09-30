@@ -4,7 +4,7 @@
  * - A click on the backdrop does not close (and so does not save) settings; Done saves.
  * - Clearing all data sits in a danger zone after the other interface settings and needs the
  *   confirmation word; a wrong word deletes nothing.
- * - On a phone, settings is a full-screen sheet and all tabs are reachable.
+ * - On a phone, settings is a rounded dialog with margins and all tabs are reachable.
  * - World book "delete all" is disabled when there is nothing to delete.
  */
 import assert from 'node:assert/strict';
@@ -172,8 +172,11 @@ try {
         await page.locator('#sidebar.open').waitFor({ state: 'attached', timeout: 5000 });
         await page.waitForTimeout(400);
         await openSettings(page);
+        await page.waitForTimeout(300); // wait for the dialog's opening transform before measuring margins
         const box = await page.locator('#settingsDialog').boundingBox();
-        assert.ok(box.x <= 1 && box.width >= 374 && box.height >= 800, `Settings is full-screen on a phone (${JSON.stringify(box)})`);
+        assert.ok(box.x >= 12 && box.x + box.width <= 363 && box.y >= 12 && box.y + box.height <= 800,
+            `Settings keeps margins on a phone (${JSON.stringify(box)})`);
+        assert.equal(await page.locator('#settingsSaveHelp').getAttribute('open'), null, 'Save help starts collapsed');
         for (const tab of ['connection', 'conversation', 'memory', 'extensions', 'interface']) {
             await page.locator(`[data-settings-tab="${tab}"]`).click();
             assert.equal(await page.locator(`[data-settings-tab="${tab}"]`).getAttribute('aria-selected'), 'true', `${tab} tab reachable`);

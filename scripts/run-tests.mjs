@@ -16,6 +16,7 @@ const coreBrowserNames = new Set([
     'icon-buttons-browser.test.mjs',
     'message-search-browser.test.mjs',
     'modal-stack-browser.test.mjs',
+    'mobile-layout-browser.test.mjs',
     'preset-quick-switch-label-browser.test.mjs',
     'preset-status-bar-render.test.mjs',
     'prompt-phase2-acceptance-browser.test.mjs',
@@ -75,5 +76,6 @@ if (failed) process.exitCode = 1;
 
 function browserTimeout(name) {
     if (mode === 'core' || mode === 'community') return 60000;
+    if (name === 'mobile-layout-browser.test.mjs') return 240000; // 40 theme/language/viewport combinations
     return name.includes('phase') ? 180000 : 120000;
 }

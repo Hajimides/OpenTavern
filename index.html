@@ -78,6 +78,7 @@ tailwind.config = {
     --ot-bg: #09090b;
     --ot-bg-soft: #111114;
     --ot-panel: rgba(24,24,30,0.96);
+    --ot-panel-solid: #18181e;
     --ot-panel-muted: rgba(255,255,255,0.06);
     --ot-border: rgba(255,255,255,0.14);
     --ot-border-strong: rgba(255,255,255,0.24);
@@ -349,6 +350,7 @@ body.has-custom-background #backgroundImportBtn {
 ::-webkit-scrollbar-thumb { background:rgba(255,255,255,0.06); border-radius:999px; }
 ::-webkit-scrollbar-thumb:hover { background:rgba(255,255,255,0.12); }
 
+#sidebarContent { display: contents; }
 .conv-item { transition: all 0.22s cubic-bezier(0.4,0,0.2,1); border-left: 2px solid transparent; }
 .conv-item.active { border-left-color: var(--accent); background: rgba(245,158,11,0.06); }
 .conv-item:hover:not(.active) { background: rgba(255,255,255,0.03); }
@@ -1199,6 +1201,9 @@ body.low-power .stream-anim-unit {
         box-shadow: 8px 0 30px rgba(0,0,0,0.5);
     }
     #sidebar.open { transform: translateX(0); }
+    /* Scroll the card area and conversation list together on short phone viewports. */
+    #sidebarContent { display: block; flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    #sidebarContent #convList { overflow: visible; }
 
     #sidebarBackdrop {
         position: fixed; inset: 0; z-index: 55;
@@ -1240,8 +1245,12 @@ body.low-power .stream-anim-unit {
 
     #messagesContainer { padding: 12px 12px; }
 
-    #chatTopBar { padding: 8px 12px; }
+    #chatTopBar { min-height: 56px; padding: 8px 12px; }
     #chatTopBar .topbar-actions { gap: 4px; }
+    #chatTopBar > .min-w-0 { flex: 1 1 0; margin-right: 8px; }
+    #chatTopBar .chat-title-btn { display: block; }
+    .msg-actions { flex-wrap: wrap; row-gap: 2px; }
+    .msg-action-btn { flex-shrink: 0; }
 
     /* Search stays in the compact chat header; settings remain in the sidebar. */
     #topSettingsBtn { display: none !important; }
@@ -2870,6 +2879,10 @@ body.theme-momotalk .continue-btn:hover {
 @media (max-width: 420px) {
     #chatTopBar #charAvatar { width: 28px !important; height: 28px !important; border-radius: 9px !important; }
     #chatTopBar > .flex.items-center.gap-3 { gap: 8px; }
+    /* Keep the standard nine-action greeting row on one line at 375px. */
+    .msg-actions { column-gap: 2px; }
+    .msg-swipe-controls { gap: 0; margin-right: 0; }
+    .msg-swipe-count { min-width: 2em; }
 }
 
 /* Storage badge: themed instead of fixed blue/amber inline colours. */
@@ -2879,6 +2892,8 @@ body.theme-workspace [data-storage-backend] { background: var(--ot-accent-soft) 
 body.theme-workspace [data-storage-backend="fallback"] { color: var(--ot-brand-text) !important; }
 
 /* ===== UI-08: settings footer, danger zone, phone layout ===== */
+body.theme-workspace { --ot-panel-solid: var(--ot-panel); }
+.settings-save-help { display: none; }
 #settingsFooter {
     flex-shrink: 0;
     display: flex;
@@ -2923,26 +2938,39 @@ body.theme-workspace [data-storage-backend="fallback"] { color: var(--ot-brand-t
 .settings-danger-btn:hover { background: rgba(239,68,68,0.1); }
 #storageUsage { white-space: normal; overflow-wrap: anywhere; text-align: right; }
 #wiDeleteAllBtn:disabled { opacity: 0.45; cursor: not-allowed; }
-@media (max-width: 639px) {
-    /* Phones: settings is a full-screen sheet; the tab strip scrolls and fades at its edge. */
-    body #settingsModal { align-items: stretch !important; padding: 0 !important; }
-    #settingsDialog {
-        width: 100% !important;
-        max-width: 100% !important;
-        height: 100% !important;
-        height: 100dvh !important;
-        max-height: none !important;
-        border-radius: 0 !important;
-        padding-top: var(--safe-top);
-        padding-bottom: var(--safe-bottom);
+@media (max-width: 767px) {
+    /* Use the app's visible height, including IME shrinkage, with one set of insets. */
+    body #settingsModal {
+        top: var(--app-top, 0px);
+        left: var(--app-left, 0px);
+        height: var(--app-height);
+        align-items: center !important;
+        padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left)) !important;
     }
+    body #settingsDialog {
+        width: 96% !important;
+        max-width: 100% !important;
+        height: auto !important;
+        max-height: calc(var(--app-height) - 24px - var(--safe-top) - var(--safe-bottom)) !important;
+        border-radius: 24px !important;
+        padding: 0 !important;
+        background: var(--ot-panel-solid) !important;
+        outline-offset: 0 !important;
+    }
+    #settingsHeader { padding: 18px 18px 0; }
+    #settingsContent { padding: 18px; }
+    #settingsContent #storageUsage { flex: 1 1 100%; min-width: 0; max-width: 100%; text-align: left; }
     #settingsTabs {
         -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
         mask-image: linear-gradient(90deg, #000 85%, transparent);
         padding-right: 24px;
     }
-    #settingsFooter { flex-direction: column; align-items: stretch; padding: 10px 18px 14px; }
-    .settings-footer-actions > * { flex: 1 1 0; }
+    #settingsFooter { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 18px 12px; }
+    #settingsFooter > .settings-footer-hint { display: none; }
+    .settings-save-help { display: block; max-height: min(120px, calc(var(--app-height) / 4)); overflow-y: auto; }
+    .settings-save-help summary { font-size: 11px; line-height: 16px; color: var(--ot-ink-muted); cursor: pointer; }
+    .settings-save-help .settings-footer-hint { padding-top: 6px; }
+    .settings-footer-actions > * { flex: 1 1 0; min-width: 0; padding: 6px 8px; white-space: nowrap; }
 }
 
 /* ===== UI-09: reading width, message text size, type floor ===== */
@@ -3046,6 +3074,10 @@ select.text-\[11px\] { font-size: 12px !important; }
 .composer-setup-hint[hidden] { display: none !important; }
 .composer-setup-hint span { flex: 1 1 auto; min-width: 0; }
 .composer-setup-hint button { flex-shrink: 0; min-height: 32px; padding: 4px 12px; border-radius: 10px; font-weight: 600; }
+@media (max-width: 767px) {
+    .composer-setup-hint { gap: 8px; padding: 4px 8px; }
+    .composer-setup-hint button { height: 32px; }
+}
 /* The wizard keeps one height across steps so Next / Back never move. */
 #onboardingDialog .onboarding-panel { height: min(640px, 92dvh, calc(100dvh - 1.5rem)); }
 @media (max-width: 767px) {
@@ -3147,9 +3179,9 @@ body.theme-dark { color-scheme: dark; }
     .group .char-img-btn { pointer-events: auto !important; }
 }
 
-/* Touch: every control gets at least a 44×44 hit area (Apple HIG / WCAG 2.5.5).
+/* Touch tablets retain 44×44 controls; phones keep the compact component sizes above.
    Card-authored HTML inside message bubbles is left alone. */
-@media (pointer: coarse) {
+@media (pointer: coarse) and (min-width: 768px) {
     button:not(.msg-bubble *):not(.ot-inline-html-widget *),
     [role="tab"],
     [role="menuitem"],
@@ -3532,7 +3564,7 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
             </div>
             <div>
                 <div class="flex items-center justify-between mb-1.5">
-                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_top_p">Top P</label>
+                    <label for="topP" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_top_p">Top P</label>
                     <span id="topPVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">0.9</span>
                 </div>
                 <input type="range" id="topP" min="0" max="1" step="0.05" value="0.9" class="w-full">
@@ -4253,6 +4285,10 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
         </div>
         <div id="settingsFooter">
             <p class="settings-footer-hint" data-i18n="settings_footer_hint">点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。</p>
+            <details id="settingsSaveHelp" class="settings-save-help">
+                <summary tabindex="0" data-i18n="settings_save_help">保存说明</summary>
+                <p class="settings-footer-hint" data-i18n="settings_footer_hint">点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。</p>
+            </details>
             <div class="settings-footer-actions">
                 <button id="settingsDiscardBtn" type="button" class="settings-footer-btn" data-i18n="settings_discard">放弃本次修改</button>
                 <button id="settingsDoneBtn" type="button" class="settings-footer-btn settings-footer-btn--primary bg-amber-500 text-white" data-i18n="settings_done">完成</button>
@@ -5307,7 +5343,7 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
 <div id="main-layout" class="flex h-[100dvh] min-h-[100dvh] relative z-10">
     <!-- Left Sidebar -->
     <aside id="sidebar" class="w-[270px] flex-shrink-0 flex flex-col border-r border-white/5 bg-zinc-950/25 backdrop-blur-xl">
-        <div class="px-5 py-4 flex items-center gap-3 border-b border-white/5">
+        <div class="flex-shrink-0 px-5 py-4 flex items-center gap-3 border-b border-white/5">
             <div class="w-9 h-9 rounded-xl ot-avatar-fill flex items-center justify-center text-white text-xs font-bold tracking-tighter">OT</div>
             <div class="flex-1">
                 <div class="flex items-center gap-2">
@@ -5323,68 +5359,70 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
             </div>
             <button id="sidebarCloseBtn" class="hamburger-close-btn w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-all" aria-label="关闭菜单" data-i18n-aria-label="close_menu"><svg class="ot-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-x"/></svg></button>
         </div>
-        <div class="px-3 py-3 space-y-2 border-b border-white/5">
-            <button id="newChatBtn" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-zinc-300 glass hover:bg-white/10 active:bg-white/15 transition-all">
-                <span class="text-base">+</span> <span data-i18n="new_chat">New Chat</span>
-            </button>
+        <div id="sidebarContent">
+            <div class="px-3 py-3 space-y-2 border-b border-white/5">
+                <button id="newChatBtn" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-zinc-300 glass hover:bg-white/10 active:bg-white/15 transition-all">
+                    <span class="text-base">+</span> <span data-i18n="new_chat">New Chat</span>
+                </button>
 
-            <!-- Character Card Block -->
-            <div class="glass rounded-xl px-3 py-2 space-y-1.5">
-                <div class="flex items-center justify-between">
-                    <span class="text-[10px] text-zinc-500 uppercase tracking-wider" data-i18n="char_card_title">Character Card</span>
-                    <div id="charCardActions" class="flex items-center gap-0.5">
-                        <button id="charEditBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 transition-all text-xs hidden" data-i18n-title="char_edit_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-edit"/></svg></button>
-                        <button id="charExportBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all text-xs hidden" data-i18n-title="char_export_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-export"/></svg></button>
-                        <button id="charRemoveBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs hidden" data-i18n-title="char_remove_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-x"/></svg></button>
-                    </div>
-                </div>
-
-                <!-- Preview state -->
-                <div id="charCardPreview" class="hidden">
-                    <div class="flex items-center gap-2 mb-1">
-                        <div id="charCardAvatar" class="w-7 h-7 rounded-lg ot-avatar-fill flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0">?</div>
-                        <div class="min-w-0 flex-1">
-                            <p id="charCardName" class="text-xs font-medium text-zinc-200 truncate"></p>
-                            <p id="charCardTagCount" class="text-[9px] text-zinc-500"></p>
+                <!-- Character Card Block -->
+                <div class="glass rounded-xl px-3 py-2 space-y-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] text-zinc-500 uppercase tracking-wider" data-i18n="char_card_title">Character Card</span>
+                        <div id="charCardActions" class="flex items-center gap-0.5">
+                            <button id="charEditBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 transition-all text-xs hidden" data-i18n-title="char_edit_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-edit"/></svg></button>
+                            <button id="charExportBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all text-xs hidden" data-i18n-title="char_export_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-export"/></svg></button>
+                            <button id="charRemoveBtn" class="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all text-xs hidden" data-i18n-title="char_remove_title"><svg class="ot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-x"/></svg></button>
                         </div>
                     </div>
+
+                    <!-- Preview state -->
+                    <div id="charCardPreview" class="hidden">
+                        <div class="flex items-center gap-2 mb-1">
+                            <div id="charCardAvatar" class="w-7 h-7 rounded-lg ot-avatar-fill flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0">?</div>
+                            <div class="min-w-0 flex-1">
+                                <p id="charCardName" class="text-xs font-medium text-zinc-200 truncate"></p>
+                                <p id="charCardTagCount" class="text-[9px] text-zinc-500"></p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Empty hint -->
+                    <p id="charCardEmptyHint" class="text-[10px] text-zinc-500"><span data-i18n="char_card_empty">No character loaded</span></p>
+
+                    <button id="charManageBtn" type="button" class="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium text-zinc-400 bg-white/5 hover:bg-amber-500/10 hover:text-amber-300 transition-all" data-i18n-title="conversation_characters_title">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                            <circle cx="9" cy="7" r="4"/>
+                            <path d="M19 8v6"/><path d="M22 11h-6"/>
+                        </svg>
+                        <span data-i18n="conversation_characters_title">管理对话角色</span>
+                    </button>
                 </div>
 
-                <!-- Empty hint -->
-                <p id="charCardEmptyHint" class="text-[10px] text-zinc-500"><span data-i18n="char_card_empty">No character loaded</span></p>
+                <!-- World Book quick access (below Character Card) -->
+                <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
+                    <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7"/></svg>
+                    <span class="flex-1 text-zinc-300 truncate" data-i18n="world_book">World Book</span>
+                    <span id="wiEntryCount" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0"></span>
+                    <button type="button" id="wiActivationOverrideBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="wi_activation_override_btn" data-i18n-title="wi_activation_override_title" aria-pressed="false" aria-haspopup="dialog">策略</button>
+                    <button id="worldBookBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="world_book_btn">管理</button>
+                </div>
 
-                <button id="charManageBtn" type="button" class="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium text-zinc-400 bg-white/5 hover:bg-amber-500/10 hover:text-amber-300 transition-all" data-i18n-title="conversation_characters_title">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-                        <circle cx="9" cy="7" r="4"/>
-                        <path d="M19 8v6"/><path d="M22 11h-6"/>
-                    </svg>
-                    <span data-i18n="conversation_characters_title">管理对话角色</span>
-                </button>
+                <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
+                    <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span class="flex-1 text-zinc-300 truncate" data-i18n="authors_note_sidebar" title="Author's Note">作者注释</span>
+                    <span id="authorsNoteStatus" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0 hidden"></span>
+                    <button type="button" id="authorsNoteBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="authors_note_btn">编辑</button>
+                </div>
+
+                <!-- (Public library button removed; search and public cards now integrated in main homepage library with tabs) -->
             </div>
-
-            <!-- World Book quick access (below Character Card) -->
-            <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
-                <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7"/></svg>
-                <span class="flex-1 text-zinc-300 truncate" data-i18n="world_book">World Book</span>
-                <span id="wiEntryCount" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0"></span>
-                <button type="button" id="wiActivationOverrideBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="wi_activation_override_btn" data-i18n-title="wi_activation_override_title" aria-pressed="false" aria-haspopup="dialog">策略</button>
-                <button id="worldBookBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="world_book_btn">管理</button>
+            <div id="convList" class="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
+                <p id="noConvHint" class="text-xs text-zinc-500 text-center py-8 px-2" data-i18n="no_conversations">No saved conversations yet.<br>Start a new chat to begin.</p>
             </div>
-
-            <div class="glass rounded-xl px-3 py-2 flex items-center flex-wrap gap-2 text-xs">
-                <svg class="sidebar-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                <span class="flex-1 text-zinc-300 truncate" data-i18n="authors_note_sidebar" title="Author's Note">作者注释</span>
-                <span id="authorsNoteStatus" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 flex-shrink-0 hidden"></span>
-                <button type="button" id="authorsNoteBtn" class="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 text-zinc-300 transition-all text-[11px] font-medium flex-shrink-0 min-h-[28px]" data-i18n="authors_note_btn">编辑</button>
-            </div>
-
-            <!-- (Public library button removed; search and public cards now integrated in main homepage library with tabs) -->
         </div>
-        <div id="convList" class="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
-            <p id="noConvHint" class="text-xs text-zinc-500 text-center py-8 px-2" data-i18n="no_conversations">No saved conversations yet.<br>Start a new chat to begin.</p>
-        </div>
-        <div class="px-3 py-2 border-t border-white/5 space-y-1.5">
+        <div class="flex-shrink-0 px-3 py-2 border-t border-white/5 space-y-1.5">
             <div class="flex items-center gap-1.5">
                 <button id="exportAllBtn" class="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[10px] text-zinc-500 glass hover:text-zinc-300 hover:bg-white/5 transition-all" data-i18n="conv_export_all_btn" data-i18n-title="conv_export_all_title">Export All</button>
                 <button id="importConvBtn" class="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[10px] text-zinc-500 glass hover:text-zinc-300 hover:bg-white/5 transition-all" data-i18n="conv_import_btn" data-i18n-title="conv_import_title">Import</button>
@@ -7727,6 +7765,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放弃本次修改',
+        settings_save_help: '保存说明',
         settings_footer_hint: '点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。',
         settings_danger_title: '危险操作',
         settings_danger_hint: '以下操作无法撤销。执行前请先用侧栏的“全部导出”备份。',
@@ -8685,6 +8724,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放棄本次修改',
+        settings_save_help: '儲存說明',
         settings_footer_hint: '點「完成」或關閉即儲存；「放棄本次修改」會撤銷本次開啟後改動的設定和人設文字。預設庫、人設的新建/刪除/切換、語言、背景圖與匯入的工作流會立即生效，不受「放棄」影響。',
         settings_danger_title: '危險操作',
         settings_danger_hint: '以下操作無法復原。執行前請先用側欄的「全部匯出」備份。',
@@ -9690,6 +9730,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: 'Done',
         settings_discard: 'Discard changes',
+        settings_save_help: 'Saving changes',
         settings_footer_hint: 'Done or closing saves. Discard undoes settings and persona text changed since opening. The preset library, adding/deleting/switching personas, language, background and imported workflows apply immediately and are not undone.',
         settings_danger_title: 'Danger zone',
         settings_danger_hint: 'These actions cannot be undone. Export a backup from the sidebar first.',
@@ -41555,6 +41596,7 @@ function bindEvents() {
     function openSettings() {
         settingsFormStamp = _settingsReplacedStamp;
         captureSettingsDiscardSnapshot();
+        document.getElementById('settingsSaveHelp').removeAttribute('open');
         applyTranslations(); // 确保设置弹窗内的 data-i18n 标签（包括新增的预设标签）被正确翻译
         wireModelSelectSync();
         dom.apiEndpoint.value = state.settings.apiEndpoint;

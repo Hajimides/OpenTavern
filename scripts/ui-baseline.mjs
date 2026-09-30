@@ -3,8 +3,9 @@
  *
  * Captures the main pages for every theme × viewport and measures:
  *   - unnamed: interactive controls without an accessible name
- *   - smallTargets: controls smaller than 44×44 (touch viewports) or 24×24 (desktop)
+ *   - smallTargets: 44×44 touch targets, with explicit compact-phone component sizes below
  *   - lowContrast: text below WCAG AA (4.5:1, or 3:1 for large text)
+ *   - layoutIssues: phone header height, overlap, action wrapping and dialog geometry (must be zero)
  * Screenshots and the full report go to tmp/ui-baseline/ (ignored by git).
  *
  * Usage:
@@ -21,6 +22,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { auditMobileLayout } from '../tests/helpers/mobile-layout-audit.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'tmp', 'ui-baseline');
@@ -118,7 +120,24 @@ function audit({ touch }) {
     const smallTargets = controls.filter((el) => {
         if (el.tagName === 'INPUT' && ['checkbox', 'radio'].includes(el.type) && el.labels && el.labels.length) return false;
         const r = el.getBoundingClientRect();
-        return r.width < minTarget || r.height < minTarget;
+        // PR #12 phone policy: restore main's compact components; tablets still require 44px.
+        // Unknown controls retain the usual threshold instead of silently exempting all buttons.
+        let target = [minTarget, minTarget];
+        if (touch && innerWidth <= 767) {
+            const compact = [
+                ['#hamburgerBtn, #libraryHamburgerBtn, #chatMessageSearchBtn, #favoritesManagerBtn, #chatMoreBtn, #settingsCloseBtn, #apiSetupBtn', [32, 32]],
+                ['#chatTitle', [24, 20]],
+                ['.msg-action-btn', [30, 30]],
+                ['#charEditBtn, #charExportBtn, #charRemoveBtn', [24, 24]],
+                ['.conv-rename-btn, .conv-export-btn, .conv-delete-btn', [20, 20]],
+                ['#worldBookBtn, #wiActivationOverrideBtn, #authorsNoteBtn', [28, 28]],
+                ['#exportAllBtn, #importConvBtn, #sidebarSettingsBtn, #viewPromptBtn', [24, 29]],
+                ['#mentionPillClear', [12, 12]],
+                ['.settings-footer-btn', [36, 36]]
+            ];
+            target = compact.find(([selector]) => el.matches(selector))?.[1] || target;
+        }
+        return r.width + 0.5 < target[0] || r.height + 0.5 < target[1];
     }).map((el) => {
         const r = el.getBoundingClientRect();
         return `${describe(el)} ${Math.round(r.width)}×${Math.round(r.height)}`;
@@ -257,6 +276,7 @@ async function runCombination(browser, theme, viewportName) {
         const key = `${theme}/${viewportName}/${name}`;
         await page.screenshot({ path: path.join(outDir, `${theme}-${viewportName}-${name}.png`) });
         results[key] = await page.evaluate(audit, { touch });
+        results[key].layoutIssues = await page.evaluate(auditMobileLayout);
     };
 
     await page.goto(`http://127.0.0.1:${PORT}/index.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -324,7 +344,7 @@ try {
 }
 
 const counts = {};
-const totals = { unnamed: 0, smallTargets: 0, lowContrast: 0 };
+const totals = { unnamed: 0, smallTargets: 0, lowContrast: 0, layoutIssues: 0 };
 for (const [key, result] of Object.entries(report)) {
     counts[key] = {};
     for (const metric of Object.keys(totals)) {
@@ -334,8 +354,12 @@ for (const [key, result] of Object.entries(report)) {
 }
 fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify({ totals, counts, details: report }, null, 2));
 console.log('totals', totals, `(${Object.keys(report).length} captures, details in tmp/ui-baseline/report.json)`);
+if (totals.layoutIssues) {
+    console.error('Phone layout regressions:', Object.fromEntries(Object.entries(report).filter(([, value]) => value.layoutIssues.length).map(([key, value]) => [key, value.layoutIssues])));
+    process.exitCode = 1;
+}
 
-if (flag('update')) {
+if (flag('update') && !totals.layoutIssues) {
     const previous = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : {};
     const merged = { ...previous, ...counts };
     fs.writeFileSync(baselinePath, JSON.stringify(Object.fromEntries(Object.entries(merged).sort()), null, 2) + '\n');
