@@ -27,6 +27,10 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
 const metrics = [];
 const settle = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+// Opening animations and transitions (dialog fade-in, drawer slide) must finish before measuring;
+// a fixed pause was not always enough on slower CI runners. Endless animations are ignored.
+const settleMotion = (page) => page.waitForFunction(() => document.getAnimations().every((animation) =>
+    animation.playState !== 'running' || (animation.effect && animation.effect.getComputedTiming().iterations === Infinity)), null, { timeout: 5000 });
 const checkLayout = async (page, label) => assert.deepEqual(await page.evaluate(auditMobileLayout), [], label);
 try {
     for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 430, height: 820 }, { width: 320, height: 640 }, { width: 667, height: 375 }]) {
@@ -69,6 +73,7 @@ try {
                 await page.locator('.msg-actions [data-action="greeting-prev"]').first().tap();
                 await page.locator('#hamburgerBtn').tap();
                 await page.waitForTimeout(320);
+                await settleMotion(page);
                 await checkLayout(page, label + '/sidebar');
                 for (const [selector, size] of [['#charEditBtn', 24], ['#charExportBtn', 24], ['#charRemoveBtn', 24], ['.conv-rename-btn', 20]]) {
                     const box = await page.locator(selector).first().boundingBox();
@@ -79,6 +84,7 @@ try {
                 if (viewport.width === 430 && lang === 'zh-CN') await page.screenshot({ path: path.join(out, `${theme}-sidebar.png`) });
                 await page.locator('#sidebarSettingsBtn').tap();
                 await page.waitForTimeout(300);
+                await settleMotion(page);
                 await checkLayout(page, label + '/settings');
                 assert.equal(await page.locator('#settingsSaveHelp').getAttribute('open'), null, 'Save explanation starts collapsed');
                 await page.locator('#settingsSaveHelp summary').tap();
@@ -103,6 +109,7 @@ try {
                 await page.locator('#settingsModal').waitFor({ state: 'hidden' });
                 await page.keyboard.press('Escape'); // close the drawer if it stayed open
                 await page.waitForTimeout(320);
+                await settleMotion(page);
                 await checkLayout(page, label + '/closed');
                 if (viewport.width === 430 && lang === 'zh-CN') await page.screenshot({ path: path.join(out, `${theme}-chat.png`) });
             }
@@ -138,6 +145,7 @@ try {
         await page.evaluate(() => document.getElementById('sidebarSettingsBtn').click());
         await page.locator('[data-settings-tab="connection"]').click();
         await page.waitForTimeout(300);
+        await settleMotion(page);
         await page.locator('#apiEndpoint').focus();
         await page.evaluate(() => {
             Object.defineProperty(window, 'visualViewport', { configurable: true, value: { height: Math.min(innerHeight - 120, 430), offsetTop: 0, offsetLeft: 0 } });
