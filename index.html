@@ -7769,6 +7769,8 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放弃本次修改',
+        settings_discard_saving: '正在保存…',
+        settings_discard_save_slow: '放弃的修改仍在保存，请稍候再刷新页面。',
         settings_save_help: '保存说明',
         settings_footer_hint: '点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。',
         settings_danger_title: '危险操作',
@@ -8728,6 +8730,8 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放棄本次修改',
+        settings_discard_saving: '正在儲存…',
+        settings_discard_save_slow: '放棄的修改仍在儲存，請稍候再重新整理頁面。',
         settings_save_help: '儲存說明',
         settings_footer_hint: '點「完成」或關閉即儲存；「放棄本次修改」會撤銷本次開啟後改動的設定和人設文字。預設庫、人設的新建/刪除/切換、語言、背景圖與匯入的工作流會立即生效，不受「放棄」影響。',
         settings_danger_title: '危險操作',
@@ -9734,6 +9738,8 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: 'Done',
         settings_discard: 'Discard changes',
+        settings_discard_saving: 'Saving…',
+        settings_discard_save_slow: 'Your discarded changes are still being saved. Wait a moment before reloading the page.',
         settings_save_help: 'Saving changes',
         settings_footer_hint: 'Done or closing saves. Discard undoes settings and persona text changed since opening. The preset library, adding/deleting/switching personas, language, background and imported workflows apply immediately and are not undone.',
         settings_danger_title: 'Danger zone',
@@ -41563,6 +41569,9 @@ function bindEvents() {
     var settingsFormStamp = 0;
     // Discard is saving the restored snapshot. Done and Escape must not copy the form over it.
     var settingsDiscardBusy = false;
+    // Discard waits this long for its save. A save that never settles (a stuck IndexedDB) must not
+    // leave settings open and unusable; it keeps running and reports its own failure.
+    var SETTINGS_DISCARD_SAVE_TIMEOUT_MS = 5000;
     // Discard (UI-08) must also undo fields that write to state while typing (e.g. the summary
     // switch, summary temperature, persona text). Only form settings are captured: preset library,
     // persona add/delete/switch, language, background and imported workflow apply immediately.
@@ -42090,9 +42099,19 @@ function bindEvents() {
     async function discardSettings() {
         if (settingsDiscardBusy) return;
         settingsDiscardBusy = true;
+        var discardBtn = document.getElementById('settingsDiscardBtn');
+        var doneBtn = document.getElementById('settingsDoneBtn');
         try {
-            // Block Done, Escape's form copy, and further edits while the restored snapshot is saved.
+            // Block Done, Escape's form copy, and further edits while the restored snapshot is saved,
+            // and show that it is saving: a large archive or a slow phone can take a while.
             dom.settingsModal.inert = true;
+            dom.settingsModal.setAttribute('aria-busy', 'true');
+            if (discardBtn) {
+                discardBtn.disabled = true;
+                discardBtn.setAttribute('aria-busy', 'true');
+                discardBtn.textContent = t('settings_discard_saving');
+            }
+            if (doneBtn) doneBtn.disabled = true;
             var restored = restoreSettingsDiscardSnapshot();
             if (restored) {
                 if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
@@ -42103,9 +42122,25 @@ function bindEvents() {
             if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
             if (typeof updateInputState === 'function') updateInputState();
             if (restored && typeof persistState === 'function') {
-                try { await persistState(true); } catch (_) {}
+                var timer = null;
+                var saved = Promise.resolve(persistState(true)).then(function() { return true; }, function() { return true; });
+                var timedOut = new Promise(function(resolve) {
+                    timer = setTimeout(function() { resolve(false); }, SETTINGS_DISCARD_SAVE_TIMEOUT_MS);
+                });
+                var settled = await Promise.race([saved, timedOut]);
+                clearTimeout(timer);
+                if (!settled && typeof showToast === 'function') {
+                    showToast(t('settings_discard_save_slow'), { type: 'warning' });
+                }
             }
         } finally {
+            dom.settingsModal.removeAttribute('aria-busy');
+            if (discardBtn) {
+                discardBtn.disabled = false;
+                discardBtn.removeAttribute('aria-busy');
+                discardBtn.textContent = t('settings_discard');
+            }
+            if (doneBtn) doneBtn.disabled = false;
             dom.settingsModal.inert = false;
             dom.settingsModal.classList.add('hidden');
             settingsDiscardBusy = false;

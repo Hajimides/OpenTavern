@@ -1,7 +1,8 @@
 /**
  * Browser check (UI-08): settings interaction.
  * - Picking a theme applies it immediately but leaves the first-paint cache alone; Discard restores
- *   the saved theme and form, and saves the old values at once so a reload right after keeps them.
+ *   the saved theme and form, and stays open (marked as saving) until the old values are stored, so
+ *   a reload right after keeps them. A save that never finishes closes settings after a time limit.
  * - A click on the backdrop does not close (and so does not save) settings; Done saves.
  * - Clearing all data sits in a danger zone after the other interface settings and needs the
  *   confirmation word; a wrong word deletes nothing.
@@ -62,6 +63,28 @@ async function openSettings(page) {
 }
 
 const bodyTheme = (page) => page.evaluate(() => document.body.className);
+
+// Holds IndexedDB commit events back by ms, or forever when ms < 0. A reload undoes it.
+const delayIndexedDbCommits = (page, ms) => page.evaluate((ms) => {
+    const desc = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+    Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+        configurable: true,
+        get() { return desc.get.call(this); },
+        set(fn) { desc.set.call(this, fn && function(event) { if (ms >= 0) setTimeout(() => fn.call(this, event), ms); }); }
+    });
+}, ms);
+const discardState = (page) => page.evaluate(() => {
+    const btn = document.getElementById('settingsDiscardBtn');
+    return {
+        open: !document.getElementById('settingsModal').classList.contains('hidden'),
+        disabled: btn.disabled,
+        busy: btn.getAttribute('aria-busy'),
+        doneDisabled: document.getElementById('settingsDoneBtn').disabled,
+        label: btn.textContent.trim()
+    };
+});
+const savingLabel = '正在保存…';
+const discardLabel = '放弃本次修改';
 
 const browser = await chromium.launch({ headless: true });
 try {
@@ -133,8 +156,14 @@ try {
         await page.locator('[data-settings-tab="conversation"]').click();
         await page.fill('#userName', 'Discarded Persona Name');
         await page.waitForTimeout(1200); // the persona edit is persisted while typing
+        // Hold each IndexedDB commit back by 300ms so the test does not depend on how fast the disk
+        // is: settings must stay open, marked as saving, until the restored snapshot is stored.
+        await delayIndexedDbCommits(page, 300);
         await page.locator('#settingsDiscardBtn').click();
-        // The panel stays open until the restored snapshot is stored. Reload as soon as it closes.
+        await page.waitForTimeout(100);
+        assert.deepEqual(await discardState(page), { open: true, disabled: true, busy: 'true', doneDisabled: true, label: savingLabel },
+            'Settings stays open and shows it is saving until Discard has been stored');
+        // Reload as soon as it closes.
         await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
@@ -143,6 +172,22 @@ try {
         assert.equal(await page.locator('#userName').inputValue(), originalName, 'A reload right after Discard keeps the old persona name');
         await page.locator('[data-settings-tab="memory"]').click();
         assert.equal(await pressedStandard(), styleBefore, 'A reload right after Discard keeps the old summary style');
+        await page.locator('[data-settings-tab="conversation"]').click();
+
+        // A save that never finishes does not leave settings stuck open: after the time limit it
+        // closes with a warning, and the buttons are usable again next time.
+        await page.locator('[data-settings-tab="memory"]').click();
+        await page.locator(styleBefore === 'true' ? '#summaryPromptStyleRelaxed' : '#summaryPromptStyleStandard').click();
+        await delayIndexedDbCommits(page, -1);
+        await page.locator('#settingsDiscardBtn').click();
+        await page.waitForTimeout(1000);
+        assert.equal((await discardState(page)).open, true, 'Precondition: the stuck save keeps settings open for now');
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 8000 });
+        assert.equal(await page.locator('#otToastRegion .ot-toast.is-warning').count(), 1, 'A timed-out Discard save warns before a reload');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
+        await openSettings(page);
+        assert.deepEqual(await discardState(page), { open: true, disabled: false, busy: null, doneDisabled: false, label: discardLabel }, 'Discard is ready again');
         await page.locator('[data-settings-tab="conversation"]').click();
 
         // Backdrop click neither closes nor saves.
