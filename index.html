@@ -4252,7 +4252,7 @@ body:not(.theme-workspace) .text-zinc-600 { color: #8f8f99 !important; }
             </section>
         </div>
         <div id="settingsFooter">
-            <p class="settings-footer-hint" data-i18n="settings_footer_hint">点“完成”或关闭即保存表单。预设、人设、语言、背景图等操作会立即生效，不受“放弃”影响。</p>
+            <p class="settings-footer-hint" data-i18n="settings_footer_hint">点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。</p>
             <div class="settings-footer-actions">
                 <button id="settingsDiscardBtn" type="button" class="settings-footer-btn" data-i18n="settings_discard">放弃本次修改</button>
                 <button id="settingsDoneBtn" type="button" class="settings-footer-btn settings-footer-btn--primary bg-amber-500 text-white" data-i18n="settings_done">完成</button>
@@ -7727,7 +7727,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放弃本次修改',
-        settings_footer_hint: '点“完成”或关闭即保存表单。预设、人设、语言、背景图等操作会立即生效，不受“放弃”影响。',
+        settings_footer_hint: '点“完成”或关闭即保存；“放弃本次修改”会撤销本次打开后改动的设置和人设文字。预设库、人设的新建/删除/切换、语言、背景图与导入的工作流会立即生效，不受“放弃”影响。',
         settings_danger_title: '危险操作',
         settings_danger_hint: '以下操作无法撤销。执行前请先用侧栏的“全部导出”备份。',
         clear_webllm_cache: '清除 WebLLM 模型缓存',
@@ -8685,7 +8685,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: '完成',
         settings_discard: '放棄本次修改',
-        settings_footer_hint: '點「完成」或關閉即儲存表單。預設、人設、語言、背景圖等操作會立即生效，不受「放棄」影響。',
+        settings_footer_hint: '點「完成」或關閉即儲存；「放棄本次修改」會撤銷本次開啟後改動的設定和人設文字。預設庫、人設的新建/刪除/切換、語言、背景圖與匯入的工作流會立即生效，不受「放棄」影響。',
         settings_danger_title: '危險操作',
         settings_danger_hint: '以下操作無法復原。執行前請先用側欄的「全部匯出」備份。',
         clear_webllm_cache: '清除 WebLLM 模型快取',
@@ -9690,7 +9690,7 @@ var i18n = {
         // UI-08: settings interaction
         settings_done: 'Done',
         settings_discard: 'Discard changes',
-        settings_footer_hint: 'Done or closing saves the form. Presets, personas, language and background apply immediately and are not undone by Discard.',
+        settings_footer_hint: 'Done or closing saves. Discard undoes settings and persona text changed since opening. The preset library, adding/deleting/switching personas, language, background and imported workflows apply immediately and are not undone.',
         settings_danger_title: 'Danger zone',
         settings_danger_hint: 'These actions cannot be undone. Export a backup from the sidebar first.',
         clear_webllm_cache: 'Clear WebLLM model cache',
@@ -31717,8 +31717,50 @@ function closeModalElement(el) {
     }
 }
 
+// Keeps Tab / Shift+Tab inside the top overlay. inert already blocks the page behind it where it is
+// supported; this also covers engines without inert (older WebViews) and overlays with no controls.
+// Native modal <dialog>s trap focus themselves.
+function trapFocusInTopModal(e) {
+    if (e.key !== 'Tab' || e.defaultPrevented) return;
+    syncModalStack();
+    var top = getTopModal();
+    if (!top || isNativeModalDialog(top)) return;
+    var items = Array.prototype.filter.call(top.querySelectorAll(MODAL_FOCUSABLE_SELECTOR), isModalFocusable);
+    var active = document.activeElement;
+    if (!items.length) {
+        e.preventDefault();
+        focusIntoModal(top);
+        return;
+    }
+    var first = items[0];
+    var last = items[items.length - 1];
+    var inside = !!(active && top.contains(active));
+    if (e.shiftKey) {
+        if (!inside || active === first) {
+            e.preventDefault();
+            last.focus();
+        }
+    } else if (!inside || active === last) {
+        e.preventDefault();
+        first.focus();
+    }
+}
+
+// Focus that still reaches the page behind the top overlay (no inert, or programmatic focus) is
+// brought back into the overlay. Toasts stay reachable.
+function keepFocusInTopModal(e) {
+    // An overlay that just opened may focus its control before the queued sync has run.
+    syncModalStack();
+    var top = getTopModal();
+    if (!top || isNativeModalDialog(top) || !e.target || top.contains(e.target)) return;
+    if (e.target.closest && e.target.closest('#otToastRegion')) return;
+    focusIntoModal(top);
+}
+
 function initModalStack() {
     Array.prototype.forEach.call(document.querySelectorAll('.modal-overlay, dialog'), watchModalElement);
+    document.addEventListener('keydown', trapFocusInTopModal, true);
+    document.addEventListener('focusin', keepFocusInTopModal, true);
     if (typeof MutationObserver === 'function') {
         // Some overlays (e.g. the public card detail) are created on first use.
         new MutationObserver(function(mutations) {
@@ -41470,8 +41512,49 @@ function bindEvents() {
 
     // Which settings the open form was filled from; see _settingsReplacedStamp.
     var settingsFormStamp = 0;
+    // Discard (UI-08) must also undo fields that write to state while typing (e.g. the summary
+    // switch, summary temperature, persona text). Only form settings are captured: preset library,
+    // persona add/delete/switch, language, background and imported workflow apply immediately.
+    var SETTINGS_DISCARD_IMMEDIATE_KEYS = ['sillyTavernPreset', 'sillyTavernPresetLibrary', 'userPersonas',
+        'activeUserPersonaId', 'lang', 'customBackgroundImage', 'comfyWorkflow', 'comfyWorkflowName'];
+    var settingsDiscardSnapshot = null;
+    function captureSettingsDiscardSnapshot() {
+        var settings = {};
+        Object.keys(state.settings || {}).forEach(function(key) {
+            if (SETTINGS_DISCARD_IMMEDIATE_KEYS.indexOf(key) !== -1 || state.settings[key] === undefined) return;
+            settings[key] = JSON.parse(JSON.stringify(state.settings[key]));
+        });
+        var personas = {};
+        (typeof ensureUserPersonas === 'function' ? ensureUserPersonas() : []).forEach(function(persona) {
+            personas[persona.id] = { title: persona.title, userName: persona.userName, description: persona.description };
+        });
+        settingsDiscardSnapshot = { stamp: _settingsReplacedStamp, settings: settings, personas: personas };
+    }
+    function restoreSettingsDiscardSnapshot() {
+        var snapshot = settingsDiscardSnapshot;
+        settingsDiscardSnapshot = null;
+        // A backup restore replaced the settings meanwhile: its result stands.
+        if (!snapshot || snapshot.stamp !== _settingsReplacedStamp) return false;
+        Object.keys(snapshot.settings).forEach(function(key) {
+            state.settings[key] = snapshot.settings[key];
+        });
+        (typeof ensureUserPersonas === 'function' ? ensureUserPersonas() : []).forEach(function(persona) {
+            var saved = snapshot.personas[persona.id];
+            if (!saved) return;
+            persona.title = saved.title;
+            persona.userName = saved.userName;
+            persona.description = saved.description;
+        });
+        var active = typeof getActiveUserPersona === 'function' ? getActiveUserPersona() : null;
+        if (active) {
+            state.settings.userName = active.userName;
+            state.settings.userDescription = active.description || '';
+        }
+        return true;
+    }
     function openSettings() {
         settingsFormStamp = _settingsReplacedStamp;
+        captureSettingsDiscardSnapshot();
         applyTranslations(); // 确保设置弹窗内的 data-i18n 标签（包括新增的预设标签）被正确翻译
         wireModelSelectSync();
         dom.apiEndpoint.value = state.settings.apiEndpoint;
@@ -41951,8 +42034,16 @@ function bindEvents() {
     // Closes without copying the form into settings; the next open refills it from saved state.
     function discardSettings() {
         dom.settingsModal.classList.add('hidden');
+        if (restoreSettingsDiscardSnapshot()) {
+            // Fields that saved while typing (persona text) are saved again in their old state.
+            if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
+            persistState();
+            appStore.notify('settings');
+        }
         if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
         applyReadingSettings(state.settings);
+        if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
+        if (typeof updateInputState === 'function') updateInputState();
     }
     function closeSettings() {
         if (settingsFormStamp !== _settingsReplacedStamp) {

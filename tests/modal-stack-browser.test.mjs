@@ -136,6 +136,38 @@ try {
     await phonePage.waitForFunction(() => !document.getElementById('sidebar').classList.contains('open'), null, { timeout: 5000 });
     await phone.close();
 
+    // Without inert support (older WebViews), Tab and Shift+Tab still cannot leave the top overlay.
+    const noInert = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await noInert.addInitScript(() => {
+        delete HTMLElement.prototype.inert;
+        localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+        localStorage.setItem('opentavern_onboarding_completed_v1', '1');
+        localStorage.setItem('opentavern-last-backup', String(Date.now()));
+    });
+    const noInertPage = await noInert.newPage();
+    await load(noInertPage);
+    assert.equal(await noInertPage.evaluate(() => 'inert' in HTMLElement.prototype), false, 'Precondition: inert is unavailable');
+    await noInertPage.locator('#sidebarSettingsBtn').click();
+    await noInertPage.locator('#settingsModal:not(.hidden)').waitFor({ timeout: 8000 });
+    await noInertPage.locator('#settingsDiscardBtn').focus();
+    const outside = () => noInertPage.evaluate(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) return 'body';
+        return document.getElementById('settingsModal').contains(active) ? null : (active.id || active.tagName);
+    });
+    for (let i = 0; i < 40; i += 1) {
+        await noInertPage.keyboard.press('Tab');
+        assert.equal(await outside(), null, 'Tab stays inside settings without inert (step ' + i + ')');
+    }
+    for (let i = 0; i < 40; i += 1) {
+        await noInertPage.keyboard.press('Shift+Tab');
+        assert.equal(await outside(), null, 'Shift+Tab stays inside settings without inert (step ' + i + ')');
+    }
+    // Focus moved behind the overlay by script is brought back.
+    await noInertPage.evaluate(() => document.getElementById('sidebarSettingsBtn').focus());
+    assert.equal(await outside(), null, 'Focus behind the overlay returns to it');
+    await noInert.close();
+
     // First-run wizard: Escape closes it but does not mark it complete.
     const fresh = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await fresh.addInitScript(() => {

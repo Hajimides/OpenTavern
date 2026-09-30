@@ -81,6 +81,45 @@ try {
         await page.locator('[data-settings-tab="conversation"]').click();
         assert.notEqual(await page.locator('#systemPrompt').inputValue(), 'Discarded prompt', 'Discard does not save form edits');
 
+        // Discard also undoes fields that write to state while typing, including persona text that
+        // is saved in the background, while a reload shows the saved (original) values.
+        // (Settings is still open from the previous step.)
+        await page.locator('[data-settings-tab="memory"]').click();
+        const before = await page.evaluate(() => ({
+            summaryEnabled: document.getElementById('summaryEnabled').checked,
+            summaryTemperature: document.getElementById('summaryTemperature').value
+        }));
+        await page.evaluate(() => {
+            const toggle = document.getElementById('summaryEnabled');
+            toggle.checked = !toggle.checked;
+            toggle.dispatchEvent(new Event('change', { bubbles: true }));
+            const temperature = document.getElementById('summaryTemperature');
+            temperature.value = '1.5';
+            temperature.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.locator('[data-settings-tab="conversation"]').click();
+        const originalName = await page.locator('#userName').inputValue();
+        await page.fill('#userName', 'Discarded Persona Name');
+        await page.waitForTimeout(1200); // the persona edit is persisted while typing
+        await page.locator('#settingsDiscardBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+        await openSettings(page);
+        await page.locator('[data-settings-tab="memory"]').click();
+        assert.deepEqual(await page.evaluate(() => ({
+            summaryEnabled: document.getElementById('summaryEnabled').checked,
+            summaryTemperature: document.getElementById('summaryTemperature').value
+        })), before, 'Discard restores settings that were written while editing');
+        await page.locator('[data-settings-tab="conversation"]').click();
+        assert.equal(await page.locator('#userName').inputValue(), originalName, 'Discard restores persona text');
+        await page.locator('#settingsDoneBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+        await page.waitForTimeout(1200);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
+        await openSettings(page);
+        await page.locator('[data-settings-tab="conversation"]').click();
+        assert.equal(await page.locator('#userName').inputValue(), originalName, 'The discarded persona text is not what was saved');
+
         // Backdrop click neither closes nor saves.
         await page.fill('#systemPrompt', 'Saved prompt');
         await page.locator('#settingsBackdrop').click({ position: { x: 5, y: 5 }, force: true });
