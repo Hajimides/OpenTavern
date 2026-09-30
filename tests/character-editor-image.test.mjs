@@ -126,6 +126,7 @@ vm.createContext(context);
     'closeCharacterEditor',
     'getCharacterRegistryKey',
     'conversationCharacterFromRegistry',
+    'writeConversationCharacter',
     'saveCharacterEdits'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);

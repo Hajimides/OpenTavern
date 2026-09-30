@@ -185,6 +185,7 @@ vm.createContext(context);
     'resolveSillyTavernOverridablePrompt',
     'listIgnoredSillyTavernSamplerKeys',
     'classifySillyTavernJson',
+    'getSillyTavernRegexScriptList',
     'normalizeSillyTavernRegexScripts',
     'normalizeSillyTavernOrderItems',
     'collectSillyTavernPromptOrderGroups',

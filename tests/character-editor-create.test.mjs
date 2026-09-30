@@ -154,6 +154,7 @@ vm.createContext(context);
     'renderCharacterEditorGreetings',
     'collectCharacterEditorDepthPrompt',
     'fillCharacterEditorForm',
+    'fillCharacterEditorRegexControls',
     'setCharEditorTitle',
     'openCharacterEditor',
     'copyMissingCharacterArt',
@@ -162,6 +163,7 @@ vm.createContext(context);
     'closeCharacterEditor',
     'getCharacterRegistryKey',
     'conversationCharacterFromRegistry',
+    'writeConversationCharacter',
     'saveCharacterEdits'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);
