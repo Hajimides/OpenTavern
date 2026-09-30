@@ -37,18 +37,16 @@ const IMAGE_EXTS = new Set([
   '.avif',
 ]);
 
-/** CDN scripts that must be local in the APK (China network / offline breaks layout). */
+/** Host-page scripts that index.html loads from ./mobile/vendor/; the APK serves them from ./vendor/. */
 const VENDOR_SCRIPTS = [
   {
     file: 'tailwindcss.js',
-    // Match any tailwind CDN script tag (Play CDN has no path suffix)
-    pattern: /<script\s+src=["']https:\/\/cdn\.tailwindcss\.com[^"']*["']\s*><\/script>/i,
+    pattern: /<script\s+src=["']\.\/mobile\/vendor\/tailwindcss\.js["']\s*><\/script>/i,
     localTag: '<script src="./vendor/tailwindcss.js"></script>',
   },
   {
     file: 'purify.min.js',
-    pattern:
-      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/dompurify@[^"']+["']\s*><\/script>/i,
+    pattern: /<script\s+src=["']\.\/mobile\/vendor\/purify\.min\.js["']\s*><\/script>/i,
     localTag: '<script src="./vendor/purify.min.js"></script>',
   },
   {
@@ -56,8 +54,7 @@ const VENDOR_SCRIPTS = [
     package: 'marked',
     version: '15.0.7',
     license: 'MIT',
-    pattern:
-      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/marked@15\.0\.7\/marked\.min\.js["']\s*><\/script>/i,
+    pattern: /<script\s+src=["']\.\/mobile\/vendor\/marked\.min\.js["']\s*><\/script>/i,
     localTag: '<script src="./vendor/marked.min.js"></script>',
   },
   {
@@ -65,8 +62,7 @@ const VENDOR_SCRIPTS = [
     package: 'json5',
     version: '2.2.3',
     license: 'MIT',
-    pattern:
-      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/json5@2\.2\.3\/dist\/index\.min\.js["']\s*><\/script>/i,
+    pattern: /<script\s+src=["']\.\/mobile\/vendor\/json5\.min\.js["']\s*><\/script>/i,
     localTag: '<script src="./vendor/json5.min.js"></script>',
   },
   {
@@ -74,8 +70,7 @@ const VENDOR_SCRIPTS = [
     package: 'js-yaml',
     version: '4.1.0',
     license: 'MIT',
-    pattern:
-      /<script\s+src=["']https:\/\/cdn\.jsdelivr\.net\/npm\/js-yaml@4\.1\.0\/dist\/js-yaml\.min\.js["']\s*><\/script>/i,
+    pattern: /<script\s+src=["']\.\/mobile\/vendor\/js-yaml\.min\.js["']\s*><\/script>/i,
     localTag: '<script src="./vendor/js-yaml.min.js"></script>',
   },
 ];
@@ -209,23 +204,24 @@ function installVendorAssets() {
 }
 
 /**
- * Rewrite CDN script tags → local vendor/ so the APK UI does not depend on
- * cdn.tailwindcss.com / jsdelivr (common failure mode in CN networks: unstyled
- * HTML, .hidden ignored, library+chat stacked, native file inputs visible).
+ * Point the host-page vendor script tags at the APK's vendor/ folder. index.html
+ * loads them same-origin from ./mobile/vendor/ because cdn.tailwindcss.com and
+ * jsdelivr are often unreachable in CN networks (unstyled HTML, .hidden ignored,
+ * library+chat stacked, native file inputs visible).
  */
-function rewriteCdnToLocal(html) {
+function rewriteVendorPaths(html) {
   let out = html;
   const replaced = [];
   for (const { file, pattern, localTag } of VENDOR_SCRIPTS) {
     if (!pattern.test(out)) {
       throw new Error(
-        `Could not find CDN script tag for ${file} in index.html — update VENDOR_SCRIPTS patterns.`,
+        `Could not find ./mobile/vendor/ script tag for ${file} in index.html — update VENDOR_SCRIPTS patterns.`,
       );
     }
     out = out.replace(pattern, localTag);
     replaced.push(file);
   }
-  console.log(`[sync:www] Rewrote CDN → local vendor: ${replaced.join(', ')}`);
+  console.log(`[sync:www] Rewrote mobile/vendor → vendor: ${replaced.join(', ')}`);
   return out;
 }
 
@@ -277,7 +273,7 @@ cpSync(bootstrapSrc, join(webDir, 'ot-android-bootstrap.js'));
 console.log('[sync:www] Installed ot-android-bootstrap.js (auto reverse proxy)');
 
 let html = readFileSync(join(webDir, 'index.html'), 'utf8');
-html = rewriteCdnToLocal(html);
+html = rewriteVendorPaths(html);
 
 if (!html.includes('ot-android-bootstrap.js')) {
   if (/<head[^>]*>/i.test(html)) {

@@ -198,7 +198,8 @@ assert.match(scoped.styles, /\.mes\[data-message-id="message-1"\] \{/);
 assert.doesNotMatch(scoped.styles, /@import|https:\/\//i);
 assert.doesNotMatch(scoped.styles, /position:\s*fixed|z-index/i);
 
-assert.match(source, /marked@15\.0\.7\/marked\.min\.js/);
+assert.match(source, /<script src="\.\/mobile\/vendor\/marked\.min\.js"><\/script>/);
+assert.match(fs.readFileSync(path.join(root, 'mobile', 'vendor', 'marked.min.js'), 'utf8'), /marked v15\.0\.7/);
 assert.match(source, /function formatMessage\(message, context\)/);
 assert.match(source, /data-mesid=/);
 assert.match(source, /mesid=/);

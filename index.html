@@ -11,11 +11,12 @@
 <link rel="icon" type="image/png" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <title>OpenTavern — AI Character Chat</title>
-<script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/json5@2.2.3/dist/index.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js"></script>
+<!-- Same-origin copies: cdn.tailwindcss.com and jsdelivr are often unreachable in mainland China. -->
+<script src="./mobile/vendor/tailwindcss.js"></script>
+<script src="./mobile/vendor/purify.min.js"></script>
+<script src="./mobile/vendor/marked.min.js"></script>
+<script src="./mobile/vendor/json5.min.js"></script>
+<script src="./mobile/vendor/js-yaml.min.js"></script>
 <script>
 tailwind.config = {
     darkMode: 'class',
@@ -39291,7 +39292,7 @@ async function requestFrontendFrameTrust(token) {
 
 function renderAssistantMarkdownHtml(raw) {
     var optionsHtml = renderOptionsXml(raw);
-    if (optionsHtml) return window.DOMPurify ? sanitizeRenderedMessageHtml(optionsHtml) : optionsHtml;
+    if (optionsHtml) return sanitizeRenderedMessageHtml(optionsHtml);
     var html = '';
     try {
         if (window.marked && typeof window.marked.parse === 'function') {
@@ -39312,7 +39313,7 @@ function renderAssistantMarkdownHtml(raw) {
     }
     html = highlightDialogueInRenderedHtml(html);
     html = normalizeRenderedMessageLayout(html);
-    return window.DOMPurify ? sanitizeRenderedMessageHtml(html) : html;
+    return sanitizeRenderedMessageHtml(html);
 }
 
 function renderAssistantHtmlWidget(source, context, regexRewrote) {
@@ -39326,7 +39327,7 @@ function renderAssistantHtmlWidget(source, context, regexRewrote) {
         return extracted.styles + '<div class="ot-inline-html-widget">' + clean + '</div>';
     }
     var frameHtml = renderFrontendFramePlaceholder(documentSource, context, { autorun: !!regexRewrote });
-    return window.DOMPurify ? sanitizeRenderedMessageHtml(frameHtml) : frameHtml;
+    return sanitizeRenderedMessageHtml(frameHtml);
 }
 
 function renderAssistantContent(text, context) {
