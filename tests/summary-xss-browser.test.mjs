@@ -126,7 +126,9 @@ try {
             item.click();
         });
         await page.locator('#chatView:not(.hidden)').waitFor({ timeout: 15000 });
-        await page.locator('#summarizeBtn').waitFor({ state: 'visible', timeout: 15000 });
+        // Summary lives in the top bar's "more" menu (UI-07).
+        await page.locator('#chatMoreBtn').waitFor({ state: 'visible', timeout: 15000 });
+        await page.locator('#chatMoreBtn').click();
         await page.locator('#summarizeBtn').click();
         await page.locator('#summaryManagerModal:not(.hidden)').waitFor({ timeout: 8000 });
         const list = page.locator('#summaryManagerList');

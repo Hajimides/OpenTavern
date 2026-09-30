@@ -8,12 +8,28 @@ const testsDir = path.join(root, 'tests');
 const mode = process.argv[2] || 'core';
 const communityNames = new Set(['community-set3-compat.test.mjs', 'community-sqk-compat.test.mjs']);
 const coreBrowserNames = new Set([
+    'card-library-browser.test.mjs',
+    'color-scheme-browser.test.mjs',
+    'control-labels-browser.test.mjs',
+    'corner-radius-browser.test.mjs',
+    'empty-states-browser.test.mjs',
+    'first-run-overlays-browser.test.mjs',
+    'icon-buttons-browser.test.mjs',
+    'main-palette-browser.test.mjs',
     'message-search-browser.test.mjs',
+    'modal-stack-browser.test.mjs',
+    'mobile-layout-browser.test.mjs',
+    'preset-quick-switch-label-browser.test.mjs',
     'preset-status-bar-render.test.mjs',
     'prompt-phase2-acceptance-browser.test.mjs',
     'prompt-phase2-browser.test.mjs',
     'prompt-viewer-diagnostics-layout-browser.test.mjs',
+    'reading-layout-browser.test.mjs',
+    'settings-interaction-browser.test.mjs',
     'summary-xss-browser.test.mjs',
+    'theme-tokens-browser.test.mjs',
+    'top-bar-layout-browser.test.mjs',
+    'touch-focus-actions-browser.test.mjs',
     'ui-theme-momotalk-browser.test.mjs',
     'world-info-activation-override-browser.test.mjs'
 ]);
@@ -62,5 +78,6 @@ if (failed) process.exitCode = 1;
 
 function browserTimeout(name) {
     if (mode === 'core' || mode === 'community') return 60000;
+    if (name === 'mobile-layout-browser.test.mjs' || name === 'main-palette-browser.test.mjs') return 240000;
     return name.includes('phase') ? 180000 : 120000;
 }

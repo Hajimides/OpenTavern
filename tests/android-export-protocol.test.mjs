@@ -592,6 +592,8 @@ const exportAllRuntime = {
     t: templateT,
     alert(message) { alerts.push(String(message)); },
     confirm() { return true; },
+    // The page asks through its own dialog (UI-12); answers come from the confirm() stub above.
+    showGlassConfirm(message) { return Promise.resolve(exportAllRuntime.confirm(message)); },
     console: { warn() {}, error() {} },
     Promise,
     Date,
@@ -620,7 +622,7 @@ vm.runInContext(['exportAllConversations', 'exportCountsAsBackup', 'settingsHave
     'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'].map(extractFunction).join('\n'), exportAllRuntime);
 
 exportAllRuntime.getSafeSettingsForPersist = () => { throw new RangeError('Invalid string length'); };
-exportAllRuntime.exportAllConversations();
+await exportAllRuntime.exportAllConversations(); // resolves after the (page) confirmations
 assert.equal(exportAllRuntime.prepareErrors.length, 1);
 assert.equal(exportAllRuntime.prepareErrors[0].name, 'RangeError');
 assert.equal(exportAllRuntime.downloads, 0);

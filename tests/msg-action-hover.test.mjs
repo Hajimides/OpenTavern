@@ -10,13 +10,12 @@ import { chromium } from 'playwright';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
-assert.match(source, /body\.theme-new-light \.msg-action-btn:hover/);
-assert.match(source, /body\.theme-new-light \.msg-action-btn\.copy-btn:hover/);
-assert.match(source, /body\.theme-new-light \.msg-action-btn\.edit-btn:hover/);
-assert.match(source, /body\.theme-new-light \.msg-action-btn\.del-btn:hover/);
-assert.match(source, /body\.theme-new-dark \.msg-action-btn\.copy-btn:hover/);
-assert.match(source, /body\.theme-new-dark \.msg-action-btn\.edit-btn:hover/);
-assert.match(source, /body\.theme-new-dark \.msg-action-btn\.del-btn:hover/);
+// UI-13: one theme-workspace rule now serves new-light, new-dark and momotalk; the computed
+// hover colours for both workspace themes are checked in the browser below.
+assert.match(source, /body\.theme-workspace \.msg-action-btn:hover/);
+assert.match(source, /body\.theme-workspace \.msg-action-btn\.copy-btn:hover/);
+assert.match(source, /body\.theme-workspace \.msg-action-btn\.edit-btn:hover/);
+assert.match(source, /body\.theme-workspace \.msg-action-btn\.del-btn:hover/);
 
 const styleMatch = source.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i);
 assert.ok(styleMatch, 'missing inline stylesheet');
@@ -93,7 +92,8 @@ try {
         assert.notEqual(hoverTint, restTint, themeClass + ' ' + id + ' hover background should change');
     }
 
-    for (const theme of ['theme-new-light', 'theme-new-dark']) {
+    // Body classes as applyUiTheme() sets them (UI-13 structural classes included).
+    for (const theme of ['theme-workspace theme-light theme-new-light', 'theme-workspace theme-dark theme-new-dark']) {
         await assertHoverTint(theme, 'copy', rgb(96, 165, 250));
         await assertHoverTint(theme, 'edit', rgb(167, 139, 250));
         await assertHoverTint(theme, 'del', rgb(248, 113, 113));

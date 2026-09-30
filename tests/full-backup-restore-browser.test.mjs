@@ -50,9 +50,21 @@ async function scenario(run) {
         }
         const openSettings = () => page.evaluate(() => (document.getElementById('sidebarSettingsBtn') || document.getElementById('topSettingsBtn')).click());
         // Closes the page's dialog with OK (or Cancel), returning its text.
+        // The restore questions (settings, API Keys) are page dialogs since UI-12; they are answered
+        // with OK here, as the native confirm() used to be accepted, before the dialog under test.
+        const restoreQuestion = /备份包含设置和预设库|备份中包含 API Key|contains settings and a preset library|contains API Keys/;
         const closeDialog = async (button = 'appDialogOkBtn') => {
             await page.locator('#appDialogModal:not(.hidden)').waitFor({ timeout: 10000 });
-            const text = await page.locator('#appDialogMessage').innerText();
+            let text = await page.locator('#appDialogMessage').innerText();
+            while (restoreQuestion.test(text)) {
+                await page.evaluate(() => document.getElementById('appDialogOkBtn').click());
+                await page.waitForFunction((previous) => {
+                    const modal = document.getElementById('appDialogModal');
+                    const message = document.getElementById('appDialogMessage');
+                    return !modal.classList.contains('hidden') && message && message.innerText !== previous;
+                }, text, { timeout: 10000 });
+                text = await page.locator('#appDialogMessage').innerText();
+            }
             await page.evaluate((id) => document.getElementById(id).click(), button);
             await page.locator('#appDialogModal.hidden').waitFor({ state: 'attached', timeout: 10000 });
             return text;

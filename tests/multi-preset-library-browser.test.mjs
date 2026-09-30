@@ -24,19 +24,60 @@ const server = http.createServer((req, res) => {
     res.end(path.basename(filename) === 'index.html' ? testHtml : fs.readFileSync(filename));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+
+// Preset and backup questions are page dialogs since UI-12. This answers confirm/prompt-style
+// dialogs (those with a Cancel button) from a queue, exactly as the old native dialog handler
+// did: false cancels, anything else (including an empty queue) confirms. Alerts (no Cancel) are
+// acknowledged without using the queue; left open they would hold back the next page dialog.
+async function answerPageDialogs(target, choices) {
+    await target.exposeFunction('__nextDialogChoice', () => (choices.length ? choices.shift() : true));
+    await target.addInitScript(() => {
+        setInterval(async () => {
+            const modal = document.getElementById('appDialogModal');
+            const cancel = document.getElementById('appDialogCancelBtn');
+            if (!modal || modal.classList.contains('hidden') || !cancel) return;
+            if (modal.dataset.autoAnswer === 'busy') return;
+            modal.dataset.autoAnswer = 'busy';
+            const isAlert = cancel.style.display === 'none' || cancel.classList.contains('hidden');
+            const choice = isAlert ? true : await window.__nextDialogChoice();
+            (choice === false ? cancel : document.getElementById('appDialogOkBtn')).click();
+            setTimeout(() => { modal.dataset.autoAnswer = ''; }, 150);
+        }, 40);
+    });
+}
+
+// The page makes everything behind an open dialog inert (UI-01), so scripted clicks must wait
+// until the auto-answered dialog has closed.
+async function settleOpenDialog(target) {
+    await target.waitForFunction(() => {
+        const modal = document.getElementById("appDialogModal");
+        return !modal || modal.classList.contains("hidden");
+    });
+}
+
+// Page dialogs are answered asynchronously: wait until the queued answers are used and no dialog is open.
+async function settlePageDialogs(target, choices) {
+    while (choices.length) await target.waitForTimeout(40);
+    await target.waitForFunction(() => {
+        const modal = document.getElementById('appDialogModal');
+        return !modal || modal.classList.contains('hidden');
+    });
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
     const page = await browser.newPage({ acceptDownloads: true });
     const errors = [];
     const dialogChoices = [];
     page.on('pageerror', error => errors.push(error.message));
-    page.on('dialog', dialog => dialogChoices.shift() === false ? dialog.dismiss() : dialog.accept());
+    await answerPageDialogs(page, dialogChoices);
     async function loadApp() {
         const ready = page.waitForEvent('console', {
             predicate: message => message.text().includes('[Storage] Final load state after init'), timeout: 20000
         });
         await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, { waitUntil: 'domcontentloaded' });
         await ready;
+        await settleOpenDialog(page);
         await page.evaluate(() => document.getElementById('sidebarSettingsBtn').click());
         await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length > 0);
     }
@@ -63,6 +104,7 @@ try {
     }, firstId);
     await page.waitForFunction(id => document.getElementById('stPresetSelect').value === id &&
         document.getElementById('stPresetStatus').textContent.includes('A'), firstId);
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
         document.getElementById('stPromptEditorContent').value = 'A edited';
@@ -71,6 +113,7 @@ try {
     await page.waitForFunction(() => window.__presetTest.getActiveContent() === 'A edited' &&
         !window.__presetTest.getDraft());
 
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
         document.getElementById('stPromptEditorContent').value = 'Unsaved editor text';
@@ -84,6 +127,7 @@ try {
     assert.equal(await page.locator('#stPresetSelect option').count(), 3,
         'canceling the editor decision does not import a new active preset');
     assert.equal(await page.locator('#stPromptEditorContent').inputValue(), 'Unsaved editor text');
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPromptEditorCancelBtn').click());
 
     const secondId = await page.locator('#stPresetSelect option').nth(2).getAttribute('value');
@@ -111,6 +155,7 @@ try {
         };
     }), { ordinarySave: false, committedId: firstId, draftId: secondId,
         snapshotIds: [secondId, firstId] }, 'failed switch stays a draft and ordinary saves use committed preset');
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         window.__presetTest.StorageService.saveAll = window.__originalPresetSave;
         document.getElementById('stPresetDraftRetryBtn').click();
@@ -128,6 +173,7 @@ try {
     assert.equal(await page.evaluate(() => window.__presetTest.getActiveContent()), 'A edited');
 
     const downloadPromise = page.waitForEvent('download');
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPresetLibraryExportBtn').click());
     const download = await downloadPromise;
     const archive = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
@@ -136,16 +182,19 @@ try {
     assert.equal(archive.library.activeId, firstId);
     const libraryUpload = { name: 'library.json', mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify(archive)) };
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
         document.getElementById('stPromptEditorContent').value = 'Unsaved before library import';
     });
     dialogChoices.push(false, false, false);
+    await settleOpenDialog(page);
     await page.evaluate(async json => window.__presetTest.importLibrary(new File([json], 'library.json',
         { type: 'application/json' })), JSON.stringify(archive));
     assert.equal(await page.locator('#stPresetSelect option').count(), 3,
         'canceling the editor decision does not merge the library');
     assert.equal(await page.locator('#stPromptEditorContent').inputValue(), 'Unsaved before library import');
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPromptEditorCancelBtn').click());
     dialogChoices.push(false);
     await page.locator('#stPresetLibraryImportFile').setInputFiles(libraryUpload);
@@ -156,6 +205,7 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 3);
     assert.equal(await page.evaluate(() => window.__presetTest.getActiveContent()), 'A edited');
     const fullDownloadPromise = page.waitForEvent('download');
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('exportAllBtn').click());
     const fullDownload = await fullDownloadPromise;
     const fullBackup = JSON.parse(fs.readFileSync(await fullDownload.path(), 'utf8'));
@@ -169,6 +219,7 @@ try {
     assert.equal(await page.evaluate(() => window.__presetTest.getActiveContent()), 'A edited',
         'edited preset remains separate after reload');
     await page.setViewportSize({ width: 375, height: 812 });
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.getElementById('chatView').classList.remove('hidden');
         document.getElementById('composerPlusPresetItem').click();
@@ -182,6 +233,7 @@ try {
         filter.dispatchEvent(new Event('input', { bubbles: true }));
     });
     assert.equal(await page.locator('#stPresetLibraryList .preset-library-row').count(), 1);
+    await settleOpenDialog(page);
     await page.evaluate(() => document.querySelector('#stPresetLibraryList [data-library-action="delete"]').click());
     try {
         await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 2, null, { timeout: 30000 });
@@ -198,6 +250,9 @@ try {
         throw error;
     }
     assert.equal(await page.locator('#stPresetSelect').inputValue(), firstId, 'deleting inactive preset keeps the active one');
+    // Deleting is disabled while the previous deletion is still saving.
+    await page.waitForFunction(() => !window.__presetTest.getDraft() && !document.getElementById('stPresetDeleteBtn').disabled);
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         const filter = document.getElementById('stPresetFilter');
         filter.value = '';
@@ -207,12 +262,14 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 1);
     await loadApp();
     assert.equal(await page.locator('#stPresetSelect option').count(), 1, 'last confirmed deletion stays deleted after reload');
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorContent').value = 'Built-in custom prompt';
         document.getElementById('stPromptEditorSaveBtn').click();
     });
     await page.waitForFunction(() => !document.getElementById('stPresetExportBtn').disabled);
+    await settleOpenDialog(page);
     await page.evaluate(() => {
         document.querySelector('#stPresetList [data-st-action="edit"][data-index="0"]').click();
         document.getElementById('stPromptEditorDeleteBtn').click();
@@ -240,6 +297,7 @@ try {
         content: window.__presetTest.getSafeSettingsForPersist().sillyTavernPresetLibrary.items[0].preset.prompts[0].content
     })), { version: 2, content: 'Do not erase me' });
     const unreadableExport = page.waitForEvent('download');
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPresetLibraryExportBtn').click());
     const unreadableArchive = JSON.parse(fs.readFileSync(await (await unreadableExport).path(), 'utf8'));
     assert.equal(unreadableArchive.library.version, 2);
@@ -277,6 +335,7 @@ try {
             Storage.prototype.removeItem = originalRemove;
         };
     });
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPresetDeleteBtn').click());
     await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 1 &&
         !window.__presetTest.getDraft());
@@ -316,6 +375,7 @@ try {
             window.__presetTest.OPFSStorage.clear = originalClear;
         };
     });
+    await settleOpenDialog(page);
     await page.evaluate(() => document.getElementById('stPresetDeleteBtn').click());
     await page.waitForFunction(() => document.querySelectorAll('#stPresetSelect option').length === 1 &&
         !window.__presetTest.getDraft());
@@ -328,9 +388,10 @@ try {
     const legacyErrors = [];
     const legacyDialogChoices = [];
     legacyPage.on('pageerror', error => legacyErrors.push(error.message));
-    legacyPage.on('dialog', dialog => legacyDialogChoices.shift() === false ? dialog.dismiss() : dialog.accept());
+    await answerPageDialogs(legacyPage, legacyDialogChoices);
     await legacyPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await legacyPage.waitForFunction(() => window.__presetTest && window.__presetTest.StorageService._idbExpectedKnown);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('sidebarSettingsBtn').click());
     const oldFullBackup = { type: 'opentavern-full-export', settings: { sillyTavernPreset: {
         name: 'Old backup', prompts: [{ identifier: 'main', name: 'Main', role: 'system',
@@ -340,6 +401,7 @@ try {
         new File([json], 'old-full-backup.json', { type: 'application/json' })),
     JSON.stringify(oldFullBackup)), true, 'full exports made before preset libraries can be imported');
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getActiveContent()), 'Legacy prompt survives');
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorName').value = 'Exported draft name';
@@ -353,6 +415,7 @@ try {
         meta: window.__presetTest.StorageService._idbExpectedMeta
     }));
     const draftDownloadPromise = legacyPage.waitForEvent('download');
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetDraftExportBtn').click());
     const draftDownload = await draftDownloadPromise;
     const exportedDraft = JSON.parse(fs.readFileSync(await draftDownload.path(), 'utf8')).library;
@@ -367,11 +430,13 @@ try {
         meta: window.__presetTest.StorageService._idbExpectedMeta
     })), beforeDraftExport, 'export copies editor fields without modifying or committing the live draft');
     assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), false);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetDraftDiscardBtn').click());
     assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), true,
         'direct discard closes the editor for the removed prompt');
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()), null);
     assert.equal(await legacyPage.locator('#stPresetAddBtn').isDisabled(), false);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPromptEditorSaveBtn').click());
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()), null,
         'discard clears the editing index so stale editor actions cannot create a new draft');
@@ -379,6 +444,7 @@ try {
         const library = window.__presetTest.state.settings.sillyTavernPresetLibrary;
         return library.items.find(item => item.id === library.activeId).preset.prompts.length;
     }), 1, 'direct discard preserves the committed preset');
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorContent').value = 'Draft prompt body';
@@ -387,15 +453,19 @@ try {
     assert.equal(await legacyPage.locator('#stPresetDraftRetryBtn').isDisabled(), true);
     assert.equal(await legacyPage.locator('#stPresetList [data-st-action="toggle"]').first().isDisabled(), true);
     assert.equal(await legacyPage.locator('#stPresetList [data-st-action="up"]').first().isDisabled(), true);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetDraftRetryBtn').click());
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()?.status), 'editing',
         'retry cannot commit editor text that has not been copied into the draft');
     legacyDialogChoices.push(false, false);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
+    await settlePageDialogs(legacyPage, legacyDialogChoices);
     assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), false,
         'cancelling refresh keeps the editor open');
     assert.equal(await legacyPage.locator('#stPromptEditorContent').inputValue(), 'Draft prompt body');
     assert.equal(await legacyPage.evaluate(() => window.__presetTest.getDraft()?.status), 'editing');
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
     await legacyPage.waitForFunction(() => !window.__presetTest.getDraft());
     assert.equal(await legacyPage.evaluate(() => {
@@ -406,11 +476,13 @@ try {
     assert.equal(await legacyPage.locator('#stPromptEditor').evaluate(editor => editor.classList.contains('hidden')), true,
         'refresh saves editor text before closing it');
 
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorContent').value = 'Discard this refresh draft';
     });
     legacyDialogChoices.push(false, true);
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => document.getElementById('stPresetRefreshBtn').click());
     await legacyPage.waitForFunction(() => !window.__presetTest.getDraft() &&
         document.getElementById('stPromptEditor').classList.contains('hidden'));
@@ -420,6 +492,7 @@ try {
             prompt.content === 'Discard this refresh draft');
     }), false, 'confirmed discard leaves no stranded editing draft');
 
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => {
         document.getElementById('stPresetAddBtn').click();
         document.getElementById('stPromptEditorContent').value = 'Retry this refresh draft';
@@ -436,6 +509,7 @@ try {
         return library.items.find(item => item.id === library.activeId).preset.prompts.some(prompt =>
             prompt.content === 'Retry this refresh draft');
     }), false, 'failed refresh does not publish the draft');
+    await settleOpenDialog(legacyPage);
     await legacyPage.evaluate(() => {
         window.__presetTest.StorageService.saveAll = window.__originalRefreshSave;
         document.getElementById('stPresetDraftRetryBtn').click();
