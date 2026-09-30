@@ -10127,9 +10127,11 @@ function applyReadingSettings(settings) {
     else document.body.setAttribute('data-chat-font-size', size);
 }
 
-function applyUiTheme(theme) {
+// options.preview: an unsaved pick in settings. It changes this page only; the first-paint cache
+// keeps the saved theme until Done or Discard.
+function applyUiTheme(theme, options) {
     var value = typeof normalizeUiTheme === 'function' ? normalizeUiTheme(theme) : (theme || 'new-light');
-    if (typeof cacheUiTheme === 'function') cacheUiTheme(value);
+    if (!(options && options.preview) && typeof cacheUiTheme === 'function') cacheUiTheme(value);
     if (typeof resolveUiTheme === 'function') value = resolveUiTheme(value);
     if (typeof watchSystemColorScheme === 'function') watchSystemColorScheme();
     if (!document.body) return;
@@ -31611,7 +31613,7 @@ var modalEscapeHandlers = Object.create(null);
 var modalInertApplied = [];
 var modalWatchedElements = [];
 var modalStackSyncQueued = false;
-var MODAL_FOCUSABLE_SELECTOR = 'button, [href], input:not([type="hidden"]), select, textarea, iframe, [tabindex]:not([tabindex="-1"])';
+var MODAL_FOCUSABLE_SELECTOR = 'button, [href], input:not([type="hidden"]), select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"])';
 
 function isModalOverlayElement(el) {
     return !!el && el.nodeType === 1 && (el.tagName === 'DIALOG' || el.classList.contains('modal-overlay'));
@@ -31674,6 +31676,10 @@ function queueModalStackSync() {
 function isModalFocusable(el) {
     if (!el || el.disabled || el.closest('[inert]')) return false;
     if (el.getAttribute('aria-hidden') === 'true') return false;
+    // Controls in a closed <details> can keep a layout box but cannot take focus; only its summary can.
+    for (var node = el.parentElement; node; node = node.parentElement) {
+        if (node.tagName === 'DETAILS' && !node.open && !(el.tagName === 'SUMMARY' && el.parentElement === node)) return false;
+    }
     if (!el.getClientRects().length) return false;
     var style = getComputedStyle(el);
     return style.visibility !== 'hidden' && style.display !== 'none';
@@ -42079,9 +42085,10 @@ function bindEvents() {
     function discardSettings() {
         dom.settingsModal.classList.add('hidden');
         if (restoreSettingsDiscardSnapshot()) {
-            // Fields that saved while typing (persona text) are saved again in their old state.
+            // Fields that saved while typing (persona text) are saved again in their old state, at once:
+            // a reload right after Discard must not find the discarded values on disk.
             if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
-            persistState();
+            persistState(true);
             appStore.notify('settings');
         }
         if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
@@ -42337,7 +42344,7 @@ function bindEvents() {
     if (settingsDiscardBtn) settingsDiscardBtn.addEventListener('click', discardSettings);
     // Theme and reading layout apply as soon as they are picked; Discard puts the saved ones back.
     if (dom.uiTheme) dom.uiTheme.addEventListener('change', function() {
-        if (typeof applyUiTheme === 'function') applyUiTheme(dom.uiTheme.value);
+        if (typeof applyUiTheme === 'function') applyUiTheme(dom.uiTheme.value, { preview: true });
     });
     [dom.readingWidth, dom.chatFontSize].forEach(function(select) {
         if (!select) return;

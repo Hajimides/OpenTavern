@@ -1,6 +1,7 @@
 /**
  * Browser check (UI-08): settings interaction.
- * - Picking a theme applies it immediately; Discard restores the saved theme and form.
+ * - Picking a theme applies it immediately but leaves the first-paint cache alone; Discard restores
+ *   the saved theme and form, and saves the old values at once so a reload right after keeps them.
  * - A click on the backdrop does not close (and so does not save) settings; Done saves.
  * - Clearing all data sits in a danger zone after the other interface settings and needs the
  *   confirmation word; a wrong word deletes nothing.
@@ -70,8 +71,11 @@ try {
         // Live preview + discard.
         await openSettings(page);
         await page.locator('[data-settings-tab="interface"]').click();
+        const cachedTheme = () => page.evaluate(() => localStorage.getItem('opentavern-ui-theme'));
+        const savedThemeCache = await cachedTheme();
         await page.selectOption('#uiTheme', 'new-dark');
         assert.match(await bodyTheme(page), /theme-new-dark/, 'Theme applies as soon as it is picked');
+        assert.equal(await cachedTheme(), savedThemeCache, 'A theme preview does not reach the first-paint cache');
         await page.locator('[data-settings-tab="conversation"]').click();
         await page.fill('#systemPrompt', 'Discarded prompt');
         await page.locator('#settingsDiscardBtn').click();
@@ -119,6 +123,27 @@ try {
         await openSettings(page);
         await page.locator('[data-settings-tab="conversation"]').click();
         assert.equal(await page.locator('#userName').inputValue(), originalName, 'The discarded persona text is not what was saved');
+
+        // Discard saves the old values at once: a reload right after it, without Done, keeps them.
+        const pressedStandard = () => page.locator('#summaryPromptStyleStandard').getAttribute('aria-pressed');
+        await page.locator('[data-settings-tab="memory"]').click();
+        const styleBefore = await pressedStandard();
+        await page.locator(styleBefore === 'true' ? '#summaryPromptStyleRelaxed' : '#summaryPromptStyleStandard').click();
+        assert.notEqual(await pressedStandard(), styleBefore, 'Precondition: the summary style changed');
+        await page.locator('[data-settings-tab="conversation"]').click();
+        await page.fill('#userName', 'Discarded Persona Name');
+        await page.waitForTimeout(1200); // the persona edit is persisted while typing
+        await page.locator('#settingsDiscardBtn').click();
+        await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
+        await page.waitForTimeout(200); // shorter than the 450ms autosave delay
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
+        await openSettings(page);
+        await page.locator('[data-settings-tab="conversation"]').click();
+        assert.equal(await page.locator('#userName').inputValue(), originalName, 'A reload right after Discard keeps the old persona name');
+        await page.locator('[data-settings-tab="memory"]').click();
+        assert.equal(await pressedStandard(), styleBefore, 'A reload right after Discard keeps the old summary style');
+        await page.locator('[data-settings-tab="conversation"]').click();
 
         // Backdrop click neither closes nor saves.
         await page.fill('#systemPrompt', 'Saved prompt');

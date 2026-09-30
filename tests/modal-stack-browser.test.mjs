@@ -113,6 +113,31 @@ try {
     assert.equal(await detail.getAttribute('role'), 'dialog');
     await page.keyboard.press('Escape');
     await detail.waitFor({ state: 'hidden', timeout: 5000 });
+
+    // World book: controls in a closed <details> are not part of the Tab cycle, so Shift+Tab on
+    // the first control wraps to the real last one, and Tab from there returns to the first.
+    await page.locator('#publicCardsGrid > *').first().click();
+    await page.locator('#publicDetailImport').click();
+    await page.locator('#chatView').waitFor({ state: 'visible', timeout: 15000 });
+    await page.locator('#worldBookBtn').click();
+    await page.locator('#worldBookModal:not(.hidden)').waitFor({ timeout: 8000 });
+    await page.locator('#wiEmptyNewBtn').click();
+    await page.locator('#wiAddEntryBtn').click();
+    assert.ok(await page.locator('#worldBookModal details:not([open]) input').count() > 0, 'Precondition: the entry editor has a closed section with fields');
+    const firstInWorldBook = await page.evaluate(() => {
+        const first = Array.from(document.querySelectorAll('#worldBookModal button, #worldBookModal input, #worldBookModal select, #worldBookModal textarea, #worldBookModal summary'))
+            .find((el) => !el.disabled && el.getClientRects().length);
+        first.focus();
+        return first.id || first.outerHTML.slice(0, 60);
+    });
+    await page.keyboard.press('Shift+Tab');
+    const wrapped = await page.evaluate(() => {
+        const active = document.activeElement;
+        return { inside: document.getElementById('worldBookModal').contains(active), id: active.id || active.outerHTML.slice(0, 60), hiddenSection: !!(active.closest('details:not([open])') && active.tagName !== 'SUMMARY') };
+    });
+    assert.ok(wrapped.inside && wrapped.id !== firstInWorldBook && !wrapped.hiddenSection, `Shift+Tab on the first world book control wraps to the last one (${JSON.stringify(wrapped)})`);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id || document.activeElement.outerHTML.slice(0, 60)), firstInWorldBook, 'Tab from the last control returns to the first');
     await context.close();
 
     // Phone: a dialog opened from the drawer closes before the drawer.
