@@ -64,10 +64,19 @@ try {
         const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch, isMobile: viewport.width < 768 });
         // Resolve the native keyword in an isolated document so application styles cannot
         // override the probe itself. Explicit non-native outline colours remain exact values.
-        const nativeProbe = await context.newPage();
-        await nativeProbe.setContent('<span id="nativeRing" style="outline: auto 1px -webkit-focus-ring-color"></span>');
-        const nativeFocusColor = await nativeProbe.locator('#nativeRing').evaluate((el) => getComputedStyle(el).outlineColor);
-        await nativeProbe.close();
+        // Phone emulation can resolve it to either the mobile or the desktop ring colour, and the
+        // desktop colour depends on the OS (macOS rgb(0, 95, 204), Linux CI rgb(16, 16, 16)),
+        // so both probes count as native.
+        const probeNativeRing = async (probeContext) => {
+            const probe = await probeContext.newPage();
+            await probe.setContent('<span id="nativeRing" style="outline: auto 1px -webkit-focus-ring-color"></span>');
+            const color = await probe.locator('#nativeRing').evaluate((el) => getComputedStyle(el).outlineColor);
+            await probe.close();
+            return color;
+        };
+        const desktopContext = await browser.newContext();
+        const nativeFocusColors = [...new Set([await probeNativeRing(context), await probeNativeRing(desktopContext)])];
+        await desktopContext.close();
         await context.addInitScript(() => {
             localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
             localStorage.setItem('opentavern_onboarding_completed_v1', '1');
@@ -109,16 +118,16 @@ try {
             const key = `${viewport.width}/${theme}`;
             const rows = {};
             const capture = async (name, selector, pseudoElement = null) => {
-                const values = await page.evaluate(({ selector, properties, pseudoElement, phone, nativeFocusColor }) => {
+                const values = await page.evaluate(({ selector, properties, pseudoElement, phone, nativeFocusColors }) => {
                     const el = document.querySelector(selector);
                     if (!el) throw new Error('Missing palette element ' + selector);
                     const style = getComputedStyle(el, pseudoElement);
                     return properties.map((property) => {
                         if (phone && selector === '#settingsDialog' && property === 'backgroundColor') return '<approved-opaque-phone-surface>';
-                        if (property === 'outlineColor' && style.outlineColor === nativeFocusColor) return '<native-focus-ring>';
+                        if (property === 'outlineColor' && nativeFocusColors.includes(style.outlineColor)) return '<native-focus-ring>';
                         return style[property];
                     });
-                }, { selector, properties, pseudoElement, phone: viewport.width < 768, nativeFocusColor });
+                }, { selector, properties, pseudoElement, phone: viewport.width < 768, nativeFocusColors });
                 rows[name] = values.join(' | ');
             };
             for (const [name, selector] of Object.entries(selectors)) await capture(name, selector);
