@@ -41561,6 +41561,8 @@ function bindEvents() {
 
     // Which settings the open form was filled from; see _settingsReplacedStamp.
     var settingsFormStamp = 0;
+    // Discard is saving the restored snapshot. Done and Escape must not copy the form over it.
+    var settingsDiscardBusy = false;
     // Discard (UI-08) must also undo fields that write to state while typing (e.g. the summary
     // switch, summary temperature, persona text). Only form settings are captured: preset library,
     // persona add/delete/switch, language, background and imported workflow apply immediately.
@@ -42082,21 +42084,35 @@ function bindEvents() {
         dom.settingsModal.classList.remove('hidden');
     }
     // Closes without copying the form into settings; the next open refills it from saved state.
-    function discardSettings() {
-        dom.settingsModal.classList.add('hidden');
-        if (restoreSettingsDiscardSnapshot()) {
-            // Fields that saved while typing (persona text) are saved again in their old state, at once:
-            // a reload right after Discard must not find the discarded values on disk.
-            if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
-            persistState(true);
-            appStore.notify('settings');
+    // The panel stays up until the restored snapshot is in IndexedDB. Queueing the save and hiding
+    // immediately lets a reload in the next moment read the discarded values: the write takes a
+    // few dozen milliseconds, and pagehide does not wait for it.
+    async function discardSettings() {
+        if (settingsDiscardBusy) return;
+        settingsDiscardBusy = true;
+        try {
+            // Block Done, Escape's form copy, and further edits while the restored snapshot is saved.
+            dom.settingsModal.inert = true;
+            var restored = restoreSettingsDiscardSnapshot();
+            if (restored) {
+                if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
+                appStore.notify('settings');
+            }
+            if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
+            applyReadingSettings(state.settings);
+            if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
+            if (typeof updateInputState === 'function') updateInputState();
+            if (restored && typeof persistState === 'function') {
+                try { await persistState(true); } catch (_) {}
+            }
+        } finally {
+            dom.settingsModal.inert = false;
+            dom.settingsModal.classList.add('hidden');
+            settingsDiscardBusy = false;
         }
-        if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
-        applyReadingSettings(state.settings);
-        if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
-        if (typeof updateInputState === 'function') updateInputState();
     }
     function closeSettings() {
+        if (settingsDiscardBusy) return;
         if (settingsFormStamp !== _settingsReplacedStamp) {
             // A restore swapped the settings after this form was filled: it applied them (its save
             // may still be running) or put them back after failing. Copying the form back would

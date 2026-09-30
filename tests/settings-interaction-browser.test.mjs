@@ -134,8 +134,8 @@ try {
         await page.fill('#userName', 'Discarded Persona Name');
         await page.waitForTimeout(1200); // the persona edit is persisted while typing
         await page.locator('#settingsDiscardBtn').click();
+        // The panel stays open until the restored snapshot is stored. Reload as soon as it closes.
         await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 5000 });
-        await page.waitForTimeout(200); // shorter than the 450ms autosave delay
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => document.querySelector('.lang-btn[aria-pressed="true"]'), null, { timeout: 20000 });
         await openSettings(page);
