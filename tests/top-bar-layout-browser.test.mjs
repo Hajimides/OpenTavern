@@ -69,6 +69,45 @@ async function openCardChat(page) {
     return name;
 }
 
+// Points the API at a mocked endpoint, sends one message and waits for the reply to finish.
+async function sendMockedMessage(page) {
+    const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
+    await page.route('https://example.test/**', async (route) => {
+        if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+        return route.fulfill({
+            status: 200,
+            headers: Object.assign({ 'Content-Type': 'application/json' }, cors),
+            body: JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'hello back' }, finish_reason: 'stop' }] })
+        });
+    });
+    await page.locator('#topSettingsBtn').click();
+    await page.locator('[data-settings-tab="interface"]').first().click();
+    if (await page.locator('#streamEnabled').isChecked()) await page.locator('label:has(#streamEnabled)').click();
+    await page.locator('[data-settings-tab="connection"]').first().click();
+    await page.locator('#apiEndpoint').fill('https://example.test/v1/chat/completions');
+    await page.locator('#apiKey').fill('sk-test-topbar');
+    await page.locator('#modelName').fill('test-topbar');
+    await page.locator('#saveApiKey').check();
+    await page.locator('#settingsCloseBtn').click();
+    await page.locator('#settingsModal').waitFor({ state: 'hidden', timeout: 8000 });
+    await page.waitForFunction(() => !document.getElementById('sendBtn').disabled, null, { timeout: 8000 });
+    await page.locator('#messageInput').fill('hi');
+    await page.locator('#sendBtn').click();
+    await page.locator('#messagesContainer').getByText('hello back').waitFor({ timeout: 10000 });
+    await page.waitForFunction(() => !document.getElementById('sendBtn').disabled, null, { timeout: 8000 });
+}
+
+// Starts enough new chats with the current character that the sidebar list overflows.
+async function fillConversationList(page) {
+    for (let i = 0; i < 14; i++) {
+        if (!(await page.locator('#sidebar.open').count())) await page.locator('#hamburgerBtn').click();
+        await page.locator('#newChatBtn').click();
+        await page.locator('#quickNewChatWithCurrentBtn').click();
+        await page.locator('#quickNewChatModal').waitFor({ state: 'hidden', timeout: 3000 });
+    }
+    await page.waitForTimeout(400);
+}
+
 const visibleTopBarControls = (page) => page.evaluate(() => Array.from(document.querySelectorAll('#chatTopBar .topbar-actions button'))
     .filter((el) => {
         const r = el.getBoundingClientRect();
@@ -115,12 +154,22 @@ try {
         assert.equal(await menu.isHidden(), true, 'Choosing an item closes the menu');
         await page.keyboard.press('Escape');
 
+        // Starting and finishing a generation re-renders the preset panel, which used to re-translate the
+        // whole page and reset the header to the empty-chat labels ("新对话" / "未加载角色").
+        const subtitle = (await page.locator('#chatSubtitle').innerText()).trim();
+        assert.notEqual(subtitle, '未加载角色', 'A character chat shows the character in the subtitle');
+        await sendMockedMessage(page);
+        assert.equal((await page.locator('#chatTitle').innerText()).trim(), cardName, 'Title survives a generation');
+        assert.equal((await page.locator('#chatSubtitle').innerText()).trim(), subtitle, 'Subtitle survives a generation');
+
         // Language from settings.
         await page.locator('#topSettingsBtn').click();
         await page.locator('[data-settings-tab="interface"]').click();
         await page.locator('#settingsLanguageSwitcher .lang-btn[data-lang="en"]').click();
         assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
         assert.equal(await page.locator('#settingsLanguageSwitcher .lang-btn[data-lang="en"]').getAttribute('aria-pressed'), 'true');
+        assert.equal((await page.locator('#chatTitle').innerText()).trim(), cardName, 'Title survives opening settings and switching language');
+        assert.equal((await page.locator('#chatSubtitle').innerText()).trim(), subtitle, 'Subtitle survives opening settings and switching language');
         await context.close();
     }
 
@@ -132,6 +181,30 @@ try {
         const width = await page.locator('#chatTitle').evaluate((el) => el.getBoundingClientRect().width);
         assert.ok(width >= 110, `Phone title keeps room for about eight characters (got ${Math.round(width)}px)`);
         assert.equal((await page.locator('#chatTitle').innerText()).trim().startsWith('与 '), false, `Phone title drops the "与 " prefix for ${cardName}`);
+
+        // Only the conversation list scrolls; the cards above it stay put.
+        await fillConversationList(page);
+        if (!(await page.locator('#sidebar.open').count())) await page.locator('#hamburgerBtn').click();
+        await page.locator('#sidebar.open').waitFor({ timeout: 3000 });
+        await page.waitForTimeout(400);
+        const before = await page.locator('#newChatBtn').evaluate((el) => el.getBoundingClientRect().top);
+        const list = await page.locator('#convList').evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+            return { scrollable: el.scrollHeight > el.clientHeight, scrollTop: el.scrollTop };
+        });
+        assert.ok(list.scrollable && list.scrollTop > 0, 'Phone conversation list scrolls on its own');
+        assert.equal(await page.locator('#sidebarContent').evaluate((el) => getComputedStyle(el).display), 'contents', 'Phone sidebar is not one scroll area');
+        assert.equal(await page.locator('#newChatBtn').evaluate((el) => el.getBoundingClientRect().top), before, 'New chat button stays put while the list scrolls');
+        await context.close();
+    }
+
+    {
+        // Landscape phone: too short for fixed cards, so cards and list scroll together.
+        const { context, page } = await openContext(browser, { viewport: { width: 740, height: 360 }, hasTouch: true, isMobile: true });
+        await openCardChat(page);
+        await fillConversationList(page);
+        const overflowY = await page.locator('#sidebarContent').evaluate((el) => getComputedStyle(el).overflowY);
+        assert.equal(overflowY, 'auto', 'Short viewports fall back to scrolling the whole sidebar body');
         await context.close();
     }
 
