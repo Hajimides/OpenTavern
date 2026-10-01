@@ -7442,6 +7442,10 @@ var i18n = {
         export_android_fallback_saved_picker_unavailable: '（系统没有可用的“另存为”界面，已改为保存到应用目录。）',
         import_conv_error: '无效的对话导出文件。需要 OpenTavern JSON 备份或 SillyTavern .jsonl 聊天记录。',
         import_file_too_large: '导入文件过大（上限 50MB）。',
+        import_backup_reading: '读取中 {percent}%',
+        import_backup_entry_too_large: '备份中有一项内容超过 {limit}，无法在此设备上读取：{entry}。',
+        import_backup_read_failed: '无法读取备份文件。请确认文件仍然存在，然后重新选择。',
+        import_backup_resource_failed: '设备内存不足，无法读取这份备份。关闭其他应用后再试一次。',
         import_conv_success: '已导入',
         import_conv_success_suffix: '个对话。',
         import_conv_duplicate: '（已跳过重复）',
@@ -8524,6 +8528,10 @@ var i18n = {
         export_android_fallback_saved_picker_unavailable: '（系統沒有可用的「另存新檔」介面，已改為儲存到應用程式目錄。）',
         import_conv_error: '無效的對話匯出檔案。需要 OpenTavern JSON 備份或 SillyTavern .jsonl 聊天記錄。',
         import_file_too_large: '匯入檔案過大（上限 50MB）。',
+        import_backup_reading: '讀取中 {percent}%',
+        import_backup_entry_too_large: '備份中有一項內容超過 {limit}，無法在此裝置上讀取：{entry}。',
+        import_backup_read_failed: '無法讀取備份檔案。請確認檔案仍然存在，然後重新選擇。',
+        import_backup_resource_failed: '裝置記憶體不足，無法讀取這份備份。關閉其他應用程式後再試一次。',
         import_conv_success: '已匯入',
         import_conv_success_suffix: '個對話。',
         import_conv_duplicate: '（已跳過重複）',
@@ -9579,6 +9587,10 @@ var i18n = {
         export_android_fallback_saved_picker_unavailable: '(No system save dialog is available, so it was saved to the app directory.)',
         import_conv_error: 'Invalid conversation export. Expected an OpenTavern JSON backup or a SillyTavern .jsonl chat log.',
         import_file_too_large: 'Import file is too large (50MB limit).',
+        import_backup_reading: 'Reading {percent}%',
+        import_backup_entry_too_large: 'One item in this backup is larger than {limit} and cannot be read on this device: {entry}.',
+        import_backup_read_failed: 'The backup file could not be read. Check that it still exists and choose it again.',
+        import_backup_resource_failed: 'Not enough memory to read this backup. Close other apps and try again.',
         import_conv_success: 'Imported ',
         import_conv_success_suffix: ' conversation(s).',
         import_conv_duplicate: ' (duplicates skipped)',
@@ -33626,7 +33638,12 @@ function exportPresetLibrary(draftOnly) {
 
 async function importPresetLibraryFile(file) {
     if (!file) return false;
-    // A full backup may exceed the plain JSON limit, as in the conversation import.
+    // A full backup may exceed the plain JSON limit, as in the conversation import, and is read
+    // entity by entity like there.
+    if (await isFullBackupImportFile(file)) {
+        var backup = await readFullBackupForImport(file);
+        return backup ? importPresetLibraryData(backup) : false;
+    }
     if (await shouldRejectOversizedConversationImport(file)) {
         rejectOversizedImportFile(file);
         return false;
@@ -34249,20 +34266,28 @@ function buildFullBackupBlob(exportData) {
 }
 
 function setExportAllBusy(busy, label) {
-    var btn = typeof dom !== 'undefined' ? dom.exportAllBtn : null;
+    setButtonBusy(typeof dom !== 'undefined' ? dom.exportAllBtn : null, busy, label);
+}
+
+function setImportConvBusy(busy, label) {
+    setButtonBusy(typeof dom !== 'undefined' ? dom.importConvBtn : null, busy, label);
+}
+
+// Disables a button and shows a progress label; its own label comes back when it is no longer busy.
+function setButtonBusy(btn, busy, label) {
     if (!btn) return;
     btn.disabled = !!busy;
     if (busy) {
-        if (!btn.getAttribute('data-ot-export-label')) {
-            btn.setAttribute('data-ot-export-label', btn.textContent || '');
+        if (!btn.getAttribute('data-ot-busy-label')) {
+            btn.setAttribute('data-ot-busy-label', btn.textContent || '');
         }
         if (label) btn.textContent = label;
         return;
     }
-    var prev = btn.getAttribute('data-ot-export-label');
+    var prev = btn.getAttribute('data-ot-busy-label');
     if (prev != null) {
         btn.textContent = prev;
-        btn.removeAttribute('data-ot-export-label');
+        btn.removeAttribute('data-ot-busy-label');
     }
 }
 
@@ -34888,6 +34913,337 @@ async function shouldRejectOversizedConversationImport(file) {
     return true;
 }
 
+// A full backup is read a few MiB at a time and parsed one entity at a time: every top-level
+// field, and every conversation, character card and world book inside those fields, is cut out
+// of the bytes and handed to JSON.parse on its own. The file never becomes one string, so the
+// extra memory is the largest single entity instead of the whole backup. The result equals
+// JSON.parse of the whole text, and anything JSON.parse would reject is rejected.
+var FULL_BACKUP_READ_WINDOW_BYTES = 4 * 1024 * 1024;
+// One entity must stay well below the engine's string limit (2^29 - 24 characters in V8).
+var FULL_BACKUP_FRAGMENT_MAX_BYTES = 256 * 1024 * 1024;
+var FULL_BACKUP_SPLIT_FIELDS = ['conversations', 'characters', 'worldBooks'];
+
+function makeFullBackupReadError(code, details) {
+    var error = new Error(code);
+    error.backupReadCode = code;
+    error.backupReadDetails = details || {};
+    return error;
+}
+
+// Same property JSON.parse would create: an own data property, also for "__proto__".
+function defineParsedProperty(target, key, value) {
+    Object.defineProperty(target, key, { value: value, writable: true, enumerable: true, configurable: true });
+}
+
+// Splits JSON bytes pushed in any number of pieces. Only quotes, backslashes, brackets, colons,
+// commas and whitespace are looked at, all ASCII; every byte of a multi-byte UTF-8 character is
+// 0x80 or above, so cuts never fall inside a character. The structure of the first two levels
+// is checked here; JSON.parse checks every piece in between.
+function createFullBackupParser(options) {
+    options = options || {};
+    var maxFragmentBytes = options.maxFragmentBytes || FULL_BACKUP_FRAGMENT_MAX_BYTES;
+    var splitFields = options.splitFields || FULL_BACKUP_SPLIT_FIELDS;
+    var decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    var BOM = [0xEF, 0xBB, 0xBF];
+    var offset = 0;
+    var bomBytes = 0;
+    var state = 'root-value';
+    var result;
+    var level1 = null;
+    var level1Key = '';
+    var level2 = null;
+    var level2Key = '';
+    var capture = null;
+
+    function syntaxError(reason) {
+        return makeFullBackupReadError('BACKUP_SYNTAX', { reason: reason, offset: offset });
+    }
+    function isWhitespace(c) {
+        return c === 0x20 || c === 0x0A || c === 0x0D || c === 0x09;
+    }
+    function entryPath() {
+        if (!level1) return '';
+        if (!level2) return level1Key;
+        return Array.isArray(level2) ? level1Key + '[' + level2.length + ']' : level1Key + '.' + level2Key.slice(0, 80);
+    }
+    function addCaptureBytes(bytes) {
+        capture.length += bytes.length;
+        if (capture.length > maxFragmentBytes) {
+            throw makeFullBackupReadError('BACKUP_ENTRY_TOO_LARGE', { path: capture.path, limitBytes: maxFragmentBytes });
+        }
+        capture.parts.push(bytes);
+    }
+    function parseCapture() {
+        var parts = capture.parts;
+        var bytes = parts[0];
+        if (parts.length > 1) {
+            bytes = new Uint8Array(capture.length);
+            for (var i = 0, at = 0; i < parts.length; i++) {
+                bytes.set(parts[i], at);
+                at += parts[i].length;
+            }
+        }
+        var done = capture.done;
+        capture = null;
+        var value;
+        try {
+            value = JSON.parse(decoder.decode(bytes));
+        } catch (e) {
+            if (e && e.name === 'SyntaxError') throw syntaxError('value');
+            throw e;
+        }
+        done(value);
+    }
+    // kind: 'string' (from the opening quote), 'container' (from its bracket) or 'scalar'.
+    function startCapture(bytes, i, done) {
+        var c = bytes[i];
+        if (c === 0x7D || c === 0x5D || c === 0x2C || c === 0x3A) throw syntaxError('value');
+        capture = {
+            kind: c === 0x22 ? 'string' : (c === 0x7B || c === 0x5B) ? 'container' : 'scalar',
+            start: i, scanFrom: i + 1, depth: 1, inString: false, escape: false,
+            parts: [], length: 0, path: entryPath(), done: done
+        };
+        return continueCapture(bytes);
+    }
+    // Returns the index after the captured value, or bytes.length when it goes on in the next piece.
+    function continueCapture(bytes) {
+        var n = bytes.length;
+        var i = capture.scanFrom;
+        var end = -1;
+        if (capture.kind === 'scalar') {
+            for (; i < n; i++) {
+                var s = bytes[i];
+                if (isWhitespace(s) || s === 0x2C || s === 0x5D || s === 0x7D) { end = i; break; }
+            }
+        } else if (capture.kind === 'string') {
+            var escape = capture.escape;
+            for (; i < n; i++) {
+                if (escape) { escape = false; continue; }
+                var q = bytes[i];
+                if (q === 0x5C) escape = true;
+                else if (q === 0x22) { end = i + 1; break; }
+            }
+            capture.escape = escape;
+        } else {
+            var depth = capture.depth;
+            var inString = capture.inString;
+            var esc = capture.escape;
+            for (; i < n; i++) {
+                var b = bytes[i];
+                if (inString) {
+                    if (esc) esc = false;
+                    else if (b === 0x5C) esc = true;
+                    else if (b === 0x22) inString = false;
+                } else if (b === 0x22) {
+                    inString = true;
+                } else if (b === 0x7B || b === 0x5B) {
+                    depth++;
+                } else if (b === 0x7D || b === 0x5D) {
+                    if (--depth === 0) { end = i + 1; break; }
+                }
+            }
+            capture.depth = depth;
+            capture.inString = inString;
+            capture.escape = esc;
+        }
+        if (end === -1) {
+            // Copied, so the window it came from can be freed.
+            addCaptureBytes(bytes.slice(capture.start));
+            capture.start = 0;
+            capture.scanFrom = 0;
+            return n;
+        }
+        addCaptureBytes(bytes.subarray(capture.start, end));
+        parseCapture();
+        return end;
+    }
+    function closeLevel2() {
+        var value = level2;
+        level2 = null;
+        defineParsedProperty(level1, level1Key, value);
+        state = 'l1-comma-or-end';
+    }
+    function closeLevel1() {
+        result = level1;
+        state = 'root-end';
+    }
+    // Handles one non-whitespace byte outside any captured value; returns the next index.
+    function step(bytes, i) {
+        var c = bytes[i];
+        switch (state) {
+        case 'root-value':
+            if (c === 0x7B) {
+                level1 = {};
+                state = 'l1-key-or-end';
+                return i + 1;
+            }
+            state = 'root-capture';
+            return startCapture(bytes, i, function(value) { result = value; state = 'root-end'; });
+        case 'root-end':
+            throw syntaxError('trailing');
+        case 'l1-key-or-end':
+            if (c === 0x7D) { closeLevel1(); return i + 1; }
+            // falls through
+        case 'l1-key':
+            if (c !== 0x22) throw syntaxError('key');
+            state = 'l1-key-capture';
+            return startCapture(bytes, i, function(key) { level1Key = key; state = 'l1-colon'; });
+        case 'l1-colon':
+            if (c !== 0x3A) throw syntaxError('colon');
+            state = 'l1-value';
+            return i + 1;
+        case 'l1-value':
+            if ((c === 0x5B || c === 0x7B) && splitFields.indexOf(level1Key) !== -1) {
+                level2 = c === 0x5B ? [] : {};
+                state = c === 0x5B ? 'l2a-value-or-end' : 'l2o-key-or-end';
+                return i + 1;
+            }
+            state = 'l1-value-capture';
+            return startCapture(bytes, i, function(value) {
+                defineParsedProperty(level1, level1Key, value);
+                state = 'l1-comma-or-end';
+            });
+        case 'l1-comma-or-end':
+            if (c === 0x2C) { state = 'l1-key'; return i + 1; }
+            if (c === 0x7D) { closeLevel1(); return i + 1; }
+            throw syntaxError('separator');
+        case 'l2a-value-or-end':
+            if (c === 0x5D) { closeLevel2(); return i + 1; }
+            // falls through
+        case 'l2a-value':
+            state = 'l2a-value-capture';
+            return startCapture(bytes, i, function(value) {
+                level2.push(value);
+                state = 'l2a-comma-or-end';
+            });
+        case 'l2a-comma-or-end':
+            if (c === 0x2C) { state = 'l2a-value'; return i + 1; }
+            if (c === 0x5D) { closeLevel2(); return i + 1; }
+            throw syntaxError('separator');
+        case 'l2o-key-or-end':
+            if (c === 0x7D) { closeLevel2(); return i + 1; }
+            // falls through
+        case 'l2o-key':
+            if (c !== 0x22) throw syntaxError('key');
+            state = 'l2o-key-capture';
+            return startCapture(bytes, i, function(key) { level2Key = key; state = 'l2o-colon'; });
+        case 'l2o-colon':
+            if (c !== 0x3A) throw syntaxError('colon');
+            state = 'l2o-value';
+            return i + 1;
+        case 'l2o-value':
+            state = 'l2o-value-capture';
+            return startCapture(bytes, i, function(value) {
+                defineParsedProperty(level2, level2Key, value);
+                state = 'l2o-comma-or-end';
+            });
+        case 'l2o-comma-or-end':
+            if (c === 0x2C) { state = 'l2o-key'; return i + 1; }
+            if (c === 0x7D) { closeLevel2(); return i + 1; }
+            throw syntaxError('separator');
+        }
+        throw syntaxError('state');
+    }
+
+    return {
+        push: function(bytes) {
+            var n = bytes.length;
+            var i = 0;
+            // A UTF-8 byte order mark is dropped, as when the file is read as text.
+            while (bomBytes < BOM.length && offset + i === bomBytes && i < n) {
+                if (bytes[i] === BOM[bomBytes]) {
+                    bomBytes++;
+                    i++;
+                } else if (bomBytes > 0) {
+                    throw syntaxError('bom');
+                } else {
+                    bomBytes = BOM.length;
+                }
+            }
+            if (capture) {
+                capture.start = i;
+                capture.scanFrom = i;
+                i = continueCapture(bytes);
+            }
+            // A value started by step() is captured to its end or to the end of this piece.
+            while (i < n) {
+                if (isWhitespace(bytes[i])) {
+                    i++;
+                    continue;
+                }
+                i = step(bytes, i);
+            }
+            offset += n;
+        },
+        finish: function() {
+            if (bomBytes > 0 && bomBytes < BOM.length) throw syntaxError('bom');
+            // A number or literal at the very end of the input has no delimiter after it.
+            if (capture && capture.kind === 'scalar' && state === 'root-capture') parseCapture();
+            if (capture || state !== 'root-end') throw syntaxError('truncated');
+            return result;
+        }
+    };
+}
+
+// Reads and parses a full backup file without holding its whole text. onProgress(readBytes,
+// totalBytes) follows each window.
+async function readFullBackupFile(file, onProgress) {
+    var total = file.size;
+    var parser = createFullBackupParser();
+    for (var start = 0; start < total; start += FULL_BACKUP_READ_WINDOW_BYTES) {
+        var end = Math.min(start + FULL_BACKUP_READ_WINDOW_BYTES, total);
+        var bytes;
+        try {
+            bytes = await readExportBlobSlice(file, start, end);
+        } catch (readError) {
+            throw makeFullBackupReadError('BACKUP_READ_FAILED', { errorName: readError && readError.name });
+        }
+        if (bytes.length !== end - start) throw makeFullBackupReadError('BACKUP_READ_FAILED', { reason: 'short_read' });
+        parser.push(bytes);
+        if (typeof onProgress === 'function') onProgress(end, total);
+    }
+    return parser.finish();
+}
+
+// Full backups are routed to the entity-by-entity reader; .jsonl chats never are.
+async function isFullBackupImportFile(file) {
+    if (!file || typeof file.slice !== 'function' || /\.jsonl$/i.test(String(file.name || ''))) return false;
+    try {
+        return looksLikeOpenTavernFullExport(await peekImportFileText(file, IMPORT_JSON_TYPE_PEEK_BYTES));
+    } catch (_) {
+        return false;
+    }
+}
+
+function describeFullBackupReadError(error) {
+    var code = error && error.backupReadCode;
+    var details = (error && error.backupReadDetails) || {};
+    if (code === 'BACKUP_ENTRY_TOO_LARGE') {
+        return t('import_backup_entry_too_large')
+            .replace('{entry}', String(details.path || ''))
+            .replace('{limit}', formatExportBytes(details.limitBytes));
+    }
+    if (code === 'BACKUP_READ_FAILED') return t('import_backup_read_failed');
+    if (!code && isExportResourceError(error)) return t('import_backup_resource_failed');
+    return t('import_conv_error');
+}
+
+function importReadingLabel(done, total) {
+    var percent = total > 0 ? Math.floor(done * 100 / total) : 0;
+    return t('import_backup_reading').replace('{percent}', String(percent));
+}
+
+// Reads a full backup for an import; says why and returns null when it cannot be read.
+async function readFullBackupForImport(file, onProgress) {
+    try {
+        return await readFullBackupFile(file, onProgress);
+    } catch (error) {
+        console.error('[Import] full backup read failed:', (error && error.backupReadCode) || '', error);
+        alert(describeFullBackupReadError(error));
+        return null;
+    }
+}
+
 // A full backup, or an older stored snapshot (no type, e.g. the storage-quota backup) that
 // carries more than conversations.
 function isFullBackupData(data) {
@@ -35376,26 +35732,40 @@ function runImportExclusively(task) {
 
 async function importConversations(file) {
     if (!file) return;
-    if (await shouldRejectOversizedConversationImport(file)) {
-        rejectOversizedImportFile(file);
-        return;
-    }
     var rawText;
-    try {
-        rawText = await new Promise(function(resolve, reject) {
-            var reader = new FileReader();
-            reader.onload = function(ev) { resolve(ev.target.result); };
-            reader.onerror = function() { reject(reader.error || new Error('FileReader failed')); };
-            reader.readAsText(file);
-        });
-    } catch (readError) {
-        console.error('[Import] read failed:', readError);
-        alert(t('import_conv_error'));
-        return;
+    var data = null;
+    if (await isFullBackupImportFile(file)) {
+        // Parsed entity by entity before the import queue: reading does not depend on state.
+        setImportConvBusy(true, importReadingLabel(0, file.size));
+        try {
+            data = await readFullBackupForImport(file, function(done, total) {
+                setImportConvBusy(true, importReadingLabel(done, total));
+            });
+        } finally {
+            setImportConvBusy(false);
+        }
+        if (!data) return;
+    } else {
+        if (await shouldRejectOversizedConversationImport(file)) {
+            rejectOversizedImportFile(file);
+            return;
+        }
+        try {
+            rawText = await new Promise(function(resolve, reject) {
+                var reader = new FileReader();
+                reader.onload = function(ev) { resolve(ev.target.result); };
+                reader.onerror = function() { reject(reader.error || new Error('FileReader failed')); };
+                reader.readAsText(file);
+            });
+        } catch (readError) {
+            console.error('[Import] read failed:', readError);
+            alert(t('import_conv_error'));
+            return;
+        }
     }
     await runImportExclusively(async function() {
         try {
-            if (looksLikeSillyTavernJsonl(rawText, file && file.name)) {
+            if (!data && looksLikeSillyTavernJsonl(rawText, file && file.name)) {
                 var importedChat = await importSillyTavernJsonlText(rawText, file && file.name);
                 if (!importedChat) {
                     alert(t('restore_failed_not_saved'));
@@ -35404,7 +35774,7 @@ async function importConversations(file) {
                 alert((t('import_conv_jsonl_success') || 'Imported SillyTavern chat: ') + (importedChat.title || importedChat.id));
                 return;
             }
-            var data = JSON.parse(rawText);
+            if (!data) data = JSON.parse(rawText);
             rawText = null;
             if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
             if (isFullBackupData(data)) {
