@@ -1,6 +1,6 @@
 # Android 大体积完整备份：修订计划
 
-日期：2026-10-01。状态：计划，尚未实施。
+日期：2026-10-01。状态：第一步的代码与测试已在分支 `feat/full-backup-low-peak-restore` 实现（记录见第 3.6 节），真机测量尚未进行；第二、三步未实施。
 
 本文件取代《Android 200 MiB 导出限制：原因分析与完整修改计划》（下称“原计划”）中的实施顺序与格式选择，依据是对原计划的审计结论。仓库中同目录的 `android-large-backup-export-import-plan.md` 是更早的第 1～3 阶段记录，测试文件仍引用它，本计划不修改该文件。
 
@@ -56,7 +56,7 @@
 
 新增 `readFullBackupFile(file, onProgress)`，返回与 `JSON.parse(整份文本)` 等价的对象，再交给现有 `sanitizeLoadedSnapshot()`、`isFullBackupData()`、`restoreFullBackup()`。
 
-1. **按窗口读字节。** 用 `file.slice()` 每次读约 4 MiB，`await` 自然让出事件循环，可以显示“正在读取备份 x / y MiB”。
+1. **按窗口读字节。** 用 `file.slice()` 每次读约 4 MiB，`await` 自然让出事件循环，导入按钮显示“读取中 x%”并在读取期间禁用。
 2. **只扫描结构。** 状态机只跟踪 `"`、`\`、`{}`、`[]`、`:`、`,` 和空白，记录深度与是否处于字符串内。UTF-8 多字节序列的每个字节都 ≥ 0x80，不会被误认为结构字符，所以按字节扫描不受字符边界影响。不在扫描器中解析数字、字面量或转义内容。
 3. **按实体切片。**
    - 顶层每个字段的值是一个片段。
@@ -64,7 +64,7 @@
    - 片段边界总落在 ASCII 结构字符上，每个片段都是完整的 UTF-8 序列。
 4. **逐片段解析。** 片段字节先复制（`slice()`，不保留整块窗口的引用）、拼接，用 `TextDecoder('utf-8')`（非 fatal，与 `readAsText` 的替换字符行为一致）解码后 `JSON.parse`。对象成员片段以 `JSON.parse('{' + 片段 + '}')` 解析，同时校验键和值。解析完立即释放片段字节和文本。
 5. **严格校验分隔符。** 扫描器在第 1、2 层强制检查 `:` 与 `,` 的位置、括号配对、结尾只允许空白；开头允许 UTF-8 BOM。片段内部的合法性交给 `JSON.parse`。任何一处失败，整个读取失败，此时尚未修改任何数据。
-6. **安全重组。** 重组第 1、2 层对象时，跳过 `isUnsafePersistenceKey()` 命中的键，避免 `obj['__proto__'] = …` 改写原型；重复键按出现顺序覆盖（与 `JSON.parse` 一致）。更深层由 `JSON.parse` 创建自有属性，再由 `sanitizeLoadedSnapshot()` 清理，与现状相同。
+6. **安全重组。** 重组第 1、2 层对象时用 `Object.defineProperty` 定义自有数据属性，与 `JSON.parse` 完全相同：`__proto__` 成为普通自有键，不会改写原型；重复键保留首次出现的位置、取最后的值。所有层级的不安全键随后由 `sanitizeLoadedSnapshot()` 清理，与现状相同。
 7. **单片段预算。** 片段字节数超过 `FULL_BACKUP_FRAGMENT_MAX_BYTES` 时，报告是哪个字段或哪个对话超限，然后失败。初值取 256 MiB，按 3.4 节的测量结果调整，必须低于 V8 单串上限。
 
 ### 3.3 接入点
@@ -98,6 +98,35 @@
 - **安全测试**：第 1、2 层与深层的 `__proto__`、`constructor`、`prototype` 键不污染原型，重组结果与现有清理后的结果一致。
 - **预算测试**：单片段超过预算时失败，并给出超限字段的名称。
 - **流程测试**：沿用 `tests/full-backup-restore.test.mjs` 的提取方式，覆盖 `importConversations()` 的新分支，以及恢复成功、保存失败后撤销等现有语义。
+
+### 3.6 实施记录（2026-10-01）
+
+分支 `feat/full-backup-low-peak-restore`，基于 `docs/android-large-backup-revised-plan`。
+
+- `index.html`：
+  - 新增 `createFullBackupParser()`（结构扫描与逐片段解析）、`readFullBackupFile()`（4 MiB 窗口读取，复用 `readExportBlobSlice()`）、`isFullBackupImportFile()`、`readFullBackupForImport()`、`describeFullBackupReadError()`。
+  - `importConversations()` 与 `importPresetLibraryFile()` 遇到完整备份时改走新读取器；其他文件路径不变。
+  - `setExportAllBusy()` 拆出通用的 `setButtonBusy()`，新增 `setImportConvBusy()`。
+  - 新增四条三语文案：读取进度、单项超限、读取失败、内存不足。
+- `tests/full-backup-reader.test.mjs`：
+  - 60 份随机备份（压缩与缩进两种格式）和 15 个边界用例，在 1、2、3、5、7、64、4096 字节及整份等不同分块下，与 `JSON.parse` 的结果、键顺序完全相同。
+  - 37 个非法输入、3 个不完整 BOM，以及 3,000 次截断、删字节、插字节、改字节的差分模糊测试中，接受与拒绝的判断都和 `JSON.parse` 一致。
+  - 另覆盖：单项超限时报出名称、复用缓冲区、按窗口读文件、读取失败与短读、路径选择、错误文案。
+  - 对读取器做了 9 处人为注入缺陷的检验：8 处被测试发现；另 1 处与原代码行为等价（空白字符不会到达该分支），无法被任何测试发现。
+- `tests/full-backup-restore.test.mjs`：真实 Blob 经 `importConversations()` 完成恢复、按钮进度与恢复、损坏文件不改数据、单项超限报出名称、不安全键清理、非完整备份仍走文本路径；预设导入的路由断言。
+- `tests/helpers/make-large-backup.mjs`：生成合成样本，用于 3.4 节的真机测量。
+
+本机验证（macOS，非目标设备）：
+
+| 项目 | 结果 |
+| --- | --- |
+| `npm run test:core` | 63/63 通过 |
+| `npm run build:check` | 通过 |
+| `npm run test:browser` | 47/48 通过；`multi-preset-library-browser` 在整套运行时于预设删除步骤超时一次，单独连续运行 3 次均通过，与导入无关 |
+| 341,543,566 字节合成样本，Node 26 | 新读取器与 `JSON.parse` 结果深度相等；峰值 RSS 约 1,745 MiB → 约 785 MiB；耗时约 0.47 s → 0.73 s |
+| 同一样本，Playwright Chromium 空库经导入按钮恢复 | 约 2 秒完成读取、恢复与保存；240 个对话、8 张角色卡、2 本世界书 |
+
+这些数据只说明方向，不能代替 3.4 节要求的 Android 真机与 WebView 测量。第二步仍以真机结果为准。
 
 ## 4. 第二步：新 APK 提高原生上限
 

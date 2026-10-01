@@ -28,7 +28,11 @@ const FUNCTIONS = [
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
     'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'askToReloadAfterRestore', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
-    'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'regexScriptContentKey', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
+    'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'regexScriptContentKey', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState',
+    // Full backups are read entity by entity (docs/android-large-backup-revised-plan.md §3).
+    'isFullBackupImportFile', 'peekImportFileText', 'looksLikeOpenTavernFullExport', 'readFullBackupForImport', 'readFullBackupFile',
+    'createFullBackupParser', 'makeFullBackupReadError', 'defineParsedProperty', 'describeFullBackupReadError', 'readExportBlobSlice',
+    'formatExportBytes', 'isExportResourceError', 'importReadingLabel', 'setImportConvBusy', 'setButtonBusy'
 ];
 
 function templateT(key) {
@@ -96,10 +100,19 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         makeId: (() => { let n = 0; return () => 'new-' + (++n); })(),
         API_KEY_SETTING_FIELDS: ['apiKey', 'summarizeApiKey', 'ttsApiKey', 'saveApiKey', 'saveTtsApiKey'],
         _persistTimeout: null,
-        Promise, JSON, Object, Array, String, Error, Math, clearTimeout
+        Promise, JSON, Object, Array, String, Error, Math, clearTimeout, TextDecoder, Uint8Array,
+        busyLabels: [],
+        dom: { importConvBtn: {
+            disabled: false, textContent: 'Import', attrs: {},
+            getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+            setAttribute(name, value) { this.attrs[name] = value; },
+            removeAttribute(name) { delete this.attrs[name]; }
+        } }
     };
     vm.createContext(runtime);
     vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve(), _settingsReplacedStamp = 0;', runtime);
+    vm.runInContext('var FULL_BACKUP_READ_WINDOW_BYTES = 64, FULL_BACKUP_FRAGMENT_MAX_BYTES = 256 * 1024 * 1024, ' +
+        "FULL_BACKUP_SPLIT_FIELDS = ['conversations', 'characters', 'worldBooks'], IMPORT_JSON_TYPE_PEEK_BYTES = 8 * 1024;", runtime);
     vm.runInContext(FUNCTIONS.map(extractFunction).join('\n'), runtime);
     return runtime;
 }
@@ -464,6 +477,94 @@ async function importText(runtime, text) {
     const runtime = makeRuntime({ state, confirms: [false] });
     await importText(runtime, JSON.stringify(backup()));
     assert.match(runtime.alerts[0], /^restore_done/);
+}
+
+// ------------------------------------------------------------------ full backup files are read entity by entity
+function backupFile(text, name = 'opentavern_all.json') {
+    const file = new Blob([text]);
+    file.name = name;
+    return file;
+}
+function watchImportButton(runtime) {
+    const button = runtime.dom.importConvBtn;
+    const seen = [];
+    const set = button.setAttribute.bind(button);
+    Object.defineProperty(button, 'textContent', {
+        get() { return this._text ?? 'Import'; },
+        set(value) { this._text = value; seen.push([value, this.disabled]); },
+        configurable: true
+    });
+    button.setAttribute = set;
+    return seen;
+}
+{
+    // Read in 64-byte windows (set above), restored, and the button shows progress meanwhile.
+    const state = localState();
+    const runtime = makeRuntime({ state, confirms: [false] });
+    const seen = watchImportButton(runtime);
+    runtime.FileReader = function() { throw new Error('a full backup is not read as one text'); };
+    const data = backup();
+    data.conversations.push({ id: 'big', title: '大对话 😀', messages: Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: '消息 ' + i })) });
+    await runtime.importConversations(backupFile(JSON.stringify(data)));
+    assert.match(runtime.alerts[0], /^restore_done/);
+    assert.equal(runtime.persistCalls, 1);
+    assert.equal(state.conversations.big.messages.length, 20);
+    assert.equal(state.conversations.big.title, '大对话 😀');
+    assert.ok(seen.length > 3, 'progress shown while reading');
+    assert.ok(seen.slice(0, -1).every(([, disabled]) => disabled), 'the button is disabled while reading');
+    assert.deepEqual(seen.at(-1), ['Import', false], 'and gets its label back');
+    assert.equal(runtime.dom.importConvBtn.disabled, false);
+}
+{
+    // An invalid full backup changes nothing and says the file is invalid.
+    const state = localState();
+    const before = JSON.parse(JSON.stringify(state));
+    const runtime = makeRuntime({ state });
+    const text = JSON.stringify(backup());
+    await runtime.importConversations(backupFile(text.slice(0, text.length - 5)));
+    assert.deepEqual(runtime.alerts, ['import_conv_error']);
+    assert.equal(runtime.persistCalls, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(state)), before);
+    assert.equal(runtime.dom.importConvBtn.disabled, false);
+}
+{
+    // One entity over the budget is named; nothing changes.
+    const state = localState();
+    const runtime = makeRuntime({ state });
+    vm.runInContext('FULL_BACKUP_FRAGMENT_MAX_BYTES = 1000;', runtime);
+    runtime.t = (key) => key === 'import_backup_entry_too_large' ? 'too_large {entry}' : templateT(key);
+    const data = backup();
+    data.conversations.push({ id: 'huge', messages: [{ role: 'user', content: 'x'.repeat(3000) }] });
+    await runtime.importConversations(backupFile(JSON.stringify(data)));
+    assert.deepEqual(runtime.alerts, ['too_large conversations[' + (data.conversations.length - 1) + ']']);
+    assert.equal(runtime.persistCalls, 0);
+    assert.equal(state.conversations.huge, undefined);
+}
+{
+    // Unsafe keys from the file are removed by the usual snapshot cleanup and never reach a prototype.
+    const state = localState();
+    const runtime = makeRuntime({ state, confirms: [false] });
+    let cleaned = null;
+    runtime.sanitizeLoadedSnapshot = (data) => { cleaned = data; delete data.__proto__; };
+    const text = JSON.stringify(backup()).replace('{', '{"__proto__":{"polluted":true},');
+    await runtime.importConversations(backupFile(text));
+    assert.ok(cleaned, 'the read data goes through sanitizeLoadedSnapshot');
+    assert.equal(({}).polluted, undefined);
+    assert.equal(Object.getPrototypeOf(cleaned), vm.runInContext('Object.getPrototypeOf({})', runtime), 'a plain object of the page');
+    assert.match(runtime.alerts[0], /^restore_done/);
+}
+{
+    // A file that is not a full backup keeps the text path.
+    const state = localState();
+    const runtime = makeRuntime({ state });
+    let readAsText = 0;
+    runtime.FileReader = class { readAsText(file) { readAsText++; file.text().then((text) => this.onload({ target: { result: text } })); } };
+    runtime.shouldRejectOversizedConversationImport = () => Promise.resolve(false);
+    runtime.looksLikeSillyTavernJsonl = () => false;
+    runtime.sanitizeLoadedSnapshot = () => {};
+    await runtime.importConversations(backupFile(JSON.stringify({ type: 'opentavern-export', conversations: [{ id: 'c7', messages: [] }] })));
+    assert.equal(readAsText, 1);
+    assert.ok(state.conversations.c7);
 }
 
 // ------------------------------------------------------------------ overlapping imports run one after another (audit P2)
@@ -950,6 +1051,8 @@ function jsonlRuntime(options) {
 // ------------------------------------------------------------------ the preset library entry accepts large full backups
 const presetFileSource = extractFunction('importPresetLibraryFile');
 assert.match(presetFileSource, /shouldRejectOversizedConversationImport\(file\)/, 'full backups over the plain JSON limit reach the preset import');
+assert.match(presetFileSource, /isFullBackupImportFile\(file\)[\s\S]*readFullBackupForImport\(file\)[\s\S]*shouldRejectOversizedConversationImport/,
+    'and are read entity by entity, before the plain JSON limit applies');
 assert.doesNotMatch(presetFileSource, /!file \|\| rejectOversizedImportFile\(file\)/);
 assert.match(extractFunction('importPresetLibraryData'), /commitPresetDraft\(\)/);
 
