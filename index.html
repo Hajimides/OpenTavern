@@ -18982,19 +18982,31 @@ function buildRegexScriptExport(script) {
     return normalizeRegexScriptFields(script);
 }
 
-// Merges global scripts from a backup into this device. Local entries win; entries whose id is
-// already here are skipped.
+function regexScriptContentKey(script) {
+    var copy = Object.assign({}, script);
+    delete copy.id;
+    return JSON.stringify(copy);
+}
+
+// Merges global scripts from a backup into this device. Local entries win. A backup entry is
+// skipped when its id is already here, or, without an id, when the same script is already here,
+// so restoring the same backup twice adds nothing.
 function mergeGlobalRegexScripts(localList, backupList) {
     var list = (Array.isArray(localList) ? localList : []).slice();
-    var seen = Object.create(null);
+    var seenIds = Object.create(null);
+    var seenContent = Object.create(null);
+    function remember(script) {
+        if (regexScriptHasId(script)) seenIds[String(script.id)] = true;
+        seenContent[regexScriptContentKey(script)] = true;
+    }
     list.forEach(function(script) {
-        if (regexScriptHasId(script)) seen[String(script.id)] = true;
+        if (isPlainObject(script)) remember(script);
     });
     var added = 0;
     (Array.isArray(backupList) ? backupList : []).forEach(function(script) {
         if (!isPlainObject(script)) return;
-        if (regexScriptHasId(script) && seen[String(script.id)]) return;
-        if (regexScriptHasId(script)) seen[String(script.id)] = true;
+        if (regexScriptHasId(script) ? seenIds[String(script.id)] : seenContent[regexScriptContentKey(script)]) return;
+        remember(script);
         list.push(script);
         added += 1;
     });
@@ -34950,7 +34962,7 @@ function planFullBackupRestore(data) {
         conversations: [], existingConversations: 0, invalidConversations: 0,
         characters: [], existingCharacters: 0,
         worldBooks: [], existingWorldBooks: 0, worldBookOrder: [],
-        settings: null, hasPresetLibrary: false, hasApiKeys: false, globalRegexNew: 0
+        settings: null, hasPresetLibrary: false, hasApiKeys: false, globalRegexNew: 0, globalRegexWasOn: false
     };
     var seen = {};
     backupConversationList(data).forEach(function(conv) {
@@ -35015,6 +35027,7 @@ function planFullBackupRestore(data) {
         plan.hasPresetLibrary = !!(data.settings.sillyTavernPresetLibrary || data.settings.sillyTavernPreset);
         plan.hasApiKeys = settingsHaveApiKeys(data.settings);
         plan.globalRegexNew = mergeGlobalRegexScripts(state.settings && state.settings.regexScripts, data.settings.regexScripts).added;
+        plan.globalRegexWasOn = !!(state.settings && state.settings.regexScriptsEnabled === true);
     }
     plan.hasContent = plan.conversations.length + plan.existingConversations +
         plan.characters.length + plan.existingCharacters +
@@ -35193,7 +35206,7 @@ function fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred
             lines.push(t(presetsImported ? 'restore_line_presets_imported' : 'restore_line_presets_skipped'));
         }
         if (choices.settings && plan.globalRegexNew) {
-            lines.push(t(choices.globalRegex ? 'restore_line_global_regex_on' : 'restore_line_global_regex_off')
+            lines.push(t(plan.globalRegexWasOn || choices.globalRegex ? 'restore_line_global_regex_on' : 'restore_line_global_regex_off')
                 .replace('{added}', String(plan.globalRegexNew)));
         }
     }
@@ -35201,8 +35214,9 @@ function fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred
     return lines.join('\n');
 }
 
-// Keeps this device's global regex list and adds the backup's scripts it does not have. The
-// switch follows the user's answer only when something was added.
+// Keeps this device's global regex list and switch, and adds the backup's scripts it does not
+// have. The switch only changes when it was off and the user agreed to turn it on: cancelling
+// never turns off scripts that were already running here.
 function restoreGlobalRegexSettings(next, local, backupSettings, acceptNew) {
     ['regexScripts', 'regexScriptsEnabled', 'regexScriptsPrompted'].forEach(function(key) {
         if (Object.prototype.hasOwnProperty.call(local, key)) next[key] = local[key];
@@ -35211,6 +35225,7 @@ function restoreGlobalRegexSettings(next, local, backupSettings, acceptNew) {
     var merged = mergeGlobalRegexScripts(local.regexScripts, backupSettings && backupSettings.regexScripts);
     if (!merged.added) return;
     next.regexScripts = merged.list;
+    if (local.regexScriptsEnabled === true) return;
     next.regexScriptsEnabled = acceptNew === true;
     next.regexScriptsPrompted = true;
 }
@@ -35226,8 +35241,12 @@ async function restoreFullBackup(data) {
     var choices = { settings: false, apiKeys: false };
     if (plan.settings) choices.settings = await showGlassConfirm(t('restore_settings_confirm')) === true;
     if (choices.settings && plan.hasApiKeys) choices.apiKeys = await showGlassConfirm(t('restore_api_keys_confirm'), { danger: true }) === true;
-    // Global regex from a backup is asked about like presets are; the backup's switch never applies.
-    if (choices.settings && plan.globalRegexNew) choices.globalRegex = await showGlassConfirm(t('restore_global_regex_confirm')) === true;
+    // New global regex from a backup is asked about like presets are, unless this device already
+    // has global regex on (then it runs, as a panel import into an enabled list does). The
+    // backup's own switch never applies.
+    if (choices.settings && plan.globalRegexNew && !plan.globalRegexWasOn) {
+        choices.globalRegex = await showGlassConfirm(t('restore_global_regex_confirm')) === true;
+    }
     if (plan.changesData || choices.settings) {
         var saved = await commitImportChanges(function(changes) {
             applyFullBackupRestore(plan, choices, changes);
@@ -37245,7 +37264,8 @@ async function closeRegexManager() {
     regexManagerState.dirty = false;
     dom.regexManagerModal.classList.add('hidden');
     dom.regexManagerModal.classList.remove('regex-mobile-editing');
-    syncCharacterEditorRegexControls();
+    // The character editor's checkboxes were refreshed when the panel wrote the character; a panel
+    // that only looked must leave unsaved edits in the editor alone.
     updateRegexManagerOpenSummary();
 }
 

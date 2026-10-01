@@ -28,7 +28,7 @@ const FUNCTIONS = [
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
     'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'askToReloadAfterRestore', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
-    'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
+    'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'regexScriptContentKey', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
 function templateT(key) {
@@ -917,6 +917,28 @@ function jsonlRuntime(options) {
     assert.equal(state.settings.regexScripts.length, 2);
     assert.equal(state.settings.regexScriptsEnabled, false);
     assert.equal(state.settings.regexScriptsPrompted, false);
+
+    // Already on here: no question, new scripts are added and everything stays on.
+    state = localRegex(localState());
+    state.settings.regexScriptsEnabled = true;
+    state.settings.regexScriptsPrompted = true;
+    runtime = makeRuntime({ state, confirms: [true, false] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm'], 'nothing to ask when global regex is already on');
+    assert.equal(state.settings.regexScripts.length, 2);
+    assert.equal(state.settings.regexScriptsEnabled, true, 'restoring never turns off scripts that were running here');
+    assert.ok(runtime.reloadQuestions.some((text) => text.includes('restore_line_global_regex_on')));
+
+    // Scripts without an id: the same backup restored twice adds them once and asks once.
+    const noIdBackup = () => backup({ settings: Object.assign(backup().settings, { regexScripts: [{ scriptName: 'hand written', findRegex: 'c' }] }) });
+    state = localRegex(localState());
+    runtime = makeRuntime({ state, confirms: [true, false, false] });
+    await runtime.restoreFullBackup(noIdBackup());
+    assert.equal(state.settings.regexScripts.length, 2);
+    runtime = makeRuntime({ state, confirms: [true, false] });
+    await runtime.restoreFullBackup(noIdBackup());
+    assert.equal(state.settings.regexScripts.length, 2, 'an id-less script is not added again');
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm'], 'and is not asked about again');
 
     // Settings not restored: global regex untouched.
     state = localRegex(localState());

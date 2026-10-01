@@ -281,6 +281,15 @@ try {
         await page.locator('#regexManagerModal:not(.hidden)').waitFor({ timeout: 8000 });
         assert.deepEqual(await rowNames(page), ['Hello to hey']);
         await closePanel(page, mobile);
+
+        // ---- a panel that only looked leaves unsaved checkbox edits in the editor alone
+        await page.locator('#charEditRegexEnabled').scrollIntoViewIfNeeded();
+        await tap(page, '#charEditRegexEnabled', mobile);
+        assert.equal(await page.locator('#charEditRegexEnabled').isChecked(), false);
+        await tap(page, '#charEditRegexManageBtn', mobile);
+        await page.locator('#regexManagerModal:not(.hidden)').waitFor({ timeout: 8000 });
+        await closePanel(page, mobile);
+        assert.equal(await page.locator('#charEditRegexEnabled').isChecked(), false, `${label}: closing an unchanged panel keeps the unsaved unchecked box`);
         await tap(page, '#charEditorCancelBtn', mobile);
         await page.locator('#charEditorModal.hidden').waitFor({ state: 'attached', timeout: 8000 });
         assert.match(await messageText(page), /hey (DOG|WOLF)/, `${label}: global then character scripts both apply`);

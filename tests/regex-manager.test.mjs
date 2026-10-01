@@ -36,7 +36,7 @@ const FUNCTIONS = [
     'ensureRegexSettings', 'globalRegexScriptsActive', 'mergeRegexScriptFlags', 'normalizeRegexScriptFields',
     'regexScriptHasFind', 'regexScriptIsLegacyDisplayOnly', 'setRegexScriptDisabled', 'makeRegexScriptId',
     'regexScriptHasId', 'ensureRegexScriptIds', 'parseRegexScriptsForImport', 'buildRegexScriptExport',
-    'mergeGlobalRegexScripts', 'getSillyTavernRegexScriptList', 'classifySillyTavernJson',
+    'regexScriptContentKey', 'mergeGlobalRegexScripts', 'getSillyTavernRegexScriptList', 'classifySillyTavernJson',
     'presetHasEnabledRegexScripts', 'contentNeedsStructuralHtml',
     'getCharacterRegistryKey', 'copyMissingCharacterArt', 'conversationCharacterFromRegistry', 'upsertCharacterInLibrary',
     'writeConversationCharacter',
@@ -353,6 +353,10 @@ const script = (name, find, replace, extra = {}) => Object.assign({ id: name, sc
     assert.equal(merged.added, 2, 'entries already here by id are skipped');
     assert.equal(merged.list[0].replaceString, 'y', 'local entries win');
     assert.equal(runtime.mergeGlobalRegexScripts(undefined, undefined).added, 0);
+    const noId = { scriptName: 'hand written', findRegex: 'z' };
+    const first = runtime.mergeGlobalRegexScripts([], [noId]);
+    assert.equal(runtime.mergeGlobalRegexScripts(first.list, [clone(noId)]).added, 0, 'an id-less script already here is not added twice');
+    assert.equal(runtime.mergeGlobalRegexScripts([], [noId, clone(noId)]).added, 1);
 }
 
 console.log('regex-manager: all assertions passed');
