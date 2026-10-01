@@ -48,7 +48,7 @@ for (const name of [
     'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'commitPresetDraft',
     'isPlaceholderConversationTitle', 'isPlaceholderConversation',
     'countSubstantialSnapshotParts', 'snapshotHasSubstantialUserData',
-    'exportAllConversations', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
+    'exportAllConversations', 'waitForPaint', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
     'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'
 ]) vm.runInContext(extract(name), context);
 vm.runInContext('var pendingPresetDraft = null, presetLibraryMigrated = false;', context);

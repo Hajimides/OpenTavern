@@ -13,8 +13,22 @@ public class ExportProtocolTest {
     private static final long MAX = ExportProtocol.MAX_EXPORT_BYTES;
 
     @Test
-    public void maxExportBytesStaysAt200MiB() {
-        assertEquals(200L * 1024L * 1024L, MAX);
+    public void maxExportBytesIs512MiB() {
+        assertEquals(512L * 1024L * 1024L, MAX);
+    }
+
+    @Test
+    public void checkAppendStopsExactlyAtTheCap() {
+        assertNull(ExportProtocol.checkAppend(MAX - 1, 1, MAX));
+        assertEquals(ExportProtocol.TOO_LARGE, ExportProtocol.checkAppend(MAX, 1, MAX + 1));
+        assertEquals(ExportProtocol.TOO_LARGE, ExportProtocol.checkAppend(0, MAX + 1, MAX + 1));
+    }
+
+    @Test
+    public void backupsOverTheOld200MiBCapFit() {
+        long reported = 343360758L; // the backup in the original report
+        assertNull(ExportProtocol.checkAppend(0, reported, reported));
+        assertNull(ExportProtocol.checkAppend(0, 200L * 1024L * 1024L + 1, 200L * 1024L * 1024L + 1));
     }
 
     @Test
@@ -70,6 +84,8 @@ public class ExportProtocolTest {
                 new ExportProtocol.SourceReadException(new IOException("read failed"))));
         assertFalse(ExportProtocol.canRetryDownloadTarget(
                 new IOException("write failed: ENOSPC (No space left on device)")));
+        // Another path or MIME type is on the same volume.
+        assertFalse(ExportProtocol.canRetryDownloadTarget(new ExportProtocol.TargetSpaceException(10, 20)));
     }
 
     @Test
@@ -92,6 +108,22 @@ public class ExportProtocolTest {
         assertTrue(ExportProtocol.hasRoomForTemp(100 + margin, 100));
         assertFalse(ExportProtocol.hasRoomForTemp(100 + margin - 1, 100));
         assertFalse(ExportProtocol.hasRoomForTemp(0, 0));
+    }
+
+    @Test
+    public void theTargetNeedsExactlyItsSize() {
+        assertTrue(ExportProtocol.hasRoomForTarget(100, 100));
+        assertTrue(ExportProtocol.hasRoomForTarget(101, 100));
+        assertFalse(ExportProtocol.hasRoomForTarget(99, 100));
+    }
+
+    @Test
+    public void aTargetShownTooSmallCountsAsNoSpace() {
+        ExportProtocol.TargetSpaceException e = new ExportProtocol.TargetSpaceException(99, 100);
+        assertTrue(ExportProtocol.isNoSpace(e));
+        assertTrue(ExportProtocol.isNoSpace(new IOException("wrapper", e)));
+        assertEquals(99, e.availableBytes);
+        assertEquals(100, e.requiredBytes);
     }
 
     @Test

@@ -609,16 +609,19 @@ const exportAllRuntime = {
     normalizeConversation() {},
     syncActiveResponseVersion() {},
     alertExportPrepareError(error) { exportAllRuntime.prepareErrors.push(error); },
-    setExportAllBusy() { exportAllRuntime.busyCalls++; },
+    setExportAllBusy(busy, label) { exportAllRuntime.busyCalls++; exportAllRuntime.busyLabels.push(busy ? label : false); },
     downloadBlobFile(blob) { exportAllRuntime.downloads++; exportAllRuntime.lastBlob = blob; return exportAllRuntime.nextDownload(); },
     recordBackupMade() { exportAllRuntime.backups++; },
     prepareErrors: [],
     busyCalls: 0,
+    busyLabels: [],
+    setTimeout,
+    clearTimeout,
     downloads: 0,
     backups: 0
 };
 vm.createContext(exportAllRuntime);
-vm.runInContext(['exportAllConversations', 'exportCountsAsBackup', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
+vm.runInContext(['exportAllConversations', 'waitForPaint', 'exportCountsAsBackup', 'settingsHaveApiKeys', 'backupSettings', 'backupJsonReplacer',
     'buildFullBackupBlob', 'isDerivedPersistenceKey', 'isUnsafePersistenceKey'].map(extractFunction).join('\n'), exportAllRuntime);
 
 exportAllRuntime.getSafeSettingsForPersist = () => { throw new RangeError('Invalid string length'); };
@@ -626,7 +629,8 @@ await exportAllRuntime.exportAllConversations(); // resolves after the (page) co
 assert.equal(exportAllRuntime.prepareErrors.length, 1);
 assert.equal(exportAllRuntime.prepareErrors[0].name, 'RangeError');
 assert.equal(exportAllRuntime.downloads, 0);
-assert.equal(exportAllRuntime.busyCalls, 0);
+// "Preparing" is shown before the backup is built, and cleared when building fails.
+assert.deepEqual(exportAllRuntime.busyLabels, ['export_preparing', false]);
 assert.equal(exportAllRuntime.backups, 0);
 
 exportAllRuntime.getSafeSettingsForPersist = () => ({});
@@ -636,13 +640,34 @@ assert.equal(exportAllRuntime.downloads, 1);
 assert.equal(exportAllRuntime.backups, 0, 'an unconfirmed save must not be recorded as a backup');
 
 exportAllRuntime.nextDownload = () => Promise.resolve({ success: true });
+exportAllRuntime.busyLabels = [];
 await exportAllRuntime.exportAllConversations();
 assert.equal(exportAllRuntime.backups, 1);
+assert.deepEqual(exportAllRuntime.busyLabels, ['export_preparing', 'export_android_working', false]);
 
 // Saved in full but not read back: reported as saved, not recorded as a backup.
 exportAllRuntime.nextDownload = () => Promise.resolve({ success: true, where: 'saf', verified: false });
 await exportAllRuntime.exportAllConversations();
 assert.equal(exportAllRuntime.backups, 1, 'an unverified save is not recorded as a backup');
+
+// waitForPaint: after the next animation frame, or after a timer when frames never come (hidden page).
+{
+    const frames = [];
+    const paint = vm.createContext({ setTimeout, clearTimeout, Promise, requestAnimationFrame(fn) { frames.push(fn); } });
+    vm.runInContext(extractFunction('waitForPaint'), paint);
+    let resolved = false;
+    const started = Date.now();
+    const waiting = paint.waitForPaint().then(() => { resolved = true; });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(resolved, false, 'waits for the frame');
+    frames.shift()();
+    await waiting;
+    assert.ok(Date.now() - started < 90, 'the frame ends the wait before the timer');
+
+    const hidden = Date.now();
+    await paint.waitForPaint();
+    assert.ok(Date.now() - hidden >= 90, 'a page without frames waits for the timer');
+}
 
 // ---------------------------------------------------------------- full backup: API keys and streaming
 {
@@ -760,7 +785,7 @@ assert.doesNotMatch(bootstrapSource, /5 \* 60 \* 1000/);
 
 // ---------------------------------------------------------------- native source guards
 // Runtime behaviour of these is covered by ExportProtocolTest (JVM) and emulator runs.
-assert.match(protocolSource, /MAX_EXPORT_BYTES = 200L \* 1024L \* 1024L/);
+assert.match(protocolSource, /MAX_EXPORT_BYTES = 512L \* 1024L \* 1024L/);
 assert.doesNotMatch(nativeBridgeSource, /long MAX_EXPORT_BYTES/, 'the limit has a single native definition');
 
 function javaMethod(source, signature) {

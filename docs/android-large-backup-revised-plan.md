@@ -1,6 +1,6 @@
 # Android 大体积完整备份：修订计划
 
-日期：2026-10-01。状态：第一步的代码与测试已在分支 `feat/full-backup-low-peak-restore` 实现（记录见第 3.6 节），真机测量尚未进行；第二、三步未实施。
+日期：2026-10-01。状态：第一步的代码与测试已在分支 `feat/full-backup-low-peak-restore` 实现（记录见第 3.6 节）；第二步已在分支 `feat/android-raise-export-cap` 按候选值 512 MiB 实现（记录见第 4.4 节）。真机测量尚未进行，第二步在测量确认上限前不发布；第三步未实施。
 
 本文件取代《Android 200 MiB 导出限制：原因分析与完整修改计划》（下称“原计划”）中的实施顺序与格式选择，依据是对原计划的审计结论。仓库中同目录的 `android-large-backup-export-import-plan.md` 是更早的第 1～3 阶段记录，测试文件仍引用它，本计划不修改该文件。
 
@@ -154,6 +154,40 @@
 - 新 APK 必须与旧版签名相同，**覆盖安装**才会保留 WebView 中的 IndexedDB 数据。发布说明要明确写出“不要先卸载”。
 - 发布说明注明经过测试的最大备份大小、Android 和 WebView 版本，不宣称“无限制”。
 - 打包后核对 APK 内的 `index.html` 与原生常量版本一致（`mobile/scripts/sync-www.mjs` 的产物）。
+
+### 4.4 实施记录（2026-10-02）
+
+分支 `feat/android-raise-export-cap`，基于 `feat/full-backup-low-peak-restore`。
+
+- **原生**
+  - `ExportProtocol.MAX_EXPORT_BYTES` 改为 512 MiB，仍然只在这一处定义；`getExportCapabilities()`、`beginExport()`、`checkAppend()` 随之一致。
+  - 新增 `hasRoomForTarget()`（不加余量）和 `TargetSpaceException`；`isNoSpace()` 把它算作空间不足；`canRetryDownloadTarget()` 因此不会换路径或 MIME 重试。
+  - `saveToPublicDownloads()` 在插入 Downloads 条目之前，用 `getExternalFilesDir(null)` 所在卷（与 Downloads 同为主共享卷，查询无需权限）的可用空间做检查。读数为 0 或查询失败时视为未知，照旧写入，由 ENOSPC 处理。空间确实不足时报告 `EXPORT_NO_SPACE`（`stage: save`，`evidence: precheck`，附所需与可用字节数），并照旧让用户选择其他位置。
+  - SAF 目标不变。临时文件的清理沿用现有逻辑，未改动。
+- **前端**
+  - `NATIVE_EXPORT_LEGACY_MAX_BYTES` 保持 200 MiB。
+  - `exportAllConversations()` 在确认之后、构建 Blob 之前先显示“正在准备备份…”，并通过新增的 `waitForPaint()` 等界面绘制一帧（页面在后台时最多等 100 ms）。构建失败时恢复按钮状态。
+  - 超限提示改为：建议先分别导出对话、角色卡、世界书和预设作为临时保全，说明它们不等于完整备份，并提醒不要删除数据或卸载应用；不再建议删除内容。三种语言同步修改。
+- **测试**
+  - `ExportProtocolTest`：上限改为 512 MiB；新增上限 −1／＝／+1 边界、原报告 343,360,758 字节与 200 MiB + 1 可通过、目标空间判断，以及预检异常属于空间不足且不重试。
+  - `tests/android-export-protocol.test.mjs`：源码断言改为 512L；“导出全部”的按钮状态顺序；`waitForPaint()` 在有帧和无帧时的行为。
+  - `tests/android-export-download.test.mjs`：忙碌提示在 `waitForPaint()` 与构建之前设置。
+  - `tests/multi-preset-library.test.mjs`：抽取列表加入 `waitForPaint`。
+- **文档**：`docs/android-webview-l2-l3-risk.md` 中的单文件上限改为 512 MiB。
+
+本机验证：
+
+| 项目 | 结果 |
+| --- | --- |
+| `npm run test:core` | 63/63 通过 |
+| `npm run test:browser` | 48/48 通过 |
+| `npm run build:check` | 通过 |
+| `ExportProtocolTest`（JDK 17 直接编译运行） | 16/16 通过 |
+| `OtAndroidBridge` 等原生类对 `android-35` 的 `android.jar` 编译 | 通过 |
+
+本机只有 JDK 17 和 25，而 Gradle 8.11 与 Capacitor 需要 JDK 21，所以 `./gradlew testDebugUnitTest` 无法在本机运行；CI 的 `assembleDebug` 会完成完整编译。版本号与 `mobile/www` 未修改。
+
+**发布前仍需完成**：3.4 节的真机测量，用测得的“可恢复上限”确认或下调 512 MiB；4.3 节的覆盖安装验证与发布说明；第 8 节中标为第二步的真机场景。
 
 ## 5. 第三步：按实体切分的分卷（有条件）
 
