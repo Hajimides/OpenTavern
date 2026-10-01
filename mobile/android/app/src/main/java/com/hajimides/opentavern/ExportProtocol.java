@@ -14,7 +14,11 @@ final class ExportProtocol {
     // followed through getExportStatus.
     static final int PROTOCOL_VERSION = 3;
     static final int ERROR_PROTOCOL_VERSION = 1;
-    static final long MAX_EXPORT_BYTES = 200L * 1024L * 1024L; // 200 MiB safety cap
+    // The largest single export file. The transfer is chunked and written to disk, so this bounds
+    // disk use (temporary file plus target), not memory. 512 MiB is the candidate from
+    // docs/android-large-backup-revised-plan.md §4.1; the released value follows the device
+    // measurements of §3.4. Front ends that cannot read the capabilities keep 200 MiB.
+    static final long MAX_EXPORT_BYTES = 512L * 1024L * 1024L;
     // ~240 KiB raw becomes ~320 KiB base64 per bridge message.
     static final int CHUNK_BYTES = 240 * 1024;
     // Room kept free beyond the temporary file itself when checking the export volume.
@@ -57,6 +61,18 @@ final class ExportProtocol {
     static final class JournalWriteException extends IOException {
         JournalWriteException() {
             super("Export journal write failed");
+        }
+    }
+
+    /** The save target's volume was shown to be too small before anything was written to it. */
+    static final class TargetSpaceException extends IOException {
+        final long availableBytes;
+        final long requiredBytes;
+
+        TargetSpaceException(long availableBytes, long requiredBytes) {
+            super("Export target has " + availableBytes + " of " + requiredBytes + " bytes free");
+            this.availableBytes = availableBytes;
+            this.requiredBytes = requiredBytes;
         }
     }
 
@@ -125,12 +141,24 @@ final class ExportProtocol {
     }
 
     /**
-     * True only when the failure carries evidence of a full volume (ENOSPC/EDQUOT).
+     * The target volume must hold the file itself. No margin: this check only stops a copy that
+     * is certain to fail, and a write that runs out of space is still reported as such.
+     */
+    static boolean hasRoomForTarget(long usableBytes, long expectedBytes) {
+        return usableBytes >= expectedBytes;
+    }
+
+    /**
+     * True only when the failure carries evidence of a full volume (ENOSPC/EDQUOT), or the
+     * target was shown to be too small before writing.
      * Other I/O errors must not be reported to the user as "out of space".
      */
     static boolean isNoSpace(Throwable error) {
         Throwable current = error;
         for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current instanceof TargetSpaceException) {
+                return true;
+            }
             String message = current.getMessage();
             if (message != null && (message.contains("ENOSPC")
                     || message.contains("EDQUOT")

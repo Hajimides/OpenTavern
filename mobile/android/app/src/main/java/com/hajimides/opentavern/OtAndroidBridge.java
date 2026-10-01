@@ -52,6 +52,7 @@ import java.util.concurrent.Executors;
 import com.hajimides.opentavern.ExportProtocol.CancelledException;
 import com.hajimides.opentavern.ExportProtocol.JournalWriteException;
 import com.hajimides.opentavern.ExportProtocol.SourceReadException;
+import com.hajimides.opentavern.ExportProtocol.TargetSpaceException;
 import com.hajimides.opentavern.ExportProtocol.TargetWriteException;
 import com.hajimides.opentavern.ExportRecovery.TargetState;
 import com.hajimides.opentavern.ExportSession.Outcome;
@@ -545,6 +546,14 @@ public final class OtAndroidBridge {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return null;
         }
+        // A copy into a volume that cannot hold the file would only fail partway through; a volume
+        // shown to be too small goes straight to the choice of another location.
+        long usable = sharedStorageUsableSpace();
+        if (usable >= 0 && !ExportProtocol.hasRoomForTarget(usable, session.expected)) {
+            Log.w(TAG, "export stage=save id=" + session.id + " target=downloads low space expected="
+                    + session.expected + " usable=" + usable);
+            throw new TargetSpaceException(usable, session.expected);
+        }
         String displayName = uniqueExportFilename(session.filename);
         String[] paths = new String[] {
                 Environment.DIRECTORY_DOWNLOADS + "/OpenTavern",
@@ -586,6 +595,21 @@ public final class OtAndroidBridge {
             }
         }
         throw last != null ? last : new IOException("MediaStore save failed");
+    }
+
+    /**
+     * Free space on the primary shared volume, which holds Downloads, or -1 when unknown. The
+     * app's external files directory sits on that volume and needs no permission to query.
+     * A reading of 0 is treated as unknown: File reports 0 for any error as well.
+     */
+    private long sharedStorageUsableSpace() {
+        try {
+            File dir = app.getExternalFilesDir(null);
+            long usable = dir == null ? 0 : dir.getUsableSpace();
+            return usable > 0 ? usable : -1;
+        } catch (RuntimeException e) {
+            return -1;
+        }
     }
 
     /** Copies into a pending Downloads entry and publishes it; the publish is the commit point. */
@@ -1188,6 +1212,11 @@ public final class OtAndroidBridge {
         }
         if (e instanceof JournalWriteException) {
             return Outcome.of(ExportProtocol.SAVE_FAILED, "stage", "save", "target", target, "reason", "journal");
+        }
+        if (e instanceof TargetSpaceException) {
+            TargetSpaceException space = (TargetSpaceException) e;
+            return Outcome.of(ExportProtocol.NO_SPACE, "stage", "save", "target", target, "evidence", "precheck",
+                    "requiredBytes", space.requiredBytes, "availableBytes", space.availableBytes);
         }
         return Outcome.of(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.SAVE_FAILED,
                 "stage", "save", "target", target);

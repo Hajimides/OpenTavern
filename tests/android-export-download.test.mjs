@@ -52,6 +52,10 @@ assert.match(androidBranch, /formatAndroidExportError/);
 assert.match(downloadBlobSource, /showAndroidExportSuccess/);
 
 assert.match(exportAllSource, /setExportAllBusy\(true/);
+// The busy label is set, and painted, before the synchronous build of the backup.
+assert.ok(exportAllSource.indexOf("setExportAllBusy(true, t('export_preparing')") >= 0);
+assert.ok(exportAllSource.indexOf("setExportAllBusy(true, t('export_preparing')") < exportAllSource.indexOf('waitForPaint().then('));
+assert.ok(exportAllSource.indexOf('waitForPaint().then(') < exportAllSource.indexOf('buildFullBackupBlob(exportData)'));
 assert.match(exportAllSource, /\.then\(\s*function\s*\(\s*(?:result\s*)?\)\s*\{[\s\S]*recordBackupMade/);
 assert.doesNotMatch(
     exportAllSource.replace(/\.then\(\s*function\s*\(\s*(?:result\s*)?\)\s*\{[\s\S]*recordBackupMade[\s\S]*\}\s*\)/, ''),

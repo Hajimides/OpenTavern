@@ -51,7 +51,7 @@ APK 的「CORS 已解决」对**用户调 API**是优势，对 **L3 卡脚本**�
 - 移除部分 Capacitor 遗留 `JavascriptInterface`；  
 - 在支持 `WEB_MESSAGE_LISTENER` 时，用 **origin 限定** 的 `OpenTavernNativeTransport`（仅 `https://localhost`）；  
 - 处理时要求 **`isMainFrame` + 信任 origin**；  
-- 能力集中在 **导出/分享文件**（cache → Downloads/分享，最大约 200MiB）。
+- 能力集中在 **导出/分享文件**（cache → Downloads/分享，单文件最大 512 MiB，见 `ExportProtocol.MAX_EXPORT_BYTES`）。
 
 含义：
 
