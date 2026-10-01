@@ -356,6 +356,12 @@ body.has-custom-background #backgroundImportBtn {
 ::-webkit-scrollbar-thumb:hover { background:rgba(255,255,255,0.12); }
 
 #sidebarContent { display: contents; }
+/* Only the conversation list scrolls. On short viewports (landscape phones) the cards above it would
+   leave the list no height, so there the cards and list scroll together instead. */
+@media (max-height: 560px) {
+    #sidebarContent { display: block; flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    #sidebarContent #convList { overflow: visible; }
+}
 .conv-item { transition: all 0.22s cubic-bezier(0.4,0,0.2,1); border-left: 2px solid transparent; }
 .conv-item.active { border-left-color: var(--accent); background: rgba(245,158,11,0.06); }
 .conv-item:hover:not(.active) { background: rgba(255,255,255,0.03); }
@@ -1206,9 +1212,6 @@ body.low-power .stream-anim-unit {
         box-shadow: 8px 0 30px rgba(0,0,0,0.5);
     }
     #sidebar.open { transform: translateX(0); }
-    /* Scroll the card area and conversation list together on short phone viewports. */
-    #sidebarContent { display: block; flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-    #sidebarContent #convList { overflow: visible; }
 
     #sidebarBackdrop {
         position: fixed; inset: 0; z-index: 55;
@@ -5529,7 +5532,7 @@ select.text-\[11px\] { font-size: 12px !important; }
             <button id="sidebarCloseBtn" class="hamburger-close-btn w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-200 hover:bg-white/10 transition-all" aria-label="关闭菜单" data-i18n-aria-label="close_menu"><svg class="ot-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-x"/></svg></button>
         </div>
         <div id="sidebarContent">
-            <div class="px-3 py-3 space-y-2 border-b border-white/5">
+            <div class="flex-shrink-0 px-3 py-3 space-y-2 border-b border-white/5">
                 <button id="newChatBtn" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-zinc-300 glass hover:bg-white/10 active:bg-white/15 transition-all">
                     <span class="text-base">+</span> <span data-i18n="new_chat">New Chat</span>
                 </button>
@@ -5587,7 +5590,7 @@ select.text-\[11px\] { font-size: 12px !important; }
 
                 <!-- (Public library button removed; search and public cards now integrated in main homepage library with tabs) -->
             </div>
-            <div id="convList" class="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
+            <div id="convList" class="flex-1 min-h-0 overflow-y-auto py-2 px-2 space-y-0.5">
                 <p id="noConvHint" class="text-xs text-zinc-500 text-center py-8 px-2" data-i18n="no_conversations">No saved conversations yet.<br>Start a new chat to begin.</p>
             </div>
         </div>
@@ -5696,8 +5699,9 @@ select.text-\[11px\] { font-size: 12px !important; }
                 </button>
                 <div id="charAvatar" class="w-9 h-9 rounded-xl bg-white/5 flex items-center justify-center text-zinc-500 text-[10px] font-semibold uppercase flex-shrink-0"><svg class="ot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#ot-i-chat"/></svg></div>
                 <div class="min-w-0">
-                    <button type="button" id="chatTitle" class="chat-title-btn text-sm font-semibold text-zinc-200 truncate text-left max-w-full" data-i18n="new_chat_title" data-i18n-title="rename_conversation_aria">New Chat</button>
-                    <p id="chatSubtitle" class="text-[10px] text-zinc-500 truncate" data-i18n="no_character">No character loaded</p>
+                    <!-- Filled by renderTopBar(); no data-i18n here, or applyTranslations() would reset them to the empty-chat labels. -->
+                    <button type="button" id="chatTitle" class="chat-title-btn text-sm font-semibold text-zinc-200 truncate text-left max-w-full">New Chat</button>
+                    <p id="chatSubtitle" class="text-[10px] text-zinc-500 truncate">No character loaded</p>
                 </div>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0 topbar-actions">
@@ -17414,31 +17418,37 @@ function getActiveConv() {
 }
 
 // ==================== Translation DOM Updates ====================
-function applyTranslations() {
+// Translates the data-i18n* attributes under root (the whole document by default).
+function translateI18nAttributes(root) {
+    root = root || document;
     // data-i18n — text content
-    document.querySelectorAll('[data-i18n]').forEach(function(el) {
+    root.querySelectorAll('[data-i18n]').forEach(function(el) {
         var key = el.getAttribute('data-i18n');
         var trans = t(key);
         if (trans) el.textContent = trans;
     });
     // data-i18n-placeholder
-    document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
+    root.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
         var key = el.getAttribute('data-i18n-placeholder');
         var trans = t(key);
         if (trans) el.placeholder = trans;
     });
     // data-i18n-title
-    document.querySelectorAll('[data-i18n-title]').forEach(function(el) {
+    root.querySelectorAll('[data-i18n-title]').forEach(function(el) {
         var key = el.getAttribute('data-i18n-title');
         var trans = t(key);
         if (trans) el.title = trans;
     });
     // data-i18n-aria-label
-    document.querySelectorAll('[data-i18n-aria-label]').forEach(function(el) {
+    root.querySelectorAll('[data-i18n-aria-label]').forEach(function(el) {
         var key = el.getAttribute('data-i18n-aria-label');
         var trans = t(key);
         if (trans) el.setAttribute('aria-label', trans);
     });
+}
+
+function applyTranslations() {
+    translateI18nAttributes(document);
     // 连接状态 / 模型列表 meta 由 JS 维护，翻译后按当前状态重绘
     if (typeof refreshApiConnectStatusFromState === 'function') {
         try { refreshApiConnectStatusFromState(); } catch (_) {}
@@ -33536,7 +33546,9 @@ function renderSillyTavernPresetSettings() {
             else if (action === 'down' && !isNaN(index)) moveSillyTavernPrompt(index, 1);
         });
     });
-    applyTranslations();
+    // Only the rows just rendered carry data-i18n. This runs on every generation start/stop, and a
+    // document-wide applyTranslations() here would reset other JS-owned labels.
+    translateI18nAttributes(dom.stPresetList);
     renderPresetQuickMenu();
 }
 
@@ -36333,7 +36345,19 @@ function renderMessagesFullHistory(conv) {
 
 function renderTopBar() {
     var conv = getActiveConv();
-    if (!conv) return;
+    if (!conv) {
+        // The header has no data-i18n, so the empty state is written (and translated) here.
+        if (dom.chatTitle) {
+            dom.chatTitle.textContent = t('new_chat_title');
+            dom.chatTitle.title = t('new_chat_title');
+        }
+        if (dom.charAvatar) {
+            dom.charAvatar.innerHTML = otIcon('chat', 18);
+            dom.charAvatar.className = 'w-9 h-9 rounded-xl bg-white/5 flex items-center justify-center text-zinc-500 text-sm flex-shrink-0';
+        }
+        if (dom.chatSubtitle) dom.chatSubtitle.textContent = t('no_character');
+        return;
+    }
     updateFavoritesManagerButton();
     if (dom.chatTitle) {
         var fullTitle = conv.title || t('new_chat_title');
