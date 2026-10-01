@@ -28,7 +28,7 @@ const FUNCTIONS = [
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
     'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
     'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'askToReloadAfterRestore', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
-    'isUnsafePersistenceKey', 'assignOwnSafe', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
+    'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'regexScriptContentKey', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState'
 ];
 
 function templateT(key) {
@@ -59,7 +59,7 @@ function makeRuntime({ state, confirms = [], saved = true, presetImported = true
         reloadAnswer: true,
         showGlassConfirm(message) {
             // Restore questions (UI-12: page dialog instead of native confirm) keep their scripted answers.
-            if (message === 'restore_settings_confirm' || message === 'restore_api_keys_confirm') return Promise.resolve(runtime.confirm(message));
+            if (message === 'restore_settings_confirm' || message === 'restore_api_keys_confirm' || message === 'restore_global_regex_confirm') return Promise.resolve(runtime.confirm(message));
             runtime.reloadQuestions.push(String(message));
             return Promise.resolve(runtime.reloadAnswer);
         },
@@ -877,6 +877,74 @@ function jsonlRuntime(options) {
     assert.equal(runtime.persistCalls, 2);
     saves.pending[1](true);
     await Promise.all([chat, restore]);
+}
+
+// ------------------------------------------------------------------ global regex: merged, and its switch follows the answer
+{
+    const regexBackup = () => backup({ settings: Object.assign(backup().settings, {
+        regexScripts: [{ id: 'shared', scriptName: 'backup copy', findRegex: 'a' }, { id: 'new', scriptName: 'new', findRegex: 'b' }],
+        regexScriptsEnabled: true, regexScriptsPrompted: true
+    }) });
+    const localRegex = (state) => {
+        state.settings.regexScripts = [{ id: 'shared', scriptName: 'local copy', findRegex: 'a' }];
+        state.settings.regexScriptsEnabled = false;
+        state.settings.regexScriptsPrompted = false;
+        return state;
+    };
+
+    // Cancelled: the backup's own switch is not used.
+    let state = localRegex(localState());
+    let runtime = makeRuntime({ state, confirms: [true, false, false] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm', 'restore_global_regex_confirm']);
+    assert.deepEqual(state.settings.regexScripts.map((item) => item.scriptName), ['local copy', 'new'], 'local scripts win; new ones are added');
+    assert.equal(state.settings.regexScriptsEnabled, false, 'cancelling leaves global regex off even though the backup had it on');
+    assert.equal(state.settings.regexScriptsPrompted, true);
+    assert.ok(runtime.reloadQuestions.some((text) => text.includes('restore_line_global_regex_off')), 'the summary reports the added scripts');
+
+    // Accepted: turned on.
+    state = localRegex(localState());
+    runtime = makeRuntime({ state, confirms: [true, false, true] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.equal(state.settings.regexScriptsEnabled, true);
+
+    // Nothing new: no question, local list and switch unchanged.
+    state = localRegex(localState());
+    state.settings.regexScripts.push({ id: 'new', scriptName: 'local new', findRegex: 'b' });
+    runtime = makeRuntime({ state, confirms: [true, false] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm']);
+    assert.equal(state.settings.regexScripts.length, 2);
+    assert.equal(state.settings.regexScriptsEnabled, false);
+    assert.equal(state.settings.regexScriptsPrompted, false);
+
+    // Already on here: no question, new scripts are added and everything stays on.
+    state = localRegex(localState());
+    state.settings.regexScriptsEnabled = true;
+    state.settings.regexScriptsPrompted = true;
+    runtime = makeRuntime({ state, confirms: [true, false] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm'], 'nothing to ask when global regex is already on');
+    assert.equal(state.settings.regexScripts.length, 2);
+    assert.equal(state.settings.regexScriptsEnabled, true, 'restoring never turns off scripts that were running here');
+    assert.ok(runtime.reloadQuestions.some((text) => text.includes('restore_line_global_regex_on')));
+
+    // Scripts without an id: the same backup restored twice adds them once and asks once.
+    const noIdBackup = () => backup({ settings: Object.assign(backup().settings, { regexScripts: [{ scriptName: 'hand written', findRegex: 'c' }] }) });
+    state = localRegex(localState());
+    runtime = makeRuntime({ state, confirms: [true, false, false] });
+    await runtime.restoreFullBackup(noIdBackup());
+    assert.equal(state.settings.regexScripts.length, 2);
+    runtime = makeRuntime({ state, confirms: [true, false] });
+    await runtime.restoreFullBackup(noIdBackup());
+    assert.equal(state.settings.regexScripts.length, 2, 'an id-less script is not added again');
+    assert.deepEqual(runtime.confirmAsked, ['restore_settings_confirm', 'restore_api_keys_confirm'], 'and is not asked about again');
+
+    // Settings not restored: global regex untouched.
+    state = localRegex(localState());
+    runtime = makeRuntime({ state, confirms: [false] });
+    await runtime.restoreFullBackup(regexBackup());
+    assert.equal(state.settings.regexScripts.length, 1);
 }
 
 // ------------------------------------------------------------------ the preset library entry accepts large full backups
