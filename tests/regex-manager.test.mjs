@@ -123,6 +123,17 @@ const display = (runtime, text, character) => runtime.applyRegexScripts(text, ch
     { processingPhase: 'display', sourcePlacement: 'AI_OUTPUT' });
 const script = (name, find, replace, extra = {}) => Object.assign({ id: name, scriptName: name, findRegex: find, replaceString: replace, placement: [2] }, extra);
 
+// ------------------------------------------------------------------ $N for groups that did not match
+{
+    const runtime = makeRuntime();
+    const quoteScript = script('quote', '/^(\\S+)：(?:「(.*)」|“(.*)”)$/g', '[$1]$2$3');
+    const character = { name: 'C', extensions: { regex_scripts: [quoteScript] }, regexScriptsEnabled: true };
+    assert.equal(display(runtime, 'A：「hi」', character), '[A]hi', 'a group that did not match becomes empty, as in SillyTavern');
+    assert.equal(display(runtime, 'A：“yo”', character), '[A]yo');
+    character.extensions.regex_scripts = [script('range', '/x/g', '<$1|$9>')];
+    assert.equal(display(runtime, 'x', character), '<0|$9>', '$N past the group count keeps its old behavior');
+}
+
 // ------------------------------------------------------------------ import shapes, aliases, skipped
 {
     const runtime = makeRuntime();
