@@ -17934,21 +17934,32 @@ function linkCharacterExtraWorldBooksToConversation(conv, character) {
     });
 }
 
-function linkConversationCharacterWorldBooks(conv) {
+function linkConversationCharacterWorldBooks(conv, options) {
     if (!conv) return null;
+    var onError = options && typeof options.onError === 'function' ? options.onError : null;
+    // With onError, each book links independently so one malformed book cannot block the rest.
+    function attempt(link) {
+        if (!onError) return link();
+        try {
+            return link();
+        } catch (error) {
+            onError(error);
+            return null;
+        }
+    }
     var primary = null;
     if (conv.character) {
         var main = resolveCharacterForWorldBook(conv.character) || conv.character;
-        primary = linkConversationToCharacterWorldBook(conv, main, { materialize: true });
-        linkCharacterExtraWorldBooksToConversation(conv, conv.character);
+        primary = attempt(function() { return linkConversationToCharacterWorldBook(conv, main, { materialize: true }); });
+        attempt(function() { linkCharacterExtraWorldBooksToConversation(conv, conv.character); });
     }
     if (conv.group && Array.isArray(conv.group.members)) {
         conv.group.members.forEach(function(member) {
             if (member && member.character) {
                 var memberChar = resolveCharacterForWorldBook(member.character) || member.character;
-                var book = linkConversationToCharacterWorldBook(conv, memberChar, { materialize: true });
+                var book = attempt(function() { return linkConversationToCharacterWorldBook(conv, memberChar, { materialize: true }); });
                 if (!primary) primary = book;
-                linkCharacterExtraWorldBooksToConversation(conv, member.character);
+                attempt(function() { linkCharacterExtraWorldBooksToConversation(conv, member.character); });
             }
         });
     }
@@ -28508,13 +28519,13 @@ function createConversationWithCharacters(characters) {
 
     normalizeConversation(conv);
     var worldBookLinkFailed = false;
-    try {
-        linkConversationCharacterWorldBooks(conv);
-    } catch (error) {
-        // Embedded books are optional, as in attachImportedCharacterToChat. Keep the card and any successful links.
-        worldBookLinkFailed = true;
-        console.warn('Could not link character world books for the new conversation:', error);
-    }
+    // Embedded books are optional, as in attachImportedCharacterToChat. Keep the card and every book that links.
+    linkConversationCharacterWorldBooks(conv, {
+        onError: function(error) {
+            worldBookLinkFailed = true;
+            console.warn('Could not link character world books for the new conversation:', error);
+        }
+    });
     initializeMvuConversation(conv, false);
 
     state.conversations[conv.id] = conv;

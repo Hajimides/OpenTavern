@@ -281,6 +281,18 @@ try {
         await warning.waitFor({ state: 'visible' });
         assert.match(await warning.innerText(), /世界书未完整加载/);
 
+        const brokenFirstGroup = await page.evaluate(() => {
+            const h = __blankTest;
+            h.newConversation([h.state.characters.broken_book, { name: 'Later Book Member', first_mes: 'GREETING_LATER_MEMBER',
+                character_book: { name: 'Later Member Book', entries: [{ uid: 0, content: 'LATER_MEMBER_WORLD' }] } }]);
+            const c = h.getActiveConv();
+            return { greeting: c.messages[0].content,
+                books: c.worldBookIds.map(id => h.state.worldBooks[id].entries['0'].content) };
+        });
+        assert.equal(brokenFirstGroup.greeting, 'GREETING_BROKEN_BOOK');
+        assert.deepEqual(brokenFirstGroup.books, ['LATER_MEMBER_WORLD'], 'a malformed first member book does not block later members');
+        await warning.waitFor({ state: 'visible' });
+
         const repaired = await page.evaluate(() => {
             const h = __blankTest;
             const card = h.state.characters.broken_book;

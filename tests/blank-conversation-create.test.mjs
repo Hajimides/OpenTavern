@@ -197,10 +197,10 @@ for (const input of [b, [a, b]]) {
         context.currentView = 'library';
         const link = context.linkConversationCharacterWorldBooks;
         const error = vm.runInContext(`new ${kind}("Malformed embedded world book")`, context);
-        context.linkConversationCharacterWorldBooks = conv => {
+        context.linkConversationCharacterWorldBooks = (conv, options) => {
             assert.equal(Object.hasOwn(context.state.conversations, conv.id), false, 'the failure precedes conversation insertion');
             conv.worldBookIds.push('completed-book');
-            throw error;
+            options.onError(error);
         };
         assert.equal(context.createConversationFromUi(input, modal), true);
         const conv = context.getActiveConv();
@@ -221,6 +221,40 @@ for (const input of [b, [a, b]]) {
         context.newConversation(null);
         assert.equal(context.toasts.length, 1, 'the failure flag does not leak into the next blank chat');
     }
+}
+
+// With onError, one malformed book cannot stop other characters' or extra books from linking.
+{
+    const errors = [];
+    const linker = {
+        state: { worldBooks: {} },
+        resolveCharacterForWorldBook: () => null,
+        linkConversationToCharacterWorldBook(conv, character) {
+            if (character.broken) throw new TypeError('Malformed ' + character.name);
+            conv.worldBookIds.push('book-' + character.name);
+            return { id: 'book-' + character.name };
+        },
+        linkCharacterExtraWorldBooksToConversation(conv, character) { conv.worldBookIds.push('extra-' + character.name); }
+    };
+    vm.createContext(linker);
+    vm.runInContext(extract('linkConversationCharacterWorldBooks'), linker);
+    const broken = { name: 'Broken', broken: true };
+    const valid = { name: 'Valid' };
+
+    const group = { worldBookIds: [], character: null,
+        group: { members: [{ character: broken }, { character: valid }] } };
+    const primary = linker.linkConversationCharacterWorldBooks(group, { onError: error => errors.push(error.message) });
+    assert.deepEqual(group.worldBookIds, ['extra-Broken', 'book-Valid', 'extra-Valid'],
+        'members after a malformed book still link');
+    assert.equal(primary.id, 'book-Valid');
+    assert.deepEqual(errors, ['Malformed Broken']);
+
+    const single = { worldBookIds: [], character: broken, group: null };
+    assert.equal(linker.linkConversationCharacterWorldBooks(single, { onError: error => errors.push(error.message) }), null);
+    assert.deepEqual(single.worldBookIds, ['extra-Broken'], 'a malformed embedded book does not skip extra books');
+
+    assert.throws(() => linker.linkConversationCharacterWorldBooks({ worldBookIds: [], character: broken, group: null }),
+        /Malformed Broken/, 'callers without onError keep the throwing contract');
 }
 
 // An unrelated TypeError during input copying must not become a card-validation alert.
