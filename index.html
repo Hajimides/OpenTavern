@@ -7907,6 +7907,7 @@ var i18n = {
         quick_new_with_current: '与当前角色开启新对话',
         quick_new_blank: '开启空白对话',
         new_chat_create_failed: '无法创建新对话。请检查角色卡名称和数据，修复或重新导入后重试。',
+        new_chat_world_book_warning: '对话已创建，但角色世界书未完整加载。请检查世界书格式，修复或重新导入角色卡。',
         quick_return_library: '返回卡片库',
         quick_new_group: '创建新群聊（进入选择界面）',
 
@@ -9114,6 +9115,7 @@ var i18n = {
         quick_new_with_current: '與目前角色開啟新對話',
         quick_new_blank: '開啟空白對話',
         new_chat_create_failed: '無法建立新對話。請檢查角色卡名稱和資料，修復或重新匯入後再試。',
+        new_chat_world_book_warning: '對話已建立，但角色世界書未完整載入。請檢查世界書格式，修復或重新匯入角色卡。',
         quick_return_library: '返回卡片庫',
         quick_new_group: '建立新群聊（進入選擇介面）',
         new_chat_multi_select: '多選建立群組聊天',
@@ -10038,6 +10040,7 @@ var i18n = {
         quick_new_with_current: 'Start New Chat with Current Character',
         quick_new_blank: 'Start a Blank Chat',
         new_chat_create_failed: 'Could not create a new chat. Check the character card name and data, then repair or re-import the card and try again.',
+        new_chat_world_book_warning: 'Chat created, but character world books could not be fully loaded. Check the world book format, then repair or re-import the character card.',
         quick_return_library: 'Return to Card Library',
         quick_new_group: 'Create New Group Chat (enter selection)',
 
@@ -28504,7 +28507,14 @@ function createConversationWithCharacters(characters) {
     }
 
     normalizeConversation(conv);
-    linkConversationCharacterWorldBooks(conv);
+    var worldBookLinkFailed = false;
+    try {
+        linkConversationCharacterWorldBooks(conv);
+    } catch (error) {
+        // Embedded books are optional, as in attachImportedCharacterToChat. Keep the card and any successful links.
+        worldBookLinkFailed = true;
+        console.warn('Could not link character world books for the new conversation:', error);
+    }
     initializeMvuConversation(conv, false);
 
     state.conversations[conv.id] = conv;
@@ -28543,6 +28553,9 @@ function createConversationWithCharacters(characters) {
     }
 
     if (isMobile()) closeSidebar();
+    if (worldBookLinkFailed) {
+        showToast(t('new_chat_world_book_warning'), { type: 'warning', duration: 7000 });
+    }
 }
 
 // Phase 4: Show character picker when creating new chat

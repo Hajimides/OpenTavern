@@ -29,9 +29,10 @@ function setup(character = a) {
             settings: { activeUserPersonaId: 'persona', summaryEnabled: false }, isGenerating: false },
         currentView: 'chat', CONVERSATION_SCHEMA_VERSION: 2,
         dom: { messagesContainer: { innerHTML: 'OLD_DOM' } },
-        assignments: [], events: [], alerts: [], loggedErrors: [], saveCalls: 0, persistCalls: 0, mentionsCleared: 0,
+        assignments: [], events: [], alerts: [], toasts: [], loggedErrors: [], loggedWarnings: [], saveCalls: 0, persistCalls: 0, mentionsCleared: 0,
         newChatPickerCameFromQuick: true,
         alert: message => context.alerts.push(message),
+        showToast(message, options) { context.toasts.push({ message, options, activeId: context.state.activeConvId }); },
         makeId: () => 'new-' + (++nextId),
         t: key => ({ new_chat_title: 'New Chat', chat_with: 'With ' }[key] || key),
         saveCurrentConversation() { context.saveCalls++; },
@@ -52,7 +53,8 @@ function setup(character = a) {
         clearPendingGroupMention() { context.mentionsCleared++; },
         showGlassConfirm: async () => true, stopGeneration() {},
         conversationCharacterFromRegistry: clone,
-        console: { ...console, error: (...args) => context.loggedErrors.push(args) }, JSON, Date, Object, Array, Set
+        console: { ...console, error: (...args) => context.loggedErrors.push(args),
+            warn: (...args) => context.loggedWarnings.push(args) }, JSON, Date, Object, Array, Set
     };
     Object.defineProperty(context.state, 'activeConvId', {
         enumerable: true,
@@ -182,6 +184,43 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
     assert.equal(context.newChatPickerCameFromQuick, false);
     assert.equal(context.getActiveConv().character.name, 'A');
     assert.deepEqual(context.alerts, []);
+    assert.deepEqual(context.toasts, [], 'successful world-book linking does not show a warning');
+}
+
+// Optional world-book failures keep the new chat, its greeting, original card data, and completed links.
+for (const input of [b, [a, b]]) {
+    for (const kind of ['Error', 'TypeError']) {
+        const context = setup();
+        const original = clone(context.getActiveConv());
+        const inputBefore = clone(input);
+        const modal = makeModal();
+        context.currentView = 'library';
+        const link = context.linkConversationCharacterWorldBooks;
+        const error = vm.runInContext(`new ${kind}("Malformed embedded world book")`, context);
+        context.linkConversationCharacterWorldBooks = conv => {
+            assert.equal(Object.hasOwn(context.state.conversations, conv.id), false, 'the failure precedes conversation insertion');
+            conv.worldBookIds.push('completed-book');
+            throw error;
+        };
+        assert.equal(context.createConversationFromUi(input, modal), true);
+        const conv = context.getActiveConv();
+        assert.notEqual(conv.id, 'original');
+        assert.equal(Object.keys(context.state.conversations).length, 2);
+        assert.equal(context.currentView, 'chat');
+        assert.equal(modal.hidden, true);
+        assert.equal(conv.messages[0].content, Array.isArray(input) ? a.first_mes : b.first_mes);
+        assert.deepEqual(clone(conv.worldBookIds), ['completed-book']);
+        assert.deepEqual(clone(context.state.conversations.original), original);
+        assert.deepEqual(clone(input), inputBefore);
+        assert.equal(context.persistCalls, 1);
+        assert.deepEqual(context.alerts, [], 'a created chat must not receive a creation-failure alert');
+        assert.equal(context.loggedWarnings.at(-1)[1], error);
+        assert.deepEqual(clone(context.toasts), [{ message: 'new_chat_world_book_warning',
+            options: { type: 'warning', duration: 7000 }, activeId: conv.id }]);
+        context.linkConversationCharacterWorldBooks = link;
+        context.newConversation(null);
+        assert.equal(context.toasts.length, 1, 'the failure flag does not leak into the next blank chat');
+    }
 }
 
 // An unrelated TypeError during input copying must not become a card-validation alert.
@@ -198,7 +237,7 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
     assert.deepEqual(context.alerts, []);
 }
 
-// Once creation starts, preserve every runtime error, including TypeErrors with the validation code.
+// Outside the optional world-book step, preserve runtime errors, including TypeErrors with the validation code.
 for (const name of ['pruneDisposablePlaceholderConversations', 'applyPreferredWorldInfoActivationOverride',
     'requestRender', 'renderTokenBar']) {
     for (const kind of ['Error', 'TypeError']) {

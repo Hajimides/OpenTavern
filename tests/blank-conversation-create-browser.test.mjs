@@ -234,6 +234,66 @@ try {
         await page.evaluate(() => __blankTest.newConversation(null));
         await assertBlank(page);
 
+        // Exercise the real normalizer failure, not a mocked linking function.
+        await page.evaluate(() => {
+            __blankTest.state.characters.broken_book = { name: 'Broken Book Card', first_mes: 'GREETING_BROKEN_BOOK',
+                character_book: { name: 'Malformed Embedded Book', entries: [null] } };
+        });
+        if (mobile) {
+            await page.locator('#hamburgerBtn').click();
+            await page.locator('#sidebarCloseBtn').click();
+        } else {
+            await page.locator('#newChatBtn').click();
+            await page.locator('#quickReturnToLibraryBtn').click();
+        }
+        await page.locator('#libraryView').waitFor({ state: 'visible' });
+        await openNewChat(page, mobile, true);
+        await page.locator('#newChatPickerList').getByText('Broken Book Card', { exact: true }).click();
+        await page.locator('#newChatPickerModal').waitFor({ state: 'hidden' });
+        await page.locator('#chatView').waitFor({ state: 'visible' });
+        const warning = page.locator('#otToastRegion .ot-toast.is-warning').last();
+        await warning.waitFor({ state: 'visible' });
+        assert.match(await warning.innerText(), /对话已创建.*世界书未完整加载/);
+        assert.equal(await page.locator('#appDialogModal').isVisible(), false, 'no creation-failure alert');
+        const brokenId = await page.evaluate(() => __blankTest.state.activeConvId);
+        assert.equal(await page.evaluate(() => __blankTest.getActiveConv().messages[0].content), 'GREETING_BROKEN_BOOK');
+        assert.deepEqual(await page.evaluate(() => __blankTest.getActiveConv().character.character_book.entries), [null]);
+        assert.deepEqual(await page.evaluate(() => __blankTest.getActiveConv().worldBookIds), []);
+        assert.equal(await page.evaluate(() => __blankTest.save()), true);
+        await waitForApp(page);
+        assert.equal(await page.evaluate(() => __blankTest.state.activeConvId), brokenId);
+        assert.equal(await page.evaluate(() => __blankTest.getActiveConv().messages[0].content), 'GREETING_BROKEN_BOOK');
+        assert.deepEqual(await page.evaluate(() => __blankTest.getActiveConv().character.character_book.entries), [null]);
+
+        const partialGroup = await page.evaluate(() => {
+            const h = __blankTest;
+            h.newConversation([{ name: 'Valid Book Member', first_mes: 'GREETING_VALID_MEMBER',
+                character_book: { name: 'Valid Member Book', entries: [{ uid: 0, content: 'VALID_MEMBER_WORLD' }] } },
+                h.state.characters.broken_book]);
+            const c = h.getActiveConv();
+            return { members: c.group.members.map(member => member.character.name),
+                greeting: c.messages[0].content,
+                books: c.worldBookIds.map(id => h.state.worldBooks[id].entries['0'].content) };
+        });
+        assert.deepEqual(partialGroup.members, ['Valid Book Member', 'Broken Book Card']);
+        assert.equal(partialGroup.greeting, 'GREETING_VALID_MEMBER');
+        assert.deepEqual(partialGroup.books, ['VALID_MEMBER_WORLD'], 'completed links survive a later malformed member book');
+        await warning.waitFor({ state: 'visible' });
+        assert.match(await warning.innerText(), /世界书未完整加载/);
+
+        const repaired = await page.evaluate(() => {
+            const h = __blankTest;
+            const card = h.state.characters.broken_book;
+            card.character_book = { name: 'Repaired Book', entries: [{ uid: 0, content: 'REPAIRED_WORLD' }] };
+            h.newConversation(card);
+            return h.getActiveConv().worldBookIds.map(id => h.state.worldBooks[id].entries['0'].content);
+        });
+        assert.deepEqual(repaired, ['REPAIRED_WORLD'], 'repairing the source allows normal linking again');
+        assert.deepEqual(await page.evaluate(id => __blankTest.state.conversations[id].character.character_book.entries, brokenId), [null],
+            'repairing the source does not erase the original conversation card snapshot');
+        await page.evaluate(() => __blankTest.newConversation(null));
+        await assertBlank(page);
+
         if (width === 390) {
             const failed = await page.evaluate(async () => {
                 const h = __blankTest;
