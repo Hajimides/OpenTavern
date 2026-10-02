@@ -28408,31 +28408,46 @@ function isValidNewConversationCharacter(character) {
     return isPlainObject(character) && typeof character.name === 'string' && !!character.name.trim();
 }
 
-function createConversationFromUi(charOrChars, modal) {
-    try {
-        newConversation(charOrChars);
-    } catch (error) {
-        console.error('Could not create a new conversation:', error);
-        alert(t('new_chat_create_failed'));
-        return false;
-    }
-    newChatPickerCameFromQuick = false;
-    if (modal) modal.classList.add('hidden');
-    return true;
-}
-
-function newConversation(charOrChars) {
-    var current = getActiveConv();
+function prepareNewConversationCharacters(charOrChars) {
     // A character must be selected explicitly. null, undefined and [] start blank.
     var selected = Array.isArray(charOrChars) ? charOrChars : (charOrChars == null ? [] : [charOrChars]);
     var characters = [];
     // for...of visits array holes too, rejecting incomplete selections before any side effects.
     for (var character of selected) {
         if (!isValidNewConversationCharacter(character)) {
-            throw new TypeError('New conversation requires a named character card, null, or an array of character cards');
+            var error = new TypeError('New conversation requires a named character card, null, or an array of character cards');
+            error.code = 'OT_INVALID_CHAT_CHARACTER';
+            throw error;
         }
         characters.push(cloneJsonData(character));
     }
+    return characters;
+}
+
+function createConversationFromUi(charOrChars, modal) {
+    var characters;
+    try {
+        characters = prepareNewConversationCharacters(charOrChars);
+    } catch (error) {
+        // Only input validation gets the card-repair message. Preparation/runtime errors propagate.
+        if (!(error instanceof TypeError) || error.code !== 'OT_INVALID_CHAT_CHARACTER') throw error;
+        console.error('Invalid character selection:', error);
+        alert(t('new_chat_create_failed'));
+        return false;
+    }
+    // Close the validated action before state changes, so a later render error cannot leave it retryable.
+    newChatPickerCameFromQuick = false;
+    if (modal) modal.classList.add('hidden');
+    createConversationWithCharacters(characters);
+    return true;
+}
+
+function newConversation(charOrChars) {
+    createConversationWithCharacters(prepareNewConversationCharacters(charOrChars));
+}
+
+function createConversationWithCharacters(characters) {
+    var current = getActiveConv();
 
     saveCurrentConversation();
     var conv = defaultConversation();
@@ -28851,7 +28866,7 @@ function showQuickNewChatModal() {
         withCurrentBtn.removeAttribute('data-i18n');
         const base = t('quick_new_with_current') || '与当前角色开启新对话';
         if (currentChar && currentChar.name) {
-            withCurrentBtn.innerHTML = `<span data-i18n="quick_new_with_current">${escapeHtml(base)}</span><span>（${escapeHtml(currentChar.name)}）</span>`;
+            withCurrentBtn.innerHTML = `<span class="min-w-0 max-w-full whitespace-normal break-words"><span data-i18n="quick_new_with_current">${escapeHtml(base)}</span><span>（${escapeHtml(currentChar.name)}）</span></span>`;
         } else {
             withCurrentBtn.innerHTML = `<span data-i18n="quick_new_blank">${escapeHtml(t('quick_new_blank'))}</span>`;
         }

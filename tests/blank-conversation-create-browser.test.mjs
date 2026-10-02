@@ -154,6 +154,75 @@ try {
         assert.equal(await page.evaluate(id => __blankTest.state.conversations[id].messages[0].content, seeded.alphaId), 'GREETING_ALPHA');
         assert.equal(await page.evaluate(id => __blankTest.state.conversations[id].worldInfo.entries['1'].content, seeded.alphaId), 'WORLD_ALPHA');
 
+        // A long name stays in one inline text flow, including after translating the open dialog.
+        const longName = '手机端连续排版检查用的很长角色名称'.repeat(3) + 'ABCDEFGHIJ'.repeat(8);
+        const sameRoleId = await page.evaluate(name => {
+            const h = __blankTest;
+            h.newConversation({ name, first_mes: 'GREETING_LONG_ROLE' });
+            const c = h.getActiveConv();
+            c.worldInfo = { entries: { same: { content: 'SAME_ROLE_WORLD' } } };
+            return c.id;
+        }, longName);
+        await openNewChat(page, mobile);
+        const quickButton = page.locator('#quickNewChatWithCurrentBtn');
+        await page.locator('#quickNewChatModal').waitFor({ state: 'visible' });
+        for (const [lang, label] of [['en', 'Start New Chat with Current Character'],
+            ['zh-TW', '與目前角色開啟新對話'], ['zh-CN', '与当前角色开启新对话']]) {
+            await page.evaluate(language => __blankTest.setLanguage(language), lang);
+            assert.equal(await quickButton.textContent(), label + '（' + longName + '）');
+            await page.waitForFunction(() => {
+                const button = document.getElementById('quickNewChatWithCurrentBtn');
+                return button.scrollWidth <= button.clientWidth;
+            });
+            const layout = await quickButton.evaluate(button => {
+                const line = button.firstElementChild;
+                return { children: button.children.length, parts: line.children.length,
+                    lineDisplay: getComputedStyle(line).display,
+                    partDisplays: Array.from(line.children, part => getComputedStyle(part).display),
+                    fits: line.scrollWidth <= line.clientWidth,
+                    insideViewport: button.getBoundingClientRect().left >= 0 &&
+                        button.getBoundingClientRect().right <= innerWidth };
+            });
+            assert.equal(layout.children, 1, 'the button has a single flex child');
+            assert.equal(layout.parts, 2, 'translation label and name remain separate inline parts');
+            assert.notEqual(layout.lineDisplay, 'flex');
+            assert.deepEqual(layout.partDisplays, ['inline', 'inline']);
+            assert.equal(layout.fits, true, `${lang} long name fits at width ${width}`);
+            assert.equal(layout.insideViewport, true);
+        }
+        await quickButton.click();
+        await page.locator('#quickNewChatModal').waitFor({ state: 'hidden' });
+        const sameRoleResult = await page.evaluate(oldId => {
+            const h = __blankTest;
+            const c = h.getActiveConv();
+            const old = h.state.conversations[oldId];
+            const content = c.worldInfo?.entries.same.content;
+            c.worldInfo.entries.same.content = 'NEW_WORLD_ONLY';
+            return { id: c.id, content, oldContent: old.worldInfo.entries.same.content };
+        }, sameRoleId);
+        assert.notEqual(sameRoleResult.id, sameRoleId);
+        assert.equal(sameRoleResult.content, 'SAME_ROLE_WORLD');
+        assert.equal(sameRoleResult.oldContent, 'SAME_ROLE_WORLD', 'same-role quick creation copies the legacy book');
+
+        if (width === 390) {
+            // A malformed current card shows an actionable alert before closing or changing the conversation.
+            const beforeInvalid = await page.evaluate(() => {
+                const h = __blankTest;
+                h.getActiveConv().character.name = '   ';
+                return { id: h.state.activeConvId, order: h.state.conversationOrder.slice() };
+            });
+            await openNewChat(page, mobile);
+            await quickButton.click();
+            await page.locator('#appDialogModal').waitFor({ state: 'visible' });
+            assert.match(await page.locator('#appDialogModal').innerText(), /检查角色卡名称和数据/);
+            assert.equal(await page.locator('#quickNewChatModal').isVisible(), true);
+            assert.deepEqual(await page.evaluate(() => ({ id: __blankTest.state.activeConvId,
+                order: __blankTest.state.conversationOrder.slice() })), beforeInvalid);
+            await page.locator('#appDialogOkBtn').click();
+            await page.locator('#quickNewChatCloseBtn').click();
+            await page.evaluate(name => { __blankTest.getActiveConv().character.name = name; }, longName);
+        }
+
         // Normal role and group creation still use the supplied cards and greetings.
         await page.evaluate(() => __blankTest.newConversation({ name: 'Gamma', first_mes: 'GREETING_GAMMA' }));
         assert.equal(await page.evaluate(() => __blankTest.getActiveConv().messages[0].content), 'GREETING_GAMMA');

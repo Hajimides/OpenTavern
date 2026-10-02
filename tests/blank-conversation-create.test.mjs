@@ -29,7 +29,9 @@ function setup(character = a) {
             settings: { activeUserPersonaId: 'persona', summaryEnabled: false }, isGenerating: false },
         currentView: 'chat', CONVERSATION_SCHEMA_VERSION: 2,
         dom: { messagesContainer: { innerHTML: 'OLD_DOM' } },
-        assignments: [], events: [], saveCalls: 0, persistCalls: 0, mentionsCleared: 0,
+        assignments: [], events: [], alerts: [], loggedErrors: [], saveCalls: 0, persistCalls: 0, mentionsCleared: 0,
+        newChatPickerCameFromQuick: true,
+        alert: message => context.alerts.push(message),
         makeId: () => 'new-' + (++nextId),
         t: key => ({ new_chat_title: 'New Chat', chat_with: 'With ' }[key] || key),
         saveCurrentConversation() { context.saveCalls++; },
@@ -50,7 +52,7 @@ function setup(character = a) {
         clearPendingGroupMention() { context.mentionsCleared++; },
         showGlassConfirm: async () => true, stopGeneration() {},
         conversationCharacterFromRegistry: clone,
-        console, JSON, Date, Object, Array, Set
+        console: { ...console, error: (...args) => context.loggedErrors.push(args) }, JSON, Date, Object, Array, Set
     };
     Object.defineProperty(context.state, 'activeConvId', {
         enumerable: true,
@@ -61,11 +63,17 @@ function setup(character = a) {
     for (const name of ['isPlainObject', 'cloneJsonData', 'getCharacterRegistryKey', 'defaultConversation',
         'getActiveConv', 'isGroupChat', 'isPlaceholderConversation', 'isDisposablePlaceholderConversation',
         'pruneDisposablePlaceholderConversations', 'getConversationContextCharacter', 'getCurrentChatCharacter',
-        'isValidNewConversationCharacter', 'newConversation', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
+        'isValidNewConversationCharacter', 'prepareNewConversationCharacters', 'createConversationFromUi',
+        'newConversation', 'createConversationWithCharacters', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
         'copyMissingCharacterArt', 'upsertCharacterInLibrary', 'writeConversationCharacter']) {
         vm.runInContext(extract(name), context);
     }
     return context;
+}
+
+function makeModal() {
+    const modal = { hidden: false, classList: { add: name => { if (name === 'hidden') modal.hidden = true; } } };
+    return modal;
 }
 
 function assertBlank(context, originalBefore) {
@@ -129,6 +137,27 @@ for (const input of [b, [b], [a, b]]) {
     }
 }
 
+for (const input of [a, [a], { ...a, name: ' a ' }]) {
+    const context = setup();
+    const original = context.getActiveConv();
+    const originalBefore = clone(original);
+    context.newConversation(input);
+    const conv = context.getActiveConv();
+    assert.equal(context.getCharacterRegistryKey(conv.character), context.getCharacterRegistryKey(original.character));
+    assert.deepEqual(clone(conv.worldInfo), originalBefore.worldInfo, 'same registry identity keeps the legacy world book');
+    assert.notEqual(conv.worldInfo, original.worldInfo, 'world book is copied');
+    assert.notEqual(conv.worldInfo.entries.a, original.worldInfo.entries.a, 'nested entries are copied');
+    conv.worldInfo.entries.a.content = 'NEW_CHAT_ONLY';
+    assert.deepEqual(clone(original), originalBefore, 'editing the new world book cannot change the old conversation');
+}
+
+for (const character of [null, a]) {
+    const context = setup(character);
+    context.getActiveConv().group = { members: [{ character: clone(a) }, { character: clone(b) }] };
+    context.newConversation(a);
+    assert.equal(context.getActiveConv().worldInfo, null, 'group-to-single transitions do not inherit the group legacy world book');
+}
+
 for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], new Array(2)]) {
     const context = setup();
     const before = clone(context.state);
@@ -136,6 +165,57 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
     assert.deepEqual(clone(context.state), before);
     assert.equal(context.saveCalls, 0, 'invalid input is rejected before saving or mutating the old conversation');
     assert.equal(context.getCurrentChatCharacter().name, 'A');
+    const modal = makeModal();
+    assert.equal(context.createConversationFromUi(input, modal), false);
+    assert.deepEqual(clone(context.state), before);
+    assert.equal(context.saveCalls, 0);
+    assert.deepEqual(context.alerts, ['new_chat_create_failed']);
+    assert.equal(modal.hidden, false, 'invalid input leaves the selector open');
+    assert.equal(context.newChatPickerCameFromQuick, true);
+}
+
+{
+    const context = setup();
+    const modal = makeModal();
+    assert.equal(context.createConversationFromUi(a, modal), true);
+    assert.equal(modal.hidden, true);
+    assert.equal(context.newChatPickerCameFromQuick, false);
+    assert.equal(context.getActiveConv().character.name, 'A');
+    assert.deepEqual(context.alerts, []);
+}
+
+// An unrelated TypeError during input copying must not become a card-validation alert.
+{
+    const context = setup();
+    const before = clone(context.state);
+    const modal = makeModal();
+    const error = vm.runInContext('new TypeError("Unexpected preparation failure")', context);
+    context.cloneJsonData = () => { throw error; };
+    assert.throws(() => context.createConversationFromUi(a, modal), actual => actual === error);
+    assert.deepEqual(clone(context.state), before);
+    assert.equal(context.saveCalls, 0);
+    assert.equal(modal.hidden, false);
+    assert.deepEqual(context.alerts, []);
+}
+
+// Once creation starts, preserve every runtime error, including TypeErrors with the validation code.
+for (const name of ['pruneDisposablePlaceholderConversations', 'applyPreferredWorldInfoActivationOverride',
+    'requestRender', 'renderTokenBar']) {
+    for (const kind of ['Error', 'TypeError']) {
+        const context = setup();
+        context.currentView = 'library';
+        const modal = makeModal();
+        const error = vm.runInContext(`new ${kind}("Injected ${name} failure")`, context);
+        error.code = 'OT_INVALID_CHAT_CHARACTER';
+        context[name] = () => { throw error; };
+        assert.throws(() => context.createConversationFromUi(a, modal), actual => actual === error);
+        assert.notEqual(context.state.activeConvId, 'original');
+        assert.equal(Object.keys(context.state.conversations).length, 2, 'the created conversation remains observable');
+        assert.equal(context.getActiveConv().character.name, 'A');
+        assert.deepEqual(context.alerts, [], 'post-creation errors never request card repair');
+        assert.equal(modal.hidden, true, 'the creation action is closed before a post-creation failure');
+        assert.equal(context.newChatPickerCameFromQuick, false);
+    }
 }
 
 {
