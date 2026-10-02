@@ -198,6 +198,9 @@ assert.match(scoped.styles, /\.mes\[data-message-id="message-1"\] \{/);
 assert.doesNotMatch(scoped.styles, /@import|https:\/\//i);
 assert.doesNotMatch(scoped.styles, /position:\s*fixed|z-index/i);
 
+const lastDeclaration = context.sanitizeCardCss('.a{color:red;z-index:1}.b{position:absolute;color:blue}.c{pointer-events:none}\n.d{display:grid}');
+assert.equal(lastDeclaration, '.a{color:red;}.b{position:absolute;color:blue}.c{}\n.d{display:grid}', 'a removed last declaration does not swallow the next rule');
+
 assert.match(source, /<script src="\.\/mobile\/vendor\/marked\.min\.js"><\/script>/);
 assert.match(fs.readFileSync(path.join(root, 'mobile', 'vendor', 'marked.min.js'), 'utf8'), /marked v15\.0\.7/);
 assert.match(source, /function formatMessage\(message, context\)/);

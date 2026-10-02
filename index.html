@@ -18760,6 +18760,9 @@ function expandRegexReplacement(template, args) {
         if (key === '$') return '$';
         if (key === '&') return args[0] == null ? '' : String(args[0]);
         var index = parseInt(key, 10);
+        // Like SillyTavern, a capture group that exists but did not match becomes an empty string.
+        var groupCount = args.length - (args[args.length - 1] && typeof args[args.length - 1] === 'object' ? 4 : 3);
+        if (index >= 1 && index <= groupCount && args[index] == null) return '';
         return Number.isFinite(index) && args[index] != null ? String(args[index]) : token;
     });
 }
@@ -19063,15 +19066,16 @@ function getMessageDomId(msg, actualIdx) {
 }
 
 function sanitizeCardCss(css) {
+    // Removed declarations stop at '}' so a last declaration without ';' keeps the next rule intact.
     return String(css || '')
         .replace(/@import\s+[^;]+;?/gi, '')
         .replace(/@font-face\s*\{[\s\S]*?\}/gi, '')
         .replace(/url\s*\([^)]*\)/gi, 'none')
         .replace(/expression\s*\([^)]*\)/gi, '')
-        .replace(/-moz-binding\s*:[^;]+;?/gi, '')
+        .replace(/-moz-binding\s*:[^;}]+;?/gi, '')
         .replace(/position\s*:\s*(?:fixed|sticky)\s*;?/gi, 'position: relative;')
-        .replace(/z-index\s*:[^;]+;?/gi, '')
-        .replace(/pointer-events\s*:[^;]+;?/gi, '');
+        .replace(/z-index\s*:[^;}]+;?/gi, '')
+        .replace(/pointer-events\s*:[^;}]+;?/gi, '');
 }
 
 function scopeCssText(css, scope) {
