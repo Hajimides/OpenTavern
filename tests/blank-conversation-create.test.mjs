@@ -27,7 +27,7 @@ function setup(character = a) {
     const context = {
         state: { conversations: { original }, conversationOrder: ['original'], characters: { a: clone(a) },
             settings: { activeUserPersonaId: 'persona', summaryEnabled: false }, isGenerating: false },
-        currentCharacterName: 'A', currentView: 'chat', CONVERSATION_SCHEMA_VERSION: 2,
+        currentView: 'chat', CONVERSATION_SCHEMA_VERSION: 2,
         dom: { messagesContainer: { innerHTML: 'OLD_DOM' } },
         assignments: [], events: [], saveCalls: 0, persistCalls: 0, mentionsCleared: 0,
         makeId: () => 'new-' + (++nextId),
@@ -43,7 +43,7 @@ function setup(character = a) {
         applyPreferredWorldInfoActivationOverride() {}, pruneMissingWorldBookIds() {},
         isPlaceholderConversationTitle: title => title === 'New Chat',
         isAutoManagedConversationTitle: conv => !conv.titleCustom,
-        emitTavernEvent(name, data) { context.events.push({ name, data, character: context.currentCharacterName }); },
+        emitTavernEvent(name, data) { context.events.push({ name, data, character: context.getCurrentChatCharacter()?.name || null }); },
         frontendEventNames: { CHAT_CHANGED: 'chat_changed' },
         requestRender() {}, requestFullRender() {}, renderTokenBar() {},
         isMobile: () => false, switchView: view => { context.currentView = view; },
@@ -55,13 +55,13 @@ function setup(character = a) {
     Object.defineProperty(context.state, 'activeConvId', {
         enumerable: true,
         get: () => activeId,
-        set: id => { context.assignments.push({ id, character: context.currentCharacterName }); activeId = id; }
+        set: id => { activeId = id; context.assignments.push({ id, character: context.getCurrentChatCharacter()?.name || null }); }
     });
     vm.createContext(context);
     for (const name of ['isPlainObject', 'cloneJsonData', 'getCharacterRegistryKey', 'defaultConversation',
         'getActiveConv', 'isGroupChat', 'isPlaceholderConversation', 'isDisposablePlaceholderConversation',
         'pruneDisposablePlaceholderConversations', 'getConversationContextCharacter', 'getCurrentChatCharacter',
-        'newConversation', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
+        'isValidNewConversationCharacter', 'newConversation', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
         'copyMissingCharacterArt', 'upsertCharacterInLibrary', 'writeConversationCharacter']) {
         vm.runInContext(extract(name), context);
     }
@@ -81,18 +81,17 @@ function assertBlank(context, originalBefore) {
     assert.equal(conv.mvu, undefined);
     assert.notEqual(conv.autoPlaceholder, true);
     assert.equal(conv.userPersonaId, 'persona');
-    assert.equal(context.currentCharacterName, null);
     assert.equal(context.getCurrentChatCharacter(), null);
     assert.deepEqual(clone(context.state.conversations.original), originalBefore);
     assert.equal(context.dom.messagesContainer.innerHTML, '');
-    assert.equal(context.assignments.at(-1).character, null, 'context is cleared before active ID subscribers run');
+    assert.equal(context.assignments.at(-1).character, null, 'active ID subscribers derive the blank context from the new conversation');
     assert.equal(context.events.at(-1).data.chatId, conv.id);
     assert.equal(context.events.at(-1).character, null);
     assert.ok(context.mentionsCleared > 0);
     return conv;
 }
 
-for (const input of [null, []]) {
+for (const input of [null, [], undefined]) {
     const context = setup();
     const original = clone(context.state.conversations.original);
     context.newConversation(input);
@@ -113,14 +112,14 @@ for (const input of [null, []]) {
     assertBlank(context, original);
 }
 
-for (const input of [b, [b], [a, b], undefined]) {
+for (const input of [b, [b], [a, b]]) {
     const context = setup();
     context.newConversation(input);
     const conv = context.getActiveConv();
-    const expected = input === undefined || (Array.isArray(input) && input.length > 1) ? a : b;
+    const expected = Array.isArray(input) && input.length > 1 ? a : b;
     assert.equal(context.getCurrentChatCharacter().name, expected.name);
     assert.equal(conv.messages[0].content, expected.first_mes);
-    assert.deepEqual(clone(conv.worldInfo), clone(context.state.conversations.original.worldInfo));
+    assert.equal(conv.worldInfo, null, 'different characters and groups do not inherit the previous legacy world book');
     if (Array.isArray(input) && input.length > 1) {
         assert.equal(conv.character, null);
         assert.deepEqual(clone(conv.group.members.map(member => member.character.name)), ['A', 'B']);
@@ -136,7 +135,7 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
     assert.throws(() => context.newConversation(input), /named character card/);
     assert.deepEqual(clone(context.state), before);
     assert.equal(context.saveCalls, 0, 'invalid input is rejected before saving or mutating the old conversation');
-    assert.equal(context.currentCharacterName, 'A');
+    assert.equal(context.getCurrentChatCharacter().name, 'A');
 }
 
 {
@@ -145,9 +144,6 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
     const blankId = context.state.activeConvId;
     context.newConversation(a);
     await context.loadConversation(blankId);
-    assert.equal(context.currentCharacterName, null);
-    assert.equal(context.getCurrentChatCharacter(), null);
-    context.currentCharacterName = 'A'; // even external stale UI context cannot resolve a card for a blank
     assert.equal(context.getCurrentChatCharacter(), null);
     context.state.activeConvId = 'missing';
     assert.equal(context.getCurrentChatCharacter(), null);
@@ -159,18 +155,17 @@ for (const input of [false, 0, 'A', {}, { name: '' }, { name: 7 }, [a, null], ne
 {
     const context = setup();
     await context.removeCharacter();
-    assert.equal(context.currentCharacterName, null);
     assert.equal(context.getCurrentChatCharacter(), null);
     assert.equal(context.getActiveConv().messages[0].content, 'KEEP_ORIGINAL');
     context.writeConversationCharacter(context.getActiveConv(), a, b);
-    assert.equal(context.currentCharacterName, 'B');
+    assert.equal(context.getCurrentChatCharacter().name, 'B');
     context.setConversationCharacters(context.getActiveConv(), [a, b]);
-    assert.equal(context.currentCharacterName, 'A');
+    assert.equal(context.getCurrentChatCharacter().name, 'A');
     const inactive = { id: 'inactive', character: clone(a), group: null };
     context.writeConversationCharacter(inactive, a, b);
-    assert.equal(context.currentCharacterName, 'A', 'editing inactive cards cannot change the active context');
+    assert.equal(context.getCurrentChatCharacter().name, 'A', 'editing inactive cards cannot change the active context');
     context.setConversationCharacters(inactive, [b]);
-    assert.equal(context.currentCharacterName, 'A');
+    assert.equal(context.getCurrentChatCharacter().name, 'A');
 }
 
 console.log('blank-conversation-create: all assertions passed');

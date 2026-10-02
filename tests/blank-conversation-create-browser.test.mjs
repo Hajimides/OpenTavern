@@ -14,8 +14,7 @@ const hooks = `
 window.__blankTest = {
     state, getActiveConv, newConversation, loadConversation, getCurrentChatCharacter,
     removeCharacter, showQuickNewChatModal, renderConversationList,
-    getName: () => currentCharacterName,
-    setStaleContext: name => { currentCharacterName = name; },
+    getName: () => getCurrentChatCharacter()?.name || null,
     setLanguage: lang => { state.settings.lang = lang; applyTranslations(); },
     save: () => persistState(true), StorageService, IDBStorage
 };`;
@@ -127,9 +126,9 @@ try {
         const firstBlank = await assertBlank(page);
         assert.equal(await page.evaluate(() => __blankTest.state.conversationOrder.length), before + 1);
 
-        await page.evaluate(() => { __blankTest.setStaleContext('Alpha'); __blankTest.renderConversationList(); });
+        await page.evaluate(() => __blankTest.renderConversationList());
         assert.equal(await page.locator(`[data-conv-id="${seeded.betaId}"].conv-item`).count(), 1,
-            'stale role context cannot hide other history from a blank chat');
+            'the previous role cannot hide other history from a blank chat');
         await openNewChat(page, mobile);
         await page.locator('#quickNewChatModal').waitFor({ state: 'visible' });
         assert.match(await page.locator('#quickNewChatWithCurrentBtn').innerText(), /开启空白对话/);

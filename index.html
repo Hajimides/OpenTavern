@@ -7906,6 +7906,7 @@ var i18n = {
         quick_new_chat_title: '新对话 / 新群聊',
         quick_new_with_current: '与当前角色开启新对话',
         quick_new_blank: '开启空白对话',
+        new_chat_create_failed: '无法创建新对话。请检查角色卡名称和数据，修复或重新导入后重试。',
         quick_return_library: '返回卡片库',
         quick_new_group: '创建新群聊（进入选择界面）',
 
@@ -9112,6 +9113,7 @@ var i18n = {
         quick_new_chat_title: '新對話 / 新群聊',
         quick_new_with_current: '與目前角色開啟新對話',
         quick_new_blank: '開啟空白對話',
+        new_chat_create_failed: '無法建立新對話。請檢查角色卡名稱和資料，修復或重新匯入後再試。',
         quick_return_library: '返回卡片庫',
         quick_new_group: '建立新群聊（進入選擇介面）',
         new_chat_multi_select: '多選建立群組聊天',
@@ -10035,6 +10037,7 @@ var i18n = {
         quick_new_chat_title: 'New Chat / New Group Chat',
         quick_new_with_current: 'Start New Chat with Current Character',
         quick_new_blank: 'Start a Blank Chat',
+        new_chat_create_failed: 'Could not create a new chat. Check the character card name and data, then repair or re-import the card and try again.',
         quick_return_library: 'Return to Card Library',
         quick_new_group: 'Create New Group Chat (enter selection)',
 
@@ -16149,7 +16152,6 @@ function setConversationCharacters(conv, characters) {
     conv.participantsUpdatedAt = Date.now();
     conv.updated = Date.now();
     normalizeConversation(conv);
-    if (conv.id === state.activeConvId) currentCharacterName = unique[0].name;
     return true;
 }
 
@@ -17979,7 +17981,6 @@ function attachImportedCharacterToChat(character) {
     conv.messages = [];
     conv.worldBookIds = [];
     conv.worldInfo = null;
-    currentCharacterName = character.name;
 
     var embeddedBook = null;
     try {
@@ -22634,7 +22635,7 @@ function getAllAvailableCharacters() {
     // 优先从全局角色库读取（新架构）
     if (state.characters && Object.keys(state.characters).length > 0) {
         Object.values(state.characters).forEach(ch => {
-            if (ch && ch.name) {
+            if (isValidNewConversationCharacter(ch)) {
                 const key = ch.name.trim().toLowerCase();
                 if (!seen.has(key)) {
                     seen.add(key);
@@ -22646,7 +22647,7 @@ function getAllAvailableCharacters() {
         // Only pre-migration data may fall back to chats. Deleted library cards
         // must not reappear from their historical conversation copies.
         Object.values(state.conversations || {}).forEach(conv => {
-            if (conv.character && conv.character.name) {
+            if (isValidNewConversationCharacter(conv.character)) {
                 const key = conv.character.name.trim().toLowerCase();
                 if (!seen.has(key)) {
                     seen.add(key);
@@ -28403,25 +28404,43 @@ function archiveCurrentConversation() {
     renderConversationList();
 }
 
+function isValidNewConversationCharacter(character) {
+    return isPlainObject(character) && typeof character.name === 'string' && !!character.name.trim();
+}
+
+function createConversationFromUi(charOrChars, modal) {
+    try {
+        newConversation(charOrChars);
+    } catch (error) {
+        console.error('Could not create a new conversation:', error);
+        alert(t('new_chat_create_failed'));
+        return false;
+    }
+    newChatPickerCameFromQuick = false;
+    if (modal) modal.classList.add('hidden');
+    return true;
+}
+
 function newConversation(charOrChars) {
     var current = getActiveConv();
-    // Only an omitted argument inherits the current single character. null and []
-    // are explicit blank requests, including the picker's "without a character" action.
-    var selected = charOrChars === undefined
-        ? (current && current.character ? [current.character] : [])
-        : (Array.isArray(charOrChars) ? charOrChars : (charOrChars === null ? [] : [charOrChars]));
-    var characters = Array.from(selected).map(function(character) {
-        if (!isPlainObject(character) || typeof character.name !== 'string' || !character.name.trim()) {
+    // A character must be selected explicitly. null, undefined and [] start blank.
+    var selected = Array.isArray(charOrChars) ? charOrChars : (charOrChars == null ? [] : [charOrChars]);
+    var characters = [];
+    // for...of visits array holes too, rejecting incomplete selections before any side effects.
+    for (var character of selected) {
+        if (!isValidNewConversationCharacter(character)) {
             throw new TypeError('New conversation requires a named character card, null, or an array of character cards');
         }
-        return cloneJsonData(character);
-    });
+        characters.push(cloneJsonData(character));
+    }
 
     saveCurrentConversation();
     var conv = defaultConversation();
 
-    // Retain legacy world-book inheritance for character chats; blank chats start clean.
-    if (characters.length && current && current.worldInfo) {
+    // Only a new single-character chat with the same registry identity retains its legacy world book.
+    if (characters.length === 1 && current && !isGroupChat(current) && current.worldInfo &&
+        isValidNewConversationCharacter(current.character) &&
+        getCharacterRegistryKey(characters[0]) === getCharacterRegistryKey(current.character)) {
         conv.worldInfo = JSON.parse(JSON.stringify(current.worldInfo));
     }
 
@@ -28464,7 +28483,6 @@ function newConversation(charOrChars) {
         }
 
         conv.title = conv.group.name;
-
     }
     else {
         conv.title = t('new_chat_title');
@@ -28476,8 +28494,6 @@ function newConversation(charOrChars) {
 
     state.conversations[conv.id] = conv;
     state.conversationOrder.unshift(conv.id);
-    var contextCharacter = getConversationContextCharacter(conv);
-    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     state.activeConvId = conv.id;
     pruneDisposablePlaceholderConversations(conv.id);
     applyPreferredWorldInfoActivationOverride(conv);
@@ -28520,7 +28536,7 @@ function showNewChatCharacterPicker() {
     const modal = dom.newChatPickerModal;
     const listContainer = dom.newChatPickerList;
     if (!modal || !listContainer) {
-        newConversation(null);
+        createConversationFromUi(null);
         return;
     }
 
@@ -28600,9 +28616,7 @@ function showNewChatCharacterPicker() {
                     if (e.target.closest('.char-delete-btn')) return;
 
                     // Single tap directly opens chat
-                    newChatPickerCameFromQuick = false;
-                    modal.classList.add('hidden');
-                    newConversation(character);
+                    createConversationFromUi(character, modal);
                     return;
                 }
 
@@ -28687,9 +28701,7 @@ function showNewChatCharacterPicker() {
                                 .map(k => characters.find(c => (c.name || '').trim().toLowerCase() === k))
                                 .filter(Boolean);
                             if (selectedChars.length >= 2) {
-                                newChatPickerCameFromQuick = false;
-                                modal.classList.add('hidden');
-                                newConversation(selectedChars);
+                                createConversationFromUi(selectedChars, modal);
                             } else {
                                 alert('请至少选择 2 个角色创建群组');
                             }
@@ -28748,9 +28760,7 @@ function showNewChatCharacterPicker() {
         });
 
         dom.newChatNoCharacterBtn.addEventListener('click', () => {
-            newChatPickerCameFromQuick = false;
-            modal.classList.add('hidden');
-            newConversation(null);
+            createConversationFromUi(null, modal);
         });
 
         dom.newChatImportCharacterBtn.addEventListener('click', () => {
@@ -28837,13 +28847,13 @@ function showQuickNewChatModal() {
     // Optionally enhance first button with current name (i18n aware)
     const currentChar = getCurrentChatCharacter();
     if (withCurrentBtn) {
+        // Translate the label separately so language changes preserve the character name.
+        withCurrentBtn.removeAttribute('data-i18n');
         const base = t('quick_new_with_current') || '与当前角色开启新对话';
         if (currentChar && currentChar.name) {
-            withCurrentBtn.setAttribute('data-i18n', 'quick_new_with_current');
-            withCurrentBtn.innerHTML = `${base}（${escapeHtml(currentChar.name)}）`;
+            withCurrentBtn.innerHTML = `<span data-i18n="quick_new_with_current">${escapeHtml(base)}</span><span>（${escapeHtml(currentChar.name)}）</span>`;
         } else {
-            withCurrentBtn.setAttribute('data-i18n', 'quick_new_blank');
-            withCurrentBtn.textContent = t('quick_new_blank');
+            withCurrentBtn.innerHTML = `<span data-i18n="quick_new_blank">${escapeHtml(t('quick_new_blank'))}</span>`;
         }
     }
 
@@ -28860,22 +28870,14 @@ function showQuickNewChatModal() {
 
         if (withCurrentBtn) {
             withCurrentBtn.addEventListener('click', () => {
-                hide();
                 const ch = getCurrentChatCharacter();
-                if (ch) {
-                    newConversation(ch);
-                } else {
-                    // Current chat has no character (blank chat) → start a fresh blank conversation
-                    newConversation(null);
-                }
+                createConversationFromUi(ch, modal);
             });
         }
 
         if (returnBtn) {
             returnBtn.addEventListener('click', () => {
                 hide();
-                currentCharacterName = null;
-                if (typeof renderConversationList === 'function') renderConversationList();
                 if (typeof switchView === 'function') switchView('library');
             });
         }
@@ -30876,7 +30878,6 @@ let cardLibrarySearchQuery = '';
 // New refactored library as homepage
 let currentView = 'library'; // 'library' | 'chat'
 let activeLibraryTab = 'my'; // 'my' | 'public' | 'contributors'
-let currentCharacterName = null; // for chat filtering and active card
 
 // 群聊 @ 指定（新 UI）：点击选择后用气泡显示，不再往输入框插入纯文本 @名字
 let pendingGroupMention = null;
@@ -31995,7 +31996,10 @@ function showPublicCardDetail(card) {
 }
 
 function loadOrCreateChatForCharacter(char) {
-    if (!char || !char.name) return;
+    if (!isValidNewConversationCharacter(char)) {
+        alert(t('new_chat_create_failed'));
+        return;
+    }
 
     // Find most recent conv for this character
     let recentConv = null;
@@ -32018,7 +32022,7 @@ function loadOrCreateChatForCharacter(char) {
         }
     } else {
         // Create new
-        newConversation(char);
+        if (!createConversationFromUi(char)) return;
     }
 
     switchView('chat');
@@ -32114,8 +32118,6 @@ async function loadConversation(id) {
     // Do not rematerialize or re-link character world books here: unlinking and
     // deleting a book must survive refresh / re-entering the chat.
     pruneMissingWorldBookIds(c);
-    var contextCharacter = getConversationContextCharacter(c);
-    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     state.activeConvId = id;           // triggers granular renders via subscription
 
     // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
@@ -35918,11 +35920,12 @@ async function importConversationExport(data) {
 
 function renderConversationList() {
     if (!dom.convList) return;
-    var order = state.conversationOrder.slice();
+    var order = (state.conversationOrder || []).slice();
 
     // Filter logic:
     // - In card library view: show ALL historical conversations
-    // - After clicking a character card to enter chat: only show conversations related to currentCharacterName (including group chats)
+    // - In character chats: show history for the active conversation's character (including groups)
+    // - In blank chats: show all history
     var filterCharacter = getCurrentChatCharacter();
     var filterCharacterName = filterCharacter && filterCharacter.name;
     if (currentView === 'chat' && filterCharacterName) {
@@ -35930,7 +35933,7 @@ function renderConversationList() {
         order = order.filter(function(id) {
             var c = state.conversations[id];
             if (!c) return false;
-            // 始终保留当前激活的会话（尤其是群聊切换后 currentCharacterName 可能不匹配任一成员）
+            // 始终保留当前激活的会话。
             if (id === activeId) return true;
             if (c.character && c.character.name === filterCharacterName) return true;
             if (c.group && Array.isArray(c.group.members)) {
@@ -35993,41 +35996,6 @@ function renderConversationList() {
             if (id) exportConversation(id);
         });
     });
-}
-
-// Patch for sidebar conv list:
-// - In library view: show ALL historical conversations
-// - In chat view (after clicking a character card): only show conversations related to currentCharacterName (including group chats)
-if (typeof renderConversationList === 'function') {
-    const _origRenderConvList = renderConversationList;
-    renderConversationList = function() {
-        if (!dom.convList) return;
-        var order = (state.conversationOrder || []).slice();
-
-        var filterCharacter = getCurrentChatCharacter();
-        var filterCharacterName = filterCharacter && filterCharacter.name;
-        if (currentView === 'chat' && filterCharacterName) {
-            const activeId = state.activeConvId;
-            order = order.filter(function(id) {
-                var c = state.conversations[id];
-                if (!c) return false;
-                // 始终保留当前激活的会话（尤其是群聊切换后 currentCharacterName 可能不匹配任一成员）
-                if (id === activeId) return true;
-                if (c.character && c.character.name === filterCharacterName) return true;
-                if (c.group && Array.isArray(c.group.members)) {
-                    return c.group.members.some(function(m) {
-                        return m.character && m.character.name === filterCharacterName;
-                    });
-                }
-                return false;
-            });
-        }
-        // temporarily override for this render
-        var backup = state.conversationOrder;
-        state.conversationOrder = order;
-        _origRenderConvList.apply(this, arguments);
-        state.conversationOrder = backup;
-    };
 }
 
 /**
@@ -36513,8 +36481,6 @@ async function removeCharacter() {
     if (!conv) return;
     var shouldResetTitle = isAutoManagedConversationTitle(conv);
     conv.character = null;
-    var contextCharacter = getConversationContextCharacter(conv);
-    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     if (shouldResetTitle) {
         conv.title = t('new_chat_title');
     }
@@ -36840,7 +36806,6 @@ function writeConversationCharacter(conv, previous, character) {
         copyMissingCharacterArt(character, state.characters[oldKey]);
     }
     conv.character = conversationCharacterFromRegistry(character) || character;
-    if (conv.id === state.activeConvId) currentCharacterName = conv.character.name || null;
     upsertCharacterInLibrary(character);
     return conv.character;
 }
@@ -37850,8 +37815,6 @@ function toggleSidebar() {
 // - In chat: clicking it acts as "return to card library" (and closes)
 function handleSidebarClose() {
     if (currentView === 'chat') {
-        currentCharacterName = null;
-        if (typeof renderConversationList === 'function') renderConversationList();
         if (typeof switchView === 'function') switchView('library');
     }
     closeSidebar();
