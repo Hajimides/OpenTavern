@@ -7905,6 +7905,7 @@ var i18n = {
         // Quick New Chat Action Modal
         quick_new_chat_title: '新对话 / 新群聊',
         quick_new_with_current: '与当前角色开启新对话',
+        quick_new_blank: '开启空白对话',
         quick_return_library: '返回卡片库',
         quick_new_group: '创建新群聊（进入选择界面）',
 
@@ -9110,6 +9111,7 @@ var i18n = {
         new_chat_import_character: '匯入新角色卡',
         quick_new_chat_title: '新對話 / 新群聊',
         quick_new_with_current: '與目前角色開啟新對話',
+        quick_new_blank: '開啟空白對話',
         quick_return_library: '返回卡片庫',
         quick_new_group: '建立新群聊（進入選擇介面）',
         new_chat_multi_select: '多選建立群組聊天',
@@ -10032,6 +10034,7 @@ var i18n = {
         // Quick New Chat Action Modal
         quick_new_chat_title: 'New Chat / New Group Chat',
         quick_new_with_current: 'Start New Chat with Current Character',
+        quick_new_blank: 'Start a Blank Chat',
         quick_return_library: 'Return to Card Library',
         quick_new_group: 'Create New Group Chat (enter selection)',
 
@@ -16146,7 +16149,7 @@ function setConversationCharacters(conv, characters) {
     conv.participantsUpdatedAt = Date.now();
     conv.updated = Date.now();
     normalizeConversation(conv);
-    currentCharacterName = unique[0].name;
+    if (conv.id === state.activeConvId) currentCharacterName = unique[0].name;
     return true;
 }
 
@@ -17955,7 +17958,7 @@ function linkConversationCharacterWorldBooks(conv) {
 function attachImportedCharacterToChat(character) {
     var conv = getActiveConv();
     if (!conv) {
-        newConversation();
+        newConversation(null);
         conv = getActiveConv();
     }
 
@@ -22660,7 +22663,7 @@ function getAllAvailableCharacters() {
 
 function openWorldBookModal() {
     var conv = getActiveConv();
-    if (!conv) { newConversation(); conv = getActiveConv(); }
+    if (!conv) { newConversation(null); conv = getActiveConv(); }
 
     wiState.currentConvId = conv.id;
     wiState.selectedUid = null;
@@ -23861,7 +23864,7 @@ function closeWiActivationOverrideDialog() {
 function openWiActivationOverrideDialog() {
     var conv = getActiveConv();
     if (!conv) {
-        if (typeof newConversation === 'function') newConversation();
+        if (typeof newConversation === 'function') newConversation(null);
         conv = getActiveConv();
     }
     if (!conv) return;
@@ -23879,7 +23882,7 @@ function openWiActivationOverrideDialog() {
 function chooseWorldInfoActivationOverride(value) {
     var conv = getActiveConv();
     if (!conv) {
-        if (typeof newConversation === 'function') newConversation();
+        if (typeof newConversation === 'function') newConversation(null);
         conv = getActiveConv();
     }
     if (!conv) return;
@@ -28401,38 +28404,45 @@ function archiveCurrentConversation() {
 }
 
 function newConversation(charOrChars) {
+    var current = getActiveConv();
+    // Only an omitted argument inherits the current single character. null and []
+    // are explicit blank requests, including the picker's "without a character" action.
+    var selected = charOrChars === undefined
+        ? (current && current.character ? [current.character] : [])
+        : (Array.isArray(charOrChars) ? charOrChars : (charOrChars === null ? [] : [charOrChars]));
+    var characters = Array.from(selected).map(function(character) {
+        if (!isPlainObject(character) || typeof character.name !== 'string' || !character.name.trim()) {
+            throw new TypeError('New conversation requires a named character card, null, or an array of character cards');
+        }
+        return cloneJsonData(character);
+    });
+
     saveCurrentConversation();
     var conv = defaultConversation();
-    var current = getActiveConv();
 
-    // 复制世界书（如果有）
-    if (current && current.worldInfo) {
+    // Retain legacy world-book inheritance for character chats; blank chats start clean.
+    if (characters.length && current && current.worldInfo) {
         conv.worldInfo = JSON.parse(JSON.stringify(current.worldInfo));
     }
 
     // ===== 单角色模式（原有逻辑） =====
-    if (!charOrChars || !Array.isArray(charOrChars)) {
-        const character = charOrChars || (current && current.character ? current.character : null);
-
-        if (character) {
-            conv.character = JSON.parse(JSON.stringify(character));
-            currentCharacterName = character.name;
-            var greetingMessage = createGreetingMessage(conv.character, false);
-            if (greetingMessage) conv.messages.push(greetingMessage);
-            conv.title = t('chat_with') + conv.character.name;
-        }
+    if (characters.length === 1) {
+        conv.character = characters[0];
+        var greetingMessage = createGreetingMessage(conv.character, false);
+        if (greetingMessage) conv.messages.push(greetingMessage);
+        conv.title = t('chat_with') + conv.character.name;
     }
     // ===== 群组模式（Stage 1 MVP） =====
-    else if (Array.isArray(charOrChars) && charOrChars.length >= 2) {
-        const members = charOrChars.map((char, idx) => ({
-            character: JSON.parse(JSON.stringify(char)),
+    else if (characters.length >= 2) {
+        const members = characters.map((char, idx) => ({
+            character: char,
             muted: false,
             order: idx
         }));
 
         conv.group = {
             id: makeId(),
-            name: charOrChars.map(c => c.name).join('、') + ' 的群聊',
+            name: characters.map(c => c.name).join('、') + ' 的群聊',
             members: members,
             replyStrategy: 'sticky',         // @ 选中后保持当前发言者
             activeSpeakerName: members[0].character.name,
@@ -28455,19 +28465,9 @@ function newConversation(charOrChars) {
 
         conv.title = conv.group.name;
 
-        // 设置当前角色上下文为群组第一个成员，便于侧边栏会话列表过滤时能看到该群聊
-        if (members.length > 0) {
-            currentCharacterName = members[0].character.name;
-        }
     }
-    // 单角色兜底
-    else if (Array.isArray(charOrChars) && charOrChars.length === 1) {
-        const character = charOrChars[0];
-        conv.character = JSON.parse(JSON.stringify(character));
-        currentCharacterName = character.name;
-        var greetingMessage = createGreetingMessage(conv.character, false);
-        if (greetingMessage) conv.messages.push(greetingMessage);
-        conv.title = t('chat_with') + conv.character.name;
+    else {
+        conv.title = t('new_chat_title');
     }
 
     normalizeConversation(conv);
@@ -28476,6 +28476,8 @@ function newConversation(charOrChars) {
 
     state.conversations[conv.id] = conv;
     state.conversationOrder.unshift(conv.id);
+    var contextCharacter = getConversationContextCharacter(conv);
+    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     state.activeConvId = conv.id;
     pruneDisposablePlaceholderConversations(conv.id);
     applyPreferredWorldInfoActivationOverride(conv);
@@ -28518,7 +28520,7 @@ function showNewChatCharacterPicker() {
     const modal = dom.newChatPickerModal;
     const listContainer = dom.newChatPickerList;
     if (!modal || !listContainer) {
-        newConversation();
+        newConversation(null);
         return;
     }
 
@@ -28802,8 +28804,7 @@ function showNewChatCharacterPicker() {
 }
 
 // ==================== Quick New Chat Action Modal (resolves library vs chat button conflict) ====================
-function getCurrentChatCharacter() {
-    const conv = getActiveConv();
+function getConversationContextCharacter(conv) {
     if (conv) {
         if (conv.character) return conv.character;
         if (conv.group && Array.isArray(conv.group.members) && conv.group.members.length > 0) {
@@ -28811,12 +28812,12 @@ function getCurrentChatCharacter() {
             return conv.group.members[0] && conv.group.members[0].character ? conv.group.members[0].character : null;
         }
     }
-    if (currentCharacterName && state && state.characters) {
-        const key = currentCharacterName.trim().toLowerCase();
-        const found = Object.values(state.characters).find(c => (c.name || '').trim().toLowerCase() === key);
-        if (found) return found;
-    }
     return null;
+}
+
+function getCurrentChatCharacter() {
+    // An active blank chat (or no active chat) must not borrow a stale library selection.
+    return getConversationContextCharacter(getActiveConv());
 }
 
 function showQuickNewChatModal() {
@@ -28838,9 +28839,11 @@ function showQuickNewChatModal() {
     if (withCurrentBtn) {
         const base = t('quick_new_with_current') || '与当前角色开启新对话';
         if (currentChar && currentChar.name) {
+            withCurrentBtn.setAttribute('data-i18n', 'quick_new_with_current');
             withCurrentBtn.innerHTML = `${base}（${escapeHtml(currentChar.name)}）`;
         } else {
-            withCurrentBtn.innerHTML = base;
+            withCurrentBtn.setAttribute('data-i18n', 'quick_new_blank');
+            withCurrentBtn.textContent = t('quick_new_blank');
         }
     }
 
@@ -31994,8 +31997,6 @@ function showPublicCardDetail(card) {
 function loadOrCreateChatForCharacter(char) {
     if (!char || !char.name) return;
 
-    currentCharacterName = char.name;
-
     // Find most recent conv for this character
     let recentConv = null;
     let recentTime = 0;
@@ -32113,20 +32114,14 @@ async function loadConversation(id) {
     // Do not rematerialize or re-link character world books here: unlinking and
     // deleting a book must survive refresh / re-entering the chat.
     pruneMissingWorldBookIds(c);
+    var contextCharacter = getConversationContextCharacter(c);
+    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     state.activeConvId = id;           // triggers granular renders via subscription
 
     // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
     if (typeof clearPendingGroupMention === 'function') {
         const c = state.conversations[id];
         if (!c || !isGroupChat(c)) clearPendingGroupMention();
-    }
-
-    // For chat-only conv list per character
-    if (c && c.character && c.character.name) {
-        currentCharacterName = c.character.name;
-    } else if (c && isGroupChat(c) && c.group && c.group.members && c.group.members.length > 0) {
-        // 群聊：设置到第一个成员的上下文，使群聊出现在对应角色的会话列表中
-        currentCharacterName = c.group.members[0].character.name;
     }
 
     // 切换对话时重置增量渲染状态和“显示全部消息”状态
@@ -35928,17 +35923,19 @@ function renderConversationList() {
     // Filter logic:
     // - In card library view: show ALL historical conversations
     // - After clicking a character card to enter chat: only show conversations related to currentCharacterName (including group chats)
-    if (currentView === 'chat' && currentCharacterName) {
+    var filterCharacter = getCurrentChatCharacter();
+    var filterCharacterName = filterCharacter && filterCharacter.name;
+    if (currentView === 'chat' && filterCharacterName) {
         const activeId = state.activeConvId;
         order = order.filter(function(id) {
             var c = state.conversations[id];
             if (!c) return false;
             // 始终保留当前激活的会话（尤其是群聊切换后 currentCharacterName 可能不匹配任一成员）
             if (id === activeId) return true;
-            if (c.character && c.character.name === currentCharacterName) return true;
+            if (c.character && c.character.name === filterCharacterName) return true;
             if (c.group && Array.isArray(c.group.members)) {
                 return c.group.members.some(function(m) {
-                    return m.character && m.character.name === currentCharacterName;
+                    return m.character && m.character.name === filterCharacterName;
                 });
             }
             return false;
@@ -36007,17 +36004,19 @@ if (typeof renderConversationList === 'function') {
         if (!dom.convList) return;
         var order = (state.conversationOrder || []).slice();
 
-        if (currentView === 'chat' && currentCharacterName) {
+        var filterCharacter = getCurrentChatCharacter();
+        var filterCharacterName = filterCharacter && filterCharacter.name;
+        if (currentView === 'chat' && filterCharacterName) {
             const activeId = state.activeConvId;
             order = order.filter(function(id) {
                 var c = state.conversations[id];
                 if (!c) return false;
                 // 始终保留当前激活的会话（尤其是群聊切换后 currentCharacterName 可能不匹配任一成员）
                 if (id === activeId) return true;
-                if (c.character && c.character.name === currentCharacterName) return true;
+                if (c.character && c.character.name === filterCharacterName) return true;
                 if (c.group && Array.isArray(c.group.members)) {
                     return c.group.members.some(function(m) {
-                        return m.character && m.character.name === currentCharacterName;
+                        return m.character && m.character.name === filterCharacterName;
                     });
                 }
                 return false;
@@ -36514,6 +36513,8 @@ async function removeCharacter() {
     if (!conv) return;
     var shouldResetTitle = isAutoManagedConversationTitle(conv);
     conv.character = null;
+    var contextCharacter = getConversationContextCharacter(conv);
+    currentCharacterName = contextCharacter ? contextCharacter.name : null;
     if (shouldResetTitle) {
         conv.title = t('new_chat_title');
     }
@@ -36839,6 +36840,7 @@ function writeConversationCharacter(conv, previous, character) {
         copyMissingCharacterArt(character, state.characters[oldKey]);
     }
     conv.character = conversationCharacterFromRegistry(character) || character;
+    if (conv.id === state.activeConvId) currentCharacterName = conv.character.name || null;
     upsertCharacterInLibrary(character);
     return conv.character;
 }
@@ -36902,7 +36904,7 @@ function renderAuthorsNoteStatus() {
 function openAuthorsNoteDialog() {
     var conv = getActiveConv();
     if (!conv) {
-        if (typeof newConversation === 'function') newConversation();
+        if (typeof newConversation === 'function') newConversation(null);
         conv = getActiveConv();
     }
     if (!conv) return;
