@@ -532,6 +532,7 @@ body.has-custom-background #backgroundImportBtn {
     z-index: 170;
     margin: 0;
     padding: 12px;
+    padding: max(12px, var(--safe-top)) max(12px, var(--safe-right)) max(12px, var(--safe-bottom)) max(12px, var(--safe-left));
     width: 100%;
     height: 100%;
     max-width: none;
@@ -539,7 +540,9 @@ body.has-custom-background #backgroundImportBtn {
     box-sizing: border-box;
     background: rgba(0,0,0,0.65);
 }
-#authorsNoteDialog.is-fallback-open .authors-note-panel { width: min(92vw, 34rem); }
+/* Size against the overlay, not vh: without dvh (Safari < 15.4) 88vh can exceed the visible area while
+   the toolbars show, and the centered panel would push its close button off-screen. */
+#authorsNoteDialog.is-fallback-open .authors-note-panel { width: min(92vw, 34rem); max-height: 100%; max-height: min(100%, 40rem); }
 .msg-wrapper:hover .msg-actions { opacity: 1; }
 .msg-user .msg-actions { justify-content: flex-end; }
 .msg-bubble p { margin: 0 0 0.65em; }
@@ -43119,15 +43122,23 @@ function bindEvents() {
         });
     }
     if (dom.authorsNoteDialog) {
-        dom.authorsNoteDialog.addEventListener('click', function(e) {
+        var isAuthorsNoteBackdropEvent = function(e) {
             var dialog = dom.authorsNoteDialog;
-            if (e.target !== dialog || !dialog.hasAttribute('open')) return;
+            if (e.target !== dialog || !dialog.hasAttribute('open')) return false;
             var panel = dialog.querySelector('.authors-note-panel');
-            if (!panel) return;
+            if (!panel) return false;
             var rect = panel.getBoundingClientRect();
-            if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-                closeAuthorsNoteDialog();
-            }
+            return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+        };
+        // A press that starts inside the panel (e.g. selecting text) and ends on the backdrop is not a dismissal.
+        var authorsNoteBackdropPress = false;
+        dom.authorsNoteDialog.addEventListener(typeof PointerEvent === 'function' ? 'pointerdown' : 'mousedown', function(e) {
+            authorsNoteBackdropPress = isAuthorsNoteBackdropEvent(e);
+        });
+        dom.authorsNoteDialog.addEventListener('click', function(e) {
+            var pressed = authorsNoteBackdropPress;
+            authorsNoteBackdropPress = false;
+            if (pressed && isAuthorsNoteBackdropEvent(e)) closeAuthorsNoteDialog();
         });
     }
     if (dom.authorsNoteSaveBtn) dom.authorsNoteSaveBtn.addEventListener('click', saveAuthorsNoteFromDialog);

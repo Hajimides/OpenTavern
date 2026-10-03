@@ -135,6 +135,19 @@ try {
                 }));
                 assert.equal(scrolling.overflow, 'auto');
                 if (viewport.height === 375) assert.ok(scrolling.scroll > scrolling.height, 'Short viewport uses scrolling');
+                if (!native) {
+                    // Without dvh, old Safari's vh is taller than the visible overlay while its toolbars show.
+                    // Model that with a shorter overlay: the panel and its close button must stay inside it.
+                    const fit = await page.locator('#authorsNoteDialog').evaluate(el => {
+                        el.style.height = Math.round(window.innerHeight * 0.6) + 'px';
+                        const overlay = el.getBoundingClientRect();
+                        const panel = el.querySelector('.authors-note-panel').getBoundingClientRect();
+                        const close = document.getElementById('authorsNoteDialogCloseBtn').getBoundingClientRect();
+                        el.style.height = '';
+                        return { top: panel.top >= overlay.top, bottom: panel.bottom <= overlay.bottom + 1, close: close.top >= overlay.top };
+                    });
+                    assert.deepEqual(fit, { top: true, bottom: true, close: true }, `Fallback panel fits a short overlay (${width}x${viewport.height})`);
+                }
 
                 await page.locator('#chatAuthorsNoteText').fill('UNSAVED_NOTE');
                 await page.evaluate(() => __authorsNoteTest.openAuthorsNoteDialog());
@@ -160,6 +173,14 @@ try {
                 await openPanel(page, width);
                 assert.equal(await page.locator('#chatAuthorsNoteText').inputValue(), 'DEFAULT_NOTE', 'Closing discards unsaved fields');
                 await page.locator('#chatAuthorsNoteText').fill('BACKDROP_UNSAVED');
+                // Selecting text and releasing over the backdrop must not dismiss and discard the edit.
+                const textBox = await page.locator('#chatAuthorsNoteText').boundingBox();
+                await page.mouse.move(textBox.x + 10, textBox.y + 10);
+                await page.mouse.down();
+                await page.mouse.move(2, 2, { steps: 4 });
+                await page.mouse.up();
+                assert.equal(await page.locator('#authorsNoteDialog').isVisible(), true, 'A drag that ends on the backdrop does not dismiss');
+                assert.equal(await page.locator('#chatAuthorsNoteText').inputValue(), 'BACKDROP_UNSAVED');
                 await page.mouse.click(2, 2);
                 await assertClosed(page);
                 await page.waitForFunction(() => document.activeElement?.id === 'authorsNoteBtn');
