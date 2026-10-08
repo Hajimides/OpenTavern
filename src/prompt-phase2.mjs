@@ -496,18 +496,39 @@ export function toAnthropicMessagesPayload(payload, options = {}) {
         stream: !!payload.stream
     };
     if (system.length) body.system = system.join('\n\n');
+    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
+    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, payload.reasoning_effort);
+    if (thinking) body.thinking = thinking;
+    const thinkingOn = !!thinking && thinking.type === 'adaptive';
     if (!anthropicModelRejectsSampling(payload.model)) {
-        if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+        const hasTemperature = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature);
+        const hasTopP = typeof payload.top_p === 'number' && Number.isFinite(payload.top_p);
+        if (thinkingOn) {
+            // With thinking on, temperature must stay at its default and top_p within 0.95-1.
+            if (hasTopP && payload.top_p >= 0.95 && payload.top_p <= 1) body.top_p = payload.top_p;
+        } else if (hasTemperature) {
             body.temperature = Math.min(1, Math.max(0, payload.temperature));
-        } else if (typeof payload.top_p === 'number' && Number.isFinite(payload.top_p)) {
+        } else if (hasTopP) {
             body.top_p = payload.top_p;
         }
     }
-    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
-    if (payload.thinking && payload.thinking.type === 'enabled') {
-        body.thinking = { type: 'adaptive', display: 'summarized' };
-    }
     return body;
+}
+
+/**
+ * Map the app's thinking toggle to a Messages API `thinking` value. No setting (undefined type) leaves
+ * the model default. An explicit "disabled" is translated per model, and omitted only where the model
+ * cannot turn thinking off at the requested effort.
+ */
+function anthropicThinkingConfig(model, type, effort) {
+    if (type === 'enabled') return { type: 'adaptive', display: 'summarized' };
+    if (type !== 'disabled') return null;
+    const id = String(model || '').toLowerCase();
+    const highEffort = effort === 'xhigh' || effort === 'max';
+    if (/^claude-(fable|mythos|opus-5-5)/.test(id)) return null;
+    if (/^claude-sonnet-5-5/.test(id)) return highEffort ? null : { type: 'between_tools' };
+    if (/^claude-(opus-5(?!-5)|haiku-5-5)/.test(id)) return highEffort ? null : { type: 'disabled' };
+    return { type: 'disabled' };
 }
 
 function anthropicFinishReason(stopReason) {

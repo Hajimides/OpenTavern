@@ -3829,6 +3829,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <option value="enabled" data-i18n="settings_thinking_type_enabled" selected>enabled</option>
                         <option value="disabled" data-i18n="settings_thinking_type_disabled">disabled</option>
                     </select>
+                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_thinking_anthropic_hint">Anthropic 协议：enabled 发送自适应思考；disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。</p>
                 </div>
             </div>
             <div class="st-preset-manager" aria-labelledby="stPresetManagerTitle">
@@ -6385,18 +6386,39 @@ function toAnthropicMessagesPayload(payload, options = {}) {
         stream: !!payload.stream
     };
     if (system.length) body.system = system.join('\n\n');
+    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
+    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, payload.reasoning_effort);
+    if (thinking) body.thinking = thinking;
+    const thinkingOn = !!thinking && thinking.type === 'adaptive';
     if (!anthropicModelRejectsSampling(payload.model)) {
-        if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+        const hasTemperature = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature);
+        const hasTopP = typeof payload.top_p === 'number' && Number.isFinite(payload.top_p);
+        if (thinkingOn) {
+            // With thinking on, temperature must stay at its default and top_p within 0.95-1.
+            if (hasTopP && payload.top_p >= 0.95 && payload.top_p <= 1) body.top_p = payload.top_p;
+        } else if (hasTemperature) {
             body.temperature = Math.min(1, Math.max(0, payload.temperature));
-        } else if (typeof payload.top_p === 'number' && Number.isFinite(payload.top_p)) {
+        } else if (hasTopP) {
             body.top_p = payload.top_p;
         }
     }
-    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
-    if (payload.thinking && payload.thinking.type === 'enabled') {
-        body.thinking = { type: 'adaptive', display: 'summarized' };
-    }
     return body;
+}
+
+/**
+ * Map the app's thinking toggle to a Messages API `thinking` value. No setting (undefined type) leaves
+ * the model default. An explicit "disabled" is translated per model, and omitted only where the model
+ * cannot turn thinking off at the requested effort.
+ */
+function anthropicThinkingConfig(model, type, effort) {
+    if (type === 'enabled') return { type: 'adaptive', display: 'summarized' };
+    if (type !== 'disabled') return null;
+    const id = String(model || '').toLowerCase();
+    const highEffort = effort === 'xhigh' || effort === 'max';
+    if (/^claude-(fable|mythos|opus-5-5)/.test(id)) return null;
+    if (/^claude-sonnet-5-5/.test(id)) return highEffort ? null : { type: 'between_tools' };
+    if (/^claude-(opus-5(?!-5)|haiku-5-5)/.test(id)) return highEffort ? null : { type: 'disabled' };
+    return { type: 'disabled' };
 }
 
 function anthropicFinishReason(stopReason) {
@@ -7355,6 +7377,7 @@ var i18n = {
         settings_thinking_type: '思考类型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic 协议：enabled 发送自适应思考；disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。',
         cot_block_title: '思考过程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二阶段',
@@ -8453,6 +8476,7 @@ var i18n = {
         settings_thinking_type: '思考類型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic 協定：enabled 發送自適應思考；disabled 依模型轉換，Sonnet 5.5 改送 between_tools。Opus 5.5 與 Fable 無法關閉思考；effort 為 xhigh / max 時，Opus 5、Sonnet 5.5、Haiku 5.5 也無法關閉，此時不發送該欄位。',
         cot_block_title: '思考過程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二階段',
@@ -9524,6 +9548,7 @@ var i18n = {
         settings_thinking_type: 'Thinking type',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic protocol: enabled sends adaptive thinking; disabled is translated per model (Sonnet 5.5 gets between_tools). Opus 5.5 and Fable cannot turn thinking off, nor can Opus 5, Sonnet 5.5 or Haiku 5.5 at effort xhigh / max; the field is then not sent.',
         cot_block_title: 'Thinking',
         prompt_stage_main: 'Main',
         prompt_stage_second: 'Stage Two',

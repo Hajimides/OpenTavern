@@ -98,8 +98,48 @@ assert.equal(body.max_tokens, 4096, 'max_tokens is required and falls back to 40
 payload.thinking = { type: 'disabled' };
 delete payload.reasoning_effort;
 body = toAnthropicMessagesPayload(payload);
-assert.ok(!('thinking' in body), 'disabled thinking is omitted (current models reject it)');
+assert.ok(!('thinking' in body), 'Opus 5.5 cannot turn thinking off, so disabled is omitted');
 assert.ok(!('output_config' in body));
+
+// An explicit "disabled" is translated per model; no setting leaves the model default.
+function thinkingFor(model, type, effort) {
+    const p = createChatCompletionPayload({ model, messages: [{ role: 'user', content: 'x' }], maxTokens: 64 });
+    if (type) p.thinking = { type };
+    if (effort) p.reasoning_effort = effort;
+    return toAnthropicMessagesPayload(p).thinking;
+}
+assert.deepEqual(thinkingFor('claude-sonnet-5-5', 'disabled'), { type: 'between_tools' });
+assert.deepEqual(thinkingFor('claude-sonnet-5-5', 'disabled', 'high'), { type: 'between_tools' });
+assert.equal(thinkingFor('claude-sonnet-5-5', 'disabled', 'xhigh'), undefined, 'between_tools is rejected above high');
+assert.deepEqual(thinkingFor('claude-opus-5', 'disabled'), { type: 'disabled' });
+assert.deepEqual(thinkingFor('claude-opus-5', 'disabled', 'medium'), { type: 'disabled' });
+assert.equal(thinkingFor('claude-opus-5', 'disabled', 'max'), undefined, 'Opus 5 rejects disabled at xhigh/max');
+assert.deepEqual(thinkingFor('claude-haiku-5-5', 'disabled'), { type: 'disabled' });
+assert.equal(thinkingFor('claude-haiku-5-5', 'disabled', 'xhigh'), undefined);
+assert.equal(thinkingFor('claude-opus-5-5', 'disabled', 'low'), undefined);
+assert.equal(thinkingFor('claude-fable-5-1', 'disabled'), undefined);
+assert.deepEqual(thinkingFor('claude-opus-4-8', 'disabled', 'max'), { type: 'disabled' });
+assert.deepEqual(thinkingFor('claude-sonnet-4-6', 'disabled'), { type: 'disabled' });
+assert.deepEqual(thinkingFor('deepseek-chat', 'disabled'), { type: 'disabled' });
+assert.equal(thinkingFor('claude-sonnet-5', undefined), undefined, 'no thinking setting sends nothing');
+assert.deepEqual(thinkingFor('claude-sonnet-5', 'enabled'), { type: 'adaptive', display: 'summarized' });
+
+// With thinking on, models that accept sampling params keep temperature at its default.
+function samplingFor(model, thinkingType, temperature, topP) {
+    const p = createChatCompletionPayload({ model, messages: [{ role: 'user', content: 'x' }], maxTokens: 64, temperature, topP });
+    if (thinkingType) p.thinking = { type: thinkingType };
+    const b = toAnthropicMessagesPayload(p);
+    return { temperature: b.temperature, top_p: b.top_p, thinking: b.thinking };
+}
+assert.deepEqual(samplingFor('claude-sonnet-4-6', 'enabled', 0.7, 0.9),
+    { temperature: undefined, top_p: undefined, thinking: { type: 'adaptive', display: 'summarized' } });
+assert.deepEqual(samplingFor('claude-opus-4-6', 'enabled', 0.7, 0.97),
+    { temperature: undefined, top_p: 0.97, thinking: { type: 'adaptive', display: 'summarized' } });
+assert.deepEqual(samplingFor('claude-sonnet-4-6', 'disabled', 0.7, 0.9),
+    { temperature: 0.7, top_p: undefined, thinking: { type: 'disabled' } });
+assert.deepEqual(samplingFor('claude-sonnet-4-6', undefined, 0.7, 0.9), { temperature: 0.7, top_p: undefined, thinking: undefined });
+assert.deepEqual(samplingFor('deepseek-chat', 'enabled', 0.7, 0.9),
+    { temperature: undefined, top_p: undefined, thinking: { type: 'adaptive', display: 'summarized' } });
 
 // Empty conversations still produce a valid first user turn.
 body = toAnthropicMessagesPayload({ model: 'm', messages: [{ role: 'system', content: 'only system' }] });
