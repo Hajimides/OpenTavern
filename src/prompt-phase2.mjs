@@ -496,10 +496,11 @@ export function toAnthropicMessagesPayload(payload, options = {}) {
         stream: !!payload.stream
     };
     if (system.length) body.system = system.join('\n\n');
-    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
-    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, payload.reasoning_effort);
+    const effort = anthropicEffortFor(payload.model, payload.reasoning_effort);
+    if (effort) body.output_config = { effort };
+    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, effort, body.max_tokens);
     if (thinking) body.thinking = thinking;
-    const thinkingOn = !!thinking && thinking.type === 'adaptive';
+    const thinkingOn = !!thinking && (thinking.type === 'adaptive' || thinking.type === 'enabled');
     if (!anthropicModelRejectsSampling(payload.model)) {
         const hasTemperature = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature);
         const hasTopP = typeof payload.top_p === 'number' && Number.isFinite(payload.top_p);
@@ -515,15 +516,49 @@ export function toAnthropicMessagesPayload(payload, options = {}) {
     return body;
 }
 
+const ANTHROPIC_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function anthropicSupportedEfforts(model) {
+    const id = String(model || '').toLowerCase();
+    if (!/^claude-/.test(id)) return null; // Third-party model: pass the setting through.
+    if (/^claude-(opus-(4-[78]|5)|sonnet-5|haiku-5|fable|mythos)/.test(id)) return ANTHROPIC_EFFORT_LEVELS;
+    if (/^claude-(opus|sonnet)-4-6/.test(id)) return ['low', 'medium', 'high', 'max'];
+    if (/^claude-opus-4-5/.test(id)) return ['low', 'medium', 'high'];
+    return [];
+}
+
+/**
+ * Effort level the request model accepts: omitted where the model has no effort control, otherwise the
+ * requested level or the nearest lower one it supports (e.g. xhigh becomes high on the 4.6 models).
+ */
+function anthropicEffortFor(model, effort) {
+    const requested = ANTHROPIC_EFFORT_LEVELS.indexOf(effort);
+    if (requested === -1) return '';
+    const supported = anthropicSupportedEfforts(model);
+    if (!supported) return effort;
+    for (let i = requested; i >= 0; i--) {
+        if (supported.includes(ANTHROPIC_EFFORT_LEVELS[i])) return ANTHROPIC_EFFORT_LEVELS[i];
+    }
+    return '';
+}
+
 /**
  * Map the app's thinking toggle to a Messages API `thinking` value. No setting (undefined type) leaves
- * the model default. An explicit "disabled" is translated per model, and omitted only where the model
- * cannot turn thinking off at the requested effort.
+ * the model default. "enabled" is adaptive thinking on Claude 4.6+ and the budget_tokens form elsewhere
+ * (Claude 4.5 and earlier, third-party endpoints). An explicit "disabled" is translated per model, and
+ * omitted only where the model cannot turn thinking off at the requested effort.
  */
-function anthropicThinkingConfig(model, type, effort) {
-    if (type === 'enabled') return { type: 'adaptive', display: 'summarized' };
-    if (type !== 'disabled') return null;
+function anthropicThinkingConfig(model, type, effort, maxTokens) {
     const id = String(model || '').toLowerCase();
+    if (type === 'enabled') {
+        if (/^claude-(opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable|mythos)/.test(id)) {
+            return { type: 'adaptive', display: 'summarized' };
+        }
+        // budget_tokens must be at least 1024 and below max_tokens.
+        const budget = Math.max(1024, Math.floor(maxTokens / 2));
+        return budget < maxTokens ? { type: 'enabled', budget_tokens: budget } : null;
+    }
+    if (type !== 'disabled') return null;
     const highEffort = effort === 'xhigh' || effort === 'max';
     if (/^claude-(fable|mythos|opus-5-5)/.test(id)) return null;
     if (/^claude-sonnet-5-5/.test(id)) return highEffort ? null : { type: 'between_tools' };

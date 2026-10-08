@@ -3812,6 +3812,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <option value="xhigh" data-i18n="settings_reasoning_effort_xhigh">xhigh</option>
                         <option value="max" data-i18n="settings_reasoning_effort_max">max</option>
                     </select>
+                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_reasoning_effort_anthropic_hint">Anthropic 协议：按实际请求的模型（含独立总结模型）发送 output_config.effort。超出模型支持的档位会降到最近的低档（如 4.6 系列的 xhigh 改为 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支持 effort 的模型不发送。</p>
                 </div>
                 <div class="flex items-center justify-between gap-3 mt-3">
                     <div class="min-w-0 flex-1">
@@ -3829,7 +3830,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <option value="enabled" data-i18n="settings_thinking_type_enabled" selected>enabled</option>
                         <option value="disabled" data-i18n="settings_thinking_type_disabled">disabled</option>
                     </select>
-                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_thinking_anthropic_hint">Anthropic 协议：enabled 发送自适应思考；disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。</p>
+                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_thinking_anthropic_hint">Anthropic 协议：enabled 在 Claude 4.6 及以后发送自适应思考，在 Claude 4.5 及更早和第三方模型发送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足时不发送）。disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。</p>
                 </div>
             </div>
             <div class="st-preset-manager" aria-labelledby="stPresetManagerTitle">
@@ -6386,10 +6387,11 @@ function toAnthropicMessagesPayload(payload, options = {}) {
         stream: !!payload.stream
     };
     if (system.length) body.system = system.join('\n\n');
-    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
-    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, payload.reasoning_effort);
+    const effort = anthropicEffortFor(payload.model, payload.reasoning_effort);
+    if (effort) body.output_config = { effort };
+    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, effort, body.max_tokens);
     if (thinking) body.thinking = thinking;
-    const thinkingOn = !!thinking && thinking.type === 'adaptive';
+    const thinkingOn = !!thinking && (thinking.type === 'adaptive' || thinking.type === 'enabled');
     if (!anthropicModelRejectsSampling(payload.model)) {
         const hasTemperature = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature);
         const hasTopP = typeof payload.top_p === 'number' && Number.isFinite(payload.top_p);
@@ -6405,15 +6407,49 @@ function toAnthropicMessagesPayload(payload, options = {}) {
     return body;
 }
 
+const ANTHROPIC_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function anthropicSupportedEfforts(model) {
+    const id = String(model || '').toLowerCase();
+    if (!/^claude-/.test(id)) return null; // Third-party model: pass the setting through.
+    if (/^claude-(opus-(4-[78]|5)|sonnet-5|haiku-5|fable|mythos)/.test(id)) return ANTHROPIC_EFFORT_LEVELS;
+    if (/^claude-(opus|sonnet)-4-6/.test(id)) return ['low', 'medium', 'high', 'max'];
+    if (/^claude-opus-4-5/.test(id)) return ['low', 'medium', 'high'];
+    return [];
+}
+
+/**
+ * Effort level the request model accepts: omitted where the model has no effort control, otherwise the
+ * requested level or the nearest lower one it supports (e.g. xhigh becomes high on the 4.6 models).
+ */
+function anthropicEffortFor(model, effort) {
+    const requested = ANTHROPIC_EFFORT_LEVELS.indexOf(effort);
+    if (requested === -1) return '';
+    const supported = anthropicSupportedEfforts(model);
+    if (!supported) return effort;
+    for (let i = requested; i >= 0; i--) {
+        if (supported.includes(ANTHROPIC_EFFORT_LEVELS[i])) return ANTHROPIC_EFFORT_LEVELS[i];
+    }
+    return '';
+}
+
 /**
  * Map the app's thinking toggle to a Messages API `thinking` value. No setting (undefined type) leaves
- * the model default. An explicit "disabled" is translated per model, and omitted only where the model
- * cannot turn thinking off at the requested effort.
+ * the model default. "enabled" is adaptive thinking on Claude 4.6+ and the budget_tokens form elsewhere
+ * (Claude 4.5 and earlier, third-party endpoints). An explicit "disabled" is translated per model, and
+ * omitted only where the model cannot turn thinking off at the requested effort.
  */
-function anthropicThinkingConfig(model, type, effort) {
-    if (type === 'enabled') return { type: 'adaptive', display: 'summarized' };
-    if (type !== 'disabled') return null;
+function anthropicThinkingConfig(model, type, effort, maxTokens) {
     const id = String(model || '').toLowerCase();
+    if (type === 'enabled') {
+        if (/^claude-(opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable|mythos)/.test(id)) {
+            return { type: 'adaptive', display: 'summarized' };
+        }
+        // budget_tokens must be at least 1024 and below max_tokens.
+        const budget = Math.max(1024, Math.floor(maxTokens / 2));
+        return budget < maxTokens ? { type: 'enabled', budget_tokens: budget } : null;
+    }
+    if (type !== 'disabled') return null;
     const highEffort = effort === 'xhigh' || effort === 'max';
     if (/^claude-(fable|mythos|opus-5-5)/.test(id)) return null;
     if (/^claude-sonnet-5-5/.test(id)) return highEffort ? null : { type: 'between_tools' };
@@ -7372,12 +7408,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic 协议：按实际请求的模型（含独立总结模型）发送 output_config.effort。超出模型支持的档位会降到最近的低档（如 4.6 系列的 xhigh 改为 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支持 effort 的模型不发送。',
         settings_thinking_label: '发送 thinking',
         settings_thinking_hint: '开启后会在聊天和总结请求中附带 thinking: { type: "enabled" / "disabled" }。不支持该字段的接口可能忽略或报错。',
         settings_thinking_type: '思考类型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
-        settings_thinking_anthropic_hint: 'Anthropic 协议：enabled 发送自适应思考；disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。',
+        settings_thinking_anthropic_hint: 'Anthropic 协议：enabled 在 Claude 4.6 及以后发送自适应思考，在 Claude 4.5 及更早和第三方模型发送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足时不发送）。disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。',
         cot_block_title: '思考过程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二阶段',
@@ -8471,12 +8508,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic 協定：依實際請求的模型（含獨立總結模型）發送 output_config.effort。超出模型支援的檔位會降到最近的低檔（如 4.6 系列的 xhigh 改為 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支援 effort 的模型不發送。',
         settings_thinking_label: '傳送 thinking',
         settings_thinking_hint: '開啟後會在聊天和總結請求中附帶 thinking: { type: "enabled" / "disabled" }。不支援該欄位的介面可能忽略或報錯。',
         settings_thinking_type: '思考類型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
-        settings_thinking_anthropic_hint: 'Anthropic 協定：enabled 發送自適應思考；disabled 依模型轉換，Sonnet 5.5 改送 between_tools。Opus 5.5 與 Fable 無法關閉思考；effort 為 xhigh / max 時，Opus 5、Sonnet 5.5、Haiku 5.5 也無法關閉，此時不發送該欄位。',
+        settings_thinking_anthropic_hint: 'Anthropic 協定：enabled 在 Claude 4.6 及以後發送自適應思考，在 Claude 4.5 及更早與第三方模型發送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足時不發送）。disabled 依模型轉換，Sonnet 5.5 改送 between_tools。Opus 5.5 與 Fable 無法關閉思考；effort 為 xhigh / max 時，Opus 5、Sonnet 5.5、Haiku 5.5 也無法關閉，此時不發送該欄位。',
         cot_block_title: '思考過程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二階段',
@@ -9543,12 +9581,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic protocol: output_config.effort follows the model actually requested (including a separate summary model). Levels the model lacks drop to the nearest lower one (xhigh becomes high on the 4.6 models; Opus 4.5 tops out at high). Models without effort, such as Haiku 4.5 and Sonnet 4.5, get none.',
         settings_thinking_label: 'Send thinking',
         settings_thinking_hint: 'When enabled, chat and summary requests include thinking: { type: "enabled" / "disabled" }. Some APIs may ignore the field or reject it.',
         settings_thinking_type: 'Thinking type',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
-        settings_thinking_anthropic_hint: 'Anthropic protocol: enabled sends adaptive thinking; disabled is translated per model (Sonnet 5.5 gets between_tools). Opus 5.5 and Fable cannot turn thinking off, nor can Opus 5, Sonnet 5.5 or Haiku 5.5 at effort xhigh / max; the field is then not sent.',
+        settings_thinking_anthropic_hint: 'Anthropic protocol: enabled sends adaptive thinking on Claude 4.6 and later, and budget_tokens on Claude 4.5 and earlier and third-party models (half of max_tokens, at least 1024; not sent when max_tokens is too small). disabled is translated per model (Sonnet 5.5 gets between_tools). Opus 5.5 and Fable cannot turn thinking off, nor can Opus 5, Sonnet 5.5 or Haiku 5.5 at effort xhigh / max; the field is then not sent.',
         cot_block_title: 'Thinking',
         prompt_stage_main: 'Main',
         prompt_stage_second: 'Stage Two',

@@ -126,7 +126,7 @@ assert.deepEqual(thinkingFor('claude-sonnet-5', 'enabled'), { type: 'adaptive', 
 
 // With thinking on, models that accept sampling params keep temperature at its default.
 function samplingFor(model, thinkingType, temperature, topP) {
-    const p = createChatCompletionPayload({ model, messages: [{ role: 'user', content: 'x' }], maxTokens: 64, temperature, topP });
+    const p = createChatCompletionPayload({ model, messages: [{ role: 'user', content: 'x' }], maxTokens: 4096, temperature, topP });
     if (thinkingType) p.thinking = { type: thinkingType };
     const b = toAnthropicMessagesPayload(p);
     return { temperature: b.temperature, top_p: b.top_p, thinking: b.thinking };
@@ -139,7 +139,48 @@ assert.deepEqual(samplingFor('claude-sonnet-4-6', 'disabled', 0.7, 0.9),
     { temperature: 0.7, top_p: undefined, thinking: { type: 'disabled' } });
 assert.deepEqual(samplingFor('claude-sonnet-4-6', undefined, 0.7, 0.9), { temperature: 0.7, top_p: undefined, thinking: undefined });
 assert.deepEqual(samplingFor('deepseek-chat', 'enabled', 0.7, 0.9),
-    { temperature: undefined, top_p: undefined, thinking: { type: 'adaptive', display: 'summarized' } });
+    { temperature: undefined, top_p: undefined, thinking: { type: 'enabled', budget_tokens: 2048 } });
+assert.deepEqual(samplingFor('claude-haiku-4-5', 'enabled', 0.7, 0.96),
+    { temperature: undefined, top_p: 0.96, thinking: { type: 'enabled', budget_tokens: 2048 } });
+
+// "enabled" is adaptive only on Claude 4.6+; older Claude and third-party models get budget_tokens.
+function requestFor(model, { thinking, effort, maxTokens = 4096 } = {}) {
+    const p = createChatCompletionPayload({ model, messages: [{ role: 'user', content: 'x' }], maxTokens });
+    if (thinking) p.thinking = { type: thinking };
+    if (effort) p.reasoning_effort = effort;
+    return toAnthropicMessagesPayload(p);
+}
+for (const model of ['claude-haiku-4-5-20251001', 'claude-sonnet-4-5', 'claude-opus-4-5', 'claude-opus-4-1', 'claude-3-7-sonnet-latest']) {
+    assert.deepEqual(requestFor(model, { thinking: 'enabled' }).thinking, { type: 'enabled', budget_tokens: 2048 }, model);
+}
+for (const model of ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-7', 'claude-opus-4-8', 'claude-haiku-5-5', 'claude-fable-5']) {
+    assert.deepEqual(requestFor(model, { thinking: 'enabled' }).thinking, { type: 'adaptive', display: 'summarized' }, model);
+}
+assert.deepEqual(requestFor('claude-haiku-4-5', { thinking: 'enabled', maxTokens: 1500 }).thinking, { type: 'enabled', budget_tokens: 1024 });
+assert.equal(requestFor('claude-haiku-4-5', { thinking: 'enabled', maxTokens: 1024 }).thinking, undefined,
+    'no valid budget fits under max_tokens');
+assert.deepEqual(requestFor('claude-haiku-4-5', { thinking: 'disabled' }).thinking, { type: 'disabled' });
+
+// Effort follows what the request model supports, so a summary model with fewer levels is safe.
+function effortFor(model, effort) {
+    const config = requestFor(model, { effort }).output_config;
+    return config ? config.effort : undefined;
+}
+assert.equal(effortFor('claude-sonnet-4-6', 'xhigh'), 'high', 'the 4.6 models have no xhigh');
+assert.equal(effortFor('claude-opus-4-6', 'max'), 'max');
+assert.equal(effortFor('claude-opus-4-5', 'max'), 'high', 'Opus 4.5 tops out at high');
+assert.equal(effortFor('claude-opus-4-5', 'low'), 'low');
+for (const model of ['claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-5-haiku-latest']) {
+    assert.equal(effortFor(model, 'medium'), undefined, model + ' has no effort control');
+}
+for (const level of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.equal(effortFor('claude-opus-4-7', level), level);
+    assert.equal(effortFor('claude-sonnet-5-5', level), level);
+}
+assert.equal(effortFor('deepseek-chat', 'xhigh'), 'xhigh', 'third-party endpoints get the setting unchanged');
+assert.equal(effortFor('claude-sonnet-4-6', 'bogus'), undefined);
+// The clamped effort decides whether thinking can be turned off.
+assert.deepEqual(requestFor('claude-sonnet-5-5', { thinking: 'disabled', effort: 'xhigh' }).thinking, undefined);
 
 // Empty conversations still produce a valid first user turn.
 body = toAnthropicMessagesPayload({ model: 'm', messages: [{ role: 'system', content: 'only system' }] });
