@@ -13,7 +13,9 @@ const functions = [
     'summaryMessageRevision', 'validSummaryCoverage', 'recoverSummaryCoverage', 'estimatePromptMessage',
     'classifyPromptSource', 'analyzePromptMessages', 'checkPromptCapacity', 'createChatCompletionPayload',
     'setChatPayloadStreamMode', 'redactRequestEndpoint',
-    'comparePromptMessages', 'normalizePromptPostProcessingMode', 'postProcessPromptMessages'
+    'comparePromptMessages', 'normalizePromptPostProcessingMode', 'postProcessPromptMessages',
+    'normalizeAnthropicEndpoint', 'deriveAnthropicModelsEndpoint', 'looksLikeAnthropicEndpoint',
+    'toAnthropicMessagesPayload', 'parseAnthropicStreamEvent', 'parseAnthropicMessageBody'
 ];
 
 let html = readFileSync(htmlPath, 'utf8');

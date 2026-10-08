@@ -400,3 +400,160 @@ export function postProcessPromptMessages(messages, mode, options = {}) {
     }
     return working;
 }
+
+// ==================== Anthropic Messages API ====================
+// The app assembles OpenAI-shaped payloads; these helpers translate them at the request boundary.
+
+function anthropicApiBase(raw) {
+    let url = String(raw || '').trim().replace(/\/+$/, '');
+    url = url.replace(/\/messages$/i, '').replace(/\/models$/i, '');
+    return /\/v1$/i.test(url) ? url : url + '/v1';
+}
+
+export function normalizeAnthropicEndpoint(raw) {
+    if (!raw) return raw;
+    return anthropicApiBase(raw) + '/messages';
+}
+
+export function deriveAnthropicModelsEndpoint(raw) {
+    return anthropicApiBase(raw) + '/models?limit=1000';
+}
+
+export function looksLikeAnthropicEndpoint(raw) {
+    const url = String(raw || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!url) return false;
+    return /^https?:\/\/api\.anthropic\.com(\/|$)/.test(url) || /\/anthropic(\/v1)?(\/messages)?$/.test(url) ||
+        /\/v1\/messages$/.test(url);
+}
+
+// Current Claude models reject temperature / top_p with a 400.
+function anthropicModelRejectsSampling(model) {
+    return /^claude-(opus-(4-[78]|5)|sonnet-5|haiku-5|fable|mythos)/i.test(String(model || ''));
+}
+
+function conversationStartCue(lang) {
+    if (lang === 'en') return '[Start of conversation]';
+    if (lang === 'zh-TW') return '（對話開始）';
+    return '（对话开始）';
+}
+
+function anthropicImageBlock(part) {
+    const image = part.image_url;
+    const url = String(typeof image === 'string' ? image : image && image.url || '');
+    const match = /^data:([^;,]+);base64,(.*)$/i.exec(url);
+    if (match) return { type: 'image', source: { type: 'base64', media_type: match[1].toLowerCase(), data: match[2] } };
+    if (/^https?:\/\//i.test(url)) return { type: 'image', source: { type: 'url', url } };
+    return null;
+}
+
+function toAnthropicContent(content) {
+    if (!Array.isArray(content)) return String(content ?? '');
+    const blocks = [];
+    for (const part of content) {
+        if (part == null) continue;
+        if (typeof part === 'string') {
+            if (part) blocks.push({ type: 'text', text: part });
+        } else if (part.type === 'image_url' || part.image_url) {
+            const block = anthropicImageBlock(part);
+            if (block) blocks.push(block);
+        } else if (typeof part.text === 'string' && part.text) {
+            blocks.push({ type: 'text', text: part.text });
+        }
+    }
+    return blocks;
+}
+
+function anthropicContentIsEmpty(content) {
+    if (Array.isArray(content)) return !content.some(block => block.type !== 'text' || block.text.trim());
+    return !String(content).trim();
+}
+
+/** Convert an OpenAI chat payload (as built by createChatCompletionPayload) into a Messages API body. */
+export function toAnthropicMessagesPayload(payload, options = {}) {
+    const lang = options.lang || 'zh-CN';
+    // System may only lead, the first turn must be user, and Claude 4.6+ rejects assistant prefill.
+    const prepared = postProcessPromptMessages(payload.messages || [], 'semi_user', { kind: options.kind, lang });
+    const system = [];
+    let messages = [];
+    for (const message of prepared) {
+        if (message.role === 'system' && !messages.length) {
+            const text = plainMessageText(message.content);
+            if (text.trim()) system.push(text);
+            continue;
+        }
+        const content = toAnthropicContent(message.content);
+        if (anthropicContentIsEmpty(content)) continue;
+        messages.push({ role: message.role === 'assistant' ? 'assistant' : 'user', content });
+    }
+    messages = mergeAdjacentPromptRoles(messages);
+    if (!messages.length || messages[0].role !== 'user') {
+        messages.unshift({ role: 'user', content: conversationStartCue(lang) });
+    }
+    const body = {
+        model: payload.model,
+        max_tokens: Number(payload.max_tokens) > 0 ? Math.round(Number(payload.max_tokens)) : 4096,
+        messages,
+        stream: !!payload.stream
+    };
+    if (system.length) body.system = system.join('\n\n');
+    if (!anthropicModelRejectsSampling(payload.model)) {
+        if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+            body.temperature = Math.min(1, Math.max(0, payload.temperature));
+        } else if (typeof payload.top_p === 'number' && Number.isFinite(payload.top_p)) {
+            body.top_p = payload.top_p;
+        }
+    }
+    if (payload.reasoning_effort) body.output_config = { effort: payload.reasoning_effort };
+    if (payload.thinking && payload.thinking.type === 'enabled') {
+        body.thinking = { type: 'adaptive', display: 'summarized' };
+    }
+    return body;
+}
+
+function anthropicFinishReason(stopReason) {
+    if (stopReason === 'end_turn' || stopReason === 'stop_sequence') return 'stop';
+    if (stopReason === 'max_tokens') return 'length';
+    return stopReason ? String(stopReason) : '';
+}
+
+/** Interpret one parsed SSE `data:` object from a streaming Messages API response. */
+export function parseAnthropicStreamEvent(event) {
+    const result = { text: '', cot: '', usage: null, finishReason: '', done: false, error: '' };
+    if (!event || typeof event !== 'object') return result;
+    if (event.type === 'error') {
+        result.error = event.error && event.error.message || String(event.error && event.error.type || 'error');
+    } else if (event.type === 'message_start') {
+        result.usage = event.message && event.message.usage || null;
+    } else if (event.type === 'content_block_start') {
+        const block = event.content_block;
+        if (block && block.type === 'text' && block.text) result.text = block.text;
+        if (block && block.type === 'thinking' && block.thinking) result.cot = block.thinking;
+    } else if (event.type === 'content_block_delta') {
+        const delta = event.delta || {};
+        if (delta.type === 'text_delta') result.text = delta.text || '';
+        else if (delta.type === 'thinking_delta') result.cot = delta.thinking || '';
+    } else if (event.type === 'message_delta') {
+        result.usage = event.usage || null;
+        result.finishReason = anthropicFinishReason(event.delta && event.delta.stop_reason);
+    } else if (event.type === 'message_stop') {
+        result.done = true;
+    }
+    return result;
+}
+
+/** Read a non-streaming Messages API response body. */
+export function parseAnthropicMessageBody(data) {
+    const result = { content: '', cot: '', finishReason: '', usage: null, errorMessage: '' };
+    if (!data || typeof data !== 'object') return result;
+    if (data.type === 'error' || data.error) {
+        result.errorMessage = data.error && data.error.message || 'error';
+        return result;
+    }
+    for (const block of Array.isArray(data.content) ? data.content : []) {
+        if (block && block.type === 'text') result.content += block.text || '';
+        else if (block && block.type === 'thinking' && block.thinking) result.cot += (result.cot ? '\n' : '') + block.thinking;
+    }
+    result.finishReason = anthropicFinishReason(data.stop_reason);
+    result.usage = data.usage || null;
+    return result;
+}
