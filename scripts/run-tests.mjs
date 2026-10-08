@@ -9,6 +9,7 @@ const mode = process.argv[2] || 'core';
 const communityNames = new Set(['community-set3-compat.test.mjs', 'community-sqk-compat.test.mjs']);
 const coreBrowserNames = new Set([
     'anthropic-protocol-browser.test.mjs',
+    'authors-note-dialog-browser.test.mjs',
     'blank-conversation-create-browser.test.mjs',
     'card-library-browser.test.mjs',
     'color-scheme-browser.test.mjs',

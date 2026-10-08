@@ -518,8 +518,31 @@ body.has-custom-background #backgroundImportBtn {
 .char-greeting-row textarea { flex: 1; min-height: 4.5rem; }
 .char-greeting-row__del { flex-shrink: 0; width: 28px; height: 28px; margin-top: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04); color: #a1a1aa; }
 .char-greeting-row__del:hover { border-color: rgba(248,113,113,0.3); background: rgba(248,113,113,0.1); color: #f87171; }
-#authorsNoteDialog { width: min(92vw, 34rem); max-height: min(88dvh, 40rem); padding: 0; border: 0; background: transparent; }
+#authorsNoteDialog { width: min(92vw, 34rem); max-height: min(88vh, 40rem); max-height: min(88dvh, 40rem); padding: 0; border: 0; background: transparent; }
+/* Closed dialogs must also stay hidden in engines without native <dialog> support. */
+#authorsNoteDialog:not([open]):not(.is-fallback-open) { display: none; }
 #authorsNoteDialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(8px); }
+#authorsNoteDialog .authors-note-panel { max-height: min(88vh, 40rem); max-height: min(88dvh, 40rem); overflow-y: auto; }
+#authorsNoteDialog.is-fallback-open {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 170;
+    margin: 0;
+    padding: 12px;
+    padding: max(12px, var(--safe-top)) max(12px, var(--safe-right)) max(12px, var(--safe-bottom)) max(12px, var(--safe-left));
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    box-sizing: border-box;
+    background: rgba(0,0,0,0.65);
+}
+/* Size against the overlay, not vh: without dvh (Safari < 15.4) 88vh can exceed the visible area while
+   the toolbars show, and the centered panel would push its close button off-screen. */
+#authorsNoteDialog.is-fallback-open .authors-note-panel { width: min(92vw, 34rem); max-height: 100%; max-height: min(100%, 40rem); }
 .msg-wrapper:hover .msg-actions { opacity: 1; }
 .msg-user .msg-actions { justify-content: flex-end; }
 .msg-bubble p { margin: 0 0 0.65em; }
@@ -5097,7 +5120,7 @@ select.text-\[11px\] { font-size: 12px !important; }
 </div>
 
 <dialog id="authorsNoteDialog" closedby="any" aria-labelledby="authorsNoteDialogTitle">
-    <div class="relative glass rounded-t-3xl sm:rounded-3xl w-full p-4 sm:p-5 shadow-2xl border border-white/10">
+    <div class="authors-note-panel relative glass rounded-t-3xl sm:rounded-3xl w-full p-4 sm:p-5 shadow-2xl border border-white/10">
         <div class="flex items-start justify-between gap-3 mb-2">
             <div class="min-w-0">
                 <h2 id="authorsNoteDialogTitle" class="text-base sm:text-lg font-bold text-zinc-100" data-i18n="authors_note_dialog_title">Author's Note</h2>
@@ -37278,6 +37301,8 @@ function renderAuthorsNoteStatus() {
 }
 
 function openAuthorsNoteDialog() {
+    var dialog = dom.authorsNoteDialog;
+    if (!dialog || dialog.hasAttribute('open') || dialog.classList.contains('is-fallback-open')) return;
     var conv = getActiveConv();
     if (!conv) {
         if (typeof newConversation === 'function') newConversation(null);
@@ -37291,10 +37316,10 @@ function openAuthorsNoteDialog() {
             ? t('authors_note_dialog_hint')
             : t('authors_note_dialog_hint');
     }
-    var dialog = dom.authorsNoteDialog;
-    if (!dialog) return;
-    if (typeof dialog.showModal === 'function') dialog.showModal();
+    if (typeof dialog.showModal === 'function' && typeof dialog.close === 'function') dialog.showModal();
     else {
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
         dialog.setAttribute('open', '');
         dialog.classList.add('is-fallback-open');
     }
@@ -37303,10 +37328,13 @@ function openAuthorsNoteDialog() {
 function closeAuthorsNoteDialog() {
     var dialog = dom.authorsNoteDialog;
     if (!dialog) return;
-    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
-    else {
-        dialog.removeAttribute('open');
-        dialog.classList.remove('is-fallback-open');
+    var fallback = dialog.classList.contains('is-fallback-open');
+    if (!fallback && typeof dialog.close === 'function' && dialog.open) dialog.close();
+    dialog.removeAttribute('open');
+    dialog.classList.remove('is-fallback-open');
+    if (fallback) {
+        dialog.removeAttribute('role');
+        dialog.removeAttribute('aria-modal');
     }
 }
 
@@ -43461,10 +43489,28 @@ function bindEvents() {
     if (dom.authorsNoteBtn) dom.authorsNoteBtn.addEventListener('click', openAuthorsNoteDialog);
     if (dom.authorsNoteDialogCloseBtn) {
         dom.authorsNoteDialogCloseBtn.addEventListener('click', function(e) {
-            if (!dom.authorsNoteDialog || typeof dom.authorsNoteDialog.close !== 'function' || !dom.authorsNoteDialog.open) {
-                e.preventDefault();
-                closeAuthorsNoteDialog();
-            }
+            e.preventDefault();
+            closeAuthorsNoteDialog();
+        });
+    }
+    if (dom.authorsNoteDialog) {
+        var isAuthorsNoteBackdropEvent = function(e) {
+            var dialog = dom.authorsNoteDialog;
+            if (e.target !== dialog || !dialog.hasAttribute('open')) return false;
+            var panel = dialog.querySelector('.authors-note-panel');
+            if (!panel) return false;
+            var rect = panel.getBoundingClientRect();
+            return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+        };
+        // A press that starts inside the panel (e.g. selecting text) and ends on the backdrop is not a dismissal.
+        var authorsNoteBackdropPress = false;
+        dom.authorsNoteDialog.addEventListener(typeof PointerEvent === 'function' ? 'pointerdown' : 'mousedown', function(e) {
+            authorsNoteBackdropPress = isAuthorsNoteBackdropEvent(e);
+        });
+        dom.authorsNoteDialog.addEventListener('click', function(e) {
+            var pressed = authorsNoteBackdropPress;
+            authorsNoteBackdropPress = false;
+            if (pressed && isAuthorsNoteBackdropEvent(e)) closeAuthorsNoteDialog();
         });
     }
     if (dom.authorsNoteSaveBtn) dom.authorsNoteSaveBtn.addEventListener('click', saveAuthorsNoteFromDialog);
