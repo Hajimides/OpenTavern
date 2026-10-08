@@ -438,7 +438,8 @@ public final class LocalProxyServer {
         headers.put("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD");
         headers.put("Access-Control-Allow-Headers",
                 "Content-Type, Authorization, model, X-OpenAI-Key, X-Fish-Key, X-Fish-Model, " +
-                        "X-OT-Proxy-Token, Accept, Accept-Language, Cache-Control");
+                        "X-OT-Proxy-Token, Accept, Accept-Language, Cache-Control, " +
+                        "x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access");
         headers.put("Access-Control-Expose-Headers", "Content-Type, Content-Length");
         headers.put("Access-Control-Max-Age", "86400");
     }

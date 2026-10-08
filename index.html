@@ -3400,8 +3400,15 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <button type="button" onclick="applyMainApiPreset('deepseek')" class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 transition-all border border-white/10 font-medium">DeepSeek</button>
                         <button type="button" onclick="applyMainApiPreset('zhipu')" class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 transition-all border border-white/10 font-medium">智谱</button>
                         <button type="button" onclick="applyMainApiPreset('mimo')" class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 transition-all border border-white/10 font-medium">小米 MiMo</button>
+                        <button type="button" onclick="applyMainApiPreset('anthropic')" class="px-3 py-1 text-xs rounded-lg bg-white/5 hover:bg-amber-500/20 active:bg-amber-500/30 text-zinc-300 hover:text-amber-300 transition-all border border-white/10 font-medium">Anthropic</button>
                     </div>
                 </div>
+                <label for="apiProtocol" class="mt-2.5 block text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_api_protocol">接口协议</label>
+                <select id="apiProtocol" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    <option value="openai" data-i18n="settings_api_protocol_openai">OpenAI 兼容（/chat/completions）</option>
+                    <option value="anthropic" data-i18n="settings_api_protocol_anthropic">Anthropic（/v1/messages）</option>
+                </select>
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_api_protocol_hint">填写 Anthropic 官方地址或以 /anthropic 结尾的兼容地址时会自动切换；Anthropic 协议使用 x-api-key 认证。</p>
             </div>
             <div>
                 <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_api_key">API Key</label>
@@ -3805,6 +3812,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <option value="xhigh" data-i18n="settings_reasoning_effort_xhigh">xhigh</option>
                         <option value="max" data-i18n="settings_reasoning_effort_max">max</option>
                     </select>
+                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_reasoning_effort_anthropic_hint">Anthropic 协议：按实际请求的模型（含独立总结模型）发送 output_config.effort。超出模型支持的档位会降到最近的低档（如 4.6 系列的 xhigh 改为 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支持 effort 的模型不发送。</p>
                 </div>
                 <div class="flex items-center justify-between gap-3 mt-3">
                     <div class="min-w-0 flex-1">
@@ -3822,6 +3830,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                         <option value="enabled" data-i18n="settings_thinking_type_enabled" selected>enabled</option>
                         <option value="disabled" data-i18n="settings_thinking_type_disabled">disabled</option>
                     </select>
+                    <p class="mt-1 text-[10px] text-zinc-500 leading-snug" data-i18n="settings_thinking_anthropic_hint">Anthropic 协议：enabled 在 Claude 4.6 及以后发送自适应思考，在 Claude 4.5 及更早和第三方模型发送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足时不发送）。disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。</p>
                 </div>
             </div>
             <div class="st-preset-manager" aria-labelledby="stPresetManagerTitle">
@@ -3993,8 +4002,17 @@ select.text-\[11px\] { font-size: 12px !important; }
                                     <button type="button" onclick="applySummarizeApiPreset('deepseek')" class="px-2 py-px text-[9px] rounded-md bg-white/5 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-300 transition-all border border-white/10">DeepSeek</button>
                                     <button type="button" onclick="applySummarizeApiPreset('zhipu')" class="px-2 py-px text-[9px] rounded-md bg-white/5 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-300 transition-all border border-white/10">智谱</button>
                                     <button type="button" onclick="applySummarizeApiPreset('mimo')" class="px-2 py-px text-[9px] rounded-md bg-white/5 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-300 transition-all border border-white/10">小米 MiMo</button>
+                                    <button type="button" onclick="applySummarizeApiPreset('anthropic')" class="px-2 py-px text-[9px] rounded-md bg-white/5 hover:bg-amber-500/20 text-zinc-400 hover:text-amber-300 transition-all border border-white/10">Anthropic</button>
                                 </div>
                             </div>
+                        </div>
+                        <div>
+                            <label for="summarizeApiProtocol" class="text-xs font-semibold text-zinc-400" data-i18n="settings_api_protocol">接口协议</label>
+                            <select id="summarizeApiProtocol" class="w-full mt-1 px-3 py-2 text-sm glass rounded-xl text-zinc-200">
+                                <option value="" data-i18n="settings_summarize_api_protocol_follow">跟随主 API</option>
+                                <option value="openai" data-i18n="settings_api_protocol_openai">OpenAI 兼容（/chat/completions）</option>
+                                <option value="anthropic" data-i18n="settings_api_protocol_anthropic">Anthropic（/v1/messages）</option>
+                            </select>
                         </div>
                         <div>
                             <label class="text-xs font-semibold text-zinc-400" data-i18n="settings_summarize_api_key">API Key</label>
@@ -6273,7 +6291,220 @@ function postProcessPromptMessages(messages, mode, options = {}) {
     }
     return working;
 }
-window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages, normalizePromptPostProcessingMode, postProcessPromptMessages });
+
+// ==================== Anthropic Messages API ====================
+// The app assembles OpenAI-shaped payloads; these helpers translate them at the request boundary.
+
+function anthropicApiBase(raw) {
+    let url = String(raw || '').trim().replace(/\/+$/, '');
+    url = url.replace(/\/messages$/i, '').replace(/\/models$/i, '');
+    return /\/v1$/i.test(url) ? url : url + '/v1';
+}
+
+function normalizeAnthropicEndpoint(raw) {
+    if (!raw) return raw;
+    return anthropicApiBase(raw) + '/messages';
+}
+
+function deriveAnthropicModelsEndpoint(raw) {
+    return anthropicApiBase(raw) + '/models?limit=1000';
+}
+
+function looksLikeAnthropicEndpoint(raw) {
+    const url = String(raw || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!url) return false;
+    return /^https?:\/\/api\.anthropic\.com(\/|$)/.test(url) || /\/anthropic(\/v1)?(\/messages)?$/.test(url) ||
+        /\/v1\/messages$/.test(url);
+}
+
+// Current Claude models reject temperature / top_p with a 400.
+function anthropicModelRejectsSampling(model) {
+    return /^claude-(opus-(4-[78]|5)|sonnet-5|haiku-5|fable|mythos)/i.test(String(model || ''));
+}
+
+function conversationStartCue(lang) {
+    if (lang === 'en') return '[Start of conversation]';
+    if (lang === 'zh-TW') return '（對話開始）';
+    return '（对话开始）';
+}
+
+function anthropicImageBlock(part) {
+    const image = part.image_url;
+    const url = String(typeof image === 'string' ? image : image && image.url || '');
+    const match = /^data:([^;,]+);base64,(.*)$/i.exec(url);
+    if (match) return { type: 'image', source: { type: 'base64', media_type: match[1].toLowerCase(), data: match[2] } };
+    if (/^https?:\/\//i.test(url)) return { type: 'image', source: { type: 'url', url } };
+    return null;
+}
+
+function toAnthropicContent(content) {
+    if (!Array.isArray(content)) return String(content ?? '');
+    const blocks = [];
+    for (const part of content) {
+        if (part == null) continue;
+        if (typeof part === 'string') {
+            if (part) blocks.push({ type: 'text', text: part });
+        } else if (part.type === 'image_url' || part.image_url) {
+            const block = anthropicImageBlock(part);
+            if (block) blocks.push(block);
+        } else if (typeof part.text === 'string' && part.text) {
+            blocks.push({ type: 'text', text: part.text });
+        }
+    }
+    return blocks;
+}
+
+function anthropicContentIsEmpty(content) {
+    if (Array.isArray(content)) return !content.some(block => block.type !== 'text' || block.text.trim());
+    return !String(content).trim();
+}
+
+/** Convert an OpenAI chat payload (as built by createChatCompletionPayload) into a Messages API body. */
+function toAnthropicMessagesPayload(payload, options = {}) {
+    const lang = options.lang || 'zh-CN';
+    // System may only lead, the first turn must be user, and Claude 4.6+ rejects assistant prefill.
+    const prepared = postProcessPromptMessages(payload.messages || [], 'semi_user', { kind: options.kind, lang });
+    const system = [];
+    let messages = [];
+    for (const message of prepared) {
+        if (message.role === 'system' && !messages.length) {
+            const text = plainMessageText(message.content);
+            if (text.trim()) system.push(text);
+            continue;
+        }
+        const content = toAnthropicContent(message.content);
+        if (anthropicContentIsEmpty(content)) continue;
+        messages.push({ role: message.role === 'assistant' ? 'assistant' : 'user', content });
+    }
+    messages = mergeAdjacentPromptRoles(messages);
+    if (!messages.length || messages[0].role !== 'user') {
+        messages.unshift({ role: 'user', content: conversationStartCue(lang) });
+    }
+    const body = {
+        model: payload.model,
+        max_tokens: Number(payload.max_tokens) > 0 ? Math.round(Number(payload.max_tokens)) : 4096,
+        messages,
+        stream: !!payload.stream
+    };
+    if (system.length) body.system = system.join('\n\n');
+    const effort = anthropicEffortFor(payload.model, payload.reasoning_effort);
+    if (effort) body.output_config = { effort };
+    const thinking = anthropicThinkingConfig(payload.model, payload.thinking && payload.thinking.type, effort, body.max_tokens);
+    if (thinking) body.thinking = thinking;
+    const thinkingOn = !!thinking && (thinking.type === 'adaptive' || thinking.type === 'enabled');
+    if (!anthropicModelRejectsSampling(payload.model)) {
+        const hasTemperature = typeof payload.temperature === 'number' && Number.isFinite(payload.temperature);
+        const hasTopP = typeof payload.top_p === 'number' && Number.isFinite(payload.top_p);
+        if (thinkingOn) {
+            // With thinking on, temperature must stay at its default and top_p within 0.95-1.
+            if (hasTopP && payload.top_p >= 0.95 && payload.top_p <= 1) body.top_p = payload.top_p;
+        } else if (hasTemperature) {
+            body.temperature = Math.min(1, Math.max(0, payload.temperature));
+        } else if (hasTopP) {
+            body.top_p = payload.top_p;
+        }
+    }
+    return body;
+}
+
+const ANTHROPIC_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function anthropicSupportedEfforts(model) {
+    const id = String(model || '').toLowerCase();
+    if (!/^claude-/.test(id)) return null; // Third-party model: pass the setting through.
+    if (/^claude-(opus-(4-[78]|5)|sonnet-5|haiku-5|fable|mythos)/.test(id)) return ANTHROPIC_EFFORT_LEVELS;
+    if (/^claude-(opus|sonnet)-4-6/.test(id)) return ['low', 'medium', 'high', 'max'];
+    if (/^claude-opus-4-5/.test(id)) return ['low', 'medium', 'high'];
+    return [];
+}
+
+/**
+ * Effort level the request model accepts: omitted where the model has no effort control, otherwise the
+ * requested level or the nearest lower one it supports (e.g. xhigh becomes high on the 4.6 models).
+ */
+function anthropicEffortFor(model, effort) {
+    const requested = ANTHROPIC_EFFORT_LEVELS.indexOf(effort);
+    if (requested === -1) return '';
+    const supported = anthropicSupportedEfforts(model);
+    if (!supported) return effort;
+    for (let i = requested; i >= 0; i--) {
+        if (supported.includes(ANTHROPIC_EFFORT_LEVELS[i])) return ANTHROPIC_EFFORT_LEVELS[i];
+    }
+    return '';
+}
+
+/**
+ * Map the app's thinking toggle to a Messages API `thinking` value. No setting (undefined type) leaves
+ * the model default. "enabled" is adaptive thinking on Claude 4.6+ and the budget_tokens form elsewhere
+ * (Claude 4.5 and earlier, third-party endpoints). An explicit "disabled" is translated per model, and
+ * omitted only where the model cannot turn thinking off at the requested effort.
+ */
+function anthropicThinkingConfig(model, type, effort, maxTokens) {
+    const id = String(model || '').toLowerCase();
+    if (type === 'enabled') {
+        if (/^claude-(opus-(4-[678]|5)|sonnet-(4-6|5)|haiku-5|fable|mythos)/.test(id)) {
+            return { type: 'adaptive', display: 'summarized' };
+        }
+        // budget_tokens must be at least 1024 and below max_tokens.
+        const budget = Math.max(1024, Math.floor(maxTokens / 2));
+        return budget < maxTokens ? { type: 'enabled', budget_tokens: budget } : null;
+    }
+    if (type !== 'disabled') return null;
+    const highEffort = effort === 'xhigh' || effort === 'max';
+    if (/^claude-(fable|mythos|opus-5-5)/.test(id)) return null;
+    if (/^claude-sonnet-5-5/.test(id)) return highEffort ? null : { type: 'between_tools' };
+    if (/^claude-(opus-5(?!-5)|haiku-5-5)/.test(id)) return highEffort ? null : { type: 'disabled' };
+    return { type: 'disabled' };
+}
+
+function anthropicFinishReason(stopReason) {
+    if (stopReason === 'end_turn' || stopReason === 'stop_sequence') return 'stop';
+    if (stopReason === 'max_tokens') return 'length';
+    return stopReason ? String(stopReason) : '';
+}
+
+/** Interpret one parsed SSE `data:` object from a streaming Messages API response. */
+function parseAnthropicStreamEvent(event) {
+    const result = { text: '', cot: '', usage: null, finishReason: '', done: false, error: '' };
+    if (!event || typeof event !== 'object') return result;
+    if (event.type === 'error') {
+        result.error = event.error && event.error.message || String(event.error && event.error.type || 'error');
+    } else if (event.type === 'message_start') {
+        result.usage = event.message && event.message.usage || null;
+    } else if (event.type === 'content_block_start') {
+        const block = event.content_block;
+        if (block && block.type === 'text' && block.text) result.text = block.text;
+        if (block && block.type === 'thinking' && block.thinking) result.cot = block.thinking;
+    } else if (event.type === 'content_block_delta') {
+        const delta = event.delta || {};
+        if (delta.type === 'text_delta') result.text = delta.text || '';
+        else if (delta.type === 'thinking_delta') result.cot = delta.thinking || '';
+    } else if (event.type === 'message_delta') {
+        result.usage = event.usage || null;
+        result.finishReason = anthropicFinishReason(event.delta && event.delta.stop_reason);
+    } else if (event.type === 'message_stop') {
+        result.done = true;
+    }
+    return result;
+}
+
+/** Read a non-streaming Messages API response body. */
+function parseAnthropicMessageBody(data) {
+    const result = { content: '', cot: '', finishReason: '', usage: null, errorMessage: '' };
+    if (!data || typeof data !== 'object') return result;
+    if (data.type === 'error' || data.error) {
+        result.errorMessage = data.error && data.error.message || 'error';
+        return result;
+    }
+    for (const block of Array.isArray(data.content) ? data.content : []) {
+        if (block && block.type === 'text') result.content += block.text || '';
+        else if (block && block.type === 'thinking' && block.thinking) result.cot += (result.cot ? '\n' : '') + block.thinking;
+    }
+    result.finishReason = anthropicFinishReason(data.stop_reason);
+    result.usage = data.usage || null;
+    return result;
+}
+window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages, normalizePromptPostProcessingMode, postProcessPromptMessages, normalizeAnthropicEndpoint, deriveAnthropicModelsEndpoint, looksLikeAnthropicEndpoint, toAnthropicMessagesPayload, parseAnthropicStreamEvent, parseAnthropicMessageBody });
 })();
 </script>
 <!-- OT_PHASE2_CORE_END -->
@@ -7114,6 +7345,14 @@ var i18n = {
         api_test_suggest_apikey: 'API Key 格式：sk-... （或 provider 特定前缀），并确保 Key 有调用 /models 与 chat 权限。',
         api_test_suggest_stream: '服务器是否开启了 streaming 支持？本次测试主要用 stream:false + /models，非流式若也失败则基本不可用。',
         api_test_suggest_gateway: '502/503/504/524：检查 nginx / Cloudflare / cloudflared 隧道。非流式请求常在约 100 秒后被网关断开并返回 HTML 错误页。',
+        settings_api_protocol: '接口协议',
+        settings_api_protocol_openai: 'OpenAI 兼容（/chat/completions）',
+        settings_api_protocol_anthropic: 'Anthropic（/v1/messages）',
+        settings_api_protocol_hint: '填写 Anthropic 官方地址或以 /anthropic 结尾的兼容地址时会自动切换；Anthropic 协议使用 x-api-key 认证。',
+        settings_summarize_api_protocol_follow: '跟随主 API',
+        api_error_refusal: '模型拒绝了此次请求（stop_reason: refusal）。可以调整内容后重试，或换一个模型。',
+        api_test_suggest_anthropic_path: 'Anthropic 协议会请求 {base}/v1/messages 与 {base}/v1/models。请填写不含 /v1/messages 的基础地址（如 https://api.anthropic.com），并确认 Key 有效。',
+        api_test_suggest_anthropic_protocol: '这个地址看起来是 Anthropic 协议端点，请把「接口协议」切换为 Anthropic。',
         api_error_gateway_html: '网关返回了 HTML 错误页（常见于 Cloudflare / cloudflared）。非流式请求约 100 秒会被断开（502/504/524）。若走隧道，长回复请保持串流开启。',
         api_error_prompt_role_system_position: '此接口要求 system 消息只出现在对话开头。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
         api_error_prompt_role_model_turn: '此接口不接受以模型回复结尾的请求。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
@@ -7169,11 +7408,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic 协议：按实际请求的模型（含独立总结模型）发送 output_config.effort。超出模型支持的档位会降到最近的低档（如 4.6 系列的 xhigh 改为 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支持 effort 的模型不发送。',
         settings_thinking_label: '发送 thinking',
         settings_thinking_hint: '开启后会在聊天和总结请求中附带 thinking: { type: "enabled" / "disabled" }。不支持该字段的接口可能忽略或报错。',
         settings_thinking_type: '思考类型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic 协议：enabled 在 Claude 4.6 及以后发送自适应思考，在 Claude 4.5 及更早和第三方模型发送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足时不发送）。disabled 按模型转换，Sonnet 5.5 改发 between_tools。Opus 5.5 与 Fable 无法关闭思考；effort 为 xhigh / max 时，Opus 5、Sonnet 5.5、Haiku 5.5 也无法关闭，此时不发送该字段。',
         cot_block_title: '思考过程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二阶段',
@@ -8204,6 +8445,14 @@ var i18n = {
         api_test_suggest_apikey: 'API Key 格式：sk-... （或 provider 特定前綴），並確保 Key 有呼叫 /models 與 chat 權限。',
         api_test_suggest_stream: '伺服器是否開啟了 streaming 支援？本次測試主要用 stream:false + /models，非串流若也失敗則基本不可用。',
         api_test_suggest_gateway: '502/503/504/524：檢查 nginx / Cloudflare / cloudflared 隧道。非串流請求常在約 100 秒後被閘道中斷並回傳 HTML 錯誤頁。',
+        settings_api_protocol: '介面協定',
+        settings_api_protocol_openai: 'OpenAI 相容（/chat/completions）',
+        settings_api_protocol_anthropic: 'Anthropic（/v1/messages）',
+        settings_api_protocol_hint: '填寫 Anthropic 官方位址或以 /anthropic 結尾的相容位址時會自動切換；Anthropic 協定使用 x-api-key 驗證。',
+        settings_summarize_api_protocol_follow: '跟隨主 API',
+        api_error_refusal: '模型拒絕了此次請求（stop_reason: refusal）。可以調整內容後重試，或換一個模型。',
+        api_test_suggest_anthropic_path: 'Anthropic 協定會請求 {base}/v1/messages 與 {base}/v1/models。請填寫不含 /v1/messages 的基礎位址（如 https://api.anthropic.com），並確認 Key 有效。',
+        api_test_suggest_anthropic_protocol: '這個位址看起來是 Anthropic 協定端點，請把「介面協定」切換為 Anthropic。',
         api_error_gateway_html: '閘道回傳了 HTML 錯誤頁（常見於 Cloudflare / cloudflared）。非串流請求約 100 秒會被中斷（502/504/524）。若走隧道，長回覆請保持串流開啟。',
         api_error_prompt_role_system_position: '此介面要求 system 訊息只出現在對話開頭。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
         api_error_prompt_role_model_turn: '此介面不接受以模型回覆結尾的請求。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
@@ -8259,11 +8508,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic 協定：依實際請求的模型（含獨立總結模型）發送 output_config.effort。超出模型支援的檔位會降到最近的低檔（如 4.6 系列的 xhigh 改為 high，Opus 4.5 最高 high）；Haiku 4.5、Sonnet 4.5 等不支援 effort 的模型不發送。',
         settings_thinking_label: '傳送 thinking',
         settings_thinking_hint: '開啟後會在聊天和總結請求中附帶 thinking: { type: "enabled" / "disabled" }。不支援該欄位的介面可能忽略或報錯。',
         settings_thinking_type: '思考類型',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic 協定：enabled 在 Claude 4.6 及以後發送自適應思考，在 Claude 4.5 及更早與第三方模型發送 budget_tokens（max_tokens 的一半，至少 1024；max_tokens 不足時不發送）。disabled 依模型轉換，Sonnet 5.5 改送 between_tools。Opus 5.5 與 Fable 無法關閉思考；effort 為 xhigh / max 時，Opus 5、Sonnet 5.5、Haiku 5.5 也無法關閉，此時不發送該欄位。',
         cot_block_title: '思考過程',
         prompt_stage_main: '主生成',
         prompt_stage_second: '第二階段',
@@ -9267,6 +9518,14 @@ var i18n = {
         api_test_suggest_apikey: 'API Key format should be sk-... (or provider-specific prefix). Ensure the key has permission to call /models and chat endpoints.',
         api_test_suggest_stream: 'Does the server support streaming? This test primarily uses stream:false + /v1/models. If non-streaming also fails the server may not be usable.',
         api_test_suggest_gateway: '502/503/504/524: Check nginx / Cloudflare / cloudflared. Non-streaming requests are often closed after ~100s with an HTML error page.',
+        settings_api_protocol: 'API protocol',
+        settings_api_protocol_openai: 'OpenAI-compatible (/chat/completions)',
+        settings_api_protocol_anthropic: 'Anthropic (/v1/messages)',
+        settings_api_protocol_hint: 'Switches automatically for the official Anthropic URL or compatible URLs ending in /anthropic. The Anthropic protocol authenticates with x-api-key.',
+        settings_summarize_api_protocol_follow: 'Same as main API',
+        api_error_refusal: 'The model declined this request (stop_reason: refusal). Adjust the content and retry, or switch models.',
+        api_test_suggest_anthropic_path: 'The Anthropic protocol calls {base}/v1/messages and {base}/v1/models. Enter the base URL without /v1/messages (e.g. https://api.anthropic.com) and check that the key is valid.',
+        api_test_suggest_anthropic_protocol: 'This URL looks like an Anthropic endpoint. Switch "API protocol" to Anthropic.',
         api_error_gateway_html: 'The gateway returned an HTML error page (typical of Cloudflare / cloudflared). Non-streaming requests are often closed after ~100s with 502/504/524. If you use a tunnel, keep streaming on for long replies.',
         api_error_prompt_role_system_position: 'This API requires system messages only at the start of the conversation. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
         api_error_prompt_role_model_turn: 'This API does not accept a request ending with a model turn. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
@@ -9322,11 +9581,13 @@ var i18n = {
         settings_reasoning_effort_high: 'high',
         settings_reasoning_effort_xhigh: 'xhigh',
         settings_reasoning_effort_max: 'max',
+        settings_reasoning_effort_anthropic_hint: 'Anthropic protocol: output_config.effort follows the model actually requested (including a separate summary model). Levels the model lacks drop to the nearest lower one (xhigh becomes high on the 4.6 models; Opus 4.5 tops out at high). Models without effort, such as Haiku 4.5 and Sonnet 4.5, get none.',
         settings_thinking_label: 'Send thinking',
         settings_thinking_hint: 'When enabled, chat and summary requests include thinking: { type: "enabled" / "disabled" }. Some APIs may ignore the field or reject it.',
         settings_thinking_type: 'Thinking type',
         settings_thinking_type_enabled: 'enabled',
         settings_thinking_type_disabled: 'disabled',
+        settings_thinking_anthropic_hint: 'Anthropic protocol: enabled sends adaptive thinking on Claude 4.6 and later, and budget_tokens on Claude 4.5 and earlier and third-party models (half of max_tokens, at least 1024; not sent when max_tokens is too small). disabled is translated per model (Sonnet 5.5 gets between_tools). Opus 5.5 and Fable cannot turn thinking off, nor can Opus 5, Sonnet 5.5 or Haiku 5.5 at effort xhigh / max; the field is then not sent.',
         cot_block_title: 'Thinking',
         prompt_stage_main: 'Main',
         prompt_stage_second: 'Stage Two',
@@ -14068,6 +14329,7 @@ function depthPromptToInjection(character) {
 function defaultSettings() {
     return {
         apiEndpoint: 'https://api.openai.com/v1/chat/completions',
+        apiProtocol: 'openai',          // 'openai' | 'anthropic'
         apiKey: '',
         saveApiKey: false,
         backupIncludeApiKeys: false,   // 完整备份默认不含 API Key；勾选后才写入
@@ -14177,6 +14439,7 @@ function defaultSettings() {
         // Summarization API (separate from main chat API)
         summarizeUseMainAPI: true,
         summarizeApiEndpoint: '',
+        summarizeApiProtocol: '',       // '' = 跟随主 API
         summarizeApiKey: '',
         summarizeModel: 'deepseek-chat',
 
@@ -14570,13 +14833,15 @@ function formatStreamIdleTimeoutLabel(sec) {
     var MAIN_PRESETS = {
         'deepseek':    { endpoint: 'https://api.deepseek.com',            model: 'deepseek-v4-flash' },
         'zhipu':       { endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', model: 'glm-4.7-flash' },
-        'mimo':        { endpoint: 'https://api.xiaomimimo.com/v1',       model: 'mimo-v2.6-flash' }
+        'mimo':        { endpoint: 'https://api.xiaomimimo.com/v1',       model: 'mimo-v2.6-flash' },
+        'anthropic':   { endpoint: 'https://api.anthropic.com',           model: 'claude-opus-5-5', protocol: 'anthropic' }
     };
 
     var SUMMARIZE_PRESETS = {
         'deepseek':    { endpoint: 'https://api.deepseek.com',            model: 'deepseek-v4-flash' },
         'zhipu':       { endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', model: 'glm-4.7-flash' },
-        'mimo':        { endpoint: 'https://api.xiaomimimo.com/v1',       model: 'mimo-v2.6-flash' }
+        'mimo':        { endpoint: 'https://api.xiaomimimo.com/v1',       model: 'mimo-v2.6-flash' },
+        'anthropic':   { endpoint: 'https://api.anthropic.com',           model: 'claude-sonnet-5-5', protocol: 'anthropic' }
     };
 
     function isReplaceablePresetModel(value, presets) {
@@ -14599,6 +14864,8 @@ function formatStreamIdleTimeoutLabel(sec) {
         var onboardingMd = document.getElementById('onboardingModelName');
         if (ep) ep.value = p.endpoint;
         if (onboardingEp) onboardingEp.value = p.endpoint;
+        var protocolEl = document.getElementById('apiProtocol');
+        if (protocolEl) protocolEl.value = p.protocol || 'openai';
         if (md && p.model) {
             // 空值、应用默认、或其他一键预设的默认模型才覆盖，避免冲掉用户手填的自定义模型
             if (isReplaceablePresetModel(md.value, MAIN_PRESETS)) {
@@ -14621,7 +14888,9 @@ function formatStreamIdleTimeoutLabel(sec) {
         if (!p) return;
         var ep = document.getElementById('summarizeApiEndpoint');
         var md = document.getElementById('summarizeModel');
+        var protocolEl = document.getElementById('summarizeApiProtocol');
         if (ep) ep.value = p.endpoint;
+        if (protocolEl) protocolEl.value = p.protocol || 'openai';
         if (md && p.model) {
             md.value = p.model;
         }
@@ -14889,10 +15158,21 @@ function wireModelSelectSync() {
         if (__apiConnectBusy) return;
         refreshApiConnectStatusFromState();
     }
+    function syncProtocolFromEndpoint(inputEl, selectId) {
+        var protocolEl = document.getElementById(selectId);
+        var detected = detectApiProtocolFromEndpoint(inputEl.value);
+        if (protocolEl && detected) protocolEl.value = detected;
+    }
     if (epEl && !epEl._otStaleWired) {
         epEl._otStaleWired = true;
         epEl.addEventListener('input', onCredChange);
         epEl.addEventListener('change', onCredChange);
+        epEl.addEventListener('change', function() { syncProtocolFromEndpoint(epEl, 'apiProtocol'); });
+    }
+    var summaryEpEl = document.getElementById('summarizeApiEndpoint');
+    if (summaryEpEl && !summaryEpEl._otProtocolWired) {
+        summaryEpEl._otProtocolWired = true;
+        summaryEpEl.addEventListener('change', function() { syncProtocolFromEndpoint(summaryEpEl, 'summarizeApiProtocol'); });
     }
     if (keyEl && !keyEl._otStaleWired) {
         keyEl._otStaleWired = true;
@@ -14937,8 +15217,11 @@ window.testMainApiConnection = function() {
         return;
     }
 
-    var modelsUrl = deriveModelsEndpoint(rawEndpoint);
-    var chatUrl = normalizeApiEndpoint(rawEndpoint); // 用于备选 chat 测试
+    var protocolEl = document.getElementById('apiProtocol');
+    var protocol = normalizeApiProtocol(protocolEl ? protocolEl.value : getMainApiProtocol());
+    var anthropic = protocol === 'anthropic';
+    var modelsUrl = anthropic ? OpenTavernPromptPhase2.deriveAnthropicModelsEndpoint(rawEndpoint) : deriveModelsEndpoint(rawEndpoint);
+    var chatUrl = resolveChatEndpoint(rawEndpoint, protocol); // 用于备选 chat 测试
 
     var TIMEOUT_MS = 15000;
 
@@ -14996,8 +15279,7 @@ window.testMainApiConnection = function() {
         // ===== 首选测试：GET /v1/models =====
         try {
             tested.push('GET ' + modelsUrl);
-            var headers = {};
-            if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+            var headers = buildApiAuthHeaders(apiKey, protocol, false);
             var resp = await doFetchWithTimeout(modelsUrl, { method: 'GET', headers: headers });
 
             if (resp.ok) {
@@ -15064,8 +15346,11 @@ window.testMainApiConnection = function() {
                 temperature: 0,
                 stream: false
             };
-            var chatHeaders = { 'Content-Type': 'application/json' };
-            if (apiKey) chatHeaders['Authorization'] = 'Bearer ' + apiKey;
+            if (anthropic) {
+                chatPayload = OpenTavernPromptPhase2.toAnthropicMessagesPayload(
+                    Object.assign(chatPayload, { max_tokens: 16 }), { lang: (state.settings && state.settings.lang) || 'zh-CN' });
+            }
+            var chatHeaders = buildApiAuthHeaders(apiKey, protocol, true);
 
             var chatResp = await doFetchWithTimeout(chatUrl, {
                 method: 'POST',
@@ -15075,7 +15360,7 @@ window.testMainApiConnection = function() {
 
             if (chatResp.ok) {
                 var chatData = await chatResp.json().catch(function(){return {};});
-                var hasChoice = chatData && chatData.choices && chatData.choices[0];
+                var hasChoice = chatData && ((chatData.choices && chatData.choices[0]) || (chatData.type === 'message' && chatData.content));
                 var suffix = hasChoice ? t('api_test_fallback_success_choice') : t('api_test_fallback_success_ok');
                 chatResult = t('api_test_fallback_success') + suffix;
             } else {
@@ -15099,8 +15384,13 @@ window.testMainApiConnection = function() {
             suggestions.push(t('api_test_suggest_localhost'));
         }
         suggestions.push(t('api_test_suggest_cors'));
-        suggestions.push(t('api_test_suggest_endpoint_path'));
-        suggestions.push(t('api_test_suggest_apikey'));
+        if (anthropic) {
+            suggestions.push(t('api_test_suggest_anthropic_path'));
+        } else {
+            suggestions.push(t('api_test_suggest_endpoint_path'));
+            suggestions.push(t('api_test_suggest_apikey'));
+            if (detectApiProtocolFromEndpoint(rawEndpoint) === 'anthropic') suggestions.push(t('api_test_suggest_anthropic_protocol'));
+        }
         suggestions.push(t('api_test_suggest_stream'));
         suggestions.push(t('api_test_suggest_gateway'));
 
@@ -15119,6 +15409,53 @@ window.testMainApiConnection = function() {
         }
     })();
 };
+
+// ==================== API 协议（OpenAI 兼容 / Anthropic Messages） ====================
+function normalizeApiProtocol(value) {
+    return String(value || '').trim().toLowerCase() === 'anthropic' ? 'anthropic' : 'openai';
+}
+
+function normalizeApiProtocolSettings(settings) {
+    if (!settings) return;
+    settings.apiProtocol = normalizeApiProtocol(settings.apiProtocol);
+    settings.summarizeApiProtocol = settings.summarizeApiProtocol ? normalizeApiProtocol(settings.summarizeApiProtocol) : '';
+}
+
+// 'anthropic' / 'openai' when the URL makes it obvious; '' when it gives no hint.
+function detectApiProtocolFromEndpoint(raw) {
+    if (OpenTavernPromptPhase2.looksLikeAnthropicEndpoint(raw)) return 'anthropic';
+    if (/\/chat\/completions\/?$/i.test(String(raw || '').trim())) return 'openai';
+    return '';
+}
+
+function getMainApiProtocol(settings) {
+    settings = settings || (state && state.settings) || {};
+    return normalizeApiProtocol(settings.apiProtocol);
+}
+
+function getSummaryApiProtocol(settings) {
+    settings = settings || (state && state.settings) || {};
+    if (settings.summarizeUseMainAPI !== false || !settings.summarizeApiProtocol) return getMainApiProtocol(settings);
+    return normalizeApiProtocol(settings.summarizeApiProtocol);
+}
+
+function resolveChatEndpoint(raw, protocol) {
+    return protocol === 'anthropic' ? OpenTavernPromptPhase2.normalizeAnthropicEndpoint(raw) : normalizeApiEndpoint(raw);
+}
+
+function buildApiAuthHeaders(apiKey, protocol, withJsonBody) {
+    var headers = {};
+    if (withJsonBody) headers['Content-Type'] = 'application/json';
+    if (protocol === 'anthropic') {
+        if (apiKey) headers['x-api-key'] = apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+        // Required for CORS when calling api.anthropic.com straight from the browser.
+        headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (apiKey) {
+        headers['Authorization'] = 'Bearer ' + apiKey;
+    }
+    return headers;
+}
 
 // 统一的 API Endpoint 规范化（支持 DeepSeek 无 /v1、智谱 /v4、Groq /openai/v1 等各种变体）
 function normalizeApiEndpoint(raw) {
@@ -15393,10 +15730,13 @@ function prepareChatRequestMessages(messages, settings, kind, options) {
     var preset = ensureSillyTavernPresetSettings();
     if (preset.squashSystemMessages) outgoing = squashConsecutiveSystemMessages(outgoing);
     var mode = OpenTavernPromptPhase2.normalizePromptPostProcessingMode(settings.promptPostProcessingMode);
+    var anthropic = !options.webllm && (options.protocol || getMainApiProtocol(settings)) === 'anthropic';
+    // Messages API: system only at the start, last turn must be user, no assistant prefill.
+    if (anthropic) mode = 'semi_user';
     outgoing = OpenTavernPromptPhase2.postProcessPromptMessages(outgoing, mode, {
         kind: kind || 'normal', lang: settings.lang || 'zh-CN'
     });
-    if (!options.webllm && shouldUseOllamaCompat(settings.apiEndpoint)) {
+    if (!options.webllm && !anthropic && shouldUseOllamaCompat(settings.apiEndpoint)) {
         outgoing = normalizeMessagesForOllamaCompatibility(outgoing);
     }
     if (options.keepMetadata) return outgoing;
@@ -16990,6 +17330,7 @@ async function initState() {
     if (typeof state.settings.ollamaCompatMode !== 'boolean') {
         state.settings.ollamaCompatMode = false;
     }
+    if (typeof normalizeApiProtocolSettings === 'function') normalizeApiProtocolSettings(state.settings);
     if (typeof state.settings.twoStageEnabled !== 'boolean') {
         state.settings.twoStageEnabled = false;
     }
@@ -24582,6 +24923,14 @@ function parseApiUsage(payload) {
     if (!u || typeof u !== 'object') return null;
     var prompt = Number(u.prompt_tokens != null ? u.prompt_tokens : u.promptTokens);
     var completion = Number(u.completion_tokens != null ? u.completion_tokens : u.completionTokens);
+    var anthropicCacheRead = Number(u.cache_read_input_tokens) || 0;
+    if (u.prompt_tokens == null && u.promptTokens == null && u.input_tokens != null) {
+        // Messages API: input_tokens excludes cache reads and cache writes.
+        prompt = Number(u.input_tokens) + anthropicCacheRead + (Number(u.cache_creation_input_tokens) || 0);
+    }
+    if (u.completion_tokens == null && u.completionTokens == null && u.output_tokens != null) {
+        completion = Number(u.output_tokens);
+    }
     var total = Number(u.total_tokens != null ? u.total_tokens : u.totalTokens);
     var cached = NaN;
     if (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens != null) {
@@ -24592,6 +24941,8 @@ function parseApiUsage(payload) {
         cached = Number(u.cached_tokens);
     } else if (u.prompt_tokens_details && u.prompt_tokens_details.cachedTokens != null) {
         cached = Number(u.prompt_tokens_details.cachedTokens);
+    } else if (anthropicCacheRead > 0) {
+        cached = anthropicCacheRead;
     }
     if (!Number.isFinite(prompt) && !Number.isFinite(completion)) return null;
     var meta = {
@@ -25305,7 +25656,7 @@ function shouldRetryStreamAsNonStream(status, text) {
 
 function parseChatCompletionBody(text) {
     var raw = text == null ? '' : String(text).replace(/^\uFEFF/, '');
-    var result = { content: '', finishReason: '', errorMessage: '', html: false, gzip: false, data: null };
+    var result = { content: '', cot: '', finishReason: '', errorMessage: '', html: false, gzip: false, data: null };
     if (!raw) return result;
     if (raw.charCodeAt(0) === 0x1f) {
         result.gzip = true;
@@ -25320,6 +25671,13 @@ function parseChatCompletionBody(text) {
         try {
             var data = JSON.parse(trimmed);
             result.data = data;
+            if (data && data.type === 'message' && Array.isArray(data.content)) {
+                var anthropicBody = OpenTavernPromptPhase2.parseAnthropicMessageBody(data);
+                result.content = anthropicBody.content;
+                result.cot = anthropicBody.cot;
+                result.finishReason = anthropicBody.finishReason;
+                return applyRefusalMessage(result);
+            }
             if (data && data.error) {
                 result.errorMessage = typeof data.error === 'string' ? data.error : (data.error.message || '');
             }
@@ -25333,6 +25691,7 @@ function parseChatCompletionBody(text) {
     }
     var content = '';
     var sawDelta = false;
+    var anthropicUsage = null;
     var lines = trimmed.split(/\r?\n/);
     for (var i = 0; i < lines.length; i++) {
         var line = lines[i].trim();
@@ -25345,6 +25704,14 @@ function parseChatCompletionBody(text) {
             result.data = json;
             if (json && json.error) {
                 result.errorMessage = typeof json.error === 'string' ? json.error : (json.error.message || result.errorMessage);
+            }
+            if (isAnthropicStreamEvent(json)) {
+                var event = OpenTavernPromptPhase2.parseAnthropicStreamEvent(json);
+                content += event.text;
+                result.cot += event.cot;
+                if (event.finishReason) result.finishReason = event.finishReason;
+                if (event.usage) anthropicUsage = Object.assign(anthropicUsage || {}, event.usage);
+                continue;
             }
             var ch = json.choices && json.choices[0];
             if (!ch) continue;
@@ -25359,6 +25726,20 @@ function parseChatCompletionBody(text) {
         } catch (e2) {}
     }
     result.content = content;
+    if (anthropicUsage) result.data = { usage: anthropicUsage };
+    return applyRefusalMessage(result);
+}
+
+function isAnthropicStreamEvent(json) {
+    return !!(json && typeof json.type === 'string' && !json.choices &&
+        /^(message_start|message_delta|message_stop|content_block_start|content_block_delta|content_block_stop|ping|error)$/.test(json.type));
+}
+
+// Messages API declines arrive as HTTP 200 with stop_reason "refusal".
+function applyRefusalMessage(result) {
+    if (result.finishReason === 'refusal' && !result.content && !result.errorMessage) {
+        result.errorMessage = t('api_error_refusal');
+    }
     return result;
 }
 
@@ -25445,15 +25826,17 @@ function applyThinkingToPayload(payload, settings, requestOptions) {
     return payload;
 }
 
-function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt) {
-    var body = JSON.stringify(payload);
+function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt, protocol) {
+    var wirePayload = protocol === 'anthropic'
+        ? OpenTavernPromptPhase2.toAnthropicMessagesPayload(payload, { lang: (state.settings && state.settings.lang) || 'zh-CN' })
+        : payload;
     var request = fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-        body: body,
+        headers: buildApiAuthHeaders(apiKey, protocol, true),
+        body: JSON.stringify(wirePayload),
         signal: signal
     });
-    captureActualPromptRequest(endpoint, payload, kind, attempt);
+    captureActualPromptRequest(endpoint, wirePayload, kind, attempt);
     return request;
 }
 
@@ -25495,7 +25878,9 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         try { controller.abort(); } catch (e) {}
     }
 
-    var endpoint = normalizeApiEndpoint(settings.apiEndpoint);
+    var protocol = getMainApiProtocol(settings);
+    var anthropic = protocol === 'anthropic';
+    var endpoint = resolveChatEndpoint(settings.apiEndpoint, protocol);
     requestOptions = requestOptions || {};
     var captureCot = !!settings.requestCotEnabled && requestOptions.requestCot !== false;
     // requestOptions.stream 可强制覆盖；否则读设置（关闭则发送 stream: false）
@@ -25504,7 +25889,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
         : (requestOptions.stream === false ? false : (settings.streamEnabled !== false));
     var allowNonStreamFallback = useStream && requestOptions.stream !== true;
     var retriedAsNonStream = false;
-    var includeStreamUsage = !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode;
+    var includeStreamUsage = !anthropic && !shouldUseOllamaCompat(settings.apiEndpoint) && !settings.ollamaCompatMode;
     var payload = OpenTavernPromptPhase2.createChatCompletionPayload({
         model: settings.model,
         messages: messages,
@@ -25586,7 +25971,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startNonStreamRequest() {
         var nonStreamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', retriedAsNonStream ? 'fallback' : 'initial').then(function(response) {
+        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', retriedAsNonStream ? 'fallback' : 'initial', protocol).then(function(response) {
             if (life.isSettled()) return;
             if (!response.ok) return handleApiHttpError(response, 'nonstream');
             return response.text().then(function(text) {
@@ -25608,7 +25993,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                 }
                 var fullContent = parsed.content || '';
                 var message = parsed.data && parsed.data.choices && parsed.data.choices[0] && parsed.data.choices[0].message;
-                var fullCot = captureCot ? extractCotDelta(message) : '';
+                var fullCot = captureCot ? (parsed.cot || extractCotDelta(message)) : '';
                 var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
                 var elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - nonStreamStartedAt;
                 var usageMeta = finalizeUsageMeta(parseApiUsage(parsed.data), elapsed);
@@ -25625,7 +26010,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startStreamingRequest() {
         life.armIdle(abortStream);
-        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', 'initial').then(function(response) {
+        fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', 'initial', protocol).then(function(response) {
         if (life.isSettled()) return;
         if (!response.ok) {
             return handleApiHttpError(response, 'stream');
@@ -25652,7 +26037,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                     fullContent = parsedBody.content;
                     if (captureCot) {
                         var parsedMsg = parsedBody.data && parsedBody.data.choices && parsedBody.data.choices[0] && parsedBody.data.choices[0].message;
-                        fullCot = extractCotDelta(parsedMsg) || fullCot;
+                        fullCot = parsedBody.cot || extractCotDelta(parsedMsg) || fullCot;
                     }
                     if (parsedBody.data) {
                         var parsedUsage = parseApiUsage(parsedBody.data);
@@ -25660,13 +26045,57 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
                     }
                 }
             }
+            if (anthropic && anthropicFinishReason === 'refusal' && !fullContent) {
+                failStream(t('api_error_refusal'));
+                return;
+            }
             var finalParts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
             var usageMeta = finalizeUsageMeta(lastUsage, streamElapsedMs());
             completeWithParts(finalParts.content, finalParts.cot, usageMeta);
         }
 
+        function failStream(message) {
+            if (life.isSettled()) return;
+            finishGenerating();
+            life.noteText(fullContent, fullCot);
+            life.error(new Error(message));
+            abortStream();
+        }
+
+        var anthropicUsage = null;
+        var anthropicFinishReason = '';
+        // Messages API SSE: `event:` lines are redundant with the `type` field inside `data:`.
+        function processAnthropicData(json) {
+            var event = OpenTavernPromptPhase2.parseAnthropicStreamEvent(json);
+            if (event.error) {
+                failStream(event.error);
+                return true;
+            }
+            if (event.usage) {
+                anthropicUsage = Object.assign(anthropicUsage || {}, event.usage);
+                var usage = parseApiUsage({ usage: anthropicUsage });
+                if (usage) lastUsage = usage;
+            }
+            if (event.finishReason) anthropicFinishReason = event.finishReason;
+            var cotDelta = captureCot ? event.cot : '';
+            if (cotDelta) fullCot += cotDelta;
+            if (event.text) fullContent += event.text;
+            if (event.text || cotDelta) {
+                var parts = captureCot ? splitInlineCot(fullContent, fullCot) : { content: fullContent, cot: '' };
+                life.armIdle(abortStream);
+                emitProgress(event.text, parts.content, parts.cot);
+            }
+            return event.done;
+        }
+
         function processLine(rawLine) {
             var line = rawLine.trim();
+            if (anthropic) {
+                if (line.indexOf('data:') !== 0) return false;
+                try {
+                    return processAnthropicData(JSON.parse(line.slice(5).trim()));
+                } catch (e) { return false; /* skip malformed */ }
+            }
             if (!line || line.indexOf('data: ') !== 0) return false;
             var data = line.slice(6);
             if (data === '[DONE]') return true;
@@ -27681,8 +28110,10 @@ function generateSummary(messages, callback, options) {
         { role: 'user', content: summaryInputPrompt }
     ];
 
-    var endpoint = normalizeApiEndpoint(apiEndpoint);
-    if (shouldUseOllamaCompat(apiEndpoint)) {
+    var protocol = getSummaryApiProtocol(settings);
+    var anthropic = protocol === 'anthropic';
+    var endpoint = resolveChatEndpoint(apiEndpoint, protocol);
+    if (!anthropic && shouldUseOllamaCompat(apiEndpoint)) {
         summaryMessages = normalizeMessagesForOllamaCompatibility(summaryMessages);
     }
 
@@ -27692,13 +28123,13 @@ function generateSummary(messages, callback, options) {
         maxTokens: effectiveMaxTokens,
         temperature: summaryTemperature,
         stream: true,
-        includeUsage: !shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)
+        includeUsage: !anthropic && !shouldUseOllamaCompat(apiEndpoint) && !(useMainAPI && settings.ollamaCompatMode)
     });
     applyReasoningEffortToPayload(summaryPayload, settings);
     applyThinkingToPayload(summaryPayload, settings);
 
     function requestSummary(payload) {
-        return fetchChatCompletion(endpoint, apiKey, payload, options.signal, 'summary', payload.stream ? 'initial' : 'fallback').then(function(r) {
+        return fetchChatCompletion(endpoint, apiKey, payload, options.signal, 'summary', payload.stream ? 'initial' : 'fallback', protocol).then(function(r) {
             return r.text().then(function(text) {
                 if (!r.ok) {
                     var err = new Error(formatApiHttpErrorMessage(r.status, text));
@@ -32479,7 +32910,7 @@ function cacheDom() {
         'messagesContainer','scrollToBottomBtn','emptyState','messageInput','sendBtn','stopBtn','composerPlusBtn','composerPlusMenu','composerPlusUploadItem','composerPlusMentionItem','composerPlusImpersonateItem','composerPlusPresetItem','chatPresetSwitchBtn','chatPresetSwitchMenu','composerImageInput','composerImagePreview','mentionPill','mentionPillName','mentionPillClear','comfyGenerateBtn',
         'replyHistoryModal','replyHistoryBackdrop','replyHistoryCloseBtn','replyHistorySubtitle','replyHistoryList',
         'settingsModal','settingsBackdrop','settingsCloseBtn',
-        'apiEndpoint','apiKey','saveApiKey','backupIncludeApiKeys','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
+        'apiEndpoint','apiProtocol','apiKey','saveApiKey','backupIncludeApiKeys','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
         'contextLength','contextLenVal',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
@@ -32551,7 +32982,7 @@ function cacheDom() {
         'streamTextAnimStagger','streamTextAnimStaggerVal','streamTextAnimStaggerRow',
         'streamAnimPreviewBtn','streamAnimPreviewBox','streamTextAnimDetails',
         'streamIdleTimeoutSec','streamIdleTimeoutVal',
-        'summarizeUseMainAPI','summarizeApiEndpoint','summarizeApiKey','summarizeModel',
+        'summarizeUseMainAPI','summarizeApiEndpoint','summarizeApiProtocol','summarizeApiKey','summarizeModel',
         'summarizeCustomApiSection',
         'comfyEnabled','comfyServer','comfyPositiveNodeId','comfyNegativeNodeId','comfySeedNodeId',
         'comfyNegativePrompt','comfyPromptTemplate','comfyImportWorkflowBtn','comfyWorkflowFile','comfyTestBtn','comfyWorkflowStatus',
@@ -32808,6 +33239,7 @@ function ensureSillyTavernPresetSettings() {
     if (typeof ensureReasoningEffortSettings === 'function') ensureReasoningEffortSettings();
     if (typeof ensureThinkingSettings === 'function') ensureThinkingSettings();
     if (typeof state.settings.ollamaCompatMode !== 'boolean') state.settings.ollamaCompatMode = false;
+    if (typeof normalizeApiProtocolSettings === 'function') normalizeApiProtocolSettings(state.settings);
     if (typeof state.settings.postHistoryInstructions !== 'string') state.settings.postHistoryInstructions = '';
     if (typeof state.settings.twoStagePostHistoryInstructions !== 'string') state.settings.twoStagePostHistoryInstructions = '';
     if (typeof state.settings.summaryPrompt !== 'string') state.settings.summaryPrompt = '';
@@ -38268,6 +38700,10 @@ function saveOnboardingApiStep() {
     if (endpoint) {
         state.settings.apiEndpoint = endpoint;
         if (dom.apiEndpoint) dom.apiEndpoint.value = endpoint;
+        var detectedProtocol = detectApiProtocolFromEndpoint(endpoint);
+        if (detectedProtocol && dom.apiProtocol) dom.apiProtocol.value = detectedProtocol;
+        state.settings.apiProtocol = normalizeApiProtocol(detectedProtocol ||
+            (dom.apiProtocol ? dom.apiProtocol.value : state.settings.apiProtocol));
     }
     if (apiKey) {
         state.settings.apiKey = apiKey;
@@ -43382,6 +43818,7 @@ function bindEvents() {
         applyTranslations(); // 确保设置弹窗内的 data-i18n 标签（包括新增的预设标签）被正确翻译
         wireModelSelectSync();
         dom.apiEndpoint.value = state.settings.apiEndpoint;
+        if (dom.apiProtocol) dom.apiProtocol.value = normalizeApiProtocol(state.settings.apiProtocol);
         dom.apiKey.value = state.settings.apiKey;
         if (dom.saveApiKey) dom.saveApiKey.checked = !!state.settings.saveApiKey;
         if (dom.backupIncludeApiKeys) dom.backupIncludeApiKeys.checked = !!state.settings.backupIncludeApiKeys;
@@ -43575,6 +44012,7 @@ function bindEvents() {
         // Summarization API
         dom.summarizeUseMainAPI.checked = state.settings.summarizeUseMainAPI !== false;
         dom.summarizeApiEndpoint.value = state.settings.summarizeApiEndpoint || '';
+        if (dom.summarizeApiProtocol) dom.summarizeApiProtocol.value = state.settings.summarizeApiProtocol ? normalizeApiProtocol(state.settings.summarizeApiProtocol) : '';
         dom.summarizeApiKey.value = state.settings.summarizeApiKey || '';
         dom.summarizeModel.value = state.settings.summarizeModel || 'deepseek-v4-flash';
 
@@ -43922,6 +44360,7 @@ function bindEvents() {
         }
         var prevTtsFeatureEnabled = isTtsFeatureEnabled();
         state.settings.apiEndpoint = dom.apiEndpoint.value.trim();
+        state.settings.apiProtocol = normalizeApiProtocol(dom.apiProtocol && dom.apiProtocol.value);
         state.settings.apiKey = dom.apiKey.value.trim();
         state.settings.saveApiKey = dom.saveApiKey ? !!dom.saveApiKey.checked : false;
         state.settings.backupIncludeApiKeys = dom.backupIncludeApiKeys ? !!dom.backupIncludeApiKeys.checked : false;
@@ -44060,6 +44499,7 @@ function bindEvents() {
         // Summarization API
         state.settings.summarizeUseMainAPI = dom.summarizeUseMainAPI.checked;
         state.settings.summarizeApiEndpoint = dom.summarizeApiEndpoint.value.trim();
+        state.settings.summarizeApiProtocol = dom.summarizeApiProtocol && dom.summarizeApiProtocol.value ? normalizeApiProtocol(dom.summarizeApiProtocol.value) : '';
         state.settings.summarizeApiKey = dom.summarizeApiKey.value.trim();
         state.settings.summarizeModel = dom.summarizeModel.value.trim() || 'deepseek-v4-flash';
 
@@ -44602,6 +45042,9 @@ function bindEvents() {
                     return;
                 }
                 var actualMessages = actual.payload.messages || [];
+                if (typeof actual.payload.system === 'string' && actual.payload.system) {
+                    actualMessages = [{ role: 'system', content: actual.payload.system }].concat(actualMessages);
+                }
                 var actualDiagnostics = OpenTavernPromptPhase2.analyzePromptMessages(actualMessages);
                 setPromptViewerDiagnosticsOverview(actualDiagnostics);
                 var actualHeader = '发送时间：' + new Date(actual.at).toLocaleString() +
