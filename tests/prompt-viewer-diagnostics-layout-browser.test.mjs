@@ -70,9 +70,14 @@ async function boot(viewport) {
 }
 
 async function openViewerWithLongPrompt(page) {
-    // 与既有验收测试一致：按钮可能被推离视口，用 evaluate 触发
-    await page.evaluate(() => document.getElementById('viewPromptBtn').click());
-    await page.locator('#promptViewerModal:not(.hidden)').waitFor({ timeout: 5000 });
+    // 与既有验收测试一致：按钮可能被推离视口，用 evaluate 触发。
+    // 点击处理器在应用初始化时才绑定；CI 较慢时首次点击可能早于绑定，因此重复点击直到弹窗出现。
+    await page.waitForFunction(() => {
+        const modal = document.getElementById('promptViewerModal');
+        if (modal && !modal.classList.contains('hidden')) return true;
+        document.getElementById('viewPromptBtn').click();
+        return false;
+    }, null, { timeout: 20000, polling: 250 });
     // 布局回归只关心高度分配：强制注入足以溢出的长内容
     await page.evaluate(() => {
         const diagLines = [];
