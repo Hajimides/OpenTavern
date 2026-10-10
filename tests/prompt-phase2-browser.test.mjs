@@ -90,6 +90,10 @@ try {
     await page.locator('#sendBtn').click();
     await outgoing;
     assert.equal(requests.length, 2, 'stream incompatibility retries once as non-stream: ' + JSON.stringify(requests.map(item => item.stream)));
+    for (const request of requests) {
+        assert.equal('frequency_penalty' in request, false, 'default zero frequency penalty is absent from the actual request');
+        assert.equal('presence_penalty' in request, false, 'default zero presence penalty is absent from the actual request');
+    }
     assert.ok(requests[1].messages.some(message => String(message.content).includes('phase2 hello')));
     await page.locator('#viewPromptBtn').click();
     await page.locator('#promptViewActualBtn').click();
