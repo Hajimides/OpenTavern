@@ -170,11 +170,14 @@ async function sendAndWait(page, text, expected) {
 // Generation errors open an app dialog; close every one that shows up so later clicks land.
 async function dismissDialogs(page) {
     const dialog = page.locator('#appDialogModal');
+    const requestCount = requests.filter(request => request.method === 'POST').length;
     for (let i = 0; i < 5; i++) {
         const shown = await dialog.waitFor({ state: 'visible', timeout: 1500 }).then(() => true, () => false);
         if (!shown) return;
-        await page.locator('#appDialogOkBtn').click();
+        const dismiss = page.locator('#appDialogCancelBtn');
+        await (await dismiss.isVisible() ? dismiss : page.locator('#appDialogOkBtn')).click();
         await dialog.waitFor({ state: 'hidden', timeout: 8000 });
+        assert.equal(requests.filter(request => request.method === 'POST').length, requestCount, 'dismissing an error does not resend');
     }
 }
 
