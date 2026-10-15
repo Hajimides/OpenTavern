@@ -10,7 +10,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Test-only access to the real application closure; no hooks enter the shipped HTML.
-const html = original.replace(tail, '\nwindow.__bindingTest = { state, wiState, StorageService, persistState, updateInputState, newConversation, loadConversation, getActiveConv, openWorldBookModal, closeWorldBookModal, renderWorldBookList, normalizeImportedWorldInfo, createNewWorldBook, getEffectiveWorldBookIds, getActivatedWorldInfo, getWorldBookExportPlan, preview: () => buildMessagesForAPI("normal", { preview: true }) };$1');
+const html = original.replace(tail, '\nwindow.__bindingTest = { state, wiState, StorageService, persistState, updateInputState, newConversation, loadConversation, getActiveConv, openWorldBookModal, closeWorldBookModal, renderWorldBookList, normalizeImportedWorldInfo, createNewWorldBook, getEffectiveWorldBookIds, getActivatedWorldInfo, getWorldBookExportPlan, buildMvuInitialData, conversationHasMvuMarkers, lookupWorldInfoEntryContent, preview: () => buildMessagesForAPI("normal", { preview: true }) };$1');
 const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(root, rel);
@@ -180,6 +180,66 @@ try {
             assert.equal(requests.length, before + 1, kind + ' sends a real application request to the mock');
             assert.equal(JSON.stringify(requests.at(-1).messages).split(marker).length - 1, 1, kind + ' injects the book once');
         }
+
+        // Use the real normalized group left by the previous scenario, including
+        // its null conv.character, to exercise MVU and the full prompt assembler.
+        const groupChecks = await page.evaluate(id => {
+            const api = window.__bindingTest;
+            const chat = api.getActiveConv();
+            if (chat.character !== null || chat.group.members.length !== 2) throw new Error('Expected a real two-member group');
+            Object.assign(chat.group.members[0].character, { name: 'Alice', tags: ['Mage'] });
+            Object.assign(chat.group.members[1].character, { name: 'Bob', tags: ['Visitor'] });
+            const book = api.state.worldBooks[id];
+            book.entries[1] = api.normalizeImportedWorldInfo({ entries: { 1: {
+                uid: 1, comment: '[InitVar] GroupFilter', disable: true,
+                content: '{"stat_data":{"group_filter":1}}'
+            } } }).entries[1];
+            const filters = [
+                { isExclude: false, names: ['alice'], tags: [] },
+                { isExclude: true, names: ['Alice'], tags: [] },
+                { isExclude: true, names: ['Alice', 'Bob'], tags: [] },
+                { isExclude: false, names: [], tags: ['MAGE'] },
+                { isExclude: true, names: [], tags: ['mage'] },
+                { isExclude: true, names: ['Carol'], tags: [] },
+            ];
+            const results = filters.map(filter => {
+                book.entries[0].characterFilter = filter;
+                book.entries[1].characterFilter = filter;
+                return [
+                    JSON.stringify(api.preview()).includes('GLOBAL_BINDING_NEEDLE'),
+                    api.buildMvuInitialData(chat).stat_data.group_filter === 1,
+                    api.conversationHasMvuMarkers(chat),
+                    !!api.lookupWorldInfoEntryContent(chat, '[InitVar] GroupFilter')
+                ];
+            });
+            delete book.entries[1];
+            book.entries[0].characterFilter = { isExclude: false, names: [], tags: [] };
+            return results;
+        }, id);
+        assert.deepEqual(groupChecks, [true, false, false, true, false, true].map(expected => Array(4).fill(expected)),
+            'group name/tag inclusion and exclusion agree in prompt preview, InitVar, markers and getwi');
+
+        // Also verify filtered contents on the actual application request path.
+        for (const isExclude of [false, true]) {
+            await page.evaluate(({ id, isExclude }) => {
+                window.__bindingTest.state.worldBooks[id].entries[0].characterFilter = {
+                    isExclude, names: ['Alice'], tags: []
+                };
+            }, { id, isExclude });
+            const before = requests.length;
+            await page.locator('#messageInput').fill('共同口令');
+            await page.locator('#sendBtn').click();
+            await page.waitForFunction(() => {
+                const api = window.__bindingTest;
+                return !api.state.isGenerating && api.getActiveConv().messages.at(-1)?.role === 'assistant';
+            });
+            assert.equal(requests.length, before + 1);
+            assert.equal(JSON.stringify(requests.at(-1).messages).includes(marker), !isExclude,
+                'actual group request obeys the character filter');
+        }
+        await page.evaluate(id => {
+            window.__bindingTest.state.worldBooks[id].entries[0].characterFilter = { isExclude: false, names: [], tags: [] };
+        }, id);
 
         await page.evaluate(async id => {
             const api = window.__bindingTest;

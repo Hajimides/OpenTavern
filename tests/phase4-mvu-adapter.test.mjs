@@ -80,7 +80,7 @@ vm.createContext(context);
     'parseMvuIndentYaml',
     'parseMvuStructuredText',
     'getMvuEntryLabel',
-    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'collectMvuWorldBookEntries',
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'collectMvuWorldBookEntries',
     'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
     'listCharacterGreetingSources',

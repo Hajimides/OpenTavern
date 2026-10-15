@@ -42,7 +42,7 @@ vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persi
 for (const name of [
     'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds',
     'worldBookBindingKey', 'setWorldBookBinding', 'queueWorldBookBindingFlush', 'queueStatePersistence', 'getSafeSettingsForPersist',
-    'passesCharacterFilter', 'getActiveWI', 'getWorldInfo', 'getMergedWorldInfoForConv', 'collectMvuWorldBookEntries', 'getWorldBookExportPlan', 'worldInfoToCharacterBook', 'entriesToSTFormat', 'renderWorldInfoBadge'
+    'passesCharacterFilter', 'getActiveWI', 'getWorldInfo', 'getMergedWorldInfoForConv', 'passesConversationCharacterFilter', 'collectMvuWorldBookEntries', 'getWorldBookExportPlan', 'worldInfoToCharacterBook', 'entriesToSTFormat', 'renderWorldInfoBadge'
 ]) vm.runInContext(extract(name), runtime);
 
 const state = runtime.state;

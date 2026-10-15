@@ -19952,22 +19952,14 @@ function getMvuEntryLabel(entry) {
 }
 
 function collectMvuWorldBookEntries(conv) {
-    var rows = [], seen = Object.create(null), characters = null;
-    // A book enabled only globally reaches unrelated chats, so its entries keep their
-    // character filter here as they do in prompt activation.
-    function passesConversationCharacters(entry) {
-        if (!characters) characters = getConversationCharacters(conv);
-        if (!characters.length) return passesCharacterFilter(entry, '', []);
-        return characters.some(function(character) {
-            return passesCharacterFilter(entry, character && character.name, character && character.tags || []);
-        });
-    }
+    var rows = [], seen = Object.create(null), characters = getConversationCharacters(conv);
+    // A global-only book uses the same conversation-wide character filter as prompts.
     function appendEntries(book, sourceName, filterByCharacter) {
         if (!book || !book.entries) return;
         var entries = Array.isArray(book.entries) ? book.entries : Object.keys(book.entries).map(function(key) { return book.entries[key]; });
         entries.forEach(function(entry, index) {
             if (!entry || typeof entry !== 'object') return;
-            if (filterByCharacter && !passesConversationCharacters(entry)) return;
+            if (filterByCharacter && !passesConversationCharacterFilter(entry, characters)) return;
             var fingerprint = hashFrontendText(getMvuEntryLabel(entry) + '\n' + String(entry.content || ''));
             if (seen[fingerprint]) return;
             seen[fingerprint] = true;
@@ -19980,7 +19972,7 @@ function collectMvuWorldBookEntries(conv) {
         appendEntries(book, book.name || id, localIds.indexOf(id) === -1);
     });
     if (conv && conv.worldInfo) appendEntries(conv.worldInfo, conv.worldInfo.name || 'conversation');
-    getConversationCharacters(conv).forEach(function(character) {
+    characters.forEach(function(character) {
         var raw = character && character.rawCard;
         var data = raw && isPlainObject(raw.data) ? raw.data : raw;
         appendEntries(character && character.character_book, (character && character.name || 'character') + ':embedded');
@@ -24523,6 +24515,20 @@ function passesCharacterFilter(entry, charName, charTags) {
     return cf.isExclude ? !match : match;
 }
 
+// Match the inclusion list across the whole conversation before applying exclusion.
+// Applying `some` to per-character exclusion results would allow a forbidden group.
+function passesConversationCharacterFilter(entry, characters) {
+    var filter = entry.characterFilter || {};
+    var names = filter.names || [];
+    var tags = filter.tags || [];
+    if (!names.length && !tags.length) return true;
+    var inclusion = { characterFilter: { names: names, tags: tags, isExclude: false } };
+    var matched = (characters || []).some(function(character) {
+        return passesCharacterFilter(inclusion, character && character.name, character && character.tags || []);
+    });
+    return filter.isExclude ? !matched : matched;
+}
+
 function passesProbability(entry) {
     if (!entry.useProbability) return true;
     var p = entry.probability != null ? entry.probability : 100;
@@ -24741,6 +24747,7 @@ function getActivatedWorldInfo(conv, options) {
     }
     if (!entries.length) return { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
 
+    var characters = getConversationCharacters(conv);
     var override = getWorldInfoActivationOverride(conv);
     var settings = state.settings || {};
     // Include complete scanned messages, book contents/revisions, activation settings and
@@ -24756,6 +24763,9 @@ function getActivatedWorldInfo(conv, options) {
                 return [id, wb && wb.revision];
             }),
             legacyRevision: conv.worldInfo && conv.worldInfo.revision,
+            filterCharacters: characters.map(function(character) {
+                return [character.name, character.tags || []];
+            }),
             character: conv.character && {
                 name: conv.character.name,
                 tags: conv.character.tags,
@@ -24793,8 +24803,6 @@ function getActivatedWorldInfo(conv, options) {
 
     var all = entries.filter(function(e) { return !e.disable; });
     if (override === 'constant') applyWorldInfoActivationOverride(all, override);
-    var charName = conv.character ? conv.character.name : '';
-    var charTags = conv.character ? (conv.character.tags || []) : [];
     var activated = [];
     var scoreText = Object.create(null);
 
@@ -24813,7 +24821,7 @@ function getActivatedWorldInfo(conv, options) {
             notes[e._wiIdentity].reason = 'secondary_missing';
             continue;
         }
-        if (!passesCharacterFilter(e, charName, charTags)) {
+        if (!passesConversationCharacterFilter(e, characters)) {
             notes[e._wiIdentity].reason = 'character_filter';
             continue;
         }
@@ -24835,7 +24843,7 @@ function getActivatedWorldInfo(conv, options) {
             var content = String(act.content || '');
             if (!entryMatchesKeys(cand, content, cand.caseSensitive === true, cand.matchWholeWords === true)) return;
             if (cand.selective && !entryMatchesSecondary(cand, content, cand.caseSensitive === true)) return;
-            if (!passesCharacterFilter(cand, charName, charTags) || !passesProbability(cand)) return;
+            if (!passesConversationCharacterFilter(cand, characters) || !passesProbability(cand)) return;
             cand.isRecursive = true;
             scoreText[cand._wiIdentity] = content;
             notes[cand._wiIdentity].reason = 'recursion';
@@ -24858,6 +24866,10 @@ function getActivatedWorldInfo(conv, options) {
         var timer = timed[e._wiIdentity];
         if (!timer || !(timer.stickyUntil >= turn) || !(timer.lastActivatedTurn < turn)) return;
         if (activated.indexOf(e) !== -1) return;
+        if (!passesConversationCharacterFilter(e, characters)) {
+            notes[e._wiIdentity].reason = 'character_filter';
+            return;
+        }
         activated.push(e);
         notes[e._wiIdentity].reason = 'sticky';
     });

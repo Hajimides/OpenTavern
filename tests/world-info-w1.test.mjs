@@ -20,7 +20,6 @@ const context = {
     buildScanText: (conv, depth) => (conv.messages || []).slice(-depth).map(m => m.content || '').join('\n'),
     entryMatchesKeys: (e, text) => (e.key || []).some(k => text.includes(k)),
     entryMatchesSecondary: (e, text) => !(e.keysecondary || []).length || e.keysecondary.some(k => text.includes(k)),
-    passesCharacterFilter: () => true,
     passesProbability: e => !e.useProbability || e.probability !== 0,
     estimateTokens: text => String(text || '').length,
     getActiveConv: () => context.activeConv
@@ -29,7 +28,7 @@ vm.createContext(context);
 for (const name of [
     'applyWorldInfoBudget', 'normalizeWorldInfoActivationOverride',
     'getWorldInfoActivationOverride', 'applyWorldInfoActivationOverride',
-    'getConversationMessageCount', 'processTimedEffects', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'getActivatedWorldInfo'
+    'getConversationMessageCount', 'processTimedEffects', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo'
 ]) vm.runInContext(extract(name), context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const entry = (uid, key, content, extra = {}) => ({ uid, key: [key], content, order: 100, ...extra });
@@ -128,7 +127,7 @@ assert.equal(result.entries.length, 1);
 // Global books are shared by reference but retain per-conversation timer/cache state.
 context.state.worldBooks.global = book('global', entry(0, 'red', 'Global lore', { scanDepth: 1 }));
 context.state.settings.globalWorldBookIds = ['global'];
-for (const extra of [{}, { character: { name: 'Other' } }, { group: { members: [] } }]) {
+for (const extra of [{}, { character: { name: 'Other' } }, { character: null, group: { members: [{ character: { name: 'A' } }, { character: { name: 'B' } }] } }]) {
     const chat = { id: 'global-chat', worldBookIds: [], messages: [{ role: 'user', content: 'red' }], ...extra };
     assert.deepEqual(plain(context.getActivatedWorldInfo(chat).entries.map(e => e.content)), ['Global lore']);
     assert.deepEqual(chat.worldBookIds, [], 'global selection is not copied into chats');
