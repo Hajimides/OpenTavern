@@ -11,7 +11,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Access the real closure only in the served test page; ship no test hooks.
-const html = original.replace(tail, '\nwindow.__editTest = { state, StorageService, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, syncActiveResponseVersion, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
+const html = original.replace(tail, '\nwindow.__editTest = { state, appStore, StorageService, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, syncActiveResponseVersion, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
 const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(root, rel);
@@ -359,9 +359,13 @@ try {
         await pending;
         await page.waitForFunction(() => window.__editTest.state.isGenerating);
         const pendingState = await snapshot(page);
-        assert.equal(await ta.isVisible(), true, 'the editor really remains clickable while generation is pending');
-        await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
-        await message(page, 'u1').locator('.msg-edit-btn.primary').click();
+        assert.equal(await ta.isVisible(), true, 'the editor stays open while generation is pending');
+        const saveOnly = message(page, 'u1').getByRole('button', { name: '只保存', exact: true });
+        const saveRegenerate = message(page, 'u1').locator('.msg-edit-btn.primary');
+        assert.equal(await saveOnly.isDisabled(), true, 'save only is disabled while generating');
+        assert.equal(await saveRegenerate.isDisabled(), true, 'save and regenerate is disabled while generating');
+        await saveOnly.click({ force: true });
+        await saveRegenerate.click({ force: true });
         await ta.press('Control+Enter');
         await ta.press('Meta+Enter');
         const blocked = await snapshot(page);
@@ -382,6 +386,11 @@ try {
     }
     await page.waitForFunction(() => !window.__editTest.state.isGenerating);
     assert.equal((await snapshot(page)).messages[0].content, generationBefore.messages[0].content);
+    if (await ta.isVisible()) {
+        assert.equal(await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).isEnabled(), true,
+            'save buttons re-enable when generation ends');
+        await ta.press('Escape');
+    }
 
     // Also recheck generation after awaiting the destructive-history confirmation.
     await fixture(page);
@@ -390,12 +399,20 @@ try {
     await ta.fill('MUST_NOT_SAVE_AFTER_CONFIRM');
     await message(page, 'u1').locator('.msg-edit-btn.primary').click();
     await page.locator('#appDialogModal:not(.hidden)').waitFor();
-    await page.evaluate(() => { window.__editTest.state.isGenerating = true; });
+    await page.evaluate(() => {
+        window.__editTest.state.isGenerating = true;
+        window.__editTest.appStore.notify('isGenerating');
+    });
     await page.locator('#appDialogOkBtn').click();
     await page.locator('#appDialogModal.hidden').waitFor({ state: 'attached' });
     assert.deepEqual((await snapshot(page)).messages, confirmBefore.messages);
     assert.deepEqual((await snapshot(page)).events, []);
-    await page.evaluate(() => { window.__editTest.state.isGenerating = false; });
+    assert.equal(await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).isDisabled(), true,
+        'buttons stay disabled after a confirm rejected by generation');
+    await page.evaluate(() => {
+        window.__editTest.state.isGenerating = false;
+        window.__editTest.appStore.notify('isGenerating');
+    });
     assert.equal(await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).isEnabled(), true, 'the editor stays usable after generation stops');
     assert.equal(await message(page, 'u1').locator('.msg-edit-btn.primary').isEnabled(), true);
     await ta.press('Escape');
