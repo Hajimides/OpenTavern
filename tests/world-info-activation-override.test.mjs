@@ -42,7 +42,6 @@ const context = {
         return (entry.key || []).some(function(k) { return k && String(text).indexOf(k) !== -1; });
     },
     entryMatchesSecondary: function() { return true; },
-    passesCharacterFilter: function() { return true; },
     passesProbability: function() { return true; },
     getConversationMessageCount: function(conv) { return (conv.messages || []).filter(function(m) { return m.role === 'user'; }).length; },
     processTimedEffects: function(conv, activated) { return activated; },
@@ -59,7 +58,7 @@ vm.createContext(context);
     'isManosabaCollectionCharacter',
     'getPreferredWorldInfoActivationOverride',
     'applyPreferredWorldInfoActivationOverride',
-    'getActivatedWorldInfo'
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);
 });

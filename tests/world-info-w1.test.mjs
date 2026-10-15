@@ -20,7 +20,6 @@ const context = {
     buildScanText: (conv, depth) => (conv.messages || []).slice(-depth).map(m => m.content || '').join('\n'),
     entryMatchesKeys: (e, text) => (e.key || []).some(k => text.includes(k)),
     entryMatchesSecondary: (e, text) => !(e.keysecondary || []).length || e.keysecondary.some(k => text.includes(k)),
-    passesCharacterFilter: () => true,
     passesProbability: e => !e.useProbability || e.probability !== 0,
     estimateTokens: text => String(text || '').length,
     getActiveConv: () => context.activeConv
@@ -29,7 +28,7 @@ vm.createContext(context);
 for (const name of [
     'applyWorldInfoBudget', 'normalizeWorldInfoActivationOverride',
     'getWorldInfoActivationOverride', 'applyWorldInfoActivationOverride',
-    'getConversationMessageCount', 'processTimedEffects', 'getActivatedWorldInfo'
+    'getConversationMessageCount', 'processTimedEffects', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo'
 ]) vm.runInContext(extract(name), context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const entry = (uid, key, content, extra = {}) => ({ uid, key: [key], content, order: 100, ...extra });
@@ -113,6 +112,8 @@ assert.deepEqual(plain(budgetConv._wiTimedEffects), {}, 'a budget-trimmed entry 
 context.state.settings.worldInfoBudgetEnabled = false;
 const delayConv = { id: 'delay', worldBookIds: ['delay'], character: { name: 'A', tags: [] }, messages: [{ role: 'user', content: 'red' }] };
 context.state.worldBooks.delay = book('delay', entry(0, 'red', 'Delayed lore', { delay: 2, scanDepth: 1 }));
+delayConv.worldBookIds = [];
+context.state.settings.globalWorldBookIds = ['delay'];
 result = context.getActivatedWorldInfo(delayConv);
 assert.equal(result.entries.length, 0);
 assert.equal(result.diagnostics[0].reason, 'delay');
@@ -123,4 +124,36 @@ assert.equal(result.entries.length, 1);
 assert.equal(JSON.stringify(delayConv._wiTimedEffects), beforeDelayPreview);
 result = context.getActivatedWorldInfo(delayConv);
 assert.equal(result.entries.length, 1);
+// Global books are shared by reference but retain per-conversation timer/cache state.
+context.state.worldBooks.global = book('global', entry(0, 'red', 'Global lore', { scanDepth: 1 }));
+context.state.settings.globalWorldBookIds = ['global'];
+for (const extra of [{}, { character: { name: 'Other' } }, { character: null, group: { members: [{ character: { name: 'A' } }, { character: { name: 'B' } }] } }]) {
+    const chat = { id: 'global-chat', worldBookIds: [], messages: [{ role: 'user', content: 'red' }], ...extra };
+    assert.deepEqual(plain(context.getActivatedWorldInfo(chat).entries.map(e => e.content)), ['Global lore']);
+    assert.deepEqual(chat.worldBookIds, [], 'global selection is not copied into chats');
+}
+const sharedChat = { id: 'shared-chat', worldBookIds: ['global', 'a'], messages: [{ role: 'user', content: 'red' }] };
+result = context.getActivatedWorldInfo(sharedChat);
+assert.equal(result.entries.filter(e => e.content === 'Global lore').length, 1, 'dual binding scans a book once');
+assert.equal(new Set(result.entries.map(e => e._wiIdentity)).size, 2, 'the same UID in another book stays independent');
+context.state.settings.globalWorldBookIds = [];
+assert.ok(context.getActivatedWorldInfo(sharedChat).entries.some(e => e.content === 'Global lore'), 'local binding survives global removal');
+sharedChat.worldBookIds = [];
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 0);
+context.state.settings.globalWorldBookIds = ['global'];
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 1, 'enabling global binding misses the old cache');
+context.state.worldBooks.global.entries['0'].content = 'Edited global lore';
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries[0].content, 'Edited global lore');
+sharedChat.messages = [{ role: 'user', content: 'unmatched' }];
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 0, 'global binding does not force keyword matches');
+sharedChat.messages = [{ role: 'user', content: 'red' }];
+sharedChat.worldInfoActivationOverride = 'off';
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 0);
+delete sharedChat.worldInfoActivationOverride;
+context.state.worldBooks.global.entries['0'].disable = true;
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 0);
+context.state.worldBooks.global.entries['0'].disable = false;
+context.state.settings.worldInfoBudgetEnabled = true;
+context.state.settings.worldInfoBudget = 1;
+assert.equal(context.getActivatedWorldInfo(sharedChat).entries.length, 0, 'global entries share the normal budget');
 console.log('world-info-w1: passed');

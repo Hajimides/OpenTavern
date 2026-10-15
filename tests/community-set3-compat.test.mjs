@@ -175,7 +175,7 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'parseMvuIndentYaml',
     'parseMvuStructuredText',
     'getMvuEntryLabel',
-    'collectMvuWorldBookEntries',
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'collectMvuWorldBookEntries',
     'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
     'listCharacterGreetingSources',

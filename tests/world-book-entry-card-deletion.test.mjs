@@ -96,7 +96,7 @@ const context = {
 };
 vm.createContext(context);
 for (const name of [
-    'getWIEntryDisplayOrder', 'moveWIEntryInDisplayOrder', 'nextWIEntryUid', 'forgetWorldBook',
+    'getWIEntryDisplayOrder', 'moveWIEntryInDisplayOrder', 'nextWIEntryUid', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'forgetWorldBook',
     'forEachConversationCopyOfCharacter', 'getCharacterLibraryDeletionPlan', 'deleteCharacterFromLibrary'
 ]) vm.runInContext(extractFunction(name), context);
 
@@ -198,4 +198,15 @@ assert.ok(context.state.characters.alice, 'failed persistence restores the card'
 assert.ok(context.state.worldBooks['book-1'], 'failed persistence restores the book');
 assert.equal(alertCount, alertsBefore + 1);
 
+reset();
+context.state.settings = { globalWorldBookIds: ['shared'] };
+context.state.characters.alice = { name: 'Alice', linkedWorldBookId: 'shared' };
+context.state.worldBooks.shared = { id: 'shared', name: 'Global Book', entries: {} };
+nextDecision = { accepted: true, checked: false };
+assert.equal(await context.deleteCharacterFromLibrary('alice'), true);
+assert.ok(context.state.worldBooks.shared, 'a global binding protects the book when deleting its card');
+assert.ok(lastDialog.options.details.some(detail => detail.text.includes('char_delete_global_books')), 'dialog explains global use');
+assert.deepEqual(Array.from(context.state.settings.globalWorldBookIds), ['shared']);
+context.forgetWorldBook('shared');
+assert.deepEqual(Array.from(context.state.settings.globalWorldBookIds), [], 'explicit book deletion cleans the global selection');
 console.log('world-book-entry-card-deletion: all assertions passed');

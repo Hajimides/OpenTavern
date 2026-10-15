@@ -44,7 +44,7 @@ vm.runInContext('var _persistTimeout = null, _persistRevision = 0, _persistCommi
 for (const name of [
     'defaultSillyTavernPreset', 'presetHasContent', 'makeBuiltinPresetLibrary', 'makePresetLibraryFromLegacy',
     'normalizePresetLibrary', 'ensureSillyTavernPresetLibrary', 'presetLibraryIsReadOnly', 'getPresetById',
-    'getActiveSillyTavernPreset', 'startPresetDraft', 'getSafeSettingsForPersist',
+    'getActiveSillyTavernPreset', 'startPresetDraft', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'getSafeSettingsForPersist',
     'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'commitPresetDraft',
     'isPlaceholderConversationTitle', 'isPlaceholderConversation',
     'countSubstantialSnapshotParts', 'snapshotHasSubstantialUserData',

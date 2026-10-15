@@ -167,7 +167,7 @@ async function linkedBookNames(page) {
         return rows.map((row) => {
             const title = row && row.querySelector('.text-sm.font-medium');
             const name = title ? title.textContent.trim() : '';
-            const linked = !!(row && (/已关联/.test(row.textContent || '') || row.querySelector('.world-book-unlink-btn')));
+            const linked = !!row?.querySelector('input[data-wi-binding-scope="conversation"]')?.checked;
             return { name: name, linked: linked };
         }).filter((row) => row.name);
     });
