@@ -1056,7 +1056,8 @@ assert.match(presetFileSource, /isFullBackupImportFile\(file\)[\s\S]*readFullBac
 assert.doesNotMatch(presetFileSource, /!file \|\| rejectOversizedImportFile\(file\)/);
 assert.match(extractFunction('importPresetLibraryData'), /commitPresetDraft\(\)/);
 
-// Global world book selection is restored only with settings, after books are merged.
+// Global world book selection is merged only with settings, after books are merged; this
+// device's own global books stay enabled, as with global regex.
 for (const [restoreSettings, success, includeField] of [[true, true, true], [false, true, true], [true, false, true], [true, true, false]]) {
     const state = localState();
     state.settings.globalWorldBookIds = ['wb1'];
@@ -1064,7 +1065,7 @@ for (const [restoreSettings, success, includeField] of [[true, true, true], [fal
     if (includeField) data.settings.globalWorldBookIds = ['wb2', 'wb2', 'missing', '__proto__'];
     const runtime = makeRuntime({ state, confirms: [restoreSettings, false], saved: success });
     await runtime.restoreFullBackup(data);
-    assert.deepEqual(Array.from(state.settings.globalWorldBookIds), restoreSettings && success && includeField ? ['wb2'] : ['wb1']);
+    assert.deepEqual(Array.from(state.settings.globalWorldBookIds), restoreSettings && success && includeField ? ['wb1', 'wb2'] : ['wb1']);
     if (!success) assert.equal(state.worldBooks.wb2, undefined, 'failed restore also removes the added book');
 }
 console.log('full-backup-restore: all assertions passed');

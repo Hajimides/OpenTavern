@@ -28,7 +28,7 @@ const runtime = {
     buildCurrentPersistenceSnapshot: () => ({
         settings: runtime.getSafeSettingsForPersist(), conversations: plain(runtime.state.conversations)
     }),
-    refreshWorldBookBindingControls() {}, updateStorageCommitStatusUI() {}, showStorageSaveProblem() {},
+    refreshWorldBookBindingControls() {}, announceWorldBookBindingStatus() {}, updateStorageCommitStatusUI() {}, showStorageSaveProblem() {},
     showGlassAlert: async message => { alerts.push(message); },
     t: key => key === 'world_book_effective_count' ? '{entries} entries from {books} books' : key,
     dom: { wiEntryCount: {} }, getActiveConv: () => runtime.state.conversations.chat,
@@ -41,8 +41,8 @@ vm.createContext(runtime);
 vm.runInContext('var _persistRevision = 0, _persistCommittedRevision = 0, _persistInFlight = 0, _persistQueue = Promise.resolve();', runtime);
 for (const name of [
     'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds',
-    'worldBookBindingKey', 'setWorldBookBinding', 'queueStatePersistence', 'getSafeSettingsForPersist',
-    'collectMvuWorldBookEntries', 'getWorldBookExportPlan', 'worldInfoToCharacterBook', 'entriesToSTFormat', 'renderWorldInfoBadge'
+    'worldBookBindingKey', 'setWorldBookBinding', 'queueWorldBookBindingFlush', 'queueStatePersistence', 'getSafeSettingsForPersist',
+    'passesCharacterFilter', 'getActiveWI', 'getWorldInfo', 'getMergedWorldInfoForConv', 'collectMvuWorldBookEntries', 'getWorldBookExportPlan', 'worldInfoToCharacterBook', 'entriesToSTFormat', 'renderWorldInfoBadge'
 ]) vm.runInContext(extract(name), runtime);
 
 const state = runtime.state;
@@ -59,6 +59,26 @@ state.settings.globalWorldBookIds = ['global'];
 state.worldBookOrder = ['global', 'local'];
 assert.deepEqual(plain(runtime.getEffectiveWorldBookIds(state.conversations.chat)), ['local', 'global'], 'display ordering does not affect runtime order');
 assert.deepEqual(plain(runtime.collectMvuWorldBookEntries(state.conversations.chat).map(row => row.entry.content)), ['local lore', 'global lore']);
+// A global-only book keeps each entry's character filter for MVU reads; a chat's own book does not change.
+state.worldBooks.global.entries[1] = { uid: 1, content: 'filtered lore', characterFilter: { isExclude: false, names: ['Alice'], tags: [] } };
+state.worldBooks.local.entries[1] = { uid: 1, content: 'local filtered lore', characterFilter: { isExclude: false, names: ['Alice'], tags: [] } };
+const mvuContents = () => plain(runtime.collectMvuWorldBookEntries(state.conversations.chat).map(row => row.entry.content));
+assert.deepEqual(mvuContents(), ['local lore', 'local filtered lore', 'global lore'], 'a filtered global entry stays out of other chats');
+runtime.getConversationCharacters = () => [{ name: 'Bob' }, { name: 'alice', tags: [] }];
+assert.deepEqual(mvuContents(), ['local lore', 'local filtered lore', 'global lore', 'filtered lore'], 'a matching chat member keeps it');
+runtime.getConversationCharacters = () => [];
+delete state.worldBooks.global.entries[1];
+delete state.worldBooks.local.entries[1];
+
+// Editor fallbacks use the books that apply to the chat, including global ones.
+runtime.state.conversations.blank = { id: 'blank', worldBookIds: [] };
+runtime.getActiveConv = () => runtime.state.conversations.blank;
+assert.equal(runtime.getActiveWI(), state.worldBooks.global, 'a chat with only global books edits the global book');
+assert.equal(runtime.state.conversations.blank.worldInfo, undefined, 'no empty legacy store is created');
+runtime.getActiveConv = () => runtime.state.conversations.chat;
+assert.equal(runtime.getActiveWI(), state.worldBooks.local, 'the chat\'s own book comes first');
+delete runtime.state.conversations.blank;
+
 const exported = runtime.getWorldBookExportPlan(state.conversations.chat);
 assert.equal(exported.characterBook.entries.length, 1);
 assert.equal(exported.characterBook.entries[0].content, 'local lore');
@@ -106,6 +126,33 @@ assert.deepEqual(await Promise.all([first, second, third]), [false, true, true])
 assert.deepEqual(plain(state.settings.globalWorldBookIds), ['global']);
 assert.deepEqual(writes.at(-1).settings.globalWorldBookIds, ['global']);
 assert.deepEqual(Object.keys(runtime.wiState.bindingPending), []);
+
+// Clicks made before a queued save starts share one snapshot write.
+const writesBefore = writes.length;
+const burst = [
+    runtime.setWorldBookBinding('global', 'global', false),
+    runtime.setWorldBookBinding('global', 'conversation', true, 'chat'),
+    runtime.setWorldBookBinding('global', 'global', true),
+    runtime.setWorldBookBinding('local', 'global', true)
+];
+assert.deepEqual(await Promise.all(burst), [true, true, true, true]);
+assert.equal(writes.length, writesBefore + 1, 'one write for the whole burst');
+assert.deepEqual(writes.at(-1).settings.globalWorldBookIds, ['global', 'local']);
+assert.deepEqual(plain(state.conversations.chat.worldBookIds), ['local', 'global']);
+assert.equal(runtime.wiState.bindingFlush, null);
+save = async () => false;
+const failedBurst = [
+    runtime.setWorldBookBinding('local', 'global', false),
+    runtime.setWorldBookBinding('global', 'conversation', false, 'chat')
+];
+assert.deepEqual(await Promise.all(failedBurst), [false, false]);
+assert.deepEqual(plain(state.settings.globalWorldBookIds), ['global', 'local'], 'a failed burst rolls back every change');
+assert.deepEqual(plain(state.conversations.chat.worldBookIds), ['local', 'global']);
+save = async () => true;
+assert.equal(await runtime.setWorldBookBinding('local', 'global', false), true);
+assert.equal(await runtime.setWorldBookBinding('global', 'conversation', false, 'chat'), true);
+assert.deepEqual(plain(state.conversations.chat.worldBookIds), ['local']);
+
 assert.equal(await runtime.setWorldBookBinding('missing', 'global', true), false);
 assert.equal(await runtime.setWorldBookBinding('__proto__', 'global', true), false);
 assert.equal(await runtime.setWorldBookBinding('constructor', 'global', true), false);

@@ -19952,21 +19952,32 @@ function getMvuEntryLabel(entry) {
 }
 
 function collectMvuWorldBookEntries(conv) {
-    var rows = [], seen = Object.create(null);
-    function appendEntries(book, sourceName) {
+    var rows = [], seen = Object.create(null), characters = null;
+    // A book enabled only globally reaches unrelated chats, so its entries keep their
+    // character filter here as they do in prompt activation.
+    function passesConversationCharacters(entry) {
+        if (!characters) characters = getConversationCharacters(conv);
+        if (!characters.length) return passesCharacterFilter(entry, '', []);
+        return characters.some(function(character) {
+            return passesCharacterFilter(entry, character && character.name, character && character.tags || []);
+        });
+    }
+    function appendEntries(book, sourceName, filterByCharacter) {
         if (!book || !book.entries) return;
         var entries = Array.isArray(book.entries) ? book.entries : Object.keys(book.entries).map(function(key) { return book.entries[key]; });
         entries.forEach(function(entry, index) {
             if (!entry || typeof entry !== 'object') return;
+            if (filterByCharacter && !passesConversationCharacters(entry)) return;
             var fingerprint = hashFrontendText(getMvuEntryLabel(entry) + '\n' + String(entry.content || ''));
             if (seen[fingerprint]) return;
             seen[fingerprint] = true;
             rows.push({ entry: entry, sourceName: sourceName, fingerprint: fingerprint });
         });
     }
+    var localIds = conv && Array.isArray(conv.worldBookIds) ? conv.worldBookIds : [];
     getEffectiveWorldBookIds(conv).forEach(function(id) {
         var book = state.worldBooks[id];
-        appendEntries(book, book.name || id);
+        appendEntries(book, book.name || id, localIds.indexOf(id) === -1);
     });
     if (conv && conv.worldInfo) appendEntries(conv.worldInfo, conv.worldInfo.name || 'conversation');
     getConversationCharacters(conv).forEach(function(character) {
@@ -22922,14 +22933,10 @@ function getActiveWI() {
         return state.worldBooks[wiState.currentWorldBookId];
     }
     var conv = getActiveConv();
-    // Fall back to a book already linked to this chat so "新建条目" cannot write
-    // into the empty legacy conv.worldInfo while a real world book is attached.
-    if (conv && Array.isArray(conv.worldBookIds)) {
-        for (var i = 0; i < conv.worldBookIds.length; i++) {
-            var linked = state.worldBooks && state.worldBooks[conv.worldBookIds[i]];
-            if (linked) return linked;
-        }
-    }
+    // Fall back to a book that applies to this chat (its own first, then global) so "新建条目"
+    // cannot write into the empty legacy conv.worldInfo while a real world book is attached.
+    var linkedId = getEffectiveWorldBookIds(conv)[0];
+    if (linkedId) return state.worldBooks[linkedId];
     return getWorldInfo(conv);
 }
 
@@ -23022,11 +23029,6 @@ function createNewWorldBook(name) {
     return state.worldBooks[id];
 }
 
-// Helper: get all world books currently assigned to a conversation (Phase 2)
-function getConversationWorldBooks(conv) {
-    return getEffectiveWorldBookIds(conv).map(function(id) { return state.worldBooks[id]; });
-}
-
 /**
  * 迁移：从现有对话（含群组成员）中收集角色卡，填充到全局 registry
  * - 幂等、安全，不会覆盖已存在的 registry 条目
@@ -23104,16 +23106,7 @@ function openWorldBookModal() {
     wiState.primaryKeys = [];
     wiState.secondaryKeys = [];
 
-    var linkedId = null;
-    if (Array.isArray(conv.worldBookIds)) {
-        for (var li = 0; li < conv.worldBookIds.length; li++) {
-            var candidateId = conv.worldBookIds[li];
-            if (state.worldBooks && state.worldBooks[candidateId]) {
-                linkedId = candidateId;
-                break;
-            }
-        }
-    }
+    var linkedId = getEffectiveWorldBookIds(conv)[0] || null;
 
     if (linkedId) {
         wiState.currentWorldBookId = linkedId;
@@ -23665,17 +23658,14 @@ function addNewWIEntry() {
     var wi = null;
     if (wiState.currentWorldBookId && state.worldBooks && state.worldBooks[wiState.currentWorldBookId]) {
         wi = state.worldBooks[wiState.currentWorldBookId];
-    } else if (conv && Array.isArray(conv.worldBookIds)) {
-        for (var i = 0; i < conv.worldBookIds.length; i++) {
-            var linked = state.worldBooks && state.worldBooks[conv.worldBookIds[i]];
-            if (linked) {
-                wi = linked;
-                wiState.currentWorldBookId = linked.id;
-                wiState.viewMode = 'entries';
-                if (dom.wiBookName) dom.wiBookName.value = linked.name || '';
-                if (typeof updateWorldBookModalHeader === 'function') updateWorldBookModalHeader();
-                break;
-            }
+    } else {
+        var linkedId = getEffectiveWorldBookIds(conv)[0];
+        if (linkedId) {
+            wi = state.worldBooks[linkedId];
+            wiState.currentWorldBookId = linkedId;
+            wiState.viewMode = 'entries';
+            if (dom.wiBookName) dom.wiBookName.value = wi.name || '';
+            if (typeof updateWorldBookModalHeader === 'function') updateWorldBookModalHeader();
         }
     }
     if (!wi) {
@@ -23877,7 +23867,7 @@ function renderWIEntryList(filter) {
         });
         container.appendChild(backRow);
 
-        container.appendChild(renderWorldBookBindingControls(wiState.currentWorldBookId));
+        container.appendChild(renderWorldBookBindingControls(wiState.currentWorldBookId, true));
         refreshWorldBookBindingControls();
 
         // Add direct "delete entire book" for thorough cleanup
@@ -23987,40 +23977,96 @@ function worldBookBindingKey(bookId, scope, convId) {
     return JSON.stringify([bookId, scope, scope === 'global' ? null : convId]);
 }
 
+// Choices made before a queued save starts share that save, so a burst of clicks writes the
+// snapshot once with the latest choice for each checkbox.
 async function setWorldBookBinding(bookId, scope, enabled, convId) {
     if (scope !== 'global' && scope !== 'conversation') return false;
-    var conv = state.conversations && state.conversations[convId];
+    var conv = scope === 'conversation' ? state.conversations && state.conversations[convId] : null;
     if (!normalizeWorldBookBindingIds([bookId]).length || (scope === 'conversation' && !conv)) return false;
     var pending = wiState.bindingPending || (wiState.bindingPending = Object.create(null));
-    var key = worldBookBindingKey(bookId, scope, convId);
-    var intent = { enabled: enabled === true };
-    pending[key] = intent;
+    var flush = wiState.bindingFlush || (wiState.bindingFlush = queueWorldBookBindingFlush());
+    var intent = { bookId: bookId, scope: scope, conv: conv, enabled: enabled === true, flush: flush };
+    pending[worldBookBindingKey(bookId, scope, convId)] = intent;
     refreshWorldBookBindingControls();
-    var target, before, written;
-    var saved = await queueStatePersistence(null, null, null, {
+    var saved = await flush.done;
+    return saved && !intent.skipped;
+}
+
+// Applies every pending choice of this flush inside the shared persistence queue and undoes them
+// if the write fails. Screen updates wait until the queue settles.
+function queueWorldBookBindingFlush() {
+    var flush = {};
+    var changes = [];
+    flush.done = queueStatePersistence(null, null, null, {
         apply: function() {
-            if (!normalizeWorldBookBindingIds([bookId]).length || (scope === 'conversation' && state.conversations[convId] !== conv)) {
-                throw new Error('World book or conversation no longer exists');
-            }
-            target = scope === 'global' ? state.settings : conv;
-            var field = scope === 'global' ? 'globalWorldBookIds' : 'worldBookIds';
-            before = target[field];
-            written = normalizeWorldBookBindingIds(before).filter(function(id) { return id !== bookId; });
-            // Keep existing order when a checked binding is checked again.
-            if (intent.enabled) written = normalizeWorldBookBindingIds((Array.isArray(before) ? before : []).concat([bookId]));
-            target[field] = written;
-            refreshWorldBookBindingControls();
+            if (wiState.bindingFlush === flush) wiState.bindingFlush = null;
+            var pending = wiState.bindingPending || {};
+            Object.keys(pending).forEach(function(key) {
+                var intent = pending[key];
+                if (intent.flush !== flush) return;
+                if (!normalizeWorldBookBindingIds([intent.bookId]).length ||
+                    (intent.scope === 'conversation' && state.conversations[intent.conv.id] !== intent.conv)) {
+                    intent.skipped = true;
+                    return;
+                }
+                var target = intent.scope === 'global' ? state.settings : intent.conv;
+                var field = intent.scope === 'global' ? 'globalWorldBookIds' : 'worldBookIds';
+                var change = changes.filter(function(c) { return c.target === target && c.field === field; })[0];
+                if (!change) changes.push(change = { target: target, field: field, before: target[field] });
+                var current = target[field];
+                var next = normalizeWorldBookBindingIds(current).filter(function(id) { return id !== intent.bookId; });
+                // Keep existing order when a checked binding is checked again.
+                if (intent.enabled) next = normalizeWorldBookBindingIds((Array.isArray(current) ? current : []).concat([intent.bookId]));
+                target[field] = change.written = next;
+            });
         },
         undo: function() {
-            var field = scope === 'global' ? 'globalWorldBookIds' : 'worldBookIds';
-            var current = scope === 'global' ? state.settings : conv;
-            if (current && current[field] === written) current[field] = before;
+            changes.forEach(function(change) {
+                if (change.target[change.field] === change.written) change.target[change.field] = change.before;
+            });
         }
+    }).then(async function(saved) {
+        if (wiState.bindingFlush === flush) wiState.bindingFlush = null;
+        var pending = wiState.bindingPending || {};
+        var settled = [];
+        Object.keys(pending).forEach(function(key) {
+            if (pending[key].flush !== flush) return;
+            settled.push(pending[key]);
+            delete pending[key];
+        });
+        refreshWorldBookBindingControls();
+        var failed = !saved || settled.some(function(intent) { return intent.skipped; });
+        if (failed) await showGlassAlert(t('world_book_binding_failed'));
+        else if (settled.length) announceWorldBookBindingStatus(settled[settled.length - 1].bookId);
+        return saved === true;
     });
-    if (pending[key] === intent) delete pending[key];
-    refreshWorldBookBindingControls();
-    if (!saved) await showGlassAlert(t('world_book_binding_failed'));
-    return saved === true;
+    return flush;
+}
+
+function getWorldBookBindingStatusText(id, globalIds, localIds) {
+    var labels = [];
+    if (globalIds.includes(id)) labels.push(t('world_book_global_active'));
+    if (localIds.includes(id)) labels.push(t('world_book_local_active'));
+    return labels.join(' · ') || t('world_book_not_bound');
+}
+
+// One live region for the modal: per-row status text stays silent so a refresh of the whole
+// list is not read out row by row.
+function announceWorldBookBindingStatus(bookId) {
+    var book = state.worldBooks && state.worldBooks[bookId];
+    var host = dom.worldBookModal;
+    if (!book || !host) return;
+    var region = host.querySelector('[data-wi-binding-live]');
+    if (!region) {
+        region = document.createElement('p');
+        region.dataset.wiBindingLive = '';
+        region.className = 'sr-only';
+        region.setAttribute('role', 'status');
+        host.appendChild(region);
+    }
+    var conv = getActiveConv();
+    region.textContent = (book.name || bookId) + ': ' + getWorldBookBindingStatusText(bookId,
+        getGlobalWorldBookIds(), conv && Array.isArray(conv.worldBookIds) ? conv.worldBookIds : []);
 }
 
 function refreshWorldBookBindingControls() {
@@ -24041,15 +24087,20 @@ function refreshWorldBookBindingControls() {
             saving = saving || !!intent;
         });
         var status = container.querySelector('[data-wi-binding-status]');
-        var labels = [];
-        if (globalIds.includes(id)) labels.push(t('world_book_global_active'));
-        if (localIds.includes(id)) labels.push(t('world_book_local_active'));
-        status.textContent = saving ? t('world_book_binding_saving') : (labels.join(' · ') || t('world_book_not_bound'));
+        status.textContent = saving ? t('world_book_binding_saving') : getWorldBookBindingStatusText(id, globalIds, localIds);
     });
     renderWorldInfoBadge();
 }
 
-function renderWorldBookBindingControls(bookId) {
+function renderWorldBookBindingHint() {
+    var hint = document.createElement('p');
+    hint.className = 'text-[10px] text-zinc-400';
+    hint.textContent = t('world_book_global_hint');
+    return hint;
+}
+
+// The book list shows the hint once above all rows; the entry view passes withHint.
+function renderWorldBookBindingControls(bookId, withHint) {
     var container = document.createElement('div');
     container.dataset.wiBindings = bookId;
     container.className = 'world-book-bindings flex flex-col gap-1 text-xs';
@@ -24072,14 +24123,10 @@ function renderWorldBookBindingControls(bookId) {
         choices.appendChild(label);
     });
     container.appendChild(choices);
-    var hint = document.createElement('p');
-    hint.className = 'text-[10px] text-zinc-400';
-    hint.textContent = t('world_book_global_hint');
-    container.appendChild(hint);
+    if (withHint) container.appendChild(renderWorldBookBindingHint());
     var status = document.createElement('p');
     status.dataset.wiBindingStatus = '';
     status.className = 'text-[10px] text-emerald-400';
-    status.setAttribute('role', 'status');
     container.appendChild(status);
     return container;
 }
@@ -24102,6 +24149,10 @@ function renderWorldBookList(filter) {
         dom.wiEntryStats.textContent = '0 ' + t('world_book_entry');
         return;
     }
+
+    var listHint = renderWorldBookBindingHint();
+    listHint.className += ' px-1 mb-1';
+    container.appendChild(listHint);
 
     var visibleIds = books.map(function(item) { return item.id; });
     books.forEach(function(wb, index) {
@@ -36146,7 +36197,11 @@ function applyFullBackupRestore(plan, choices, changes) {
             API_KEY_SETTING_FIELDS.forEach(function(field) { next[field] = state.settings[field]; });
         }
         restoreGlobalRegexSettings(next, state.settings, plan.settings, choices.globalRegex === true);
-        next.globalWorldBookIds = normalizeWorldBookBindingIds(next.globalWorldBookIds);
+        // Like global regex, keep this device's global books and add the backup's.
+        var mergedGlobalIds = normalizeWorldBookBindingIds(getGlobalWorldBookIds()
+            .concat(Array.isArray(plan.settings && plan.settings.globalWorldBookIds) ? plan.settings.globalWorldBookIds : []));
+        next.globalWorldBookIds = JSON.stringify(mergedGlobalIds) === JSON.stringify(state.settings.globalWorldBookIds)
+            ? state.settings.globalWorldBookIds : mergedGlobalIds;
         // Whether backups include keys is a choice made on each device.
         next.backupIncludeApiKeys = !!state.settings.backupIncludeApiKeys;
         var written = {};

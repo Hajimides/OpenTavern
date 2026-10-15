@@ -90,6 +90,9 @@ try {
         assert.deepEqual(await selection(page), [id]);
         assert.match(await controls(page, id).innerText(), /全局生效/);
         assert.equal(await page.evaluate(() => window.__bindingTest.wiState.viewMode), 'books', 'clicking a checkbox does not open the book');
+        assert.match(await page.locator('[data-wi-binding-live]').innerText(), /通用规则: 全局生效/, 'one live region announces the result');
+        assert.equal(await page.locator('#wiEntryList [role="status"]').count(), 0, 'rows do not each announce');
+        assert.equal(await page.locator('#wiEntryList').getByText('适用于所有新旧对话', { exact: false }).count(), 1, 'the hint appears once in the list');
         assert.equal(await page.evaluate(() => window.__bindingTest.getActiveConv().worldBookIds.length), 0);
 
         await checkbox(page, id, 'conversation').check();
