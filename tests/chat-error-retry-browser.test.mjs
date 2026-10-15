@@ -11,7 +11,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Instrument the served copy only; no product hooks or shortened product timeouts.
-const html = original.replace(tail, '\nwindow.__retryTest = { state, appStore, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, renderAll, sendMessage, regenerateMessage, continueMessage, switchResponseVersion, runSecondStageGeneration, setActiveGroupSpeaker, normalizeImportedWorldInfo, applyTranslations, stopGeneration, presetBusy: (value) => { pendingPresetDraft = value ? { status: "saving" } : null; }, localEngine: (engine) => { webllmEngine = engine; webllmCurrentModel = getWebLLMModelId(); } };$1');
+const html = original.replace(tail, '\nwindow.__retryTest = { state, appStore, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, renderAll, sendMessage, regenerateMessage, continueMessage, switchResponseVersion, runSecondStageGeneration, setActiveGroupSpeaker, normalizeImportedWorldInfo, applyTranslations, stopGeneration, dialogQueue: () => _appDialogQueue, presetBusy: (value) => { pendingPresetDraft = value ? { status: "saving" } : null; }, localEngine: (engine) => { webllmEngine = engine; webllmCurrentModel = getWebLLMModelId(); } };$1');
 const requests = [];
 let responses = [];
 const sockets = new Set();
@@ -75,8 +75,15 @@ async function load(page) {
     }
     await page.evaluate(() => {
         window.__retryEvents = [];
+        window.__retryLifecycle = [];
         for (const name of ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED']) {
-            document.addEventListener(name, () => window.__retryEvents.push(name));
+            document.addEventListener(name, () => {
+                window.__retryEvents.push(name);
+                const api = window.__retryTest;
+                const last = api.getActiveConv()?.messages.at(-1);
+                window.__retryLifecycle.push({ name, generating: api.state.isGenerating,
+                    content: last?.content, stage: last?.stage });
+            });
         }
     });
 }
@@ -93,7 +100,7 @@ async function fixture(page, { reply = false, group = false, stream = false, two
             globalWorldBookIds: [], promptContextCapacity: 0
         });
         api.applyTranslations();
-        const ada = { name: 'Ada', description: 'Retry fixture {{setvar::retryVar::once}}{{getvar::retryVar}}' };
+        const ada = { name: 'Ada', description: 'Retry fixture {{setvar::retryVar::once}}{{getvar::retryVar}} {{getvar::generationEvent}}' };
         const bea = { name: 'Bea', description: 'Group fixture' };
         api.newConversation(group ? [ada, bea] : ada);
         const conv = api.getActiveConv();
@@ -113,6 +120,7 @@ async function fixture(page, { reply = false, group = false, stream = false, two
         api.renderAll();
         document.getElementById('messageInput').value = '';
         window.__retryEvents = [];
+        window.__retryLifecycle = [];
         await api.persistState(true);
     }, { reply, group, stream, twoStage, lang, url, pixel });
 }
@@ -132,7 +140,7 @@ async function errorDialog(page, initialFocus = true) {
 async function snapshot(page) {
     return page.evaluate(() => ({
         conv: structuredClone(window.__retryTest.getActiveConv()),
-        events: window.__retryEvents.slice(), generating: window.__retryTest.state.isGenerating
+        events: window.__retryEvents.slice(), lifecycle: window.__retryLifecycle.slice(), generating: window.__retryTest.state.isGenerating
     }));
 }
 async function send(page, text = 'RETRY_USER') {
@@ -152,6 +160,7 @@ function counts(events) {
     return ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED'].map(name => events.filter(value => value === name).length);
 }
 async function assertHistory(page, wanted, id) {
+    const requestCount = requests.length;
     const before = await snapshot(page);
     const msg = id ? before.conv.messages.find(msg => msg.id === id) : before.conv.messages.at(-1);
     for (const text of wanted) assert.ok(msg.responseVersions.some(version => version.message.content === text), 'history contains ' + text);
@@ -163,7 +172,7 @@ async function assertHistory(page, wanted, id) {
     assert.equal((await snapshot(page)).conv.messages.find(item => item.id === msg.id).incomplete, true);
     await page.evaluate(({ index, active }) => window.__retryTest.switchResponseVersion(index, active), { index, active });
     assert.equal((await snapshot(page)).conv.messages.find(item => item.id === msg.id).content, msg.content);
-    assert.equal(requests.length, before.events.filter(name => name === 'GENERATION_STARTED').length, 'history selection never sends');
+    assert.equal(requests.length, requestCount, 'history selection never sends');
     if (await page.locator('#replyHistoryModal').isVisible()) await page.locator('#replyHistoryCloseBtn').click();
 }
 
@@ -195,6 +204,46 @@ try {
         assert.deepEqual(counts((await snapshot(page)).events), [1, 1, 1]);
     }
     console.log('retry: dismissals and network errors passed');
+
+    // Public events describe the entire turn, and STARTED still runs before prompt assembly.
+    await fixture(page, { twoStage: true });
+    let releaseSecond;
+    const secondGate = new Promise(resolve => { releaseSecond = resolve; });
+    responses = [success('LIFECYCLE_MAIN'), { content: 'LIFECYCLE_SECOND', gate: secondGate }];
+    await page.evaluate(() => {
+        document.addEventListener('GENERATION_STARTED', () => {
+            const conv = window.__retryTest.getActiveConv();
+            if (!conv.stLocalVars) conv.stLocalVars = {};
+            conv.stLocalVars.generationEvent = 'PUBLIC_START_BEFORE_PROMPT';
+        }, { once: true });
+    });
+    await send(page);
+    await page.waitForFunction(() => window.__retryTest.getActiveConv().messages.at(-1)?.content === 'LIFECYCLE_MAIN' && window.__retryTest.state.isGenerating);
+    const betweenStages = await snapshot(page);
+    assert.deepEqual(betweenStages.events, ['MESSAGE_SENT', 'GENERATION_STARTED'], 'no public end or additional start between stages');
+    assert.ok(JSON.stringify(requests[0]).includes('PUBLIC_START_BEFORE_PROMPT'), 'STARTED listeners can affect the initial assembled prompt');
+    releaseSecond();
+    await idle(page);
+    const wholeTurn = await snapshot(page);
+    assert.deepEqual(wholeTurn.events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED']);
+    assert.deepEqual(wholeTurn.lifecycle.at(-1), { name: 'GENERATION_ENDED', generating: false, content: 'LIFECYCLE_SECOND', stage: 'second' });
+    console.log('retry: whole-turn event order and pre-assembly STARTED passed');
+
+    await fixture(page, { twoStage: true });
+    let releaseRetriedSecond;
+    const retriedSecondGate = new Promise(resolve => { releaseRetriedSecond = resolve; });
+    responses = [fail, success('RETRIED_MAIN'), { content: 'RETRIED_SECOND', gate: retriedSecondGate }];
+    await send(page);
+    await errorDialog(page);
+    await page.locator('#appDialogOkBtn').click();
+    await page.waitForFunction(() => window.__retryTest.getActiveConv().messages.at(-1)?.content === 'RETRIED_MAIN' && window.__retryTest.state.isGenerating);
+    assert.deepEqual((await snapshot(page)).events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STARTED'], 'retried primary shares its new turn with the second stage');
+    releaseRetriedSecond();
+    await idle(page);
+    const retriedTurn = await snapshot(page);
+    assert.deepEqual(retriedTurn.events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STARTED', 'GENERATION_ENDED']);
+    assert.deepEqual(retriedTurn.lifecycle.at(-1), { name: 'GENERATION_ENDED', generating: false, content: 'RETRIED_SECOND', stage: 'second' });
+    assert.deepEqual(requests[0], requests[1]);
 
     await fixture(page, { stream: true });
     responses = [{ status: 400, error: 'streaming is not supported' }, fail, success('FALLBACK_RETRY_OK')];
@@ -353,9 +402,40 @@ try {
     assert.equal(secondDone.conv.messages[1].content, 'MAIN_OK');
     assert.equal(secondDone.conv.messages[2].content, 'SECOND_OK');
     assert.equal(secondDone.conv.messages[2].parentId, mainId);
-    assert.deepEqual(counts(secondDone.events), [1, 3, 3]);
+    assert.deepEqual(secondFailure.events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED']);
+    assert.equal(secondFailure.lifecycle.at(-1).generating, false);
+    assert.deepEqual(secondDone.events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STARTED', 'GENERATION_ENDED']);
+    assert.deepEqual(secondDone.lifecycle.at(-1), { name: 'GENERATION_ENDED', generating: false, content: 'SECOND_OK', stage: 'second' });
     await assertHistory(page, ['SECOND_PARTIAL', 'SECOND_OK']);
     console.log('retry: second-stage-only replay and parent/history links passed');
+
+    // Failed second stages must not schedule a summary that invalidates their retry context.
+    await fixture(page, { twoStage: true });
+    await page.evaluate(() => {
+        const api = window.__retryTest;
+        const conv = api.getActiveConv();
+        conv.messages = Array.from({ length: 16 }, (_, i) => ({
+            id: 'summary-history-' + i, role: i % 2 ? 'assistant' : 'user',
+            content: 'SUMMARY_HISTORY_' + i, ...(i % 2 ? { stage: 'main' } : {})
+        }));
+        api.normalizeConversation(conv);
+        Object.assign(api.state.settings, { summaryEnabled: true, summaryThreshold: 8,
+            summaryPrompt: 'SUMMARY_SYSTEM_MARKER', summarizeUseMainAPI: true });
+        api.renderAll();
+    });
+    responses = [success('SUMMARY_MAIN'), fail, success('SUMMARY_SECOND'), success('VALID_SUMMARY_AFTER_SUCCESS')];
+    await send(page);
+    await errorDialog(page);
+    await page.waitForTimeout(800); // The existing successful-turn summary delay is 500 ms.
+    assert.equal(requests.length, 2, 'failed turn never starts auto-summary');
+    assert.equal((await snapshot(page)).conv.summaries.length, 0);
+    await retry(page);
+    await page.waitForFunction(() => window.__retryTest.getActiveConv().summaries.length === 1);
+    assert.equal(requests.length, 4, 'successful retry retains normal auto-summary');
+    assert.deepEqual(requests[1], requests[2], 'second stage remains retryable after the summary timer interval');
+    assert.ok(JSON.stringify(requests[3]).includes('SUMMARY_SYSTEM_MARKER'));
+    assert.equal((await snapshot(page)).conv.summaries[0].text, 'VALID_SUMMARY_AFTER_SUCCESS');
+    console.log('retry: failed second-stage summary suppression and successful retry summary passed');
 
     // An expired queued or visible dialog cannot send into changed context.
     for (const change of ['settings', 'message', 'switch', 'delete', 'preset', 'busy', 'new-generation', 'queue']) {
@@ -365,12 +445,19 @@ try {
         responses = [{ ...fail, gate }];
         await send(page);
         if (change === 'queue') {
-            await page.evaluate(() => { window.showGlassAlert('QUEUE_BLOCKER'); });
+            await page.evaluate(() => {
+                window.showGlassAlert('QUEUE_BLOCKER');
+                window.__retryQueueBefore = window.__retryTest.dialogQueue();
+            });
             release();
-            await page.waitForFunction(() => !window.__retryTest.state.isGenerating);
-            // Let the failed attempt finish persistence and enqueue behind the blocker.
-            await page.evaluate(() => window.__retryTest.persistState(true));
+            await page.waitForFunction(() => window.__retryTest.dialogQueue() !== window.__retryQueueBefore);
             await page.evaluate(() => { window.__retryTest.state.settings.temperature += 0.1; });
+            await page.locator('#appDialogOkBtn').click();
+            await page.locator('#appDialogModal:not(.hidden)').waitFor();
+            await page.waitForFunction(() => document.getElementById('appDialogMessage').textContent.includes('RETRY_FAILURE'));
+            assert.match(await page.locator('#appDialogMessage').innerText(), /对话或请求设置已变化/);
+            assert.equal(await page.locator('#appDialogCancelBtn').isVisible(), false, 'expired queued error offers dismissal only');
+            assert.equal(await page.locator('#appDialogOkBtn').innerText(), '确定');
             await page.locator('#appDialogOkBtn').click();
             await idle(page);
         } else {
@@ -435,6 +522,30 @@ try {
     assert.equal(localRequests.length, 2); assert.deepEqual(localRequests[0], localRequests[1]);
     assert.equal((await snapshot(page)).conv.messages.at(-1).content, 'LOCAL_OK');
     console.log('retry: local WebLLM generation failure passed');
+
+    await fixture(page, { twoStage: true });
+    await page.evaluate(() => {
+        const api = window.__retryTest;
+        api.state.settings.inferenceBackend = 'webllm';
+        window.__localRequests = [];
+        window.__releaseLocalSecond = null;
+        api.localEngine({ chat: { completions: { create: async req => {
+            window.__localRequests.push(structuredClone(req));
+            if (window.__localRequests.length === 1) return { choices: [{ message: { content: 'LOCAL_MAIN' } }] };
+            return new Promise(resolve => {
+                window.__releaseLocalSecond = () => resolve({ choices: [{ message: { content: 'LOCAL_SECOND' } }] });
+            });
+        } } } });
+    });
+    await send(page);
+    await page.waitForFunction(() => typeof window.__releaseLocalSecond === 'function');
+    assert.deepEqual((await snapshot(page)).events, ['MESSAGE_SENT', 'GENERATION_STARTED'], 'async WebLLM stage setup never ends the primary turn early');
+    await page.evaluate(() => window.__releaseLocalSecond());
+    await idle(page);
+    const localTurn = await snapshot(page);
+    assert.deepEqual(localTurn.events, ['MESSAGE_SENT', 'GENERATION_STARTED', 'GENERATION_ENDED']);
+    assert.deepEqual(localTurn.lifecycle.at(-1), { name: 'GENERATION_ENDED', generating: false, content: 'LOCAL_SECOND', stage: 'second' });
+    console.log('retry: async local two-stage whole-turn events passed');
 
     const labels = { 'zh-CN': ['确定', '重新发送请求'], 'zh-TW': ['確定', '重新傳送請求'], en: ['OK', 'Resend request'] };
     fs.mkdirSync(path.join(root, 'tmp', 'chat-error-retry'), { recursive: true });
