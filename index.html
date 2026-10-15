@@ -16368,6 +16368,30 @@ function syncActiveResponseVersion(conv, msg) {
         : getLinkedSecondStageMessages(conv, msg).map(function(linked) { return createLinkedResponseMessageSnapshot(linked); });
 }
 
+function linkActiveRepliesToUserVersion(conv, userMsg, userVersion) {
+    var userIndex = conv.messages.indexOf(userMsg);
+    if (userIndex < 0) return;
+    var replies = [];
+    for (var i = userIndex + 1; i < conv.messages.length; i++) {
+        var reply = conv.messages[i];
+        if (!reply) continue;
+        if (reply.role === 'user') break;
+        if (reply.role === 'assistant') replies.push(reply);
+    }
+    replies.forEach(function(reply) {
+        var versions = ensureResponseVersions(conv, reply);
+        var active = versions[reply.activeResponseVersion];
+        active.userMessageId = userMsg.id;
+        active.userVersionId = userVersion.id;
+        active.userContent = userVersion.content;
+        if (reply.stage === 'second') syncActiveResponseVersion(conv, reply);
+    });
+    // Parent snapshots include the second-stage version links, so capture them last.
+    replies.forEach(function(reply) {
+        if (reply.stage !== 'second') syncActiveResponseVersion(conv, reply);
+    });
+}
+
 function restorePendingResponseRegeneration(conv) {
     var pending = conv && conv._pendingResponseRegeneration;
     if (!pending || !Array.isArray(pending.messages) || !Array.isArray(conv.messages)) return;
@@ -42768,6 +42792,7 @@ function editMessage(actualIdx, triggerBtn) {
     if (!conv || !conv.messages[actualIdx] || state.isGenerating) return;
 
     var msg = conv.messages[actualIdx];
+    var defaultMode = msg.role === 'user' ? 'regenerate' : 'save-only';
     var originalContent = msg.content || '';
     var bubble = null;
     if (triggerBtn) {
@@ -42838,7 +42863,7 @@ function editMessage(actualIdx, triggerBtn) {
         bubble.innerHTML = originalHTML;
     }
     async function saveEdit(mode) {
-        if (saving) return;
+        if (saving || state.isGenerating) return;
         var newVal = ta.value.trim();
         if (!newVal) {
             ta.classList.add('is-invalid');
@@ -42852,49 +42877,50 @@ function editMessage(actualIdx, triggerBtn) {
 
         saving = true;
         updateSaveButtons();
-        var regenerate = msg.role === 'user' && mode === 'regenerate';
-        if (msg.role === 'user') {
+        var regenerate = mode === 'regenerate';
+        if (regenerate) {
             var suffix = conv.messages.slice(actualIdx + 1).filter(function(item) {
                 return item && item.role !== 'system';
             });
             var hasLaterUserTurn = suffix.some(function(item) { return item.role === 'user'; });
-            if (regenerate && hasLaterUserTurn) {
+            if (hasLaterUserTurn) {
                 var confirmText = t('edit_regenerate_confirm').replace('{count}', suffix.length);
                 var confirmed = await showGlassConfirm(confirmText, {
                     title: t('edit_msg'),
                     okText: t('save_and_regenerate')
                 });
-                if (!confirmed) {
+                if (!confirmed || state.isGenerating) {
                     saving = false;
                     updateSaveButtons();
                     ta.focus();
                     return;
                 }
             }
+        }
 
-            selectOrCreateUserVersion(conv, msg, newVal);
-            msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
-            invalidateSummariesForMessage(conv, msg);
-            if (regenerate) prepareUserEditRegeneration(conv, msg, actualIdx);
-            invalidateConversationAfterUserEdit(conv, actualIdx);
-            conv.updated = Date.now();
-            if (regenerate) {
-                generateAfterUserEdit(conv);
-                return;
-            }
-            if (conv.mvu) rebuildMvuSnapshots(conv);
+        if (msg.role === 'user') {
+            var userVersion = selectOrCreateUserVersion(conv, msg, newVal);
+            if (!regenerate) linkActiveRepliesToUserVersion(conv, msg, userVersion);
         } else {
             msg.content = newVal;
             msg.editedAt = Date.now();
-            msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
-            invalidateSummariesForMessage(conv, msg);
-            if (conv.mvu) rebuildMvuSnapshots(conv);
-            syncActiveResponseVersion(conv, msg);
-            conv.updated = Date.now();
-            conv._wiCache = null;
-            conv._lastRenderedVisibleCount = 0;
         }
+        msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+        invalidateSummariesForMessage(conv, msg);
+        conv.updated = Date.now();
+        conv._wiCache = null;
+        conv._wiBudgetWarning = false;
+        conv._lastRenderedVisibleCount = 0;
+        if (regenerate) {
+            prepareUserEditRegeneration(conv, msg, actualIdx);
+            invalidateConversationAfterUserEdit(conv, actualIdx);
+            generateAfterUserEdit(conv);
+            return;
+        }
+        if (conv.mvu) rebuildMvuSnapshots(conv);
+        if (msg.role === 'assistant') syncActiveResponseVersion(conv, msg);
         persistState();
+        emitTavernEvent(frontendEventNames.MESSAGE_UPDATED, { chatId: conv.id, messageId: msg.id, message: cloneJsonData(msg) });
         renderMessagesOnly();
         renderConversationListOnly();
         renderTokenBar();
@@ -42903,13 +42929,13 @@ function editMessage(actualIdx, triggerBtn) {
     ta.addEventListener('input', autoResizeTextarea);
     cancelBtn.addEventListener('click', cancelEdit);
     saveBtn.addEventListener('click', function() {
-        saveEdit(msg.role === 'user' ? 'regenerate' : 'save-only');
+        saveEdit(defaultMode);
     });
     if (saveOnlyBtn) saveOnlyBtn.addEventListener('click', function() { saveEdit('save-only'); });
     ta.addEventListener('keydown', function(e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
-            saveEdit(msg.role === 'user' ? 'regenerate' : 'save-only');
+            saveEdit(defaultMode);
         } else if (e.key === 'Escape') {
             e.preventDefault();
             cancelEdit();

@@ -11,7 +11,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Access the real closure only in the served test page; ship no test hooks.
-const html = original.replace(tail, '\nwindow.__editTest = { state, StorageService, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
+const html = original.replace(tail, '\nwindow.__editTest = { state, StorageService, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, syncActiveResponseVersion, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
 const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(root, rel);
@@ -29,6 +29,7 @@ const url = `http://127.0.0.1:${server.address().port}/index.html`;
 const screenshots = path.join(root, 'tmp', 'message-edit');
 fs.mkdirSync(screenshots, { recursive: true });
 let browser;
+let releaseResponse;
 
 async function load(page) {
     const ready = page.waitForEvent('console', {
@@ -42,14 +43,18 @@ async function load(page) {
     }
     await page.evaluate(() => {
         window.__editEvents = [];
-        for (const name of ['MESSAGE_SENT', 'GENERATION_STARTED']) {
-            document.addEventListener(name, () => window.__editEvents.push(name));
+        window.__editUpdates = [];
+        for (const name of ['MESSAGE_SENT', 'GENERATION_STARTED', 'MESSAGE_UPDATED']) {
+            document.addEventListener(name, event => {
+                window.__editEvents.push(name);
+                if (name === 'MESSAGE_UPDATED') window.__editUpdates.push(event.detail);
+            });
         }
     });
 }
 
-async function fixture(page, { group = false, lang = 'zh-CN', summary = true } = {}) {
-    await page.evaluate(async ({ group, lang, summary }) => {
+async function fixture(page, { group = false, lang = 'zh-CN', summary = true, history = false } = {}) {
+    await page.evaluate(async ({ group, lang, summary, history }) => {
         const api = window.__editTest;
         Object.assign(api.state.settings, {
             lang, apiEndpoint: 'https://edit.example.test/v1/chat/completions', apiKey: 'fixture', model: 'fixture',
@@ -75,6 +80,20 @@ async function fixture(page, { group = false, lang = 'zh-CN', summary = true } =
         ];
         conv.summaries = [];
         api.normalizeConversation(conv);
+        if (history) {
+            const secondary = conv.messages[2];
+            const alternateSecond = structuredClone(secondary.responseVersions[0]);
+            alternateSecond.id += '-alternate';
+            alternateSecond.message.content = '<options><option><title>ALTERNATE_SECOND</title></option></options>';
+            secondary.responseVersions.push(alternateSecond);
+            api.syncActiveResponseVersion(conv, secondary);
+            const main = conv.messages[1];
+            api.syncActiveResponseVersion(conv, main);
+            const alternateMain = structuredClone(main.responseVersions[0]);
+            alternateMain.id += '-alternate';
+            alternateMain.message.content = 'ALTERNATE_MAIN';
+            main.responseVersions.push(alternateMain);
+        }
         if (summary) conv.summaries.push({
             id: 'edit-summary', text: 'STALE_SUMMARY', status: 'valid', summaryVersion: 2,
             sourceMessages: api.captureSummarySources(conv.messages.slice(0, 2))
@@ -97,8 +116,9 @@ async function fixture(page, { group = false, lang = 'zh-CN', summary = true } =
         api.renderAll();
         document.getElementById('messageInput').value = '';
         window.__editEvents = [];
+        window.__editUpdates = [];
         await api.persistState(true);
-    }, { group, lang, summary });
+    }, { group, lang, summary, history });
     await page.locator('#chatView:not(.hidden)').waitFor();
 }
 
@@ -118,12 +138,31 @@ async function snapshot(page) {
             updated: conv.updated, pending: !!conv._pendingResponseRegeneration,
             generating: window.__editTest.state.isGenerating,
             timed: conv._wiTimedEffects, cache: conv._wiCache, score: conv.mvu.current.stat_data.score,
-            events: window.__editEvents
+            events: window.__editEvents, updates: window.__editUpdates
         };
     });
 }
 async function idle(page) {
     await page.waitForFunction(() => !window.__editTest.state.isGenerating && !document.querySelector('.msg-edit-form'));
+}
+function assertReplyRebound(previous, next, user) {
+    const { responseVersions: oldVersions, ...oldMessage } = previous;
+    const { responseVersions: versions, ...newMessage } = next;
+    assert.deepEqual(newMessage, oldMessage, 'reply content, identity and selected version stay unchanged');
+    assert.equal(versions.length, oldVersions.length, 'saving does not create a generated reply');
+    const active = versions[next.activeResponseVersion];
+    assert.equal(active.id, oldVersions[previous.activeResponseVersion].id);
+    assert.equal(active.userMessageId, user.id);
+    assert.equal(active.userVersionId, user.userVersions[user.activeUserVersion].id);
+    assert.equal(active.userContent, user.content);
+    versions.forEach((version, index) => {
+        if (index !== next.activeResponseVersion) assert.deepEqual(version, oldVersions[index], 'inactive reply history retains its original input association');
+    });
+}
+async function openHistory(page, id) {
+    await message(page, id).locator('.msg-wrapper').hover();
+    await message(page, id).locator('[data-action="history"]').click();
+    await page.locator('#replyHistoryModal:not(.hidden)').waitFor();
 }
 async function savedSnapshot(page, content) {
     // IDB commits before mirror writes finish; wait for the normal debounced save to settle.
@@ -159,6 +198,7 @@ try {
     const page = await context.newPage();
     const errors = [];
     const requests = [];
+    let responseGate = null;
     page.on('pageerror', error => errors.push(error.message));
     page.on('dialog', async dialog => {
         errors.push('Unexpected dialog: ' + dialog.message());
@@ -171,6 +211,7 @@ try {
             return;
         }
         requests.push(req.postDataJSON());
+        if (responseGate) await responseGate;
         await route.fulfill({ status: 200, contentType: 'application/json',
             body: JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'GENERATED_REPLY' }, finish_reason: 'stop' }] }) });
     });
@@ -193,15 +234,21 @@ try {
     assert.equal(after.messages[0].userVersions.length, 2);
     assert.equal(after.messages[0].userVersions[0].content, before.messages[0].content);
     assert.equal(after.messages[0].userVersions[after.messages[0].activeUserVersion].content, 'NEW_BLUE edited user');
-    assert.deepEqual(after.messages.slice(1), before.messages.slice(1), 'every later reply, attachment and version link survives');
+    assertReplyRebound(before.messages[1], after.messages[1], after.messages[0]);
+    assertReplyRebound(before.messages[2], after.messages[2], after.messages[0]);
+    assert.deepEqual(after.messages.slice(3), before.messages.slice(3), 'later turns and attachments are untouched');
     assert.ok(after.updated >= before.updated);
     assert.equal(after.pending, false);
     assert.equal(after.generating, false);
-    assert.deepEqual(after.events, [], 'save-only emits no sending or generation event');
+    assert.deepEqual(after.events, ['MESSAGE_UPDATED'], 'save-only emits an update without sending or generating');
+    assert.equal(after.updates.length, 1);
+    assert.equal(after.updates[0].chatId, after.id);
+    assert.equal(after.updates[0].messageId, 'u1');
+    assert.deepEqual(after.updates[0].message, after.messages[0]);
     assert.equal(requests.length, 0, 'save-only sends no API request');
     assert.equal(after.summaries[0].status, 'invalid');
     assert.equal(after.cache, null);
-    assert.deepEqual(after.timed, {});
+    assert.deepEqual(after.timed, before.timed, 'editing content does not restart world-info timers');
     assert.equal(after.score, 7, 'MVU is rebuilt from retained replies');
     assert.equal(await message(page, 'u1').locator('.msg-edited-label').innerText(), '已编辑');
     assert.equal(await page.locator('#tokenCount').innerText(), '4', 'context count refreshes after summary invalidation');
@@ -233,7 +280,125 @@ try {
     assert.equal(requests.length, 1);
     const sentText = JSON.stringify(requests[0].messages);
     for (const text of ['NEW_BLUE edited user', 'FIRST_REPLY', 'LATER_USER', 'LATER_REPLY', 'NEXT_USER', 'NEW_LORE']) assert.ok(sentText.includes(text), text);
-    assert.doesNotMatch(sentText, /OLD_RED original user|STALE_SUMMARY|OLD_LORE/);
+    assert.doesNotMatch(sentText, /OLD_RED original user|STALE_SUMMARY/);
+    assert.match(sentText, /OLD_LORE/, 'existing sticky lore remains active on the next turn');
+
+    // Real history controls restore an old input and can return to the saved edit, for both stages.
+    for (const group of [false, true]) {
+        await fixture(page, { group, history: true });
+        const historyBefore = await snapshot(page);
+        ta = await edit(page);
+        await ta.fill('HISTORY_SAVED');
+        const historyCount = requests.length;
+        await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
+        const historyAfter = await snapshot(page);
+        assertReplyRebound(historyBefore.messages[1], historyAfter.messages[1], historyAfter.messages[0]);
+        assertReplyRebound(historyBefore.messages[2], historyAfter.messages[2], historyAfter.messages[0]);
+        const parentVersion = historyAfter.messages[1].responseVersions[0];
+        assert.deepEqual(parentVersion.linkedMessages[0].responseVersions, historyAfter.messages[2].responseVersions, 'parent snapshot includes updated second-stage links');
+        for (const id of ['a1', 's1', 'a1']) {
+            await openHistory(page, id);
+            await page.locator('#replyHistoryList .reply-history-use[data-version-idx="1"]').click();
+            assert.equal((await snapshot(page)).messages[0].content, 'OLD_RED original user', `${id}: historical input remains available`);
+            await page.locator('#replyHistoryList .reply-history-use[data-version-idx="0"]').click();
+            assert.equal((await snapshot(page)).messages[0].content, 'HISTORY_SAVED', `${id}: returning restores the saved edit`);
+            await page.locator('#replyHistoryCloseBtn').click();
+        }
+        assert.equal(requests.length, historyCount, 'switching history never regenerates');
+        await savedSnapshot(page, 'HISTORY_SAVED');
+        const historyId = (await snapshot(page)).id;
+        await load(page);
+        await page.evaluate(id => window.__editTest.loadConversation(id), historyId);
+        assert.equal((await snapshot(page)).messages[0].content, 'HISTORY_SAVED');
+        await openHistory(page, 's1');
+        await page.locator('#replyHistoryList .reply-history-use[data-version-idx="1"]').click();
+        await page.locator('#replyHistoryList .reply-history-use[data-version-idx="0"]').click();
+        assert.equal((await snapshot(page)).messages[0].content, 'HISTORY_SAVED', 'second-stage associations survive reload');
+        await page.locator('#replyHistoryCloseBtn').click();
+        assert.equal(requests.length, historyCount);
+    }
+
+    // A same-turn edit preserves both sticky activation and a cooling-down matching entry.
+    await fixture(page);
+    const timerBefore = await page.evaluate(() => {
+        const api = window.__editTest;
+        const conv = api.getActiveConv();
+        conv._wiTimedEffects = {
+            [JSON.stringify(['book:edit-book', '0'])]: { lastActivatedTurn: 1, stickyUntil: 3, cooldownUntil: 3 },
+            [JSON.stringify(['book:edit-book', '1'])]: { lastActivatedTurn: 1, stickyUntil: 1, cooldownUntil: 4 }
+        };
+        conv._wiCache = null;
+        return structuredClone(conv._wiTimedEffects);
+    });
+    ta = await edit(page);
+    await ta.fill('NEW_BLUE saved while cooling down');
+    await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
+    assert.deepEqual((await snapshot(page)).timed, timerBefore);
+    const lore = await page.evaluate(() => window.__editTest.getActivatedWorldInfo(window.__editTest.getActiveConv(), { preview: true }).entries.map(entry => entry.content));
+    assert.deepEqual(lore, ['OLD_LORE'], 'sticky survives removed keywords, while matching cooldown lore stays suppressed');
+    const timerCount = requests.length;
+    await page.locator('#messageInput').fill('TIMER_NEXT_TURN');
+    await page.locator('#sendBtn').click();
+    await page.waitForFunction(() => window.__editTest.getActiveConv().messages.at(-1).content === 'GENERATED_REPLY');
+    await idle(page);
+    assert.equal(requests.length, timerCount + 1);
+    assert.match(JSON.stringify(requests[timerCount].messages), /OLD_LORE/);
+    assert.doesNotMatch(JSON.stringify(requests[timerCount].messages), /NEW_LORE/);
+
+    // An editor can survive sendMessage's incremental render; all save actions must refuse in-flight edits.
+    await fixture(page);
+    const generationBefore = await snapshot(page);
+    ta = await edit(page);
+    await ta.fill('MUST_NOT_SAVE_DURING_GENERATION');
+    const generationCount = requests.length;
+    responseGate = new Promise(resolve => { releaseResponse = resolve; });
+    try {
+        const pending = page.waitForRequest(req => req.url().includes('edit.example.test') && req.method() === 'POST');
+        await page.locator('#messageInput').fill('PENDING_REQUEST');
+        await page.locator('#sendBtn').click();
+        await pending;
+        await page.waitForFunction(() => window.__editTest.state.isGenerating);
+        const pendingState = await snapshot(page);
+        assert.equal(await ta.isVisible(), true, 'the editor really remains clickable while generation is pending');
+        await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
+        await message(page, 'u1').locator('.msg-edit-btn.primary').click();
+        await ta.press('Control+Enter');
+        await ta.press('Meta+Enter');
+        const blocked = await snapshot(page);
+        assert.deepEqual(blocked.messages, pendingState.messages);
+        assert.equal(blocked.messages[0].content, generationBefore.messages[0].content);
+        assert.equal(blocked.summaries[0].status, 'valid');
+        assert.equal(blocked.generating, true);
+        assert.deepEqual(blocked.updates, []);
+        assert.equal(await ta.inputValue(), 'MUST_NOT_SAVE_DURING_GENERATION');
+        assert.equal(await page.locator('#appDialogModal').isVisible(), false);
+        assert.equal(requests.length, generationCount + 1);
+        assert.match(JSON.stringify(requests[generationCount].messages), /STALE_SUMMARY/);
+        assert.doesNotMatch(JSON.stringify(requests[generationCount].messages), /MUST_NOT_SAVE_DURING_GENERATION/);
+    } finally {
+        responseGate = null;
+        releaseResponse();
+        releaseResponse = null;
+    }
+    await page.waitForFunction(() => !window.__editTest.state.isGenerating);
+    assert.equal((await snapshot(page)).messages[0].content, generationBefore.messages[0].content);
+
+    // Also recheck generation after awaiting the destructive-history confirmation.
+    await fixture(page);
+    const confirmBefore = await snapshot(page);
+    ta = await edit(page);
+    await ta.fill('MUST_NOT_SAVE_AFTER_CONFIRM');
+    await message(page, 'u1').locator('.msg-edit-btn.primary').click();
+    await page.locator('#appDialogModal:not(.hidden)').waitFor();
+    await page.evaluate(() => { window.__editTest.state.isGenerating = true; });
+    await page.locator('#appDialogOkBtn').click();
+    await page.locator('#appDialogModal.hidden').waitFor({ state: 'attached' });
+    assert.deepEqual((await snapshot(page)).messages, confirmBefore.messages);
+    assert.deepEqual((await snapshot(page)).events, []);
+    await page.evaluate(() => { window.__editTest.state.isGenerating = false; });
+    assert.equal(await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).isEnabled(), true, 'the editor stays usable after generation stops');
+    assert.equal(await message(page, 'u1').locator('.msg-edit-btn.primary').isEnabled(), true);
+    await ta.press('Escape');
 
     // A group chat also retains second-stage replies, speakers and attached user images.
     await fixture(page, { group: true });
@@ -247,9 +412,9 @@ try {
     assert.equal(groupAfter.messages[3].content, 'IMAGE_CAPTION_EDITED');
     assert.deepEqual(groupAfter.messages[3].attachments, groupBefore.messages[3].attachments);
     assert.deepEqual(groupAfter.messages.slice(0, 3), groupBefore.messages.slice(0, 3));
-    assert.deepEqual(groupAfter.messages[4], groupBefore.messages[4]);
+    assertReplyRebound(groupBefore.messages[4], groupAfter.messages[4], groupAfter.messages[3]);
     assert.equal(requests.length, countBefore);
-    assert.deepEqual(groupAfter.events, []);
+    assert.deepEqual(groupAfter.events, ['MESSAGE_UPDATED']);
     assert.equal(groupAfter.summaries[0].status, 'valid', 'unrelated summary stays valid');
 
     // No-op, cancel, Escape and blank inputs must never modify history or request generation.
@@ -294,6 +459,7 @@ try {
     });
     assert.equal((await snapshot(page)).messages[0].summaryRevision, 1);
     assert.equal((await snapshot(page)).messages[0].userVersions.length, 2);
+    assert.equal((await snapshot(page)).updates.length, 1, 'duplicate clicks emit exactly one update');
     assert.equal(requests.length, countBefore);
 
     // Explicit regenerate and both existing shortcut modifiers still truncate and send once.
@@ -352,6 +518,8 @@ try {
     const assistantCount = requests.length;
     await message(page, 'a2').getByRole('button', { name: '保存', exact: true }).click();
     assert.equal((await snapshot(page)).messages[4].content, 'ASSISTANT_EDITED');
+    assert.deepEqual((await snapshot(page)).events, ['MESSAGE_UPDATED']);
+    assert.equal((await snapshot(page)).updates[0].messageId, 'a2');
     assert.equal(requests.length, assistantCount);
 
     // All three locales and desktop / narrow web viewports keep every action inside the page.
@@ -379,9 +547,10 @@ try {
         }
     }
     assert.deepEqual(errors, [], 'no page errors or unexpected native dialogs');
-    console.log('message-edit-browser: save-only, persistence, context, history, regeneration, shortcuts and 9 locale/viewport layouts passed');
+    console.log('message-edit-browser: save-only, history round-trips, timer preservation, update events, generation guards, persistence, context, regeneration, shortcuts and 9 locale/viewport layouts passed');
     await context.close();
 } finally {
+    if (releaseResponse) releaseResponse();
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
 }
