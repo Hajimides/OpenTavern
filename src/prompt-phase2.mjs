@@ -275,8 +275,9 @@ export function createChatCompletionPayload(config) {
         stream: !!config.stream
     };
     if (config.model !== undefined) payload.model = config.model;
-    if (config.frequencyPenalty !== undefined) payload.frequency_penalty = config.frequencyPenalty;
-    if (config.presencePenalty !== undefined) payload.presence_penalty = config.presencePenalty;
+    // Omit disabled penalties: some compatible endpoints reject even zero-valued fields.
+    if (config.frequencyPenalty !== undefined && config.frequencyPenalty !== 0) payload.frequency_penalty = config.frequencyPenalty;
+    if (config.presencePenalty !== undefined && config.presencePenalty !== 0) payload.presence_penalty = config.presencePenalty;
     if (config.topP !== undefined) payload.top_p = config.topP;
     if (payload.stream && config.includeUsage) payload.stream_options = { include_usage: true };
     return payload;

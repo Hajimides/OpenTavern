@@ -38,11 +38,27 @@ const payload = createChatCompletionPayload({
     stream: true, includeUsage: true
 });
 assert.equal(payload.max_tokens, 512);
+assert.equal('frequency_penalty' in payload, false, 'disabled frequency penalty is omitted');
+assert.equal('presence_penalty' in payload, false, 'disabled presence penalty is omitted');
 assert.deepEqual(payload.stream_options, { include_usage: true });
 assert.equal(setChatPayloadStreamMode(payload, false, false), payload);
 assert.equal(payload.stream, false);
 assert.equal('stream_options' in payload, false);
 assert.equal(payload.temperature, 0.3, 'summary sampling survives fallback');
+assert.equal('frequency_penalty' in payload, false, 'fallback keeps disabled frequency penalty omitted');
+assert.equal('presence_penalty' in payload, false, 'fallback keeps disabled presence penalty omitted');
+for (const [frequencyPenalty, presencePenalty] of [
+    [undefined, undefined], [0, -0], [0.5, -0.25], [-0.5, 0.25], [0, 0.4], [-0.4, 0]
+]) {
+    const penalties = createChatCompletionPayload({ frequencyPenalty, presencePenalty });
+    for (const [key, value] of [['frequency_penalty', frequencyPenalty], ['presence_penalty', presencePenalty]]) {
+        if (value === undefined || value === 0) {
+            assert.equal(key in penalties, false, key + ' is omitted when unset or zero');
+        } else {
+            assert.equal(penalties[key], value, key + ' preserves nonzero positive and negative values');
+        }
+    }
+}
 assert.equal(redactRequestEndpoint('https://user:pass@example.test/v1/chat/completions?api_key=secret#part'),
     'https://example.test/v1/chat/completions');
 assert.deepEqual(comparePromptMessages(messages, messages).changedPositions, []);
