@@ -26,7 +26,7 @@ function extractFunction(name) {
 const FUNCTIONS = [
     'isFullBackupData', 'backupConversationList', 'prepareImportedConversation', 'charactersFromConversations',
     'planFullBackupRestore', 'newImportChanges', 'undoImportChanges', 'renderAfterImport', 'commitImportChanges',
-    'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
+    'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'applyFullBackupRestore', 'fullBackupRestoreSummary', 'restoreFullBackup', 'runImportExclusively', 'importConversations',
     'importConversationExport', 'importSillyTavernJsonlText', 'saveEverythingBeforeReload', 'askToReloadAfterRestore', 'reloadWouldLoseWork', 'applySettingsToPage', 'hasStreamingDraft', 'hasOpenEditor', 'hasUnsentComposerInput', 'settingsHaveApiKeys', 'ensureSafeStorageId', 'isSafeStorageId',
     'isUnsafePersistenceKey', 'assignOwnSafe', 'isPlainObject', 'regexScriptHasId', 'regexScriptContentKey', 'mergeGlobalRegexScripts', 'restoreGlobalRegexSettings', 'buildCurrentPersistenceSnapshot', 'queueStatePersistence', 'persistState',
     // Full backups are read entity by entity (docs/android-large-backup-revised-plan.md §3).
@@ -1056,4 +1056,15 @@ assert.match(presetFileSource, /isFullBackupImportFile\(file\)[\s\S]*readFullBac
 assert.doesNotMatch(presetFileSource, /!file \|\| rejectOversizedImportFile\(file\)/);
 assert.match(extractFunction('importPresetLibraryData'), /commitPresetDraft\(\)/);
 
+// Global world book selection is restored only with settings, after books are merged.
+for (const [restoreSettings, success, includeField] of [[true, true, true], [false, true, true], [true, false, true], [true, true, false]]) {
+    const state = localState();
+    state.settings.globalWorldBookIds = ['wb1'];
+    const data = backup();
+    if (includeField) data.settings.globalWorldBookIds = ['wb2', 'wb2', 'missing', '__proto__'];
+    const runtime = makeRuntime({ state, confirms: [restoreSettings, false], saved: success });
+    await runtime.restoreFullBackup(data);
+    assert.deepEqual(Array.from(state.settings.globalWorldBookIds), restoreSettings && success && includeField ? ['wb2'] : ['wb1']);
+    if (!success) assert.equal(state.worldBooks.wb2, undefined, 'failed restore also removes the added book');
+}
 console.log('full-backup-restore: all assertions passed');

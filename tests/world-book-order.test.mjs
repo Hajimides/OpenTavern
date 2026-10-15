@@ -38,7 +38,7 @@ vm.createContext(context);
     'moveWorldBookInOrder',
     'getOrderedWorldBooks',
     'createNewWorldBook',
-    'forgetWorldBook'
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'forgetWorldBook'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);
 });

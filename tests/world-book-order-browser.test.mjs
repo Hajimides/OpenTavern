@@ -122,7 +122,7 @@ try {
         names = await visibleBookNames(page);
         assert.deepEqual(names.slice(0, 2), ['Alpha Book', 'Beta Book'], label + ' down button should swap the first two books');
 
-        await page.locator('#wiEntryList .group').filter({ hasText: 'Alpha Book' }).first().click();
+        await page.locator('#wiEntryList').getByText('Alpha Book', { exact: true }).click();
         await page.locator('#wiAddEntryBtn').click();
         await page.locator('#wiComment').fill('First Entry');
         await page.locator('#wiAddEntryBtn').click();
@@ -142,7 +142,7 @@ try {
         await page.locator('.world-book-up-btn').first().waitFor({ timeout: 8000 });
         names = await visibleBookNames(page);
         assert.deepEqual(names.slice(0, 2), ['Alpha Book', 'Beta Book'], label + ' order must survive reload');
-        await page.locator('#wiEntryList .group').filter({ hasText: 'Alpha Book' }).first().click();
+        await page.locator('#wiEntryList').getByText('Alpha Book', { exact: true }).click();
         assert.deepEqual(await visibleEntryNames(page), ['Second Entry', 'First Entry'],
             label + ' entry display order must survive reload: ' + await page.locator('#wiEntryList').innerText());
 

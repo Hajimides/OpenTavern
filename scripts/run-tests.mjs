@@ -17,6 +17,7 @@ const coreBrowserNames = new Set([
     'corner-radius-browser.test.mjs',
     'empty-states-browser.test.mjs',
     'first-run-overlays-browser.test.mjs',
+    'global-world-book-binding-browser.test.mjs',
     'icon-buttons-browser.test.mjs',
     'main-palette-browser.test.mjs',
     'message-search-browser.test.mjs',

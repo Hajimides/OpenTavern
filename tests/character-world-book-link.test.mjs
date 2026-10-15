@@ -97,7 +97,7 @@ vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
     'getOpenTavernWorldBookSpecs',
     'pruneMissingWorldBookIds',
     'dismissCharacterWorldBook',
-    'forgetWorldBook',
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'forgetWorldBook',
     'upsertCharacterWorldBook',
     'materializeOpenTavernExtraWorldBooks',
     'linkConversationToCharacterWorldBook',

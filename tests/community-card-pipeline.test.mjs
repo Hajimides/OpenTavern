@@ -101,7 +101,7 @@ vm.runInContext('var WI_POS = { BEFORE_CHAR: 0, AFTER_CHAR: 1, BEFORE_EX: 2, AFT
     'parseMvuIndentYaml',
     'parseMvuStructuredText',
     'getMvuEntryLabel',
-    'collectMvuWorldBookEntries',
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'collectMvuWorldBookEntries',
     'isMvuInitVarEntry',
     'collectMvuInitVarEntries',
     'listCharacterGreetingSources',

@@ -59,7 +59,7 @@ vm.createContext(context);
     'isManosabaCollectionCharacter',
     'getPreferredWorldInfoActivationOverride',
     'applyPreferredWorldInfoActivationOverride',
-    'getActivatedWorldInfo'
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'getActivatedWorldInfo'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);
 });
