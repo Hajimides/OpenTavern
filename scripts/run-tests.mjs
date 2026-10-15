@@ -20,6 +20,7 @@ const coreBrowserNames = new Set([
     'global-world-book-binding-browser.test.mjs',
     'icon-buttons-browser.test.mjs',
     'main-palette-browser.test.mjs',
+    'message-edit-browser.test.mjs',
     'message-search-browser.test.mjs',
     'modal-stack-browser.test.mjs',
     'mobile-layout-browser.test.mjs',
