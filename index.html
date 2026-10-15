@@ -1054,7 +1054,7 @@ body.theme-light .msg-search-hit { background: rgba(217,119,6,0.28); }
 }
 .msg-edit-textarea:focus { border-color: rgba(245,158,11,0.55); box-shadow: 0 0 0 3px rgba(245,158,11,0.10); }
 .msg-edit-textarea.is-invalid { border-color: rgba(248,113,113,0.75); }
-.msg-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 9px; }
+.msg-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 9px; }
 .msg-edit-btn {
     min-height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12);
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -7617,6 +7617,7 @@ var i18n = {
         edit_msg: '编辑消息',
         message_edited: '已编辑',
         save_edit: '保存',
+        save_only: '只保存',
         save_and_regenerate: '保存并重新生成',
         cancel_edit: '取消',
         edit_regenerate_confirm: '这会移除该消息之后的 {count} 条消息并重新生成回复。是否继续？',
@@ -8727,6 +8728,7 @@ var i18n = {
         edit_msg: '編輯訊息',
         message_edited: '已編輯',
         save_edit: '儲存',
+        save_only: '僅儲存',
         save_and_regenerate: '儲存並重新生成',
         cancel_edit: '取消',
         edit_regenerate_confirm: '這會移除該訊息之後的 {count} 則訊息並重新生成回覆。是否繼續？',
@@ -9810,6 +9812,7 @@ var i18n = {
         edit_msg: 'Edit message',
         message_edited: 'Edited',
         save_edit: 'Save',
+        save_only: 'Save only',
         save_and_regenerate: 'Save and regenerate',
         cancel_edit: 'Cancel',
         edit_regenerate_confirm: 'This will remove {count} later messages and regenerate the reply. Continue?',
@@ -42804,6 +42807,14 @@ function editMessage(actualIdx, triggerBtn) {
     var saveLabel = msg.role === 'user' ? t('save_and_regenerate') : t('save_edit');
     saveBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span>' + escapeHtml(saveLabel) + '</span>';
     actions.appendChild(cancelBtn);
+    var saveOnlyBtn = null;
+    if (msg.role === 'user') {
+        saveOnlyBtn = document.createElement('button');
+        saveOnlyBtn.type = 'button';
+        saveOnlyBtn.className = 'msg-edit-btn';
+        saveOnlyBtn.textContent = t('save_only');
+        actions.appendChild(saveOnlyBtn);
+    }
     actions.appendChild(saveBtn);
     form.appendChild(ta);
     form.appendChild(actions);
@@ -42811,17 +42822,22 @@ function editMessage(actualIdx, triggerBtn) {
     bubble.appendChild(form);
 
     var saving = false;
+    function updateSaveButtons() {
+        var disabled = saving || !ta.value.trim();
+        saveBtn.disabled = disabled;
+        if (saveOnlyBtn) saveOnlyBtn.disabled = disabled;
+    }
     function autoResizeTextarea() {
         ta.style.height = 'auto';
         ta.style.height = Math.min(ta.scrollHeight, 420) + 'px';
         ta.classList.remove('is-invalid');
-        saveBtn.disabled = !ta.value.trim();
+        updateSaveButtons();
     }
     function cancelEdit() {
         if (saving) return;
         bubble.innerHTML = originalHTML;
     }
-    async function saveEdit() {
+    async function saveEdit(mode) {
         if (saving) return;
         var newVal = ta.value.trim();
         if (!newVal) {
@@ -42835,13 +42851,14 @@ function editMessage(actualIdx, triggerBtn) {
         }
 
         saving = true;
-        saveBtn.disabled = true;
+        updateSaveButtons();
+        var regenerate = msg.role === 'user' && mode === 'regenerate';
         if (msg.role === 'user') {
             var suffix = conv.messages.slice(actualIdx + 1).filter(function(item) {
                 return item && item.role !== 'system';
             });
             var hasLaterUserTurn = suffix.some(function(item) { return item.role === 'user'; });
-            if (hasLaterUserTurn) {
+            if (regenerate && hasLaterUserTurn) {
                 var confirmText = t('edit_regenerate_confirm').replace('{count}', suffix.length);
                 var confirmed = await showGlassConfirm(confirmText, {
                     title: t('edit_msg'),
@@ -42849,7 +42866,7 @@ function editMessage(actualIdx, triggerBtn) {
                 });
                 if (!confirmed) {
                     saving = false;
-                    saveBtn.disabled = false;
+                    updateSaveButtons();
                     ta.focus();
                     return;
                 }
@@ -42858,34 +42875,41 @@ function editMessage(actualIdx, triggerBtn) {
             selectOrCreateUserVersion(conv, msg, newVal);
             msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
             invalidateSummariesForMessage(conv, msg);
-            prepareUserEditRegeneration(conv, msg, actualIdx);
+            if (regenerate) prepareUserEditRegeneration(conv, msg, actualIdx);
             invalidateConversationAfterUserEdit(conv, actualIdx);
             conv.updated = Date.now();
-            generateAfterUserEdit(conv);
-            return;
+            if (regenerate) {
+                generateAfterUserEdit(conv);
+                return;
+            }
+            if (conv.mvu) rebuildMvuSnapshots(conv);
+        } else {
+            msg.content = newVal;
+            msg.editedAt = Date.now();
+            msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
+            invalidateSummariesForMessage(conv, msg);
+            if (conv.mvu) rebuildMvuSnapshots(conv);
+            syncActiveResponseVersion(conv, msg);
+            conv.updated = Date.now();
+            conv._wiCache = null;
+            conv._lastRenderedVisibleCount = 0;
         }
-
-        msg.content = newVal;
-        msg.editedAt = Date.now();
-        msg.summaryRevision = (Number(msg.summaryRevision) || 0) + 1;
-        invalidateSummariesForMessage(conv, msg);
-        if (conv.mvu) rebuildMvuSnapshots(conv);
-        syncActiveResponseVersion(conv, msg);
-        conv.updated = Date.now();
-        conv._wiCache = null;
-        conv._lastRenderedVisibleCount = 0;
         persistState();
         renderMessagesOnly();
         renderConversationListOnly();
+        renderTokenBar();
     }
 
     ta.addEventListener('input', autoResizeTextarea);
     cancelBtn.addEventListener('click', cancelEdit);
-    saveBtn.addEventListener('click', saveEdit);
+    saveBtn.addEventListener('click', function() {
+        saveEdit(msg.role === 'user' ? 'regenerate' : 'save-only');
+    });
+    if (saveOnlyBtn) saveOnlyBtn.addEventListener('click', function() { saveEdit('save-only'); });
     ta.addEventListener('keydown', function(e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
-            saveEdit();
+            saveEdit(msg.role === 'user' ? 'regenerate' : 'save-only');
         } else if (e.key === 'Escape') {
             e.preventDefault();
             cancelEdit();
