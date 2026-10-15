@@ -264,6 +264,7 @@ body {
 }
 #appDialogActions {
     flex-shrink: 0;
+    flex-wrap: wrap;
 }
 #appDialogInput {
     min-width: 0;
@@ -6578,6 +6579,7 @@ let webgpuLastDeviceReport = null;
 function showGlassDialog(options) {
     options = options || {};
     const run = function() {
+        if (options.shouldShow && !options.shouldShow()) return false;
         return new Promise(function(resolve) {
             const modal = document.getElementById('appDialogModal');
             if (!modal) {
@@ -6682,7 +6684,10 @@ function showGlassDialog(options) {
                     (options.danger ? 'bg-red-500 hover:bg-red-400 active:bg-red-600 shadow-red-500/20' : 'bg-amber-500 hover:bg-amber-400 active:bg-amber-600 shadow-amber-500/20');
             }
 
+            var settled = false;
             function cleanup(value) {
+                if (settled) return;
+                settled = true;
                 modal.classList.add('hidden');
                 if (cancelBtn) cancelBtn.onclick = null;
                 if (okBtn) okBtn.onclick = null;
@@ -6724,7 +6729,10 @@ function showGlassDialog(options) {
             }
 
             if (cancelBtn) cancelBtn.onclick = function() { cleanup(false); };
-            if (okBtn) okBtn.onclick = function() { cleanup(true); };
+            if (okBtn) okBtn.onclick = function(ev) {
+                if (options.singleActivation && ev && ev.detail > 1) return;
+                cleanup(true);
+            };
             if (backdrop) backdrop.onclick = function() { cleanup(showCancel ? false : true); };
             document.addEventListener('keydown', onKeyDown, true);
             modal.classList.remove('hidden');
@@ -7829,6 +7837,9 @@ var i18n = {
         input_placeholder_no_api: '请先配置 API 设置...',
         input_placeholder_waiting: '等待回复中...',
         stream_idle_timeout: '生成中断：超过 {s} 秒未收到新内容。已尽量保存已生成部分，可点「继续」或重新发送。请检查 API/网络后重试。',
+        chat_request_retry: '重新发送请求',
+        chat_request_dismiss: '确定',
+        chat_request_retry_stale: '对话或请求设置已变化，请重新发起操作。',
         no_api_error: '请先在设置中配置 API 端点和密钥。',
         generation_abort_confirm: '正在生成回复，是否中止并切换？',
         delete_confirm: '确定删除此对话？此操作不可撤销。',
@@ -8940,6 +8951,9 @@ var i18n = {
         input_placeholder_no_api: '請先設定 API...',
         input_placeholder_waiting: '等待回覆中...',
         stream_idle_timeout: '生成中斷：超過 {s} 秒未收到新內容。已盡量保存已生成部分，可點「繼續」或重新傳送。請檢查 API/網路後重試。',
+        chat_request_retry: '重新傳送請求',
+        chat_request_dismiss: '確定',
+        chat_request_retry_stale: '對話或請求設定已變更，請重新發起操作。',
         no_api_error: '請先在設定中設定 API 端點和金鑰。',
         generation_abort_confirm: '正在生成回覆，是否中止並切換？',
         delete_confirm: '確定刪除此對話？此操作無法復原。',
@@ -10024,6 +10038,9 @@ var i18n = {
         input_placeholder_no_api: 'Configure API settings first...',
         input_placeholder_waiting: 'Waiting for response...',
         stream_idle_timeout: 'Generation stalled: no new tokens for {s}s. Partial reply was kept when possible — use Continue or resend. Check API/network and retry.',
+        chat_request_retry: 'Resend request',
+        chat_request_dismiss: 'OK',
+        chat_request_retry_stale: 'The conversation or request settings changed. Please start the action again.',
         no_api_error: 'Please configure API Endpoint and API Key in Settings.',
         generation_abort_confirm: 'A response is being generated. Abort and switch?',
         delete_confirm: 'Delete this conversation? This cannot be undone.',
@@ -26018,7 +26035,188 @@ function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt, p
     return request;
 }
 
+// Retry state stays in these closures; only reply versions use existing persistence.
+var chatRequestSequence = 0;
+
+function beginChatGenerationTurn(conv) {
+    var turn = { convId: conv.id, ended: false, lastRequest: 0 };
+    emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id });
+    return turn;
+}
+
+function endChatGenerationTurn(turn, requestSerial) {
+    if (!turn || turn.ended || (requestSerial && turn.lastRequest !== requestSerial)) return;
+    turn.ended = true;
+    emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: turn.convId });
+}
+
+function chatRetryFingerprint(conv, kind) {
+    if (!conv) return '';
+    var snapshot = {};
+    Object.keys(conv).forEach(function(key) {
+        if (key.charAt(0) !== '_' && key !== 'streamingDraft') snapshot[key] = conv[key];
+    });
+    return JSON.stringify({ conversation: snapshot, settings: state.settings, worldBooks: state.worldBooks, kind: kind });
+}
+
+function reportChatRequestError(error, prefix) {
+    var message = (prefix || '') + (error && error.message || error);
+    if (error && error.chatRetryTask) error.chatRetryTask.errorText = message;
+    else alert(message);
+}
+
+function runRetryableChatRequest(messages, onToken, onComplete, onError, requestOptions) {
+    var conv = getActiveConv();
+    if (!conv) return;
+    var meta = requestOptions.chatRetry;
+    var kind = meta.kind;
+    var generationTurn = meta.turn || beginChatGenerationTurn(conv);
+    var stage = kind === 'second' ? 'second' : 'main';
+    var originalIds = conv.messages.map(function(msg) { return msg.id; });
+    var pending = conv._pendingResponseRegeneration;
+    var targetId = meta.message && meta.message.id || pending && pending.targetId || null;
+    var speaker = conv._nextGroupSpeaker;
+    var settingsFingerprint = JSON.stringify(state.settings);
+    var preparedMessages = cloneJsonData(messages);
+    var options = Object.assign({}, requestOptions, { promptPlan: messages._otPlan || requestOptions.promptPlan });
+    delete options.chatRetry;
+    var task = { serial: 0, sent: false, settled: false, closed: false, errorText: '', fingerprint: '' };
+
+    function valid() {
+        return !task.closed && task.serial === chatRequestSequence && !state.isGenerating && !presetCommitInProgress() &&
+            state.activeConvId === conv.id && state.conversations[conv.id] === conv &&
+            JSON.stringify(state.settings) === settingsFingerprint && chatRetryFingerprint(conv, kind) === task.fingerprint;
+    }
+    function expired() {
+        showToast(t('chat_request_retry_stale'), { type: 'warning' });
+    }
+    function prepareRetry() {
+        var target = targetId && conv.messages.find(function(msg) { return msg.id === targetId; });
+        if (kind === 'continue') {
+            if (!target || target !== meta.message) return false;
+            syncActiveResponseVersion(conv, target);
+            target.content = meta.prefix;
+            if (meta.cot) target.cot = meta.cot;
+            else delete target.cot;
+            delete target.incomplete;
+            var versions = ensureResponseVersions(conv, target);
+            versions.push(createResponseVersionRecord(conv, target, Date.now()));
+            target.activeResponseVersion = versions.length - 1;
+            if (state.settings.twoStageEnabled) removeLinkedSecondStageMessages(conv, target);
+            conv._continueHideMsgId = target.id;
+        } else if (target && !prepareResponseRegeneration(conv, target)) {
+            return false;
+        }
+        conv._nextGroupSpeaker = speaker;
+        if (conv.mvu) rebuildMvuSnapshots(conv);
+        conv._lastRenderedVisibleCount = 0;
+        persistState();
+        renderMessagesOnly();
+        renderConversationListOnly();
+        return true;
+    }
+    async function offerRetry(error, generationId) {
+        // The operation's error callback (including second-stage onDone) has finished.
+        var saved = generationId
+            ? await clearStreamingDraft(conv, true, generationId)
+            : await persistState(true);
+        if (task.closed) return;
+        if (!saved || task.serial !== chatRequestSequence || state.isGenerating ||
+            state.activeConvId !== conv.id || state.conversations[conv.id] !== conv ||
+            JSON.stringify(state.settings) !== settingsFingerprint || chatRetryFingerprint(conv, kind) !== task.fingerprint) {
+            task.closed = true;
+            var errorText = task.errorText || String(error.message || error);
+            if (saved) errorText += '\n\n' + t('chat_request_retry_stale');
+            showGlassAlert(errorText);
+            return;
+        }
+        if (!targetId) {
+            var output = conv.messages.find(function(msg) {
+                return msg.role === 'assistant' && (msg.stage === 'second' ? 'second' : 'main') === stage &&
+                    originalIds.indexOf(msg.id) < 0 && (stage !== 'second' || msg.parentId === meta.parentId);
+            });
+            if (output) targetId = output.id;
+        }
+        var expiredWhileQueued = false;
+        var accepted = await showGlassConfirm(task.errorText || String(error.message || error), {
+            cancelText: t('chat_request_dismiss'), okText: t('chat_request_retry'), icon: '!', singleActivation: true,
+            shouldShow: function() {
+                if (valid()) return true;
+                expiredWhileQueued = true;
+                return false;
+            }
+        });
+        if (!accepted) {
+            task.closed = true;
+            if (expiredWhileQueued) {
+                await showGlassAlert((task.errorText || String(error.message || error)) + '\n\n' + t('chat_request_retry_stale'), {
+                    okText: t('chat_request_dismiss')
+                });
+            }
+            return;
+        }
+        if (!valid()) { task.closed = true; expired(); return; }
+        // Lock synchronously before touching conversation state or starting an async backend.
+        state.isGenerating = true;
+        appStore.notify('isGenerating');
+        if (!prepareRetry()) {
+            state.isGenerating = false;
+            appStore.notify('isGenerating');
+            task.closed = true;
+            expired();
+            return;
+        }
+        generationTurn = beginChatGenerationTurn(conv);
+        attempt();
+    }
+    function attempt() {
+        task.serial = ++chatRequestSequence;
+        task.sent = false;
+        task.settled = false;
+        task.errorText = '';
+        var serial = task.serial;
+        var requestTurn = generationTurn;
+        requestTurn.lastRequest = serial;
+        streamChatWithMessages(cloneJsonData(preparedMessages), function(token, content, cot) {
+            if (!task.settled && serial === task.serial) onToken(token, content, cot);
+        }, function(content, cot, usage) {
+            if (task.settled || serial !== task.serial) return;
+            task.settled = true;
+            task.closed = true;
+            // A synchronous second stage adopts this turn and becomes its last request.
+            onComplete(content, cot, usage, requestTurn);
+            endChatGenerationTurn(requestTurn, serial);
+        }, function(error) {
+            if (task.settled || serial !== task.serial) return;
+            task.settled = true;
+            if (!error || typeof error !== 'object') error = new Error(String(error));
+            var snap = getStreamUiSnapshotForConv(conv);
+            var generationId = snap && snap.generationId;
+            if (task.sent) error.chatRetryTask = task;
+            onError(error);
+            endChatGenerationTurn(requestTurn, serial);
+            task.fingerprint = chatRetryFingerprint(conv, kind);
+            if (task.sent) offerRetry(error, generationId).catch(function(failure) {
+                task.closed = true;
+                console.error('[Chat retry] Cleanup failed:', failure);
+                showGlassAlert(task.errorText || String(error.message || error));
+            });
+            else task.closed = true;
+        }, Object.assign({}, options, {
+            onChatDispatch: function() {
+                if (task.sent) return;
+                task.sent = true;
+            }
+        }));
+        updateInputState();
+    }
+    attempt();
+}
+
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
+    if (requestOptions && requestOptions.chatRetry) {
+        return runRetryableChatRequest(messages, onToken, onComplete, onError, requestOptions);
+    }
     if (presetCommitInProgress()) { onError(new Error(t('preset_saving'))); return; }
     var settings = state.settings;
     requestOptions = requestOptions || {};
@@ -26149,6 +26347,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startNonStreamRequest() {
         var nonStreamStartedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (requestOptions.onChatDispatch) requestOptions.onChatDispatch();
         fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', retriedAsNonStream ? 'fallback' : 'initial', protocol).then(function(response) {
             if (life.isSettled()) return;
             if (!response.ok) return handleApiHttpError(response, 'nonstream');
@@ -26188,6 +26387,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
 
     function startStreamingRequest() {
         life.armIdle(abortStream);
+        if (requestOptions.onChatDispatch) requestOptions.onChatDispatch();
         fetchChatCompletion(endpoint, settings.apiKey, payload, controller.signal, 'chat', 'initial', protocol).then(function(response) {
         if (life.isSettled()) return;
         if (!response.ok) {
@@ -26347,7 +26547,7 @@ function streamChatWithMessages(messages, onToken, onComplete, onError, requestO
     else startNonStreamRequest();
 }
 
-function streamChat(onToken, onComplete, onError, generationType) {
+function streamChat(onToken, onComplete, onError, generationType, generationTurn) {
     var messages;
     try {
         messages = preparePromptAssembly(generationType || 'normal').messages;
@@ -26356,9 +26556,10 @@ function streamChat(onToken, onComplete, onError, generationType) {
         state.isGenerating = false;
         appStore.notify('isGenerating');
         onError(new Error('构建提示词时出错：' + (err.message || err)));
+        endChatGenerationTurn(generationTurn);
         return;
     }
-    streamChatWithMessages(messages, onToken, onComplete, onError);
+    streamChatWithMessages(messages, onToken, onComplete, onError, { chatRetry: { kind: generationType || 'normal', turn: generationTurn } });
 }
 
 // ==================== ComfyUI txt2img ====================
@@ -26730,6 +26931,7 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
     try {
         if (!useStream) {
             // 非串流：WebLLM 返回完整 completion 对象
+            if (requestOptions.onChatDispatch) requestOptions.onChatDispatch();
             const result = await webllmEngine.chat.completions.create(req);
             if (life.isSettled()) return;
             finishWebLLMGenerating();
@@ -26751,6 +26953,7 @@ async function streamChatWebLLMWithMessages(messages, onToken, onComplete, onErr
         }
 
         // stream: true 返回 async iterable
+        if (requestOptions.onChatDispatch) requestOptions.onChatDispatch();
         const stream = await webllmEngine.chat.completions.create(req);
         if (life.isSettled()) return;
 
@@ -27894,8 +28097,8 @@ function updateStreamingBubble(fullContent, conv, label, fullCot, options, meta)
         );
     });
 }
-function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentId, fullCot, usageMeta) {
-    if (!conv || !fullContent) return null;
+function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentId, fullCot, usageMeta, incomplete) {
+    if (!conv || (!fullContent && !(incomplete && fullCot))) return null;
     var streamSnap = getStreamUiSnapshotForConv(conv);
     var streamGenerationId = streamSnap && streamSnap.generationId;
     var pending = conv._pendingResponseRegeneration;
@@ -27911,7 +28114,7 @@ function finishAssistantMessage(conv, fullContent, speakerForMsg, stage, parentI
     var normalizedUsage = finalizeUsageMeta(usageMeta, usageMeta && usageMeta.durationMs);
     if (normalizedUsage) pushObj.usage = normalizedUsage;
     // Completed message replaces any in-progress draft.
-    if (pushObj.incomplete) delete pushObj.incomplete;
+    if (incomplete) pushObj.incomplete = true;
     conv.messages.push(pushObj);
     if (conv.mvu || /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i.test(fullContent)) {
         const alreadyInitialized = !!conv.mvu;
@@ -27962,6 +28165,7 @@ function salvagePartialAssistantOnError(conv) {
             msg.content = content;
             if (cot) msg.cot = cot;
             msg.incomplete = true;
+            syncActiveResponseVersion(conv, msg);
             attachStreamGeneration(msg, snap.generationId);
             conv.updated = Date.now();
             conv._lastRenderedVisibleCount = 0;
@@ -27974,7 +28178,7 @@ function salvagePartialAssistantOnError(conv) {
         ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv))
         : (snap.label || null);
     // finishAssistantMessage clears draft + active UI state
-    var saved = finishAssistantMessage(conv, content, speakerForMsg, 'main', null, cot, null);
+    var saved = finishAssistantMessage(conv, content, speakerForMsg, 'main', null, cot, null, true);
     if (saved) {
         saved.incomplete = true;
         try { persistState(); } catch (e) {}
@@ -27982,13 +28186,16 @@ function salvagePartialAssistantOnError(conv) {
     return saved;
 }
 
-function runSecondStageGeneration(firstStageMessage, onDone) {
+function runSecondStageGeneration(firstStageMessage, onDone, generationTurn) {
     var conv = getActiveConv();
     if (!conv || !firstStageMessage) {
         if (onDone) onDone();
         return;
     }
     ensureMessageIdentity(firstStageMessage, 'main');
+    generationTurn = generationTurn || beginChatGenerationTurn(conv);
+    // Reserve the next stage before asynchronous WebLLM initialization can yield.
+    generationTurn.lastRequest = 0;
 
     function startSecondStage() {
         var messages;
@@ -27999,6 +28206,7 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
             restoreFailedResponseRegeneration(conv);
             alert('构建第二阶段提示词时出错：' + (err.message || err));
             if (onDone) onDone(err);
+            endChatGenerationTurn(generationTurn);
             return;
         }
 
@@ -28034,7 +28242,8 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                         'second',
                         firstStageMessage.id,
                         snap.cot || '',
-                        null
+                        null,
+                        true
                     );
                 } else if (c) {
                     restoreFailedResponseRegeneration(c);
@@ -28042,10 +28251,11 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
                 }
                 clearStreamingMessageDom();
                 renderMessagesOnly();
-                alert('第二阶段生成失败：' + (err.message || err));
+                reportChatRequestError(err, '第二阶段生成失败：');
                 if (onDone) onDone(err);
             },
             {
+                chatRetry: { kind: 'second', parentId: firstStageMessage.id, turn: generationTurn },
                 temperature: typeof state.settings.twoStageTemperature === 'number' ? state.settings.twoStageTemperature : 0.3,
                 topP: typeof state.settings.twoStageTopP === 'number' ? state.settings.twoStageTopP : 0.85,
                 maxTokens: Math.min(state.settings.maxTokens || 8192, 32768)
@@ -28061,13 +28271,14 @@ function runSecondStageGeneration(firstStageMessage, onDone) {
             restoreFailedResponseRegeneration(getActiveConv());
             persistState();
             if (onDone) onDone(e);
+            endChatGenerationTurn(generationTurn);
         });
     } else {
         startSecondStage();
     }
 }
 
-function completeGenerationTurn(conv) {
+function completeGenerationTurn(conv, error) {
     if (!conv) return;
     if (isGroupChat(conv)) {
         conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, conv.group.activeSpeakerName);
@@ -28078,14 +28289,13 @@ function completeGenerationTurn(conv) {
     persistState();
     state.isGenerating = false;
     appStore.notify('isGenerating');
-    emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: conv.id });
     renderTokenBar();
-    if (state.settings.summaryEnabled) {
+    if (!error && state.settings.summaryEnabled) {
         setTimeout(function() { autoSummarize(); }, 500);
     }
 }
 
-function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expectedConv) {
+function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expectedConv, generationTurn) {
     var conv = expectedConv && state.conversations
         ? state.conversations[expectedConv.id]
         : getActiveConv();
@@ -28110,9 +28320,9 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expecte
     clearStreamingMessageDom();
 
     if (state.settings.twoStageEnabled && firstStageMsg) {
-        runSecondStageGeneration(firstStageMsg, function() {
-            completeGenerationTurn(conv);
-        });
+        runSecondStageGeneration(firstStageMsg, function(err) {
+            completeGenerationTurn(conv, err);
+        }, generationTurn);
     } else {
         completeGenerationTurn(conv);
     }
@@ -42064,11 +42274,14 @@ function continueMessage(actualIdx) {
     ensureMessageIdentity(msg, 'main');
     var originalContent = String(msg.content || '');
     var originalCot = msg.cot ? String(msg.cot) : '';
+    var originalIncomplete = !!msg.incomplete;
     if (!originalContent.trim()) return;
+    var generationTurn = beginChatGenerationTurn(conv);
 
     // Snapshot pre-continue version so history can restore the shorter reply
     syncActiveResponseVersion(conv, msg);
     var versions = ensureResponseVersions(conv, msg);
+    var originalResponseVersion = msg.activeResponseVersion;
     versions.push(createResponseVersionRecord(conv, msg, Date.now()));
     msg.activeResponseVersion = versions.length - 1;
 
@@ -42100,9 +42313,12 @@ function continueMessage(actualIdx) {
         msg.content = originalContent;
         if (originalCot) msg.cot = originalCot;
         else delete msg.cot;
+        if (originalIncomplete) msg.incomplete = true;
+        else delete msg.incomplete;
         if (Array.isArray(msg.responseVersions) && msg.responseVersions.length > 1) {
             msg.responseVersions.pop();
-            msg.activeResponseVersion = msg.responseVersions.length - 1;
+            // A later retry may have saved an incomplete version after this base.
+            msg.activeResponseVersion = originalResponseVersion;
         }
         if (removedSecondStage.length) {
             var insertAt = conv.messages.indexOf(msg);
@@ -42129,6 +42345,7 @@ function continueMessage(actualIdx) {
             appStore.notify('isGenerating');
             restoreAfterContinueFailure();
             alert('构建续写提示词时出错：' + (err.message || err));
+            endChatGenerationTurn(generationTurn);
             return;
         }
 
@@ -42140,7 +42357,7 @@ function continueMessage(actualIdx) {
                     continueMsgId: msg.id
                 });
             },
-            function onComplete(fullContent, fullCot, usageMeta) {
+            function onComplete(fullContent, fullCot, usageMeta, generationTurn) {
                 var streamSnap = getStreamUiSnapshotForConv(conv);
                 delete conv._continueHideMsgId;
 
@@ -42172,9 +42389,9 @@ function continueMessage(actualIdx) {
                 renderConversationListOnly();
 
                 if (state.settings.twoStageEnabled) {
-                    runSecondStageGeneration(msg, function() {
-                        completeGenerationTurn(c);
-                    });
+                    runSecondStageGeneration(msg, function(err) {
+                        completeGenerationTurn(c, err);
+                    }, generationTurn);
                 } else {
                     completeGenerationTurn(c);
                 }
@@ -42191,8 +42408,9 @@ function continueMessage(actualIdx) {
                     renderConversationListOnly();
                 }
                 clearStreamingMessageDom();
-                alert('Error: ' + (err.message || err));
-            }
+                reportChatRequestError(err, 'Error: ');
+            },
+            { chatRetry: { kind: 'continue', message: msg, prefix: originalContent, cot: originalCot, turn: generationTurn } }
         );
         updateInputState();
     };
@@ -42203,6 +42421,7 @@ function continueMessage(actualIdx) {
             appStore.notify('isGenerating');
             restoreAfterContinueFailure();
             alert('Error: ' + (e.message || e));
+            endChatGenerationTurn(generationTurn);
         });
     } else {
         start();
@@ -42225,7 +42444,7 @@ function regenerateMessage(actualIdx) {
         conv._lastRenderedVisibleCount = 0;
         persistState();
         renderMessagesOnly();
-        if (parent) runSecondStageGeneration(parent, function() { completeGenerationTurn(conv); });
+        if (parent) runSecondStageGeneration(parent, function(err) { completeGenerationTurn(conv, err); });
         return;
     }
 
@@ -42249,13 +42468,14 @@ function regenerateMessage(actualIdx) {
             originalSpeaker || mentioned || conv.group.activeSpeakerName);
     }
 
+    var generationTurn = beginChatGenerationTurn(conv);
     var start = function() {
         streamChat(
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            function onComplete(fullContent, fullCot, usageMeta) {
-                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            function onComplete(fullContent, fullCot, usageMeta, generationTurn) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv, generationTurn);
             },
             function onError(err) {
                 state.isGenerating = false;
@@ -42265,9 +42485,10 @@ function regenerateMessage(actualIdx) {
                 }
                 clearStreamingMessageDom();
                 renderMessagesOnly();
-                alert('Error: ' + (err.message || err));
+                reportChatRequestError(err, 'Error: ');
             },
-            'regenerate'
+            'regenerate',
+            generationTurn
         );
         updateInputState();
     };
@@ -42279,6 +42500,7 @@ function regenerateMessage(actualIdx) {
             restoreFailedResponseRegeneration(conv);
             renderMessagesOnly();
             alert('Error: ' + (e.message || e));
+            endChatGenerationTurn(generationTurn);
         });
     } else {
         start();
@@ -42747,7 +42969,7 @@ function generateAfterUserEdit(conv) {
     }
 
     emitTavernEvent(frontendEventNames.MESSAGE_SENT, { chatId: conv.id, message: cloneJsonData(conv.messages[conv.messages.length - 1]) });
-    emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id });
+    var generationTurn = beginChatGenerationTurn(conv);
     persistState();
     requestFullRender();
 
@@ -42756,8 +42978,8 @@ function generateAfterUserEdit(conv) {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            function onComplete(fullContent, fullCot, usageMeta) {
-                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            function onComplete(fullContent, fullCot, usageMeta, generationTurn) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv, generationTurn);
             },
             function onError(err) {
                 state.isGenerating = false;
@@ -42767,8 +42989,10 @@ function generateAfterUserEdit(conv) {
                 }
                 clearStreamingMessageDom();
                 renderMessagesOnly();
-                alert('Error: ' + (err.message || err));
-            }
+                reportChatRequestError(err, 'Error: ');
+            },
+            'normal',
+            generationTurn
         );
         updateInputState();
     };
@@ -42780,6 +43004,7 @@ function generateAfterUserEdit(conv) {
             restoreFailedResponseRegeneration(conv);
             renderMessagesOnly();
             alert('Error: ' + (e.message || e));
+            endChatGenerationTurn(generationTurn);
         });
     } else {
         start();
@@ -43473,7 +43698,7 @@ function sendMessage() {
 
     dom.messageInput.value = '';
     emitTavernEvent(frontendEventNames.MESSAGE_SENT, { chatId: conv.id, message: cloneJsonData(conv.messages[conv.messages.length - 1]) });
-    emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id });
+    var generationTurn = beginChatGenerationTurn(conv);
     dom.messageInput.style.height = 'auto';
     clearPendingGroupMention(); // 保险清除（防止异常情况残留）
     persistState();
@@ -43484,8 +43709,8 @@ function sendMessage() {
             function onToken(token, fullContent, fullCot) {
                 updateStreamingBubble(fullContent, conv, getCurrentGeneratingSpeakerName(conv), fullCot);
             },
-            function onComplete(fullContent, fullCot, usageMeta) {
-                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv);
+            function onComplete(fullContent, fullCot, usageMeta, generationTurn) {
+                handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, conv, generationTurn);
             },
             function onError(err) {
                 state.isGenerating = false;
@@ -43495,8 +43720,10 @@ function sendMessage() {
                 }
                 clearStreamingMessageDom();
                 renderMessagesOnly();
-                alert('Error: ' + (err.message || err));
-            }
+                reportChatRequestError(err, 'Error: ');
+            },
+            'normal',
+            generationTurn
         );
         updateInputState();
     };
@@ -43512,6 +43739,7 @@ function sendMessage() {
             alert('本地模型错误: ' + msg);
             if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
             persistState();
+            endChatGenerationTurn(generationTurn);
         });
     } else {
         start();

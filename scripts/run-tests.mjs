@@ -12,6 +12,7 @@ const coreBrowserNames = new Set([
     'authors-note-dialog-browser.test.mjs',
     'blank-conversation-create-browser.test.mjs',
     'card-library-browser.test.mjs',
+    'chat-error-retry-browser.test.mjs',
     'color-scheme-browser.test.mjs',
     'control-labels-browser.test.mjs',
     'corner-radius-browser.test.mjs',
