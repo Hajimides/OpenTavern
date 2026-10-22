@@ -45,3 +45,16 @@ assert.equal(callbackValue, undefined, 'async completion does not write during e
 callbackLease.release();
 assert.equal(await callbackResult, 6);
 assert.equal(callbackValue, 6);
+
+let finishPreparation;
+const preparing = access.acquireRead({ prepare: () => new Promise(resolve => { finishPreparation = resolve; }) });
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(context.backupMutationBlocked(), true, 'preparation protects the source just like reading');
+const previousRenders = rendered.length;
+render('after preparation');
+assert.equal(rendered.length, previousRenders);
+finishPreparation();
+const preparedLease = await preparing;
+assert.equal(rendered.length, previousRenders);
+preparedLease.release();
+assert.equal(rendered.at(-1), 'after preparation');

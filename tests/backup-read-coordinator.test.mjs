@@ -139,3 +139,41 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     assert.equal(ran, false, 'cancellation while the batch is draining skips the not-yet-admitted task');
 }
 console.log('backup read coordinator: nesting, admission, cancellation, deferred writes and failure release passed');
+
+// Preparation is exclusive even across yields; cancellation cannot let queued
+// writers in while an already-started preparation is still touching the source.
+for (const outcome of ['success', 'failure', 'cancel']) {
+    const access = createBackupReadCoordinator();
+    const oldWriter = deferred();
+    const preparation = deferred();
+    const controller = new AbortController();
+    const writes = [];
+    const writing = access.write(() => oldWriter.promise);
+    let started = false;
+    const reading = access.acquireRead({ signal: controller.signal, prepare: async signal => {
+        started = true;
+        assert.equal(signal, controller.signal);
+        await preparation.promise;
+        if (outcome === 'failure') throw new Error('preparation failed');
+    } });
+    const rejection = outcome === 'success' ? null : assert.rejects(reading,
+        outcome === 'failure' ? /preparation failed/ : { name: 'AbortError' });
+    assert.equal(started, false);
+    oldWriter.resolve(); await writing; await tick();
+    assert.equal(started, true);
+    assert.equal(access.getState().phase, 'preparing');
+    const queued = access.write(() => writes.push('later'));
+    if (outcome === 'cancel') controller.abort();
+    await tick();
+    assert.deepEqual(writes, [], 'cancellation waits for the preparer to stop');
+    preparation.resolve();
+    if (outcome === 'success') {
+        const lease = await reading;
+        assert.equal(access.getState().phase, 'reading');
+        assert.deepEqual(writes, []);
+        lease.release();
+    } else await rejection;
+    await queued;
+    assert.deepEqual(writes, ['later']);
+    assert.equal(access.getState().phase, 'idle');
+}

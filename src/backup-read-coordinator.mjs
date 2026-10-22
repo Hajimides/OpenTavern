@@ -11,7 +11,7 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
     let draining = false;
 
     function getState() {
-        return { phase: reader ? 'reading' : waiting ? 'waiting' : 'idle',
+        return { phase: reader ? reader.phase : waiting ? 'waiting' : 'idle',
             activeWrites, deferredWrites: deferred.length };
     }
     function notify() {
@@ -27,9 +27,9 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         const request = waiting;
         waiting = null;
         request.detach();
-        const token = {};
+        const token = { phase: request.prepare ? 'preparing' : 'reading' };
         reader = token; // Protect the source before resolving the acquisition promise.
-        request.resolve({
+        const lease = {
             validate: () => reader === token,
             release() {
                 if (reader !== token) return;
@@ -52,7 +52,24 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
                     notify();
                 }
             }
-        });
+        };
+        if (!request.prepare) request.resolve(lease);
+        else {
+            // Preparation owns the protected source. It may yield, but must not
+            // await write(): new writes queue until the eventual lease is released.
+            Promise.resolve().then(() => {
+                if (request.signal && request.signal.aborted) throw cancelled();
+                return request.prepare(request.signal);
+            }).then(() => {
+                if (request.signal && request.signal.aborted) throw cancelled();
+                token.phase = 'reading';
+                request.resolve(lease);
+                notify();
+            }).catch(error => {
+                lease.release();
+                request.reject(error);
+            });
+        }
         notify();
     }
     function finishWrite() {
@@ -102,7 +119,8 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         // The read window begins atomically only when all admitted writes settle.
         return startWrite(operation);
     }
-    function acquireRead({ signal } = {}) {
+    function acquireRead({ signal, prepare } = {}) {
+        if (prepare != null && typeof prepare !== 'function') return Promise.reject(new TypeError('Invalid backup preparation'));
         if (signal && signal.aborted) return Promise.reject(cancelled());
         if (reader || waiting) {
             const error = new Error('A backup reader is already pending or active');
@@ -110,7 +128,7 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
             return Promise.reject(error);
         }
         return new Promise((resolve, reject) => {
-            const request = { resolve, reject, detach: () => signal && signal.removeEventListener('abort', abort) };
+            const request = { resolve, reject, prepare, signal, detach: () => signal && signal.removeEventListener('abort', abort) };
             function abort() {
                 if (waiting !== request) return;
                 waiting = null;

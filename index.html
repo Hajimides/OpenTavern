@@ -6527,7 +6527,7 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
     let draining = false;
 
     function getState() {
-        return { phase: reader ? 'reading' : waiting ? 'waiting' : 'idle',
+        return { phase: reader ? reader.phase : waiting ? 'waiting' : 'idle',
             activeWrites, deferredWrites: deferred.length };
     }
     function notify() {
@@ -6543,9 +6543,9 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         const request = waiting;
         waiting = null;
         request.detach();
-        const token = {};
+        const token = { phase: request.prepare ? 'preparing' : 'reading' };
         reader = token; // Protect the source before resolving the acquisition promise.
-        request.resolve({
+        const lease = {
             validate: () => reader === token,
             release() {
                 if (reader !== token) return;
@@ -6568,7 +6568,24 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
                     notify();
                 }
             }
-        });
+        };
+        if (!request.prepare) request.resolve(lease);
+        else {
+            // Preparation owns the protected source. It may yield, but must not
+            // await write(): new writes queue until the eventual lease is released.
+            Promise.resolve().then(() => {
+                if (request.signal && request.signal.aborted) throw cancelled();
+                return request.prepare(request.signal);
+            }).then(() => {
+                if (request.signal && request.signal.aborted) throw cancelled();
+                token.phase = 'reading';
+                request.resolve(lease);
+                notify();
+            }).catch(error => {
+                lease.release();
+                request.reject(error);
+            });
+        }
         notify();
     }
     function finishWrite() {
@@ -6618,7 +6635,8 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         // The read window begins atomically only when all admitted writes settle.
         return startWrite(operation);
     }
-    function acquireRead({ signal } = {}) {
+    function acquireRead({ signal, prepare } = {}) {
+        if (prepare != null && typeof prepare !== 'function') return Promise.reject(new TypeError('Invalid backup preparation'));
         if (signal && signal.aborted) return Promise.reject(cancelled());
         if (reader || waiting) {
             const error = new Error('A backup reader is already pending or active');
@@ -6626,7 +6644,7 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
             return Promise.reject(error);
         }
         return new Promise((resolve, reject) => {
-            const request = { resolve, reject, detach: () => signal && signal.removeEventListener('abort', abort) };
+            const request = { resolve, reject, prepare, signal, detach: () => signal && signal.removeEventListener('abort', abort) };
             function abort() {
                 if (waiting !== request) return;
                 waiting = null;
@@ -21670,12 +21688,12 @@ function replaceMvuDataForMessage(conv, messageRef, value) {
 }
 
 function getActiveMvuData(messageRef) {
-    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) !== -1) throw new Error(t('backup_read_busy'));
     return getMvuDataForMessage(getActiveConv(), messageRef);
 }
 
 function replaceActiveMvuData(value, messageRef) {
-    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) !== -1) throw new Error(t('backup_read_busy'));
     return replaceMvuDataForMessage(getActiveConv(), messageRef, value);
 }
 
@@ -26273,13 +26291,13 @@ function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt, p
 var chatRequestSequence = 0;
 
 function backupMutationBlocked() {
-    if (backupAccessCoordinator.getState().phase !== 'reading') return false;
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) === -1) return false;
     showGlassAlert(t('backup_read_busy'));
     return true;
 }
 
 function deferBackupRender(render, args) {
-    if (backupAccessCoordinator.getState().phase !== 'reading') return false;
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) === -1) return false;
     var pending = backupDeferredRenders.has(render);
     backupDeferredRenders.set(render, Array.prototype.slice.call(args));
     if (!pending) backupAccessCoordinator.write(function() {
@@ -26311,7 +26329,7 @@ function backupWriteEvent(handler) {
 }
 
 function beginChatGenerationTurn(conv) {
-    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) !== -1) throw new Error(t('backup_read_busy'));
     var turn = { convId: conv.id, ended: false, lastRequest: 0 };
     var completed = new Promise(function(resolve) { turn.releaseBackupWrite = resolve; });
     // Keep WebLLM setup, tokens, second stage and synchronous cleanup in one
@@ -28974,7 +28992,7 @@ function cancelSummarization(convId) {
 function performSummarization(subset, startIdx, endIdx, onDone) {
     var conv = getActiveConv();
     var callback = typeof onDone === 'function' ? onDone : function() {};
-    if (backupAccessCoordinator.getState().phase === 'reading') {
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) !== -1) {
         callback(new Error(t('backup_read_busy')));
         return;
     }
