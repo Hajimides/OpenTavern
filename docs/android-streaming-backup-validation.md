@@ -44,3 +44,29 @@ node --expose-gc --max-old-space-size=2048 tests/helpers/measure-backup-reader.m
 - 记录化存储、直接写目标、压缩等后续阶段的条件判断及实施验收。
 
 这些缺口不因本批解析测试通过而视为完成。
+
+## 4. P2 Android 原生实际大文件写盘（2026-10-23）
+
+使用 `Pixel_7_Android_15` AVD，以 `-read-only -no-snapshot -no-window -no-audio` 启动，不保存对原 AVD 的修改。测试包通过 `-PbackupInstrumentation=true` 使用独立的 `com.hajimides.opentavern.backuptest` applicationId，隔离日常应用及导出日志。
+
+新增 `StreamingExportInstrumentedTest`，直接调用真实 `OtAndroidBridge`，执行 Base64 解码、临时文件写入、日志封存、MediaStore Downloads 复制与发布；没有模拟文件长度或写入计数。
+
+复现步骤（从 `mobile/android` 构建，安装命令中的路径相对于仓库根目录）：
+
+```sh
+JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew -PbackupInstrumentation=true :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s emulator-5554 install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5554 install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s emulator-5554 shell am instrument -w -r -e class com.hajimides.opentavern.StreamingExportInstrumentedTest com.hajimides.opentavern.backuptest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+初次编译发现 PSS 返回值应使用 `long`，已修正。Gradle 的 connected-test 调度未进入安装阶段，停止该任务后改为安装已生成 APK 并直接调用 AndroidJUnitRunner；以下为该执行结果，不宣称 Gradle connected-test 成功。
+
+- AndroidJUnitRunner：3 项通过，总计 5.951 秒。
+- 实际保存并读回 **545,341,527 字节**，超过 512 MiB；每次追加均检查实际 ACK 偏移，最终字节数与文件长度相等。
+- SHA-256（Base64）：`XW+A8TzN/pFFY1sV3SkJbG3IGduwQ9sHiDor6KeD2ZQ=`，独立增量生成与 Downloads 读回一致。
+- 传输 4,621 ms，封存及保存 756 ms；每块采样的进程 PSS 峰值 239,597 KiB。数字包括测试进程开销，只是本机模拟器的单次诊断，不能作为用户设备性能承诺。
+- 保存前日志没有 `expected` 且未封存，完成后新日志读取器确认 `sealed=true` 及精确最终大小；Downloads 条目已发布，临时文件已删除。
+- 取消未封存流、错误最终大小各一项通过，均检查终态及临时文件删除；成功输出由测试按本次创建的 URI 删除，未扫描删除其他文件。
+
+此样本是原生传输测试用合成 JSON。没有经过页面按钮、MainActivity 的 WebView 消息分发或完整存档恢复，不替代 P3、P4 验收，也未覆盖 SAF、磁盘耗尽或进程被杀后的恢复。
