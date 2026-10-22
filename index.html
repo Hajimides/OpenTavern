@@ -16187,6 +16187,9 @@ async function recompressOversizedCharacterCovers() {
 }
 
 function cloneJsonData(value) {
+    // Strings are immutable. Copying their full contents adds no isolation and can
+    // double large message text during response-version normalization.
+    if (typeof value === 'string') return value;
     if (typeof structuredClone === 'function') {
         try { return structuredClone(value); } catch (e) {}
     }

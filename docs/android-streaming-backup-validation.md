@@ -85,3 +85,25 @@ adb -s emulator-5554 shell am instrument -w -r -e class com.hajimides.opentavern
 - seed PID 6750，verify PID 6829；测试显式检查新旧 PID 不同。新进程通过真实 `recoverAfterRestart()` 读取旧日志，返回 `failed / EXPORT_INTERRUPTED`。
 - verify 同时检查磁盘日志仍未封存、没有目标，以及遗留临时文件已删除；测试用阶段记录随后清理。
 - 两个阶段各 1 项通过（0.133 秒、0.064 秒），构建通过。尚未测试封存后复制中断、发布与终态之间中断、SAF 或磁盘耗尽；不能将未封存案例扩大为全部中断路径已验收。
+
+## 6. 一致性快照资源诊断与归一化优化（2026-10-23）
+
+检查现有 `preparePersistableSnapshot()`：它递归复制容器并复用不可变字符串，不等同于 `structuredClone` 的资源行为。增加 `measure-backup-snapshot.mjs`，分别使用大量文本与大量容器测量，不将这个持久化复制函数直接接入导出。
+
+```sh
+node --expose-gc --max-old-space-size=3072 tests/helpers/measure-backup-snapshot.mjs --shape text --mib 600
+node --expose-gc --max-old-space-size=3072 tests/helpers/measure-backup-snapshot.mjs --shape dense --messages 200000
+```
+
+Node v26.8.1 单次诊断：
+
+| 数据形状 | JSON 字节 | 消息数 | 同步捕获 ms | 捕获前堆字节 | 捕获后 GC 保留堆字节 | 新增保留堆字节 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 大文本 | 630,624,136 | 9,600 | 10.04 | 637,877,208 | 644,758,768 | 6,881,560 |
+| 多容器／短消息 | 33,400,136 | 200,000 | 222.49 | 85,499,736 | 228,362,776 | 142,863,040 |
+
+两组都在捕获后修改原数据的文本、嵌套数组、变量、设置和集合，再异步导出，SHA-256 与修改前一致。每条源消息独立 JSON.parse，避免共享同一个源对象虚减内存。堆值是进程采样值，非精确分配统计，且没有 Android/WebView 证明。
+
+结论：大文本样本表现好不能推导至对象密集样本。该结果不足以批准整库容器复制替代原定的一致性方案；仍需处理写入协调或版本化数据源。诊断仅针对普通 JSON 数据，不替代导出的循环、特殊对象及失败语义检查。
+
+另修正 `cloneJsonData()` 的字符串路径：字符串不可变，直接返回；其他值仍走原复制逻辑。回复版本的 content 不再经 structuredClone/JSON 往返制造完整文本副本。测试验证文本替换不会修改旧快照，而嵌套元数据仍双向隔离。核心测试 70 项通过，build:check、CRLF 差异检查通过。
