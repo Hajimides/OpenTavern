@@ -452,3 +452,4 @@ Android 使用符合项目要求的 JDK 与 SDK，在 `mobile/` 执行 `npm run 
 - 新增隔离包 instrumentation 测试，真实通过 `OtAndroidBridge` 写入、封存并发布 545,341,527 字节，再从 Downloads 读回，SHA-256 与输入一致；临时文件和本次测试输出均已清理。
 - 取消未封存会话、错误最终大小两项同时通过，共 3 项 Android 测试；保存前后检查持久日志的未知大小／封存状态。
 - 使用只读 Android 模拟器，尚无真机证据。该测试绕过 WebView 消息分发，使用合成 JSON，不代表完整备份按钮、恢复或跨进程验证已完成。环境、命令及单次耗时见 [本地验证记录](android-streaming-backup-validation.md#4-p2-android-原生实际大文件写盘2026-10-23)。
+- 后续增加未封存会话的独立跨进程测试：真实写入 3,194,880 字节后强停隔离应用，新 PID 恢复为 `EXPORT_INTERRUPTED`，持久日志及临时文件清理检查通过；两个阶段各 1 项通过。封存后中断、SAF、低磁盘及其他设备场景仍未验收，详见验证记录第 5 节。

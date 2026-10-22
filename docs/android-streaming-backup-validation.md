@@ -70,3 +70,18 @@ adb -s emulator-5554 shell am instrument -w -r -e class com.hajimides.opentavern
 - 取消未封存流、错误最终大小各一项通过，均检查终态及临时文件删除；成功输出由测试按本次创建的 URI 删除，未扫描删除其他文件。
 
 此样本是原生传输测试用合成 JSON。没有经过页面按钮、MainActivity 的 WebView 消息分发或完整存档恢复，不替代 P3、P4 验收，也未覆盖 SAF、磁盘耗尽或进程被杀后的恢复。
+
+## 5. P2 未封存会话的跨进程恢复（2026-10-23）
+
+新增 `StreamingRecoveryInstrumentedTest`，在同一隔离包、Android 15 / API 35 / arm64-v8a 模拟器上分两次 instrumentation 执行。显式阶段参数防止普通测试运行意外留下未完成会话。
+
+```sh
+adb -s emulator-5554 shell am instrument -w -r -e class com.hajimides.opentavern.StreamingRecoveryInstrumentedTest -e backupRecoveryPhase seed com.hajimides.opentavern.backuptest.test/androidx.test.runner.AndroidJUnitRunner
+adb -s emulator-5554 shell am force-stop com.hajimides.opentavern.backuptest
+adb -s emulator-5554 shell am instrument -w -r -e class com.hajimides.opentavern.StreamingRecoveryInstrumentedTest -e backupRecoveryPhase verify com.hajimides.opentavern.backuptest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+- seed 阶段通过真实 begin/append 写入 13 块，总计 3,194,880 字节，检查磁盘文件和持久日志；不调用 finish/cancel。ADB 在强停前确认 `.part` 文件存在。
+- seed PID 6750，verify PID 6829；测试显式检查新旧 PID 不同。新进程通过真实 `recoverAfterRestart()` 读取旧日志，返回 `failed / EXPORT_INTERRUPTED`。
+- verify 同时检查磁盘日志仍未封存、没有目标，以及遗留临时文件已删除；测试用阶段记录随后清理。
+- 两个阶段各 1 项通过（0.133 秒、0.064 秒），构建通过。尚未测试封存后复制中断、发布与终态之间中断、SAF 或磁盘耗尽；不能将未封存案例扩大为全部中断路径已验收。
