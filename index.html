@@ -7131,6 +7131,8 @@ function showWebLLMConfirmDialog(onContinue, onCancel) {
  * @param {Function} onCancel
  */
 function showWebLLMConfirmForModel(targetModelId, isModelSwitch, onContinue, onCancel) {
+    if (onContinue) onContinue = backupWriteCallback(onContinue);
+    if (onCancel) onCancel = backupWriteCallback(onCancel);
     var modal = document.getElementById('webllmConfirmModal');
     var backdrop = document.getElementById('webllmConfirmBackdrop');
     var cancelBtn = document.getElementById('webllmConfirmCancelBtn');
@@ -7220,7 +7222,7 @@ function showWebLLMConfirmForModel(targetModelId, isModelSwitch, onContinue, onC
 
     // 通用 continue（主要用于“更换模型”场景）
     if (continueBtn) {
-        continueBtn.onclick = function() {
+        continueBtn.onclick = backupWriteCallback(function() {
             cleanup();
             // 使用传入的目标模型
             var chosen = modelId;
@@ -7234,7 +7236,7 @@ function showWebLLMConfirmForModel(targetModelId, isModelSwitch, onContinue, onC
                 persistState();
                 startWebLLMInitialization(chosen);
             }
-        };
+        });
     }
 
     // 仅在“首次启用”时显示明确的模型选择按钮（用户必须在这里挑一个）
@@ -7242,7 +7244,7 @@ function showWebLLMConfirmForModel(targetModelId, isModelSwitch, onContinue, onC
         var btn1B = document.getElementById('webllmChoice1B');
         var btn3B = document.getElementById('webllmChoice3B');
 
-        var doChoose = function(chosenModel) {
+        var doChoose = backupWriteCallback(function(chosenModel) {
             cleanup();
             // 同步到设置里的 model select（如果开着的话）和 state
             var picker = document.getElementById('webllmModel');
@@ -7256,14 +7258,15 @@ function showWebLLMConfirmForModel(targetModelId, isModelSwitch, onContinue, onC
             // 立即开始下载这个模型 + 打开进度条
             startWebLLMInitialization(chosenModel);
             if (onContinue) onContinue(chosenModel);
-        };
+        });
 
-        if (btn1B) btn1B.onclick = function() { doChoose('Llama-3.2-1B-Instruct-q4f16_1-MLC'); };
-        if (btn3B) btn3B.onclick = function() { doChoose('Llama-3.2-3B-Instruct-q4f16_1-MLC'); };
+        if (btn1B) btn1B.onclick = backupWriteCallback(function() { doChoose('Llama-3.2-1B-Instruct-q4f16_1-MLC'); });
+        if (btn3B) btn3B.onclick = backupWriteCallback(function() { doChoose('Llama-3.2-3B-Instruct-q4f16_1-MLC'); });
     }
 }
 
 function startWebLLMInitialization(forcedModelId) {
+    if (backupMutationBlocked()) return false;
     var progressModal = document.getElementById('webllmProgressModal');
     var progressBar = document.getElementById('webllmProgressBar');
     var progressStatus = document.getElementById('webllmProgressStatus');
@@ -7277,25 +7280,27 @@ function startWebLLMInitialization(forcedModelId) {
     var abortedByUser = false;
 
     async function preflightStorageQuota() {
-        try {
-            const needMB = info.sizeMB || 900;
-            const sInfo = await StorageService.getStorageInfo();
-            if (sInfo && sInfo.quota != null) {
-                const currentUsed = (sInfo.originUsed && sInfo.originUsed > 0)
-                    ? sInfo.originUsed
-                    : ((sInfo.totalUsed != null) ? sInfo.totalUsed : (sInfo.used || 0));
-                const freeEst = sInfo.quota - currentUsed;
-                if (freeEst < needMB * 1024 * 1024 * 1.6) {
-                    const ok = await showGlassConfirm(`\u5b58\u50a8\u7a7a\u95f4\u53ef\u80fd\u4e0d\u8db3\uff08\u6a21\u578b\u7ea6 ${needMB}MB\uff09\u3002\u5efa\u8bae\u5148\u6e05\u7406 WebLLM \u7f13\u5b58\u6216\u5bfc\u51fa\u5907\u4efd\u518d\u7ee7\u7eed\u3002\n\u4ecd\u8981\u7ee7\u7eed\u5417\uff1f`, { title: '\u5b58\u50a8\u7a7a\u95f4\u63d0\u9192' });
-                    if (!ok) {
-                        if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
-                        if (typeof persistState === 'function') await persistState(true);
-                        return false;
+        return backupAccessCoordinator.write(async function() {
+            try {
+                const needMB = info.sizeMB || 900;
+                const sInfo = await StorageService.getStorageInfo();
+                if (sInfo && sInfo.quota != null) {
+                    const currentUsed = (sInfo.originUsed && sInfo.originUsed > 0)
+                        ? sInfo.originUsed
+                        : ((sInfo.totalUsed != null) ? sInfo.totalUsed : (sInfo.used || 0));
+                    const freeEst = sInfo.quota - currentUsed;
+                    if (freeEst < needMB * 1024 * 1024 * 1.6) {
+                        const ok = await showGlassConfirm(`\u5b58\u50a8\u7a7a\u95f4\u53ef\u80fd\u4e0d\u8db3\uff08\u6a21\u578b\u7ea6 ${needMB}MB\uff09\u3002\u5efa\u8bae\u5148\u6e05\u7406 WebLLM \u7f13\u5b58\u6216\u5bfc\u51fa\u5907\u4efd\u518d\u7ee7\u7eed\u3002\n\u4ecd\u8981\u7ee7\u7eed\u5417\uff1f`, { title: '\u5b58\u50a8\u7a7a\u95f4\u63d0\u9192' });
+                        if (!ok) {
+                            if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
+                            if (typeof persistState === 'function') await persistState(true);
+                            return false;
+                        }
                     }
                 }
-            }
-        } catch (_) {}
-        return true;
+            } catch (_) {}
+            return true;
+        });
     }
 
     function updateProgress(report) {
@@ -7315,31 +7320,36 @@ function startWebLLMInitialization(forcedModelId) {
     }
 
     function finish(success, errMsg) {
-        if (progressModal) progressModal.classList.add('hidden');
-        cleanupHandlers();
+        return backupAccessCoordinator.write(function() {
+            if (abortedByUser) return;
+            if (progressModal) progressModal.classList.add('hidden');
+            cleanupHandlers();
 
-        if (!success) {
-            if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
-            persistState();
-            var msg = (t('webllm_init_failed') || '本地模型初始化失败：{msg}。已自动切回远程 API。')
-                .replace('{msg}', errMsg || '未知错误');
-            alert(msg);
-        } else {
-            try {
-                var okMsg = t('webllm_init_success').replace('{model}', info.label);
-                console.log('[WebLLM]', okMsg);
-            } catch (e) {}
-        }
+            if (!success) {
+                if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
+                persistState();
+                var msg = (t('webllm_init_failed') || '本地模型初始化失败：{msg}。已自动切回远程 API。')
+                    .replace('{msg}', errMsg || '未知错误');
+                alert(msg);
+            } else {
+                try {
+                    var okMsg = t('webllm_init_success').replace('{model}', info.label);
+                    console.log('[WebLLM]', okMsg);
+                } catch (e) {}
+            }
+        });
     }
 
     function doCancel() {
         abortedByUser = true;
-        if (progressModal) progressModal.classList.add('hidden');
-        if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
-        persistState();
-        webllmEngine = null;
-        webllmCurrentModel = null;
-        cleanupHandlers();
+        return backupAccessCoordinator.write(function() {
+            if (progressModal) progressModal.classList.add('hidden');
+            if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
+            persistState();
+            webllmEngine = null;
+            webllmCurrentModel = null;
+            cleanupHandlers();
+        });
     }
 
     (async () => {
@@ -7349,10 +7359,10 @@ function startWebLLMInitialization(forcedModelId) {
         if (!progressModal) {
             ensureWebLLMEngine(modelId).then(function() {
                 alert(t('webllm_init_success').replace('{model}', modelId));
-            }).catch(function(e) {
+            }).catch(backupWriteCallback(function(e) {
                 alert((t('webllm_init_failed') || 'Failed: {msg}').replace('{msg}', e.message || e));
                 if (state && state.settings) state.settings.inferenceBackend = 'remote-api';
-            });
+            }));
             return;
         }
 
@@ -14270,42 +14280,44 @@ async function scanAllStorageBackends() {
 
 // 从候选恢复（会覆盖当前 state 并保存到当前后端）
 async function restoreFromStorageCandidate(candidate) {
-    if (!candidate || !candidate.data) return;
+    return backupAccessCoordinator.write(async function() {
+        if (!candidate || !candidate.data) return;
 
-    const data = candidate.data;
-    if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
-    const msg = `确定从「${candidate.backend}」恢复吗？\n\n` +
-                `最后保存: ${candidate.lastSaved ? new Date(candidate.lastSaved).toLocaleString() : '未知'}\n` +
-                `对话: ${candidate.convCount}  角色卡: ${candidate.charCount}  世界书: ${candidate.wbCount}\n\n` +
-                `当前未保存的数据将会丢失，建议先点“Export All”备份！`;
+        const data = candidate.data;
+        if (typeof sanitizeLoadedSnapshot === 'function') sanitizeLoadedSnapshot(data);
+        const msg = `确定从「${candidate.backend}」恢复吗？\n\n` +
+                    `最后保存: ${candidate.lastSaved ? new Date(candidate.lastSaved).toLocaleString() : '未知'}\n` +
+                    `对话: ${candidate.convCount}  角色卡: ${candidate.charCount}  世界书: ${candidate.wbCount}\n\n` +
+                    `当前未保存的数据将会丢失，建议先点“Export All”备份！`;
 
-    if (!await showGlassConfirm(msg, { title: '\u6062\u590d\u5b58\u50a8\u6570\u636e', danger: true, okText: '\u6062\u590d' })) return;
+        if (!await showGlassConfirm(msg, { title: '\u6062\u590d\u5b58\u50a8\u6570\u636e', danger: true, okText: '\u6062\u590d' })) return;
 
-    try {
-        if (!StorageService || !StorageService._idbExpectedKnown) {
-            throw new Error('IndexedDB archive could not be checked');
+        try {
+            if (!StorageService || !StorageService._idbExpectedKnown) {
+                throw new Error('IndexedDB archive could not be checked');
+            }
+            const dataToSave = preparePersistableSnapshot(data).data;
+            dataToSave.stateSchemaVersion = STATE_SCHEMA_VERSION;
+            dataToSave.messageHistoryVersion = MESSAGE_HISTORY_VERSION;
+            dataToSave.lastSaved = Date.now();
+            const candidateSettings = dataToSave.settings && typeof dataToSave.settings === 'object' &&
+                !Array.isArray(dataToSave.settings) ? dataToSave.settings : {};
+            const nextSettings = Object.assign({}, state.settings || {}, candidateSettings);
+            if (!candidateSettings.sillyTavernPresetLibrary) {
+                nextSettings.sillyTavernPresetLibrary = makePresetLibraryFromLegacy(candidateSettings.sillyTavernPreset);
+            }
+            delete nextSettings.sillyTavernPreset;
+            dataToSave.settings = nextSettings;
+            scrubDisabledSnapshotSecrets(dataToSave, nextSettings);
+            const saved = await StorageService.saveAll(dataToSave, { force: true });
+            if (saved !== true) throw new Error('Archive was not saved');
+            alert(`已从 ${candidate.backend} 恢复成功！页面即将刷新...`);
+            location.reload();
+        } catch (err) {
+            console.error('[Recovery] restore failed:', err);
+            alert('恢复失败：' + (err.message || err));
         }
-        const dataToSave = preparePersistableSnapshot(data).data;
-        dataToSave.stateSchemaVersion = STATE_SCHEMA_VERSION;
-        dataToSave.messageHistoryVersion = MESSAGE_HISTORY_VERSION;
-        dataToSave.lastSaved = Date.now();
-        const candidateSettings = dataToSave.settings && typeof dataToSave.settings === 'object' &&
-            !Array.isArray(dataToSave.settings) ? dataToSave.settings : {};
-        const nextSettings = Object.assign({}, state.settings || {}, candidateSettings);
-        if (!candidateSettings.sillyTavernPresetLibrary) {
-            nextSettings.sillyTavernPresetLibrary = makePresetLibraryFromLegacy(candidateSettings.sillyTavernPreset);
-        }
-        delete nextSettings.sillyTavernPreset;
-        dataToSave.settings = nextSettings;
-        scrubDisabledSnapshotSecrets(dataToSave, nextSettings);
-        const saved = await StorageService.saveAll(dataToSave, { force: true });
-        if (saved !== true) throw new Error('Archive was not saved');
-        alert(`已从 ${candidate.backend} 恢复成功！页面即将刷新...`);
-        location.reload();
-    } catch (err) {
-        console.error('[Recovery] restore failed:', err);
-        alert('恢复失败：' + (err.message || err));
-    }
+    });
 }
 
 // ==================== 兼容层（同步 API） ====================
@@ -17987,37 +17999,39 @@ function openStorageRecoverySettings() {
 }
 
 async function promoteDisplayedSnapshotToCanonical() {
-    if (typeof showGlassConfirm !== 'function') return false;
-    var confirmed = await showGlassConfirm(t('storage_uncertain_promote_confirm'), {
-        title: t('storage_uncertain_promote_title'),
-        danger: true,
-        okText: t('storage_uncertain_promote')
+    return backupAccessCoordinator.write(async function() {
+        if (typeof showGlassConfirm !== 'function') return false;
+        var confirmed = await showGlassConfirm(t('storage_uncertain_promote_confirm'), {
+            title: t('storage_uncertain_promote_title'),
+            danger: true,
+            okText: t('storage_uncertain_promote')
+        });
+        if (!confirmed) return false;
+        try {
+            if (typeof StorageService === 'undefined' || !StorageService) return false;
+            var saved = await StorageService.saveAll({
+                    stateSchemaVersion: STATE_SCHEMA_VERSION,
+                    messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+                    settings: typeof getSafeSettingsForPersist === 'function' ? getSafeSettingsForPersist() : (state.settings || {}),
+                    conversations: state.conversations,
+                    conversationOrder: state.conversationOrder,
+                    worldBookOrder: state.worldBookOrder || [],
+                    activeConvId: state.activeConvId,
+                    worldBooks: state.worldBooks || {},
+                    characters: state.characters || {},
+                    charactersMigrated: !!state._charactersMigrated,
+                    lastSaved: Date.now()
+                }, { force: true });
+            if (saved !== true) throw new Error('Archive was not saved');
+            StorageService._savesArmed = true;
+            StorageService._loadStatus = 'hydrated';
+            location.reload();
+            return true;
+        } catch (error) {
+            try { alert(t('storage_uncertain_promote_fail') + ': ' + (error && error.message ? error.message : error)); } catch (_) {}
+            return false;
+        }
     });
-    if (!confirmed) return false;
-    try {
-        if (typeof StorageService === 'undefined' || !StorageService) return false;
-        var saved = await StorageService.saveAll({
-                stateSchemaVersion: STATE_SCHEMA_VERSION,
-                messageHistoryVersion: MESSAGE_HISTORY_VERSION,
-                settings: typeof getSafeSettingsForPersist === 'function' ? getSafeSettingsForPersist() : (state.settings || {}),
-                conversations: state.conversations,
-                conversationOrder: state.conversationOrder,
-                worldBookOrder: state.worldBookOrder || [],
-                activeConvId: state.activeConvId,
-                worldBooks: state.worldBooks || {},
-                characters: state.characters || {},
-                charactersMigrated: !!state._charactersMigrated,
-                lastSaved: Date.now()
-            }, { force: true });
-        if (saved !== true) throw new Error('Archive was not saved');
-        StorageService._savesArmed = true;
-        StorageService._loadStatus = 'hydrated';
-        location.reload();
-        return true;
-    } catch (error) {
-        try { alert(t('storage_uncertain_promote_fail') + ': ' + (error && error.message ? error.message : error)); } catch (_) {}
-        return false;
-    }
 }
 
 function showUncertainStorageBanner() {
@@ -26274,6 +26288,13 @@ function deferBackupRender(render, args) {
         return render.apply(null, latest);
     });
     return true;
+}
+
+function backupWriteCallback(handler) {
+    return function() {
+        var receiver = this, args = arguments;
+        return backupAccessCoordinator.write(function() { return handler.apply(receiver, args); });
+    };
 }
 
 function backupWriteEvent(handler) {
@@ -39167,6 +39188,7 @@ function isOnboardingOpen() {
 }
 
 function applyPreparedRoleplayPrompt() {
+    if (backupMutationBlocked()) return false;
     if (dom.systemPrompt) dom.systemPrompt.value = BASE_SYSTEM_PROMPT;
     if (state && state.settings) {
         state.settings.systemPrompt = BASE_SYSTEM_PROMPT;
@@ -39310,6 +39332,7 @@ function restoreOnboardingPromptBackup() {
 }
 
 function setOnboardingPromptChoice(fill, fromUser) {
+    if (backupMutationBlocked()) return false;
     _onboardingFillPrompt = !!fill;
     if (dom.onboardingPromptYesBtn) {
         dom.onboardingPromptYesBtn.setAttribute('aria-pressed', fill ? 'true' : 'false');
@@ -39399,6 +39422,7 @@ function showOnboardingStep(index) {
 }
 
 function saveOnboardingApiStep() {
+    if (backupMutationBlocked()) return false;
     if (!state || !state.settings) return;
     var endpoint = dom.onboardingApiEndpoint ? String(dom.onboardingApiEndpoint.value || '').trim() : '';
     var apiKey = dom.onboardingApiKey ? String(dom.onboardingApiKey.value || '').trim() : '';
@@ -39428,6 +39452,7 @@ function saveOnboardingApiStep() {
 }
 
 function saveOnboardingPersonaStep() {
+    if (backupMutationBlocked()) return false;
     if (!state || !state.settings) return;
     if (typeof ensureUserPersonas === 'function') ensureUserPersonas();
     var persona = typeof getActiveUserPersona === 'function' ? getActiveUserPersona() : null;
@@ -39452,6 +39477,7 @@ function saveOnboardingPersonaStep() {
 }
 
 function saveOnboardingPromptStep() {
+    if (backupMutationBlocked()) return false;
     if (!_onboardingFillPrompt) {
         if (_onboardingPromptApplied) {
             restoreOnboardingPromptBackup();
@@ -39483,66 +39509,71 @@ function completeOnboarding() {
 }
 
 async function importOnboardingSelectedCards() {
-    var ids = ONBOARDING_FEATURED_CARD_IDS.filter(function(id) { return !!_onboardingSelectedCards[id]; });
-    if (!ids.length) {
-        setOnboardingStatus(t('onboarding_import_none') || '', '');
-        return { imported: 0, errors: [] };
-    }
-    var cards = getOnboardingFeaturedCards();
-    var byId = Object.create(null);
-    cards.forEach(function(card) { byId[card.id] = card; });
-    setOnboardingStatus(t('onboarding_importing') || '', 'loading');
-    setOnboardingBusy(true);
-    var imported = 0;
-    var errors = [];
-    window.__suppressPublicCardImportToast = true;
-    try {
-        for (var i = 0; i < ids.length; i++) {
-            var meta = byId[ids[i]];
-            if (!meta) {
-                errors.push(ids[i]);
-                continue;
-            }
-            try {
-                var importedChar = await importPublicCard(meta);
-                if (importedChar) imported += 1;
-                else errors.push(meta.name || ids[i]);
-            } catch (err) {
-                errors.push((meta.name || ids[i]) + ': ' + (err && err.message ? err.message : String(err)));
-            }
+    return backupAccessCoordinator.write(async function() {
+        var ids = ONBOARDING_FEATURED_CARD_IDS.filter(function(id) { return !!_onboardingSelectedCards[id]; });
+        if (!ids.length) {
+            setOnboardingStatus(t('onboarding_import_none') || '', '');
+            return { imported: 0, errors: [] };
         }
-    } finally {
-        window.__suppressPublicCardImportToast = false;
-        setOnboardingBusy(false);
-    }
-    if (errors.length) {
-        setOnboardingStatus((t('onboarding_import_fail') || '').replace('{msg}', errors.join('; ')), 'err');
-    } else {
-        setOnboardingStatus((t('onboarding_import_done') || '').replace('{n}', String(imported)), 'ok');
-    }
-    return { imported: imported, errors: errors };
+        var cards = getOnboardingFeaturedCards();
+        var byId = Object.create(null);
+        cards.forEach(function(card) { byId[card.id] = card; });
+        setOnboardingStatus(t('onboarding_importing') || '', 'loading');
+        setOnboardingBusy(true);
+        var imported = 0;
+        var errors = [];
+        window.__suppressPublicCardImportToast = true;
+        try {
+            for (var i = 0; i < ids.length; i++) {
+                var meta = byId[ids[i]];
+                if (!meta) {
+                    errors.push(ids[i]);
+                    continue;
+                }
+                try {
+                    var importedChar = await importPublicCard(meta);
+                    if (importedChar) imported += 1;
+                    else errors.push(meta.name || ids[i]);
+                } catch (err) {
+                    errors.push((meta.name || ids[i]) + ': ' + (err && err.message ? err.message : String(err)));
+                }
+            }
+        } finally {
+            window.__suppressPublicCardImportToast = false;
+            setOnboardingBusy(false);
+        }
+        if (errors.length) {
+            setOnboardingStatus((t('onboarding_import_fail') || '').replace('{msg}', errors.join('; ')), 'err');
+        } else {
+            setOnboardingStatus((t('onboarding_import_done') || '').replace('{n}', String(imported)), 'ok');
+        }
+        return { imported: imported, errors: errors };
+    });
 }
 
 async function advanceOnboarding(skipCurrent) {
-    if (_onboardingBusy) return;
-    if (!skipCurrent) {
-        if (_onboardingStep === 0) saveOnboardingApiStep();
-        else if (_onboardingStep === 1) saveOnboardingPersonaStep();
-        else if (_onboardingStep === 2) saveOnboardingPromptStep();
-        else if (_onboardingStep === 3) {
-            var result = await importOnboardingSelectedCards();
-            if (!result.errors.length) completeOnboarding();
+    return backupAccessCoordinator.write(async function() {
+        if (_onboardingBusy) return;
+        if (!skipCurrent) {
+            if (_onboardingStep === 0) saveOnboardingApiStep();
+            else if (_onboardingStep === 1) saveOnboardingPersonaStep();
+            else if (_onboardingStep === 2) saveOnboardingPromptStep();
+            else if (_onboardingStep === 3) {
+                var result = await importOnboardingSelectedCards();
+                if (!result.errors.length) completeOnboarding();
+                return;
+            }
+        }
+        if (_onboardingStep >= ONBOARDING_STEP_NAMES.length - 1) {
+            completeOnboarding();
             return;
         }
-    }
-    if (_onboardingStep >= ONBOARDING_STEP_NAMES.length - 1) {
-        completeOnboarding();
-        return;
-    }
-    showOnboardingStep(_onboardingStep + 1);
+        showOnboardingStep(_onboardingStep + 1);
+    });
 }
 
 function showOnboardingWizard(options) {
+    if (backupMutationBlocked()) return false;
     options = options || {};
     var dialog = dom.onboardingDialog || document.getElementById('onboardingDialog');
     if (!dialog) return;
@@ -46175,149 +46206,151 @@ function bindEvents() {
 
 // ==================== Initialize ====================
 async function init() {
-    cacheDom();
-    if (typeof wireModelSelectSync === 'function') wireModelSelectSync();
-    // 【Storage Fix】主动初始化 OPFS（最高优先）。任何存储错误都不应导致整个应用崩溃
-    if (StorageService && typeof StorageService.init === 'function') {
-        try { await StorageService.init(); } catch (e) { console.warn('[init] Storage init error (non-fatal)', e); }
-    }
-    try {
-        await initState();
-    } catch (e) {
-        console.error('[init] initState failed (will continue with empty state):', e);
-        // 尽量保证至少有基本状态
-        if (!state.conversations || Object.keys(state.conversations).length === 0) {
-            const def = (typeof defaultConversation === 'function') ? defaultConversation() : { id: 'c-' + Date.now(), messages: [] };
-            def.autoPlaceholder = true;
-            state.conversations = state.conversations || {};
-            state.conversations[def.id] = def;
-            state.activeConvId = def.id;
-            state.conversationOrder = [def.id];
+    return backupAccessCoordinator.write(async function() {
+        cacheDom();
+        if (typeof wireModelSelectSync === 'function') wireModelSelectSync();
+        // 【Storage Fix】主动初始化 OPFS（最高优先）。任何存储错误都不应导致整个应用崩溃
+        if (StorageService && typeof StorageService.init === 'function') {
+            try { await StorageService.init(); } catch (e) { console.warn('[init] Storage init error (non-fatal)', e); }
         }
-    }
-    bindEvents();
+        try {
+            await initState();
+        } catch (e) {
+            console.error('[init] initState failed (will continue with empty state):', e);
+            // 尽量保证至少有基本状态
+            if (!state.conversations || Object.keys(state.conversations).length === 0) {
+                const def = (typeof defaultConversation === 'function') ? defaultConversation() : { id: 'c-' + Date.now(), messages: [] };
+                def.autoPlaceholder = true;
+                state.conversations = state.conversations || {};
+                state.conversations[def.id] = def;
+                state.activeConvId = def.id;
+                state.conversationOrder = [def.id];
+            }
+        }
+        bindEvents();
 
-    // Apply initial language
-    document.documentElement.lang = state.settings.lang;
+        // Apply initial language
+        document.documentElement.lang = state.settings.lang;
 
-    // 修复：初始化时正确清理所有语言按钮的 active 状态，避免硬编码 active 导致显示错乱
-    document.querySelectorAll('.lang-btn').forEach(function(btn) {
-        var btnLang = btn.getAttribute('data-lang');
-        btn.setAttribute('aria-pressed', btnLang === state.settings.lang ? 'true' : 'false');
-        if (btnLang === state.settings.lang) {
-            btn.classList.add('active', 'text-zinc-900');
-            btn.classList.remove('text-zinc-400');
+        // 修复：初始化时正确清理所有语言按钮的 active 状态，避免硬编码 active 导致显示错乱
+        document.querySelectorAll('.lang-btn').forEach(function(btn) {
+            var btnLang = btn.getAttribute('data-lang');
+            btn.setAttribute('aria-pressed', btnLang === state.settings.lang ? 'true' : 'false');
+            if (btnLang === state.settings.lang) {
+                btn.classList.add('active', 'text-zinc-900');
+                btn.classList.remove('text-zinc-400');
+            } else {
+                btn.classList.remove('active', 'text-zinc-900');
+                btn.classList.add('text-zinc-400');
+            }
+        });
+
+        applyTranslations();
+        renderAll();
+        if (typeof showUncertainStorageBanner === 'function') showUncertainStorageBanner();
+        if (isAndroidShellDownload()) {
+            resumePendingNativeExport().catch(function(e) {
+                console.warn('[export] pending native export check failed:', e && e.message);
+            });
+        }
+
+        if (StorageService && StorageService._savesArmed && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
+            const compactPersistedData = function() {
+                if (!StorageService._savesArmed || (!StorageService._needsCompactionPersist && !StorageService._needsRecoveryPersist)) return;
+                persistState(true).then(function() {
+                    console.log('[Storage] Deferred snapshot persist completed');
+                }).catch(function(error) {
+                    console.warn('[Storage] Deferred snapshot persist failed:', error && error.message);
+                });
+            };
+            setTimeout(compactPersistedData, 1200);
+        }
+
+        // Background: shrink legacy oversized covers so old installs stop OOMing on APK.
+        if (typeof recompressOversizedCharacterCovers === 'function') {
+            recompressOversizedCharacterCovers().then(function(changed) {
+                if (!changed) return;
+                try {
+                    if (typeof renderMyCards === 'function') renderMyCards();
+                    if (typeof renderCharacterUI === 'function') renderCharacterUI();
+                    if (typeof renderConversationListOnly === 'function') renderConversationListOnly();
+                } catch (_) {}
+            }).catch(function(e) {
+                console.warn('[Cover] Startup recompress skipped:', e && e.message);
+            });
+        }
+
+        // Homepage is now the card library (per user spec)
+        if (typeof initLibraryAsHomepage === 'function') {
+            initLibraryAsHomepage();
+        }
+        if (typeof switchView === 'function') {
+            switchView('library');
+            // Optionally resume the last real conversation instead of the library.
+            var resumeConv = state.settings.startupView === 'last-chat' ? getActiveConv() : null;
+            if (resumeConv && !isPlaceholderConversation(resumeConv)) {
+                try {
+                    await loadConversation(resumeConv.id);
+                    switchView('chat');
+                } catch (e) {
+                    console.warn('[init] Could not resume last conversation:', e && e.message);
+                    switchView('library');
+                }
+            }
+        }
+
+        var useLocal = isWebLLMBackend();
+        if (!useLocal && (!state.settings.apiKey || !state.settings.apiEndpoint)) {
+            dom.messageInput.placeholder = t('input_placeholder_no_api');
+            dom.messageInput.disabled = true;
+            dom.sendBtn.disabled = true;
         } else {
-            btn.classList.remove('active', 'text-zinc-900');
-            btn.classList.add('text-zinc-400');
+            dom.messageInput.disabled = false;
+            dom.sendBtn.disabled = false;
+        }
+        if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
+
+        // Migrate empty active conversation with character's first_mes
+        var conv = getActiveConv();
+        if (conv && conv.character && conv.messages.length === 0) {
+            var greetingMessage = createGreetingMessage(conv.character, false);
+            if (greetingMessage) {
+                conv.messages.push(greetingMessage);
+                persistState();
+                renderAll();
+            }
+        }
+
+        // 显示公告引导（除非用户已永久关闭）；同意后再进入新手引导
+        if (shouldShowAnnouncement()) {
+            setTimeout(function() {
+                // 只有在没有任何其他弹窗打开时才显示，避免冲突
+                var hasOtherModalOpen =
+                    (dom.settingsModal && !dom.settingsModal.classList.contains('hidden')) ||
+                    (dom.importModal && !dom.importModal.classList.contains('hidden')) ||
+                    (dom.charEditorModal && !dom.charEditorModal.classList.contains('hidden')) ||
+                    (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) ||
+                    (dom.worldBookModal && !dom.worldBookModal.classList.contains('hidden')) ||
+                    (typeof isOnboardingOpen === 'function' && isOnboardingOpen());
+                if (!hasOtherModalOpen) {
+                    showAnnouncementModal();
+                }
+            }, 680);
+        } else if (typeof shouldShowOnboarding === 'function' && shouldShowOnboarding()) {
+            setTimeout(function() {
+                var hasOtherModalOpen =
+                    (dom.settingsModal && !dom.settingsModal.classList.contains('hidden')) ||
+                    (dom.importModal && !dom.importModal.classList.contains('hidden')) ||
+                    (dom.charEditorModal && !dom.charEditorModal.classList.contains('hidden')) ||
+                    (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) ||
+                    (dom.worldBookModal && !dom.worldBookModal.classList.contains('hidden')) ||
+                    (dom.announceModal && !dom.announceModal.classList.contains('hidden'));
+                if (!hasOtherModalOpen && typeof showOnboardingWizard === 'function') {
+                    showOnboardingWizard();
+                }
+            }, 680);
         }
     });
-
-    applyTranslations();
-    renderAll();
-    if (typeof showUncertainStorageBanner === 'function') showUncertainStorageBanner();
-    if (isAndroidShellDownload()) {
-        resumePendingNativeExport().catch(function(e) {
-            console.warn('[export] pending native export check failed:', e && e.message);
-        });
-    }
-
-    if (StorageService && StorageService._savesArmed && (StorageService._needsCompactionPersist || StorageService._needsRecoveryPersist)) {
-        const compactPersistedData = function() {
-            if (!StorageService._savesArmed || (!StorageService._needsCompactionPersist && !StorageService._needsRecoveryPersist)) return;
-            persistState(true).then(function() {
-                console.log('[Storage] Deferred snapshot persist completed');
-            }).catch(function(error) {
-                console.warn('[Storage] Deferred snapshot persist failed:', error && error.message);
-            });
-        };
-        setTimeout(compactPersistedData, 1200);
-    }
-
-    // Background: shrink legacy oversized covers so old installs stop OOMing on APK.
-    if (typeof recompressOversizedCharacterCovers === 'function') {
-        recompressOversizedCharacterCovers().then(function(changed) {
-            if (!changed) return;
-            try {
-                if (typeof renderMyCards === 'function') renderMyCards();
-                if (typeof renderCharacterUI === 'function') renderCharacterUI();
-                if (typeof renderConversationListOnly === 'function') renderConversationListOnly();
-            } catch (_) {}
-        }).catch(function(e) {
-            console.warn('[Cover] Startup recompress skipped:', e && e.message);
-        });
-    }
-
-    // Homepage is now the card library (per user spec)
-    if (typeof initLibraryAsHomepage === 'function') {
-        initLibraryAsHomepage();
-    }
-    if (typeof switchView === 'function') {
-        switchView('library');
-        // Optionally resume the last real conversation instead of the library.
-        var resumeConv = state.settings.startupView === 'last-chat' ? getActiveConv() : null;
-        if (resumeConv && !isPlaceholderConversation(resumeConv)) {
-            try {
-                await loadConversation(resumeConv.id);
-                switchView('chat');
-            } catch (e) {
-                console.warn('[init] Could not resume last conversation:', e && e.message);
-                switchView('library');
-            }
-        }
-    }
-
-    var useLocal = isWebLLMBackend();
-    if (!useLocal && (!state.settings.apiKey || !state.settings.apiEndpoint)) {
-        dom.messageInput.placeholder = t('input_placeholder_no_api');
-        dom.messageInput.disabled = true;
-        dom.sendBtn.disabled = true;
-    } else {
-        dom.messageInput.disabled = false;
-        dom.sendBtn.disabled = false;
-    }
-    if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
-
-    // Migrate empty active conversation with character's first_mes
-    var conv = getActiveConv();
-    if (conv && conv.character && conv.messages.length === 0) {
-        var greetingMessage = createGreetingMessage(conv.character, false);
-        if (greetingMessage) {
-            conv.messages.push(greetingMessage);
-            persistState();
-            renderAll();
-        }
-    }
-
-    // 显示公告引导（除非用户已永久关闭）；同意后再进入新手引导
-    if (shouldShowAnnouncement()) {
-        setTimeout(function() {
-            // 只有在没有任何其他弹窗打开时才显示，避免冲突
-            var hasOtherModalOpen = 
-                (dom.settingsModal && !dom.settingsModal.classList.contains('hidden')) ||
-                (dom.importModal && !dom.importModal.classList.contains('hidden')) ||
-                (dom.charEditorModal && !dom.charEditorModal.classList.contains('hidden')) ||
-                (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) ||
-                (dom.worldBookModal && !dom.worldBookModal.classList.contains('hidden')) ||
-                (typeof isOnboardingOpen === 'function' && isOnboardingOpen());
-            if (!hasOtherModalOpen) {
-                showAnnouncementModal();
-            }
-        }, 680);
-    } else if (typeof shouldShowOnboarding === 'function' && shouldShowOnboarding()) {
-        setTimeout(function() {
-            var hasOtherModalOpen =
-                (dom.settingsModal && !dom.settingsModal.classList.contains('hidden')) ||
-                (dom.importModal && !dom.importModal.classList.contains('hidden')) ||
-                (dom.charEditorModal && !dom.charEditorModal.classList.contains('hidden')) ||
-                (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) ||
-                (dom.worldBookModal && !dom.worldBookModal.classList.contains('hidden')) ||
-                (dom.announceModal && !dom.announceModal.classList.contains('hidden'));
-            if (!hasOtherModalOpen && typeof showOnboardingWizard === 'function') {
-                showOnboardingWizard();
-            }
-        }, 680);
-    }
 }
 
 // 【Storage Fix】调试辅助（可在控制台调用）

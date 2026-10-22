@@ -8,7 +8,7 @@ const access = createBackupReadCoordinator();
 const notices = [];
 const context = vm.createContext({ backupAccessCoordinator: access, backupDeferredRenders: new Map(),
     showGlassAlert: value => notices.push(value), t: value => value });
-for (const name of ['backupMutationBlocked', 'backupWriteEvent', 'deferBackupRender']) {
+for (const name of ['backupMutationBlocked', 'backupWriteEvent', 'backupWriteCallback', 'deferBackupRender']) {
     const start = html.indexOf('function ' + name + '(');
     vm.runInContext(html.slice(start, html.indexOf('\nfunction ', start + 1)), context);
 }
@@ -36,3 +36,12 @@ lease.release();
 assert.deepEqual(rendered, ['latest filter']);
 assert.equal(context.backupDeferredRenders.size, 0);
 console.log('backup UI coordination: async event lifetime, receiver and coalesced renders passed');
+
+const callbackLease = await access.acquireRead();
+let callbackValue;
+const queuedCallback = context.backupWriteCallback(function(value) { callbackValue = this.value + value; return callbackValue; });
+const callbackResult = queuedCallback.call(receiver, 4);
+assert.equal(callbackValue, undefined, 'async completion does not write during export');
+callbackLease.release();
+assert.equal(await callbackResult, 6);
+assert.equal(callbackValue, 6);

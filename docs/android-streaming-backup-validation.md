@@ -206,3 +206,9 @@ Node v26.8.1 单次诊断：
 - `user-persona-presets` 使用真实协调器验证输入草稿保留、切换／新增不写入，释放后正常应用。`backup-write-coordination-browser` 验证真实设置表单读取期间不关闭、不改存档，释放后保存输入。
 - `settings-interaction-browser`、`full-backup-restore-browser` 完整通过，覆盖放弃设置保存等待、清空确认词及恢复后的旧表单保护。核心 75 项、build:check、CRLF 检查通过。
 - 一个旧静态断言要求打开设置的首句必须设置版本戳，现调整为先检查读取状态后设置版本戳；旧表单覆盖防护断言仍保留。无新增设备证据。
+
+## 20. 启动与本地模型回调（2026-10-23）
+
+- 新增 `backup-model-initialization`：使用真实页面函数与模拟引擎，读取期间失败／取消不改设置，释放后回退；取消后迟到失败不弹窗。
+- `backup-ui-coordination` 验证排队回调保留 this、参数及返回值。`onboarding-wizard-browser` 与 `backup-write-coordination-browser` 完整通过。
+- 核心 76 项、build:check、CRLF 检查通过；模型测试未下载模型，不能视作 WebGPU 或 Android 设备验证。
