@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -20,6 +21,7 @@ let pending = [];
 let saved = 0;
 let nextId = 0;
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     Math, Date, JSON, Set, Map, AbortController, setTimeout, clearTimeout,
     OpenTavernPromptPhase2,
     state: { settings: { contextLength: 50, summaryEnabled: true, lang: 'en' } },
@@ -40,7 +42,7 @@ const context = {
 };
 vm.createContext(context);
 for (const name of [
-    'getSummaryCandidateMessages', 'getSummaryMessageRevision',
+    'backupMutationBlocked', 'getSummaryCandidateMessages', 'getSummaryMessageRevision',
     'getSummaryMessageImages',
     'captureSummarySources', 'getValidSummaryCoverage',
     'getSummaryHistoryMessages', 'getContextBubbleMessages',
@@ -165,5 +167,49 @@ context.performSummarization(activeConv.messages, 0, 1, err => { latestError = e
 assert.ok(latestError, 'the latest unanswered user message stays in the prompt');
 assert.equal(pending.length, 0);
 assert.ok(saved >= 1);
+
+// Backup waits for result application and callbacks, including cancellation.
+const access = context.backupAccessCoordinator;
+let lease = await access.acquireRead(); lease.release();
+activeConv = { id: 'backup-summary', messages: [message('backup-u', 'user', 'question'), message('backup-a', 'assistant', 'answer')], summaries: [] };
+let finished = false;
+context.performSummarization(activeConv.messages, 0, 1, () => { finished = true; });
+let reading = access.acquireRead();
+assert.equal(access.getState().phase, 'waiting');
+pending.shift().callback(null, 'SUMMARY_BEFORE_READ', { finishReason: 'stop' });
+lease = await reading;
+assert.equal(finished, true);
+assert.equal(activeConv.summaries[0].text, 'SUMMARY_BEFORE_READ');
+let blocked;
+context.performSummarization(activeConv.messages, 0, 1, error => { blocked = error; });
+assert.match(blocked.message, /backup_read_busy/);
+assert.equal(pending.length, 0);
+lease.release();
+
+activeConv = { id: 'backup-cancel', messages: [message('cancel-u', 'user', 'question'), message('cancel-a', 'assistant', 'answer')], summaries: [] };
+context.performSummarization(activeConv.messages, 0, 1, () => {});
+reading = access.acquireRead();
+context.cancelSummarization(activeConv.id);
+lease = await reading;
+pending.shift().callback(null, 'LATE_RESULT');
+assert.equal(activeConv.summaries.length, 0, 'cancelled late callback cannot write during the read');
+lease.release();
+
+activeConv = { id: 'backup-callback-error', messages: [message('throw-u', 'user', 'question'), message('throw-a', 'assistant', 'answer')], summaries: [] };
+context.performSummarization(activeConv.messages, 0, 1, () => { throw Error('UI callback failed'); });
+reading = access.acquireRead();
+assert.throws(() => pending.shift().callback(null, 'SAVED_BEFORE_UI_ERROR'), /UI callback failed/);
+lease = await reading; lease.release();
+
+activeConv = { id: 'backup-auto', messages: autoMessages.map(m => ({ ...m })), summaries: [] };
+lease = await access.acquireRead();
+const delayedAuto = context.autoSummarize();
+assert.equal(pending.length, 0, 'automatic summary must wait before planning its source');
+lease.release();
+await delayedAuto;
+assert.equal(pending.length, 1);
+pending.shift().callback(null, 'DELAYED_AUTO');
+lease = await access.acquireRead(); lease.release();
+assert.equal(access.getState().activeWrites, 0);
 
 console.log('summary-coverage-m1.test.mjs: ok');

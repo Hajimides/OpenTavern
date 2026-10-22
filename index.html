@@ -26926,75 +26926,78 @@ async function fetchBlobAsDataUrl(url) {
 }
 
 async function generateComfyImageForCurrentChat() {
-    if (comfyIsGenerating || state.isGenerating) return;
-    ensureComfySettings();
-    if (!state.settings.comfyEnabled) {
-        alert(t('comfy_error_disabled'));
-        return;
-    }
-    var conv = getActiveConv();
-    if (!conv) return;
+    if (backupMutationBlocked()) return;
+    return backupAccessCoordinator.write(async function() {
+        if (comfyIsGenerating || state.isGenerating) return;
+        ensureComfySettings();
+        if (!state.settings.comfyEnabled) {
+            alert(t('comfy_error_disabled'));
+            return;
+        }
+        var conv = getActiveConv();
+        if (!conv) return;
 
-    var server = normalizeComfyServer(state.settings.comfyServer);
-    var promptText = buildComfyPromptText(conv);
-    var workflow = cloneComfyWorkflow();
-    applyComfyPromptToWorkflow(workflow, promptText);
+        var server = normalizeComfyServer(state.settings.comfyServer);
+        var promptText = buildComfyPromptText(conv);
+        var workflow = cloneComfyWorkflow();
+        applyComfyPromptToWorkflow(workflow, promptText);
 
-    comfyIsGenerating = true;
-    updateInputState();
-    if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.classList.add('animate-pulse');
-
-    try {
-        var clientId = makeComfyClientId();
-        var submitRes = await fetch(server + '/prompt', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: workflow, client_id: clientId })
-        });
-        if (!submitRes.ok) throw new Error('HTTP ' + submitRes.status + ': ' + (await submitRes.text()).slice(0, 200));
-        var submitJson = await submitRes.json();
-        var promptId = submitJson.prompt_id;
-        if (!promptId) throw new Error(t('comfy_error_prompt_id'));
-
-        await waitForComfyPrompt(server, clientId, promptId, 180000);
-        var histRes = await fetch(server + '/history/' + encodeURIComponent(promptId));
-        if (!histRes.ok) throw new Error('HTTP ' + histRes.status);
-        var history = await histRes.json();
-        var image = findComfyOutputImage(history, promptId);
-        if (!image) throw new Error(t('comfy_error_no_image'));
-
-        var viewUrl = server + '/view?filename=' + encodeURIComponent(image.filename || '') +
-            '&subfolder=' + encodeURIComponent(image.subfolder || '') +
-            '&type=' + encodeURIComponent(image.type || 'output');
-        var dataUrl = await fetchBlobAsDataUrl(viewUrl);
-        var msg = {
-            role: 'assistant',
-            content: '',
-            attachments: [{
-                type: 'image',
-                source: 'comfyui',
-                mime: dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/png',
-                dataUrl: dataUrl,
-                prompt: promptText,
-                comfyPromptId: promptId,
-                filename: image.filename || '',
-                createdAt: Date.now()
-            }]
-        };
-        conv.messages.push(msg);
-        conv.updated = Date.now();
-        conv._lastRenderedVisibleCount = 0;
-        persistState();
-        emitTavernEvent(frontendEventNames.MESSAGE_RECEIVED, { chatId: conv.id, messageId: msg.id || null, message: cloneJsonData(msg) });
-        renderMessagesOnly();
-        renderConversationListOnly();
-    } catch (e) {
-        alert(t('comfy_error_prefix') + formatComfyError(e));
-    } finally {
-        comfyIsGenerating = false;
-        if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.classList.remove('animate-pulse');
+        comfyIsGenerating = true;
         updateInputState();
-    }
+        if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.classList.add('animate-pulse');
+
+        try {
+            var clientId = makeComfyClientId();
+            var submitRes = await fetch(server + '/prompt', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt: workflow, client_id: clientId })
+            });
+            if (!submitRes.ok) throw new Error('HTTP ' + submitRes.status + ': ' + (await submitRes.text()).slice(0, 200));
+            var submitJson = await submitRes.json();
+            var promptId = submitJson.prompt_id;
+            if (!promptId) throw new Error(t('comfy_error_prompt_id'));
+
+            await waitForComfyPrompt(server, clientId, promptId, 180000);
+            var histRes = await fetch(server + '/history/' + encodeURIComponent(promptId));
+            if (!histRes.ok) throw new Error('HTTP ' + histRes.status);
+            var history = await histRes.json();
+            var image = findComfyOutputImage(history, promptId);
+            if (!image) throw new Error(t('comfy_error_no_image'));
+
+            var viewUrl = server + '/view?filename=' + encodeURIComponent(image.filename || '') +
+                '&subfolder=' + encodeURIComponent(image.subfolder || '') +
+                '&type=' + encodeURIComponent(image.type || 'output');
+            var dataUrl = await fetchBlobAsDataUrl(viewUrl);
+            var msg = {
+                role: 'assistant',
+                content: '',
+                attachments: [{
+                    type: 'image',
+                    source: 'comfyui',
+                    mime: dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/png',
+                    dataUrl: dataUrl,
+                    prompt: promptText,
+                    comfyPromptId: promptId,
+                    filename: image.filename || '',
+                    createdAt: Date.now()
+                }]
+            };
+            conv.messages.push(msg);
+            conv.updated = Date.now();
+            conv._lastRenderedVisibleCount = 0;
+            persistState();
+            emitTavernEvent(frontendEventNames.MESSAGE_RECEIVED, { chatId: conv.id, messageId: msg.id || null, message: cloneJsonData(msg) });
+            renderMessagesOnly();
+            renderConversationListOnly();
+        } catch (e) {
+            alert(t('comfy_error_prefix') + formatComfyError(e));
+        } finally {
+            comfyIsGenerating = false;
+            if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.classList.remove('animate-pulse');
+            updateInputState();
+        }
+    });
 }
 
 async function importComfyWorkflowFile(file) {
@@ -28841,6 +28844,7 @@ function getSummaryHistoryMessages(conv) {
 }
 
 function confirmSummary(id) {
+    if (backupMutationBlocked()) return false;
     var conv = getActiveConv();
     if (!conv) return false;
     var summary = (conv.summaries || []).find(function(item) { return item.id === id; });
@@ -28872,6 +28876,10 @@ function cancelSummarization(convId) {
 function performSummarization(subset, startIdx, endIdx, onDone) {
     var conv = getActiveConv();
     var callback = typeof onDone === 'function' ? onDone : function() {};
+    if (backupAccessCoordinator.getState().phase === 'reading') {
+        callback(new Error(t('backup_read_busy')));
+        return;
+    }
     if (!conv || !subset || subset.length < 2) {
         callback(new Error('Invalid subset'));
         return;
@@ -28934,56 +28942,64 @@ function performSummarization(subset, startIdx, endIdx, onDone) {
     if (alreadyCovered) { callback(null); return; }
     var controller = new AbortController();
     var task = { key: key, callbacks: [callback], controller: controller, done: false };
+    var releaseBackupWrite;
+    backupAccessCoordinator.write(function() {
+        return new Promise(function(resolve) { releaseBackupWrite = resolve; });
+    });
     state._summaryTasks.set(conv.id, task);
     var timeout = setTimeout(function() { controller.abort(); }, 90000);
     function finish(err, summaryText, meta) {
         if (task.done) return;
-        task.done = true;
-        clearTimeout(timeout);
-        if (state._summaryTasks.get(conv.id) === task) state._summaryTasks.delete(conv.id);
-        if (!err && controller.signal.aborted) err = new Error('Summary cancelled or timed out');
-        var current = new Map();
-        getSummaryCandidateMessages(conv).forEach(function(m) { current.set(m.id, m); });
-        if (!err && state.conversations && state.conversations[conv.id] !== conv) {
-            err = new Error('Conversation was removed or reloaded');
+        try {
+            task.done = true;
+            clearTimeout(timeout);
+            if (state._summaryTasks.get(conv.id) === task) state._summaryTasks.delete(conv.id);
+            if (!err && controller.signal.aborted) err = new Error('Summary cancelled or timed out');
+            var current = new Map();
+            getSummaryCandidateMessages(conv).forEach(function(m) { current.set(m.id, m); });
+            if (!err && state.conversations && state.conversations[conv.id] !== conv) {
+                err = new Error('Conversation was removed or reloaded');
+            }
+            if (!err && sources.some(function(source) {
+                var m = current.get(source.id);
+                return !m || getSummaryMessageRevision(m) !== source.revision;
+            })) err = new Error('Summary sources changed during request');
+            if (!err && (!summaryText || !String(summaryText).trim())) err = new Error('Empty summary');
+            if (!err && !getValidSummaryCoverage({ messages: conv.messages, summaries: [{
+                text: summaryText, summaryVersion: 2, status: 'valid', sourceMessages: sources
+            }] }).summaries.length) err = new Error('Summary source order changed during request');
+            var finishReason = meta && meta.finishReason != null ? String(meta.finishReason).trim().toLowerCase() : '';
+            if (!err && (finishReason === 'length' || finishReason === 'max_tokens')) {
+                err = new Error('Summary was truncated');
+            }
+            if (!err && ['content_filter', 'tool_calls', 'function_call', 'error', 'failed',
+                'cancelled', 'abort', 'safety', 'blocked', 'refusal'].indexOf(finishReason) !== -1) {
+                err = new Error('Summary did not finish as text');
+            }
+            if (!err) {
+                if (!Array.isArray(conv.summaries)) conv.summaries = [];
+                conv.summaries.forEach(function(old) {
+                    if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
+                        old.sourceMessages.some(function(source) {
+                            return sources.some(function(next) { return next.id === source.id; });
+                        })) old.status = 'superseded';
+                });
+                conv.summaries.push({
+                    id: makeId(), text: String(summaryText).trim(), summaryVersion: 2,
+                    status: 'valid', sourceMessages: sources,
+                    generatedWith: requestConfig,
+                    created: Date.now()
+                });
+                conv.updated = Date.now();
+                conv._lastRenderedVisibleCount = 0;
+                conv._wiCache = null;
+                if (conv._wiTimedEffects) conv._wiTimedEffects = {};
+                persistState();
+            }
+            task.callbacks.forEach(function(done) { done(err || null); });
+        } finally {
+            releaseBackupWrite();
         }
-        if (!err && sources.some(function(source) {
-            var m = current.get(source.id);
-            return !m || getSummaryMessageRevision(m) !== source.revision;
-        })) err = new Error('Summary sources changed during request');
-        if (!err && (!summaryText || !String(summaryText).trim())) err = new Error('Empty summary');
-        if (!err && !getValidSummaryCoverage({ messages: conv.messages, summaries: [{
-            text: summaryText, summaryVersion: 2, status: 'valid', sourceMessages: sources
-        }] }).summaries.length) err = new Error('Summary source order changed during request');
-        var finishReason = meta && meta.finishReason != null ? String(meta.finishReason).trim().toLowerCase() : '';
-        if (!err && (finishReason === 'length' || finishReason === 'max_tokens')) {
-            err = new Error('Summary was truncated');
-        }
-        if (!err && ['content_filter', 'tool_calls', 'function_call', 'error', 'failed',
-            'cancelled', 'abort', 'safety', 'blocked', 'refusal'].indexOf(finishReason) !== -1) {
-            err = new Error('Summary did not finish as text');
-        }
-        if (!err) {
-            if (!Array.isArray(conv.summaries)) conv.summaries = [];
-            conv.summaries.forEach(function(old) {
-                if (old.status === 'valid' && Array.isArray(old.sourceMessages) &&
-                    old.sourceMessages.some(function(source) {
-                        return sources.some(function(next) { return next.id === source.id; });
-                    })) old.status = 'superseded';
-            });
-            conv.summaries.push({
-                id: makeId(), text: String(summaryText).trim(), summaryVersion: 2,
-                status: 'valid', sourceMessages: sources,
-                generatedWith: requestConfig,
-                created: Date.now()
-            });
-            conv.updated = Date.now();
-            conv._lastRenderedVisibleCount = 0;
-            conv._wiCache = null;
-            if (conv._wiTimedEffects) conv._wiTimedEffects = {};
-            persistState();
-        }
-        task.callbacks.forEach(function(done) { done(err || null); });
     }
     controller.signal.addEventListener('abort', function() {
         finish(new Error('Summary cancelled or timed out'));
@@ -28993,6 +29009,7 @@ function performSummarization(subset, startIdx, endIdx, onDone) {
 }
 
 function triggerSummarization(turns) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var regularMsgs = getSummaryCandidateMessages(conv);
@@ -29032,46 +29049,48 @@ function isUnderContextPressure(messageCount) {
 
 // Summarize the newest uncompressed text run; an image remains a boundary.
 function autoSummarize() {
-    if (!state.settings.summaryEnabled) return;
-    var conv = getActiveConv();
-    if (!conv) return;
-    var candidateSet = new Set(getSummaryCandidateMessages(conv));
-    var coveredIds = getValidSummaryCoverage(conv).coveredIds;
-    var awaitingConfirmation = new Set();
-    (conv.summaries || []).forEach(function(summary) {
-        if (summary.status !== 'unverified' || summary.summaryVersion !== 2 ||
-            !Array.isArray(summary.sourceMessages)) return;
-        summary.sourceMessages.forEach(function(source) {
-            var message = conv.messages.find(function(m) { return m && m.id === source.id; });
-            if (message && getSummaryMessageRevision(message) === source.revision) awaitingConfirmation.add(source.id);
+    return backupAccessCoordinator.write(function() {
+        if (!state.settings.summaryEnabled) return;
+        var conv = getActiveConv();
+        if (!conv) return;
+        var candidateSet = new Set(getSummaryCandidateMessages(conv));
+        var coveredIds = getValidSummaryCoverage(conv).coveredIds;
+        var awaitingConfirmation = new Set();
+        (conv.summaries || []).forEach(function(summary) {
+            if (summary.status !== 'unverified' || summary.summaryVersion !== 2 ||
+                !Array.isArray(summary.sourceMessages)) return;
+            summary.sourceMessages.forEach(function(source) {
+                var message = conv.messages.find(function(m) { return m && m.id === source.id; });
+                if (message && getSummaryMessageRevision(message) === source.revision) awaitingConfirmation.add(source.id);
+            });
         });
-    });
-    var threshold = state.settings.summaryThreshold || 12;
-    var targetKeep = Math.max(4, Math.floor(threshold * 0.38));
-    var run = [];
-    var selected = null;
-    function closeRun() {
-        if (!selected && run.length >= threshold) selected = run.slice();
-        run = [];
-    }
-    conv.messages.forEach(function(message) {
-        if (getSummaryMessageImages(message).length ||
-            (message && (coveredIds.has(message.id) || awaitingConfirmation.has(message.id)))) {
-            closeRun();
-        } else if (candidateSet.has(message)) {
-            run.push(message);
+        var threshold = state.settings.summaryThreshold || 12;
+        var targetKeep = Math.max(4, Math.floor(threshold * 0.38));
+        var run = [];
+        var selected = null;
+        function closeRun() {
+            if (!selected && run.length >= threshold) selected = run.slice();
+            run = [];
         }
-    });
-    closeRun();
-    if (!selected) return;
-    var toSummarize = selected.slice(0, Math.max(0, selected.length - targetKeep));
-    if (toSummarize.length < 5) return;
-    performSummarization(toSummarize, 0, toSummarize.length - 1, function(err) {
-        if (err) {
-            if (!/already running/.test(String(err.message || err))) console.warn('[autoSummarize]', err);
-            return;
-        }
-        renderTokenBar();
+        conv.messages.forEach(function(message) {
+            if (getSummaryMessageImages(message).length ||
+                (message && (coveredIds.has(message.id) || awaitingConfirmation.has(message.id)))) {
+                closeRun();
+            } else if (candidateSet.has(message)) {
+                run.push(message);
+            }
+        });
+        closeRun();
+        if (!selected) return;
+        var toSummarize = selected.slice(0, Math.max(0, selected.length - targetKeep));
+        if (toSummarize.length < 5) return;
+        performSummarization(toSummarize, 0, toSummarize.length - 1, function(err) {
+            if (err) {
+                if (!/already running/.test(String(err.message || err))) console.warn('[autoSummarize]', err);
+                return;
+            }
+            renderTokenBar();
+        });
     });
 }
 
@@ -29297,14 +29316,16 @@ function editSummary(id) {
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
 
     function save() {
-        s.text = textarea.value.trim();
-        conv.updated = Date.now();
-        persistState();
-        if (typeof updateStorageInfo === 'function') updateStorageInfo();
-        renderSummaryHistory();
-        if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) {
-            renderSummaryManagerList();
-        }
+        return backupAccessCoordinator.write(function() {
+            s.text = textarea.value.trim();
+            conv.updated = Date.now();
+            persistState();
+            if (typeof updateStorageInfo === 'function') updateStorageInfo();
+            renderSummaryHistory();
+            if (dom.summaryManagerModal && !dom.summaryManagerModal.classList.contains('hidden')) {
+                renderSummaryManagerList();
+            }
+        });
     }
     textarea.addEventListener('blur', save);
     textarea.addEventListener('keydown', function(e) {
@@ -29315,6 +29336,7 @@ function editSummary(id) {
 
 async function deleteSummary(id) {
     if (!await showGlassConfirm(t('summary_delete_confirm'), { title: '\u5220\u9664\u6458\u8981', danger: true, okText: '\u5220\u9664' })) return;
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     conv.summaries = conv.summaries.filter(function(s) { return s.id !== id; });
@@ -29361,6 +29383,7 @@ function previewCustomRange() {
 }
 
 function doGenerateSummary() {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv || !dom.summaryGenerateBtn) return;
 
