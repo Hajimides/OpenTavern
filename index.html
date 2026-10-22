@@ -11254,65 +11254,69 @@ function normalizeCharacterCoverImage(source) {
 }
 
 async function importCustomBackgroundFile(file) {
-    if (!isValidImageImportFile(file)) {
-        alert(t('background_import_invalid'));
-        return;
-    }
-    if (file.size > IMAGE_IMPORT_MAX_FILE_BYTES) {
-        alert(t('background_import_too_large'));
-        return;
-    }
+    return backupAccessCoordinator.write(async function() {
+        if (!isValidImageImportFile(file)) {
+            alert(t('background_import_invalid'));
+            return;
+        }
+        if (file.size > IMAGE_IMPORT_MAX_FILE_BYTES) {
+            alert(t('background_import_too_large'));
+            return;
+        }
 
-    var button = document.getElementById('backgroundImportBtn');
-    if (button) button.disabled = true;
-    try {
-        var dataUrl = await normalizeBackgroundImageFile(file);
-        state.settings.customBackgroundImage = dataUrl;
-        applyCustomBackgroundImage(dataUrl);
-        await persistState(true);
-        showBackgroundImportNotice(t('background_import_success'));
-        try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
-    } catch (error) {
-        console.error('[Background] Import failed:', error);
-        alert(t('background_import_failed') + ': ' + (error.message || error));
-    } finally {
-        if (button) button.disabled = false;
-    }
+        var button = document.getElementById('backgroundImportBtn');
+        if (button) button.disabled = true;
+        try {
+            var dataUrl = await normalizeBackgroundImageFile(file);
+            state.settings.customBackgroundImage = dataUrl;
+            applyCustomBackgroundImage(dataUrl);
+            await persistState(true);
+            showBackgroundImportNotice(t('background_import_success'));
+            try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
+        } catch (error) {
+            console.error('[Background] Import failed:', error);
+            alert(t('background_import_failed') + ': ' + (error.message || error));
+        } finally {
+            if (button) button.disabled = false;
+        }
+    });
 }
 
 async function clearCustomBackgroundImage(options) {
-    options = options || {};
-    var current = (state.settings && state.settings.customBackgroundImage) || '';
-    var hasImage = typeof current === 'string' && current.indexOf('data:image/') === 0;
-    if (!hasImage) {
-        if (!options.silent) showBackgroundImportNotice(t('background_clear_none'));
-        return false;
-    }
-    if (!options.skipConfirm) {
-        var ok = await showGlassConfirm(t('background_clear_confirm'), {
-            title: t('background_clear_confirm_title'),
-            danger: true,
-            okText: t('background_clear_btn')
-        });
-        if (!ok) return false;
-    }
+    return backupAccessCoordinator.write(async function() {
+        options = options || {};
+        var current = (state.settings && state.settings.customBackgroundImage) || '';
+        var hasImage = typeof current === 'string' && current.indexOf('data:image/') === 0;
+        if (!hasImage) {
+            if (!options.silent) showBackgroundImportNotice(t('background_clear_none'));
+            return false;
+        }
+        if (!options.skipConfirm) {
+            var ok = await showGlassConfirm(t('background_clear_confirm'), {
+                title: t('background_clear_confirm_title'),
+                danger: true,
+                okText: t('background_clear_btn')
+            });
+            if (!ok) return false;
+        }
 
-    var button = document.getElementById('clearCustomBackgroundBtn');
-    if (button) button.disabled = true;
-    try {
-        state.settings.customBackgroundImage = '';
-        applyCustomBackgroundImage('');
-        await persistState(true);
-        if (!options.silent) showBackgroundImportNotice(t('background_clear_success'));
-        try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
-        return true;
-    } catch (error) {
-        console.error('[Background] Clear failed:', error);
-        if (!options.silent) alert(t('background_import_failed') + ': ' + (error.message || error));
-        return false;
-    } finally {
-        if (button) button.disabled = false;
-    }
+        var button = document.getElementById('clearCustomBackgroundBtn');
+        if (button) button.disabled = true;
+        try {
+            state.settings.customBackgroundImage = '';
+            applyCustomBackgroundImage('');
+            await persistState(true);
+            if (!options.silent) showBackgroundImportNotice(t('background_clear_success'));
+            try { if (typeof updateStorageInfo === 'function') updateStorageInfo(); } catch (_) {}
+            return true;
+        } catch (error) {
+            console.error('[Background] Clear failed:', error);
+            if (!options.silent) alert(t('background_import_failed') + ': ' + (error.message || error));
+            return false;
+        } finally {
+            if (button) button.disabled = false;
+        }
+    });
 }
 // ==================== Storage Engine ====================
 // IndexedDB is canonical. OPFS is a throttled mirror for small snapshots, and
@@ -16304,52 +16308,54 @@ function dedupeCharacterPreviewImagesInSnapshot(data) {
  * Runs after first paint; failures are non-fatal.
  */
 async function recompressOversizedCharacterCovers() {
-    if (!state.characters) state.characters = {};
-    let changed = false;
+    return backupAccessCoordinator.write(async function() {
+        if (!state.characters) state.characters = {};
+        let changed = false;
 
-    async function maybeRecompressChar(ch, label) {
-        if (!ch) return;
-        const raw = ch.previewImage || ch.avatar || '';
-        if (typeof raw !== 'string' || raw.indexOf('data:image/') !== 0) return;
-        if (raw.length <= CHARACTER_COVER_RECOMPRESS_THRESHOLD) return;
-        try {
-            const compact = await normalizeCharacterCoverImage(raw);
-            if (compact && compact.length < raw.length) {
-                ch.previewImage = compact;
-                syncCharacterPreviewImage(ch, compact);
-                changed = true;
-                console.info('[Cover] Recompressed', label || ch.name || 'character', raw.length, '→', compact.length);
+        async function maybeRecompressChar(ch, label) {
+            if (!ch) return;
+            const raw = ch.previewImage || ch.avatar || '';
+            if (typeof raw !== 'string' || raw.indexOf('data:image/') !== 0) return;
+            if (raw.length <= CHARACTER_COVER_RECOMPRESS_THRESHOLD) return;
+            try {
+                const compact = await normalizeCharacterCoverImage(raw);
+                if (compact && compact.length < raw.length) {
+                    ch.previewImage = compact;
+                    syncCharacterPreviewImage(ch, compact);
+                    changed = true;
+                    console.info('[Cover] Recompressed', label || ch.name || 'character', raw.length, '→', compact.length);
+                }
+            } catch (e) {
+                console.warn('[Cover] Recompress failed for', label || ch.name, e && e.message);
             }
-        } catch (e) {
-            console.warn('[Cover] Recompress failed for', label || ch.name, e && e.message);
         }
-    }
 
-    const keys = Object.keys(state.characters);
-    for (let i = 0; i < keys.length; i++) {
-        await maybeRecompressChar(state.characters[keys[i]], keys[i]);
-    }
+        const keys = Object.keys(state.characters);
+        for (let i = 0; i < keys.length; i++) {
+            await maybeRecompressChar(state.characters[keys[i]], keys[i]);
+        }
 
-    // Conversation-only large covers (pre-registry or not yet synced).
-    const convIds = Object.keys(state.conversations || {});
-    for (let i = 0; i < convIds.length; i++) {
-        const conv = state.conversations[convIds[i]];
-        if (!conv) continue;
-        if (conv.character) await maybeRecompressChar(conv.character, 'conv:' + convIds[i]);
-        if (conv.group && Array.isArray(conv.group.members)) {
-            for (let j = 0; j < conv.group.members.length; j++) {
-                const member = conv.group.members[j];
-                if (member && member.character) {
-                    await maybeRecompressChar(member.character, 'group:' + convIds[i] + ':' + j);
+        // Conversation-only large covers (pre-registry or not yet synced).
+        const convIds = Object.keys(state.conversations || {});
+        for (let i = 0; i < convIds.length; i++) {
+            const conv = state.conversations[convIds[i]];
+            if (!conv) continue;
+            if (conv.character) await maybeRecompressChar(conv.character, 'conv:' + convIds[i]);
+            if (conv.group && Array.isArray(conv.group.members)) {
+                for (let j = 0; j < conv.group.members.length; j++) {
+                    const member = conv.group.members[j];
+                    if (member && member.character) {
+                        await maybeRecompressChar(member.character, 'group:' + convIds[i] + ':' + j);
+                    }
                 }
             }
         }
-    }
 
-    if (changed) {
-        try { await persistState(true); } catch (_) {}
-    }
-    return changed;
+        if (changed) {
+            try { await persistState(true); } catch (_) {}
+        }
+        return changed;
+    });
 }
 
 function cloneJsonData(value) {
@@ -24508,12 +24514,14 @@ function handleWIFileImport(e) {
     }
     var reader = new FileReader();
     reader.onload = function(ev) {
-        try {
-            importWorldInfoFromParsedJson(JSON.parse(ev.target.result), file.name);
-        } catch (err) {
-            alert('导入失败: ' + err.message);
-        }
-        if (dom.wiImportFile) dom.wiImportFile.value = '';
+        return backupAccessCoordinator.write(function() {
+            try {
+                importWorldInfoFromParsedJson(JSON.parse(ev.target.result), file.name);
+            } catch (err) {
+                alert('导入失败: ' + err.message);
+            }
+            if (dom.wiImportFile) dom.wiImportFile.value = '';
+        });
     };
     reader.readAsText(file);
 }
@@ -27001,22 +27009,24 @@ async function generateComfyImageForCurrentChat() {
 }
 
 async function importComfyWorkflowFile(file) {
-    if (!file) return;
-    try {
-        var text = await file.text();
-        var json = JSON.parse(text);
-        if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error(t('comfy_error_workflow_invalid'));
-        ensureComfySettings();
-        state.settings.comfyWorkflow = json;
-        state.settings.comfyWorkflowName = file.name || 'workflow.json';
-        persistState(true);
-        updateComfyWorkflowStatus();
-        alert(t('settings_comfy_import_success'));
-    } catch (e) {
-        alert(t('comfy_error_prefix') + formatComfyError(e));
-    } finally {
-        if (dom.comfyWorkflowFile) dom.comfyWorkflowFile.value = '';
-    }
+    return backupAccessCoordinator.write(async function() {
+        if (!file) return;
+        try {
+            var text = await file.text();
+            var json = JSON.parse(text);
+            if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error(t('comfy_error_workflow_invalid'));
+            ensureComfySettings();
+            state.settings.comfyWorkflow = json;
+            state.settings.comfyWorkflowName = file.name || 'workflow.json';
+            persistState(true);
+            updateComfyWorkflowStatus();
+            alert(t('settings_comfy_import_success'));
+        } catch (e) {
+            alert(t('comfy_error_prefix') + formatComfyError(e));
+        } finally {
+            if (dom.comfyWorkflowFile) dom.comfyWorkflowFile.value = '';
+        }
+    });
 }
 
 function updateComfyWorkflowStatus() {
@@ -32538,38 +32548,40 @@ function triggerCardImageUpload(char) {
     input.style.display = 'none';
     document.body.appendChild(input);
     input.onchange = async function() {
-        const file = input.files && input.files[0];
-        try {
-            if (!file) return;
-            if (!isValidImageImportFile(file)) {
-                alert(t('background_import_invalid'));
-                return;
-            }
-            if (file.size > IMAGE_IMPORT_MAX_FILE_BYTES) {
-                alert(t('background_import_too_large'));
-                return;
-            }
-
-            let dataUrl;
+        return backupAccessCoordinator.write(async function() {
+            const file = input.files && input.files[0];
             try {
-                dataUrl = await normalizeCharacterCoverImage(file);
-            } catch (error) {
-                console.error('[Cover] Import failed:', error);
-                alert(t('background_import_failed') + ': ' + (error && error.message ? error.message : error));
-                return;
-            }
+                if (!file) return;
+                if (!isValidImageImportFile(file)) {
+                    alert(t('background_import_invalid'));
+                    return;
+                }
+                if (file.size > IMAGE_IMPORT_MAX_FILE_BYTES) {
+                    alert(t('background_import_too_large'));
+                    return;
+                }
 
-            const key = (char.name || '').trim().toLowerCase();
-            if (state.characters && state.characters[key]) {
-                state.characters[key].previewImage = dataUrl;
-                syncCharacterPreviewImage(state.characters[key], dataUrl);
-                try { await persistState(true); } catch (_) {}
-                if (typeof renderMyCards === 'function') renderMyCards();
-                renderCharacterUI();
+                let dataUrl;
+                try {
+                    dataUrl = await normalizeCharacterCoverImage(file);
+                } catch (error) {
+                    console.error('[Cover] Import failed:', error);
+                    alert(t('background_import_failed') + ': ' + (error && error.message ? error.message : error));
+                    return;
+                }
+
+                const key = (char.name || '').trim().toLowerCase();
+                if (state.characters && state.characters[key]) {
+                    state.characters[key].previewImage = dataUrl;
+                    syncCharacterPreviewImage(state.characters[key], dataUrl);
+                    try { await persistState(true); } catch (_) {}
+                    if (typeof renderMyCards === 'function') renderMyCards();
+                    renderCharacterUI();
+                }
+            } finally {
+                try { document.body.removeChild(input); } catch (_) {}
             }
-        } finally {
-            try { document.body.removeChild(input); } catch (_) {}
-        }
+        });
     };
     input.click();
 }
@@ -34787,58 +34799,60 @@ async function importPresetLibraryFile(file) {
 // Shared by preset library files and the full backup restore; returns true only once the
 // imported library is saved.
 async function importPresetLibraryData(raw) {
-    if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
-        !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) return false;
-    try {
-        var librarySource = raw.type === 'opentavern-full-export' && raw.settings
-            ? raw.settings.sillyTavernPresetLibrary ||
-                (raw.settings.sillyTavernPreset
-                    ? makePresetLibraryFromLegacy(raw.settings.sillyTavernPreset) : null)
-            : raw.library;
-        if (!librarySource || raw.type !== 'opentavern-preset-library' && raw.type !== 'opentavern-full-export') {
-            throw new Error(t('preset_library_invalid'));
-        }
-        var incoming = normalizePresetLibrary(librarySource);
-        ensureSillyTavernPresetLibrary();
-        var replacingUnreadable = presetLibraryIsReadOnly();
-        var replace = replacingUnreadable || await showGlassConfirm(t('preset_library_replace_confirm'));
-        if (replace && !await showGlassConfirm(t('preset_library_replace_final'), { danger: true })) return false;
-        var hasRegex = incoming.items.some(function(item) { return item.preset.regexScripts && item.preset.regexScripts.length; });
-        var enableRegex = hasRegex && await showGlassConfirm(t('settings_st_preset_regex_confirm'));
-        incoming.items.forEach(function(item) {
-            if (item.preset.regexScripts && item.preset.regexScripts.length) {
-                item.preset.regexScriptsEnabled = !!enableRegex;
-                item.preset.regexScriptsPrompted = true;
+    return backupAccessCoordinator.write(async function() {
+        if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
+            !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) return false;
+        try {
+            var librarySource = raw.type === 'opentavern-full-export' && raw.settings
+                ? raw.settings.sillyTavernPresetLibrary ||
+                    (raw.settings.sillyTavernPreset
+                        ? makePresetLibraryFromLegacy(raw.settings.sillyTavernPreset) : null)
+                : raw.library;
+            if (!librarySource || raw.type !== 'opentavern-preset-library' && raw.type !== 'opentavern-full-export') {
+                throw new Error(t('preset_library_invalid'));
             }
-        });
-        if (!await resolvePresetEditorBeforeSwitch()) return false;
-        if (pendingPresetDraft) return false;
-        var draft = replacingUnreadable ? { type: 'library-replace', library: incoming,
-            expectedMeta: StorageService._idbExpectedMeta, status: 'editing' } :
-            startPresetDraft(replace ? 'library-replace' : 'library-merge');
-        if (!draft) return false;
-        if (replacingUnreadable) pendingPresetDraft = draft;
-        if (replace) {
-            draft.library = incoming;
-        } else {
-            var mapped = {};
+            var incoming = normalizePresetLibrary(librarySource);
+            ensureSillyTavernPresetLibrary();
+            var replacingUnreadable = presetLibraryIsReadOnly();
+            var replace = replacingUnreadable || await showGlassConfirm(t('preset_library_replace_confirm'));
+            if (replace && !await showGlassConfirm(t('preset_library_replace_final'), { danger: true })) return false;
+            var hasRegex = incoming.items.some(function(item) { return item.preset.regexScripts && item.preset.regexScripts.length; });
+            var enableRegex = hasRegex && await showGlassConfirm(t('settings_st_preset_regex_confirm'));
             incoming.items.forEach(function(item) {
-                if (item.id === 'builtin' && !presetHasContent(item.preset)) return;
-                var copy = JSON.parse(JSON.stringify(item));
-                var oldId = copy.id;
-                copy.id = 'preset-' + makeId();
-                copy.kind = 'imported';
-                mapped[oldId] = copy.id;
-                copy.preset.name = uniquePresetDisplayName(draft.library, copy.preset.name);
-                draft.library.items.push(copy);
+                if (item.preset.regexScripts && item.preset.regexScripts.length) {
+                    item.preset.regexScriptsEnabled = !!enableRegex;
+                    item.preset.regexScriptsPrompted = true;
+                }
             });
-            if (mapped[incoming.activeId]) draft.library.activeId = mapped[incoming.activeId];
+            if (!await resolvePresetEditorBeforeSwitch()) return false;
+            if (pendingPresetDraft) return false;
+            var draft = replacingUnreadable ? { type: 'library-replace', library: incoming,
+                expectedMeta: StorageService._idbExpectedMeta, status: 'editing' } :
+                startPresetDraft(replace ? 'library-replace' : 'library-merge');
+            if (!draft) return false;
+            if (replacingUnreadable) pendingPresetDraft = draft;
+            if (replace) {
+                draft.library = incoming;
+            } else {
+                var mapped = {};
+                incoming.items.forEach(function(item) {
+                    if (item.id === 'builtin' && !presetHasContent(item.preset)) return;
+                    var copy = JSON.parse(JSON.stringify(item));
+                    var oldId = copy.id;
+                    copy.id = 'preset-' + makeId();
+                    copy.kind = 'imported';
+                    mapped[oldId] = copy.id;
+                    copy.preset.name = uniquePresetDisplayName(draft.library, copy.preset.name);
+                    draft.library.items.push(copy);
+                });
+                if (mapped[incoming.activeId]) draft.library.activeId = mapped[incoming.activeId];
+            }
+            return commitPresetDraft();
+        } catch (err) {
+            alert(t('preset_library_invalid') + ': ' + (err.message || err));
+            return false;
         }
-        return commitPresetDraft();
-    } catch (err) {
-        alert(t('preset_library_invalid') + ': ' + (err.message || err));
-        return false;
-    }
+    });
 }
 
 // UI-07: the chat top bar keeps its frequent actions visible; the rest live in this menu.
@@ -34934,74 +34948,76 @@ async function importSillyTavernPresetFile(file) {
     if (rejectOversizedImportFile(file)) return;
     var reader = new FileReader();
     reader.onload = async function(ev) {
-        try {
-            var raw = JSON.parse(ev.target.result);
-            var kind = classifySillyTavernJson(raw);
-            if (kind === 'world_info') {
-                var importWorld = await showGlassConfirm(t('settings_st_preset_import_world_info_confirm'), {
-                    title: t('settings_st_preset_import'),
-                    okText: t('settings_st_preset_save'),
-                    cancelText: t('settings_st_preset_cancel')
-                });
-                if (importWorld) importWorldInfoFromParsedJson(raw, file.name);
-                return;
-            }
-            if (kind === 'regex') {
-                var regexTargetText = t('preset_active') + ': ' +
-                    (getActiveSillyTavernPreset().name || t('settings_st_preset_default_name')) + '\n' +
-                    t('settings_st_preset_regex_confirm');
-                var enableRegex = await showGlassConfirm(regexTargetText, {
-                    title: t('settings_st_preset_import'),
-                    okText: t('settings_st_preset_save'),
-                    cancelText: t('settings_st_preset_cancel')
-                });
+        return backupAccessCoordinator.write(async function() {
+            try {
+                var raw = JSON.parse(ev.target.result);
+                var kind = classifySillyTavernJson(raw);
+                if (kind === 'world_info') {
+                    var importWorld = await showGlassConfirm(t('settings_st_preset_import_world_info_confirm'), {
+                        title: t('settings_st_preset_import'),
+                        okText: t('settings_st_preset_save'),
+                        cancelText: t('settings_st_preset_cancel')
+                    });
+                    if (importWorld) importWorldInfoFromParsedJson(raw, file.name);
+                    return;
+                }
+                if (kind === 'regex') {
+                    var regexTargetText = t('preset_active') + ': ' +
+                        (getActiveSillyTavernPreset().name || t('settings_st_preset_default_name')) + '\n' +
+                        t('settings_st_preset_regex_confirm');
+                    var enableRegex = await showGlassConfirm(regexTargetText, {
+                        title: t('settings_st_preset_import'),
+                        okText: t('settings_st_preset_save'),
+                        cancelText: t('settings_st_preset_cancel')
+                    });
+                    if (!await resolvePresetEditorBeforeSwitch()) return;
+                    var count = mergeSillyTavernRegexPack(raw);
+                    if (!count) return;
+                    var preset = editableSillyTavernPreset('regex');
+                    preset.regexScriptsPrompted = true;
+                    preset.regexScriptsEnabled = enableRegex === true;
+                    closeSillyTavernPromptEditor();
+                    if (await commitPresetDraft()) alert(t('settings_st_preset_regex_import_success').replace('{count}', String(count)));
+                    return;
+                }
+                if (kind === 'text_completion') {
+                    alert(t('settings_st_preset_import_text_completion'));
+                    return;
+                }
+                if (kind !== 'openai_preset') {
+                    alert(t('settings_st_preset_import_error'));
+                    return;
+                }
+                var imported = normalizeSillyTavernPreset(raw);
+                if ((!raw.name || !String(raw.name).trim()) && (!raw.data || !raw.data.name) && file.name) {
+                    imported.name = file.name.replace(/\.json$/i, '');
+                }
+                if (imported.regexScripts && imported.regexScripts.length) {
+                    var acceptRegex = await showGlassConfirm(t('settings_st_preset_regex_confirm'), {
+                        title: t('settings_st_preset_import'),
+                        okText: t('settings_st_preset_save'),
+                        cancelText: t('settings_st_preset_cancel')
+                    });
+                    imported.regexScriptsPrompted = true;
+                    imported.regexScriptsEnabled = acceptRegex === true;
+                }
                 if (!await resolvePresetEditorBeforeSwitch()) return;
-                var count = mergeSillyTavernRegexPack(raw);
-                if (!count) return;
-                var preset = editableSillyTavernPreset('regex');
-                preset.regexScriptsPrompted = true;
-                preset.regexScriptsEnabled = enableRegex === true;
+                var draft = startPresetDraft('import');
+                if (!draft) { alert(t('preset_pending_block')); return; }
+                var now = new Date().toISOString();
+                var id = 'preset-' + makeId();
+                imported.name = uniquePresetDisplayName(draft.library, imported.name);
+                draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: imported });
+                draft.library.activeId = id;
                 closeSillyTavernPromptEditor();
-                if (await commitPresetDraft()) alert(t('settings_st_preset_regex_import_success').replace('{count}', String(count)));
-                return;
+                if (await commitPresetDraft()) alert(describeSillyTavernImportResult(imported));
+            } catch (err) {
+                console.error('[SillyTavern Preset] import failed:', err);
+                alert(t('settings_st_preset_import_error') + ': ' + (err.message || err));
+            } finally {
+                if (dom.stPresetImportFile) dom.stPresetImportFile.value = '';
             }
-            if (kind === 'text_completion') {
-                alert(t('settings_st_preset_import_text_completion'));
-                return;
-            }
-            if (kind !== 'openai_preset') {
-                alert(t('settings_st_preset_import_error'));
-                return;
-            }
-            var imported = normalizeSillyTavernPreset(raw);
-            if ((!raw.name || !String(raw.name).trim()) && (!raw.data || !raw.data.name) && file.name) {
-                imported.name = file.name.replace(/\.json$/i, '');
-            }
-            if (imported.regexScripts && imported.regexScripts.length) {
-                var acceptRegex = await showGlassConfirm(t('settings_st_preset_regex_confirm'), {
-                    title: t('settings_st_preset_import'),
-                    okText: t('settings_st_preset_save'),
-                    cancelText: t('settings_st_preset_cancel')
-                });
-                imported.regexScriptsPrompted = true;
-                imported.regexScriptsEnabled = acceptRegex === true;
-            }
-            if (!await resolvePresetEditorBeforeSwitch()) return;
-            var draft = startPresetDraft('import');
-            if (!draft) { alert(t('preset_pending_block')); return; }
-            var now = new Date().toISOString();
-            var id = 'preset-' + makeId();
-            imported.name = uniquePresetDisplayName(draft.library, imported.name);
-            draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: imported });
-            draft.library.activeId = id;
-            closeSillyTavernPromptEditor();
-            if (await commitPresetDraft()) alert(describeSillyTavernImportResult(imported));
-        } catch (err) {
-            console.error('[SillyTavern Preset] import failed:', err);
-            alert(t('settings_st_preset_import_error') + ': ' + (err.message || err));
-        } finally {
-            if (dom.stPresetImportFile) dom.stPresetImportFile.value = '';
-        }
+        });
     };
     reader.readAsText(file);
 }

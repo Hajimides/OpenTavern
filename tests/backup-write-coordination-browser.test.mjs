@@ -13,6 +13,8 @@ const html = original.replace(tail, `
 window.__backupWriteTest = { state, StorageService, backupAccessCoordinator,
     queueStatePersistence, commitImportChanges, runImportExclusively, commitPresetDraft,
     ensureSillyTavernPresetLibrary, handleFrontendRuntimeData, persistState,
+    importCustomBackgroundFile, clearCustomBackgroundImage, importComfyWorkflowFile,
+    triggerCardImageUpload, handleWIFileImport, importSillyTavernPresetFile,
     setDraft: value => { pendingPresetDraft = value; }, getDraft: () => pendingPresetDraft,
     settle: () => _persistQueue, inFlight: () => _persistInFlight };
 ` + tail);
@@ -204,8 +206,89 @@ try {
     assert.match(expired.reply.error, /Backup is in progress/);
     assert.equal(expired.remaining, 0);
     assert.equal(expired.value, null);
+
+    // File imports are admitted before decoding/applying. A pending file dialog
+    // itself is not a write; its later change callback is the coordinated entry.
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    await page.evaluate(async png => {
+        const api = __backupWriteTest;
+        await api.persistState(true);
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+        const file = new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'background.png', { type: 'image/png' });
+        window.backgroundImport = api.importCustomBackgroundFile(file);
+    }, png);
+    assert.equal(await page.evaluate(() => __backupWriteTest.backupAccessCoordinator.getState().deferredWrites), 1);
+    assert.equal(await page.evaluate(() => !!__backupWriteTest.state.settings.customBackgroundImage), false);
+    await page.evaluate(async () => { lease.release(); await backgroundImport; });
+    assert.match(await page.evaluate(() => __backupWriteTest.state.settings.customBackgroundImage), /^data:image\/jpeg;base64,/);
+    await page.evaluate(async () => {
+        window.lease = await __backupWriteTest.backupAccessCoordinator.acquireRead();
+        window.clearingBackground = __backupWriteTest.clearCustomBackgroundImage({ skipConfirm: true, silent: true });
+    });
+    assert.match(await page.evaluate(() => __backupWriteTest.state.settings.customBackgroundImage), /^data:image/);
+    assert.equal(await page.evaluate(async () => { lease.release(); return clearingBackground; }), true);
+    assert.equal(await page.evaluate(() => __backupWriteTest.state.settings.customBackgroundImage), '');
+
+    await page.evaluate(() => {
+        window.workflowImport = __backupWriteTest.importComfyWorkflowFile({ name: 'coordinated-workflow.json',
+            text: () => new Promise(resolve => { window.readWorkflow = resolve; }) });
+        window.workflowReadGranted = false;
+        window.workflowRead = __backupWriteTest.backupAccessCoordinator.acquireRead().then(value => {
+            window.lease = value; window.workflowReadGranted = true;
+        });
+    });
+    assert.equal(await page.evaluate(() => workflowReadGranted), false);
+    const workflow = await page.evaluate(async () => {
+        readWorkflow('{"1":{"class_type":"FixtureNode","inputs":{}}}');
+        await workflowImport;
+        await workflowRead;
+        const result = __backupWriteTest.state.settings.comfyWorkflow;
+        lease.release();
+        return result;
+    });
+    assert.equal(workflow['1'].class_type, 'FixtureNode');
+
+    await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        const char = { name: 'Lease Cover' };
+        api.state.characters['lease cover'] = char;
+        await api.persistState(true);
+        api.triggerCardImageUpload(char);
+        window.coverInput = document.querySelector('body > input[type=file]:last-child');
+        if (!coverInput) throw Error('cover input missing');
+        coverInput.id = 'backup-cover-input';
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+    });
+    await page.locator('#backup-cover-input').setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    assert.equal(await page.evaluate(() => __backupWriteTest.state.characters['lease cover'].previewImage || null), null);
+    await page.evaluate(() => lease.release());
+    await page.waitForFunction(() => !!__backupWriteTest.state.characters['lease cover'].previewImage);
+    await page.waitForFunction(() => !document.getElementById('backup-cover-input'));
+    assert.match(await page.evaluate(() => __backupWriteTest.state.characters['lease cover'].previewImage), /^data:image\/jpeg;base64,/);
+
+    const filesHeld = await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        await api.persistState(true);
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+        const books = Object.keys(api.state.worldBooks).length;
+        const presets = api.state.settings.sillyTavernPresetLibrary.items.length;
+        const world = new File([JSON.stringify({ name: 'Lease World', entries: { 0: { uid: 0, key: ['fixture'], content: 'queued lore' } } })], 'lease-world.json');
+        api.handleWIFileImport({ target: { files: [world] } });
+        const preset = new File([JSON.stringify({ name: 'Lease Preset', prompts: [
+            { identifier: 'main', name: 'Main', role: 'system', content: 'queued prompt', enabled: true }
+        ] })], 'lease-preset.json');
+        api.importSillyTavernPresetFile(preset);
+        return { books, presets };
+    });
+    await page.waitForFunction(() => __backupWriteTest.backupAccessCoordinator.getState().deferredWrites === 2);
+    assert.equal(await page.evaluate(() => Object.keys(__backupWriteTest.state.worldBooks).length), filesHeld.books);
+    assert.equal(await page.evaluate(() => __backupWriteTest.state.settings.sillyTavernPresetLibrary.items.length), filesHeld.presets);
+    await page.evaluate(() => lease.release());
+    await page.waitForFunction(() => Object.values(__backupWriteTest.state.worldBooks).some(book => book.name === 'Lease World'));
+    await page.waitForFunction(() => __backupWriteTest.state.settings.sillyTavernPresetLibrary.items.some(item => item.preset.name === 'Lease Preset'));
+    await page.evaluate(() => __backupWriteTest.settle());
     assert.deepEqual(errors, []);
-    console.log('backup write coordination: persistence, preset, rollback, nested import and RPC paths passed');
+    console.log('backup write coordination: persistence, preset, rollback, nested import, RPC and image/workflow files passed');
 } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

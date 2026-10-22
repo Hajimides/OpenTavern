@@ -169,3 +169,9 @@ Node v26.8.1 单次诊断：
 - `tests/backup-impersonation.test.mjs` 执行页面代写函数，模拟本地引擎初始化和流回调：读取等待初始化、token 和最终应用；三类失败后 activeWrites 归零；读取期间输入不被消费。
 - `tests/impersonate-button-browser.test.mjs`：真实页面代写入口、请求和图片发送回归通过。
 - 核心 74 项通过；build:check、CRLF 差异检查通过。模拟引擎测试不等于实际 WebGPU 模型或 Android 验收。
+
+## 14. 文件导入与解码（2026-10-23）
+
+- 扩展 `tests/backup-write-coordination-browser.test.mjs`：读取期间背景图尚未应用，释放后实际 PNG 解码为 JPEG；清除等待释放；已有工作流 text() 与持久化完成后才授予读取；封面文件 change 回调排队，释放后真实解码且删除临时 input。
+- 同一页面用真实 FileReader 读取世界书与预设 JSON，确认两条回调排队时库数量不变，释放后两者均成功导入。
+- 核心 74 项通过；完整恢复、多预设浏览器回归通过；build:check 和 CRLF 差异检查通过。本批未构建或验证 Android APK。
