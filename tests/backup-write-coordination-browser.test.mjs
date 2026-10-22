@@ -12,7 +12,7 @@ assert.ok(original.includes(tail));
 const html = original.replace(tail, `
 window.__backupWriteTest = { state, StorageService, backupAccessCoordinator,
     queueStatePersistence, commitImportChanges, runImportExclusively, commitPresetDraft,
-    ensureSillyTavernPresetLibrary,
+    ensureSillyTavernPresetLibrary, handleFrontendRuntimeData,
     setDraft: value => { pendingPresetDraft = value; }, getDraft: () => pendingPresetDraft,
     settle: () => _persistQueue, inFlight: () => _persistInFlight };
 ` + tail);
@@ -128,8 +128,62 @@ try {
     });
     assert.deepEqual([nested.result, nested.value, nested.deferred, nested.planned], [true, 'nested', true, true]);
     assert.deepEqual(nested.status, { phase: 'idle', activeWrites: 0, deferredWrites: 0 });
+
+    // The actual RPC transport must defer lazy MVU reads as well as writes and
+    // must recheck capabilities/runtime state when the queued request resumes.
+    await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        const conv = { id: 'rpc-lease', messages: [{ id: 'assistant', role: 'assistant', content: '<initvar>{"gold":10}</initvar>hello' }] };
+        api.state.conversations[conv.id] = conv;
+        api.state.conversationOrder.push(conv.id);
+        window.rpcEntry = { token: 'rpc-frame', convId: conv.id, messageId: 'assistant', capabilities: {
+            'variables.read': true, 'variables.write.current': true, 'input.write': true
+        } };
+        window.revokedEntry = { ...rpcEntry, token: 'revoked', capabilities: { 'input.write': true } };
+        window.stoppedEntry = { ...rpcEntry, token: 'stopped' };
+        window.rpcReplies = [];
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+        const send = (entry, id, method, ...args) => api.handleFrontendRuntimeData(entry,
+            { type: 'ot-frontend-rpc', token: entry.token, id, method, args }, reply => rpcReplies.push(reply));
+        send(rpcEntry, 'read', 'getVariables');
+        send(rpcEntry, 'replace', 'replaceMvuData', { stat_data: { gold: 100 } });
+        send(rpcEntry, 'patch', 'patchMvuData', [{ op: 'replace', path: '/gold', value: 80 }]);
+        send(rpcEntry, 'slash', 'triggerSlash', '/setvar key=counter value=1 | /addvar key=counter value=2');
+        send(revokedEntry, 'revoked', 'triggerSlash', '/setvar key=forbidden value=yes');
+        send(stoppedEntry, 'stopped', 'replaceVariables', { stat_data: { gold: 0 } });
+        // A malformed token never reaches the coordinator or gets a response.
+        api.handleFrontendRuntimeData(rpcEntry, { type: 'ot-frontend-rpc', token: 'wrong', method: 'getVariables' },
+            reply => rpcReplies.push(reply));
+    });
+    await page.waitForFunction(() => __backupWriteTest.backupAccessCoordinator.getState().deferredWrites === 6);
+    const rpcHeld = await page.evaluate(() => {
+        const conv = __backupWriteTest.state.conversations['rpc-lease'];
+        return { replies: rpcReplies.length, mvu: !!conv.mvu, vars: conv.stLocalVars || null };
+    });
+    assert.deepEqual(rpcHeld, { replies: 0, mvu: false, vars: null });
+    await page.evaluate(() => {
+        revokedEntry.capabilities = {};
+        stoppedEntry.runtimeStopped = true;
+        lease.release();
+    });
+    await page.waitForFunction(() => rpcReplies.length === 6);
+    const rpcDone = await page.evaluate(() => ({
+        replies: rpcReplies, vars: __backupWriteTest.state.conversations['rpc-lease'].stLocalVars,
+        gold: __backupWriteTest.state.conversations['rpc-lease'].mvu.current.stat_data.gold,
+        status: __backupWriteTest.backupAccessCoordinator.getState()
+    }));
+    const replies = Object.fromEntries(rpcDone.replies.map(reply => [reply.id, reply]));
+    for (const id of ['read', 'replace', 'patch', 'slash']) assert.equal(replies[id].ok, true, JSON.stringify(replies[id]));
+    assert.equal(replies.revoked.ok, false);
+    assert.match(replies.revoked.error, /capability denied/);
+    assert.equal(replies.stopped.ok, false);
+    assert.match(replies.stopped.error, /runtime has been stopped/);
+    assert.equal(rpcDone.gold, 80);
+    assert.deepEqual(rpcDone.vars, { counter: 3 });
+    assert.equal(rpcDone.status.activeWrites, 0);
+    assert.equal(rpcDone.status.deferredWrites, 0);
     assert.deepEqual(errors, []);
-    console.log('backup write coordination: real page persistence, preset, rollback and nested import paths passed');
+    console.log('backup write coordination: persistence, preset, rollback, nested import and RPC paths passed');
 } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

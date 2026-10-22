@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -21,6 +22,7 @@ function extractFunction(name) {
 const events = [];
 let persistCalls = 0;
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     console,
     Date,
     JSON,
