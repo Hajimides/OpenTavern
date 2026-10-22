@@ -17734,6 +17734,7 @@ async function initState() {
 // ==================== Debounced Persist ====================
 // Export read windows remain unused until all state writers are coordinated.
 var backupAccessCoordinator = OpenTavernBackupAccess.createBackupReadCoordinator();
+var backupDeferredRenders = new Map();
 var _persistTimeout = null;
 var _persistRevision = 0;
 var _persistCommittedRevision = 0;
@@ -23317,6 +23318,7 @@ function getAllAvailableCharacters() {
 }
 
 function openWorldBookModal() {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) { newConversation(null); conv = getActiveConv(); }
 
@@ -23358,33 +23360,35 @@ function openWorldBookModal() {
 }
 
 async function closeWorldBookModal() {
-    if (wiState.closing) return;
-    wiState.closing = true;
-    try {
-        if (wiState.dirty) {
-            // Repeat if an edit arrives while the snapshot is being written.
-            var saved = false;
-            do {
-                var revision = wiState.editRevision;
-                saved = await persistState(true);
-            } while (saved && revision !== wiState.editRevision);
-            if (!saved) await showGlassAlert(t('world_book_save_failed'));
-            // 世界书条目有变更，清除激活缓存
-            var conv = getActiveConv();
-            if (conv) conv._wiCache = null;
-        }
-        wiState.dirty = false;
-        updateWIDirtyIndicator();
+    return backupAccessCoordinator.write(async function() {
+        if (wiState.closing) return;
+        wiState.closing = true;
+        try {
+            if (wiState.dirty) {
+                // Repeat if an edit arrives while the snapshot is being written.
+                var saved = false;
+                do {
+                    var revision = wiState.editRevision;
+                    saved = await persistState(true);
+                } while (saved && revision !== wiState.editRevision);
+                if (!saved) await showGlassAlert(t('world_book_save_failed'));
+                // 世界书条目有变更，清除激活缓存
+                var conv = getActiveConv();
+                if (conv) conv._wiCache = null;
+            }
+            wiState.dirty = false;
+            updateWIDirtyIndicator();
 
-        dom.worldBookModal.classList.add('hidden');
-        dom.worldBookModal.classList.remove('wi-mobile-editing');
-        wiState.modalOpen = false;
-        wiState.selectedUid = null;
-        renderConversationListOnly(); // for count badge
-        renderWorldInfoBudgetWarning();
-    } finally {
-        wiState.closing = false;
-    }
+            dom.worldBookModal.classList.add('hidden');
+            dom.worldBookModal.classList.remove('wi-mobile-editing');
+            wiState.modalOpen = false;
+            wiState.selectedUid = null;
+            renderConversationListOnly(); // for count badge
+            renderWorldInfoBudgetWarning();
+        } finally {
+            wiState.closing = false;
+        }
+    });
 }
 
 function wireWorldBookListeners() {
@@ -23392,12 +23396,12 @@ function wireWorldBookListeners() {
     dom.wiSearch.addEventListener('input', function() { renderWIEntryList(this.value.trim()); });
 
     // Book name
-    dom.wiBookName.addEventListener('input', function() {
+    dom.wiBookName.addEventListener('input', backupWriteEvent(function() {
         var wi = getActiveWI();
         wi.name = this.value;
         markWorldBookDirty();
         updateWIDirtyIndicator();
-    });
+    }));
 
     // Buttons
     dom.wiCloseBtn.addEventListener('click', closeWorldBookModal);
@@ -23411,7 +23415,7 @@ function wireWorldBookListeners() {
 
     // Phase 2: Create new global world book
     if (dom.wiNewBookBtn) {
-        dom.wiNewBookBtn.addEventListener('click', function() {
+        dom.wiNewBookBtn.addEventListener('click', backupWriteEvent(function() {
             const newBook = createNewWorldBook('新建世界书');
             wiState.currentWorldBookId = newBook.id;
             wiState.viewMode = 'entries';
@@ -23422,7 +23426,7 @@ function wireWorldBookListeners() {
             showNoSelection();
             updateWorldBookModalHeader();
             persistState(true);
-        });
+        }));
     }
 
     dom.wiImportBtn.addEventListener('click', function() {
@@ -23481,7 +23485,7 @@ function wireWorldBookListeners() {
     function bindLive(id, prop, isNum) {
         var el = dom[id];
         if (!el) return;
-        el.addEventListener('input', function() {
+        el.addEventListener('input', backupWriteEvent(function() {
             if (!wiState.selectedUid) return;
             var entry = getActiveWI().entries[wiState.selectedUid];
             if (!entry) return;
@@ -23492,7 +23496,7 @@ function wireWorldBookListeners() {
             if (prop === 'depth' && entry.extensions) entry.extensions.depth = val;
             markWorldBookDirty();
             renderWIEntryList(dom.wiSearch.value.trim());
-        });
+        }));
     }
 
     bindLive('wiComment', 'comment');
@@ -23510,14 +23514,14 @@ function wireWorldBookListeners() {
     // CRITICAL FIX: wiContent (the main entry body) was never wired for live sync!
     // User edits to the big textarea were lost on close.
     if (dom.wiContent) {
-        dom.wiContent.addEventListener('input', function() {
+        dom.wiContent.addEventListener('input', backupWriteEvent(function() {
             if (!wiState.selectedUid) return;
             var entry = getActiveWI().entries[wiState.selectedUid];
             if (!entry) return;
             entry.content = this.value;
             markWorldBookDirty();
             updateWIDirtyIndicator();
-        });
+        }));
     }
 
     // Checkboxes
@@ -23537,7 +23541,7 @@ function wireWorldBookListeners() {
     checkboxes.forEach(function(pair) {
         var el = dom[pair[0]];
         if (!el) return;
-        el.addEventListener('change', function() {
+        el.addEventListener('change', backupWriteEvent(function() {
             if (!wiState.selectedUid) return;
             var entry = getActiveWI().entries[wiState.selectedUid];
             if (!entry) return;
@@ -23551,11 +23555,11 @@ function wireWorldBookListeners() {
             }
             markWorldBookDirty();
             renderWIEntryList(dom.wiSearch.value.trim());
-        });
+        }));
     });
 
     // Strategy buttons
-    dom.wiStratConstant.addEventListener('click', function() {
+    dom.wiStratConstant.addEventListener('click', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.constant = true;
@@ -23563,8 +23567,8 @@ function wireWorldBookListeners() {
         markWorldBookDirty();
         updateStrategyButtons(entry);
         renderWIEntryList(dom.wiSearch.value.trim());
-    });
-    dom.wiStratSelective.addEventListener('click', function() {
+    }));
+    dom.wiStratSelective.addEventListener('click', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.constant = false;
@@ -23572,10 +23576,10 @@ function wireWorldBookListeners() {
         markWorldBookDirty();
         updateStrategyButtons(entry);
         renderWIEntryList(dom.wiSearch.value.trim());
-    });
+    }));
 
     // Position select (shows/hides conditional rows)
-    dom.wiPosition.addEventListener('change', function() {
+    dom.wiPosition.addEventListener('change', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.position = parseInt(this.value, 10) || 0;
@@ -23583,34 +23587,34 @@ function wireWorldBookListeners() {
         markWorldBookDirty();
         updatePositionConditionalRows(entry.position);
         renderWIEntryList(dom.wiSearch.value.trim());
-    });
+    }));
 
     // Role
-    dom.wiRole.addEventListener('change', function() {
+    dom.wiRole.addEventListener('change', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.role = parseInt(this.value, 10) || 0;
         if (entry.extensions) entry.extensions.role = entry.role;
         markWorldBookDirty();
-    });
+    }));
 
     // Probability slider
-    dom.wiProbability.addEventListener('input', function() {
+    dom.wiProbability.addEventListener('input', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.probability = parseInt(this.value, 10) || 100;
         if (entry.extensions) entry.extensions.probability = entry.probability;
         dom.wiProbVal.textContent = entry.probability;
         markWorldBookDirty();
-    });
+    }));
 
     // Selective logic
-    dom.wiSelectiveLogic.addEventListener('change', function() {
+    dom.wiSelectiveLogic.addEventListener('change', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         entry.selectiveLogic = parseInt(this.value, 10) || 0;
         markWorldBookDirty();
-    });
+    }));
 
     // Additional match checkboxes (direct ids)
     var matchCbs = ['wiMatchCharDesc','wiMatchCharPers','wiMatchScenario','wiMatchPersona','wiMatchCharNote','wiMatchCreatorNotes'];
@@ -23618,13 +23622,13 @@ function wireWorldBookListeners() {
     matchCbs.forEach(function(id, i) {
         var el = dom[id];
         if (!el) return;
-        el.addEventListener('change', function() {
+        el.addEventListener('change', backupWriteEvent(function() {
             if (!wiState.selectedUid) return;
             var entry = getActiveWI().entries[wiState.selectedUid];
             entry[matchProps[i]] = this.checked;
             if (entry.extensions) entry.extensions[matchProps[i].replace(/([A-Z])/g, '_$1').toLowerCase()] = this.checked;
             markWorldBookDirty();
-        });
+        }));
     });
 
     // Key chips buttons
@@ -23644,6 +23648,7 @@ function wireWorldBookListeners() {
     // Trigger checkboxes (delegated via class)
     document.getElementById('wiEditorForm').addEventListener('change', function(e) {
         if (!e.target.classList.contains('wi-trigger') || !wiState.selectedUid) return;
+        if (backupMutationBlocked()) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         if (!entry.triggers) entry.triggers = [];
         var val = e.target.value;
@@ -23656,23 +23661,24 @@ function wireWorldBookListeners() {
     });
 
     // Live sync for char filter text inputs
-    if (dom.wiCharNames) dom.wiCharNames.addEventListener('input', function() {
+    if (dom.wiCharNames) dom.wiCharNames.addEventListener('input', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         var cf = entry.characterFilter || (entry.characterFilter = { isExclude: false, names: [], tags: [] });
         cf.names = (this.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
         markWorldBookDirty();
-    });
-    if (dom.wiCharTags) dom.wiCharTags.addEventListener('input', function() {
+    }));
+    if (dom.wiCharTags) dom.wiCharTags.addEventListener('input', backupWriteEvent(function() {
         if (!wiState.selectedUid) return;
         var entry = getActiveWI().entries[wiState.selectedUid];
         var cf = entry.characterFilter || (entry.characterFilter = { isExclude: false, names: [], tags: [] });
         cf.tags = (this.value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
         markWorldBookDirty();
-    });
+    }));
 }
 
 function addWIKeyFromInput(isPrimary) {
+    if (backupMutationBlocked()) return;
     var input = isPrimary ? dom.wiKeyInput : dom.wiSecInput;
     var val = input.value.trim();
     if (!val || !wiState.selectedUid) return;
@@ -23691,6 +23697,7 @@ function addWIKeyFromInput(isPrimary) {
 }
 
 function removeWIKey(key, isPrimary) {
+    if (backupMutationBlocked()) return;
     if (!wiState.selectedUid) return;
     var entry = getActiveWI().entries[wiState.selectedUid];
     var arr = isPrimary ? entry.key : entry.keysecondary;
@@ -23841,6 +23848,7 @@ function showNoSelection() {
 }
 
 function updateEntryFromForm() {
+    if (backupMutationBlocked()) return;
     // called on save/close if needed; most fields are live-bound
     if (!wiState.selectedUid) return;
     var entry = getActiveWI().entries[wiState.selectedUid];
@@ -23874,6 +23882,7 @@ function nextWIEntryUid(wi) {
 }
 
 function addNewWIEntry() {
+    if (backupMutationBlocked()) return;
     var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
     var wi = null;
     if (wiState.currentWorldBookId && state.worldBooks && state.worldBooks[wiState.currentWorldBookId]) {
@@ -23910,6 +23919,7 @@ function addNewWIEntry() {
 }
 
 function duplicateCurrentEntry() {
+    if (backupMutationBlocked()) return;
     if (!wiState.selectedUid) return;
     var wi = getActiveWI();
     var src = wi.entries[wiState.selectedUid];
@@ -23925,61 +23935,67 @@ function duplicateCurrentEntry() {
 }
 
 async function deleteCurrentEntry() {
-    if (!wiState.selectedUid) return;
-    if (!await showGlassConfirm('\u5220\u9664\u5f53\u524d\u6761\u76ee\uff1f', { title: '\u5220\u9664\u4e16\u754c\u4e66\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
-    var wi = getActiveWI();
-    delete wi.entries[wiState.selectedUid];
-    markWorldBookDirty();
-    updateWIDirtyIndicator();
-    wiState.selectedUid = null;
-    renderWIEntryList(dom.wiSearch.value.trim());
-    showNoSelection();
+    return backupAccessCoordinator.write(async function() {
+        if (!wiState.selectedUid) return;
+        if (!await showGlassConfirm('\u5220\u9664\u5f53\u524d\u6761\u76ee\uff1f', { title: '\u5220\u9664\u4e16\u754c\u4e66\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
+        var wi = getActiveWI();
+        delete wi.entries[wiState.selectedUid];
+        markWorldBookDirty();
+        updateWIDirtyIndicator();
+        wiState.selectedUid = null;
+        renderWIEntryList(dom.wiSearch.value.trim());
+        showNoSelection();
+    });
 }
 
 async function deleteAllWIEntries() {
-    var wi = getActiveWI();
-    if (!wi || !wi.entries || !Object.keys(wi.entries).length) return;
-    if (!await showGlassConfirm(t('world_book_confirm_delete_all'), { title: '\u5220\u9664\u5168\u90e8\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
-    wi.entries = {};
-    wiState.selectedUid = null;
-    markWorldBookDirty();
-    updateWIDirtyIndicator();
-    renderWIEntryList('');
-    showNoSelection();
+    return backupAccessCoordinator.write(async function() {
+        var wi = getActiveWI();
+        if (!wi || !wi.entries || !Object.keys(wi.entries).length) return;
+        if (!await showGlassConfirm(t('world_book_confirm_delete_all'), { title: '\u5220\u9664\u5168\u90e8\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
+        wi.entries = {};
+        wiState.selectedUid = null;
+        markWorldBookDirty();
+        updateWIDirtyIndicator();
+        renderWIEntryList('');
+        showNoSelection();
+    });
 }
 
 async function deleteWorldBook(wbId) {
-    if (!wbId || !state.worldBooks || !state.worldBooks[wbId]) return;
+    return backupAccessCoordinator.write(async function() {
+        if (!wbId || !state.worldBooks || !state.worldBooks[wbId]) return;
 
-    var msg = t('world_book_confirm_delete_book') || '确定彻底删除这个世界书？此操作不可撤销。关联到此世界书的对话将自动解除关联。';
+        var msg = t('world_book_confirm_delete_book') || '确定彻底删除这个世界书？此操作不可撤销。关联到此世界书的对话将自动解除关联。';
 
-    if (!await showGlassConfirm(msg, { title: '\u5220\u9664\u4e16\u754c\u4e66', danger: true, okText: '\u5220\u9664' })) return;
+        if (!await showGlassConfirm(msg, { title: '\u5220\u9664\u4e16\u754c\u4e66', danger: true, okText: '\u5220\u9664' })) return;
 
-    forgetWorldBook(wbId);
+        forgetWorldBook(wbId);
 
-    // If this was the currently selected book, reset to list view
-    if (wiState.currentWorldBookId === wbId) {
-        wiState.currentWorldBookId = null;
-        wiState.viewMode = 'books';
-        wiState.selectedUid = null;
-    }
+        // If this was the currently selected book, reset to list view
+        if (wiState.currentWorldBookId === wbId) {
+            wiState.currentWorldBookId = null;
+            wiState.viewMode = 'books';
+            wiState.selectedUid = null;
+        }
 
-    markWorldBookDirty();
-    updateWIDirtyIndicator();
-    // Immediate persist so the deletion sticks even if user closes tab or refreshes soon after.
-    persistState(true);
-    if (typeof updateStorageInfo === 'function') updateStorageInfo(); // 【Storage Fix】
-    renderWorldInfoBadge();
+        markWorldBookDirty();
+        updateWIDirtyIndicator();
+        // Immediate persist so the deletion sticks even if user closes tab or refreshes soon after.
+        persistState(true);
+        if (typeof updateStorageInfo === 'function') updateStorageInfo(); // 【Storage Fix】
+        renderWorldInfoBadge();
 
-    // Refresh the list
-    var filter = (dom.wiSearch && dom.wiSearch.value) ? dom.wiSearch.value.trim() : '';
-    renderWorldBookList(filter);
+        // Refresh the list
+        var filter = (dom.wiSearch && dom.wiSearch.value) ? dom.wiSearch.value.trim() : '';
+        renderWorldBookList(filter);
 
-    // If we were in entries view for this book, go back to list
-    if (dom.wiEntryList) {
-        // already refreshed above if needed
-    }
-    updateWorldBookModalHeader();
+        // If we were in entries view for this book, go back to list
+        if (dom.wiEntryList) {
+            // already refreshed above if needed
+        }
+        updateWorldBookModalHeader();
+    });
 }
 
 function selectWIEntry(uid) {
@@ -24033,6 +24049,7 @@ function moveWIEntryInDisplayOrder(wi, uid, delta, visibleIds) {
 }
 
 function renderWIEntryList(filter) {
+    if (deferBackupRender(renderWIEntryList, arguments)) return;
     var container = dom.wiEntryList;
     if (!container) return;
     container.innerHTML = '';
@@ -24161,17 +24178,17 @@ function renderWIEntryList(filter) {
         });
 
         // toggle enable/disable
-        row.querySelector('.wi-list-toggle').addEventListener('change', function(ev) {
+        row.querySelector('.wi-list-toggle').addEventListener('change', backupWriteEvent(function(ev) {
             ev.stopPropagation();
             var e = wi.entries[uidStr];
             e.disable = !this.checked;
             markWorldBookDirty();
             updateWIDirtyIndicator();
             renderWIEntryList(dom.wiSearch.value.trim());
-        });
+        }));
 
         // delete from list
-        row.querySelector('.wi-list-del').addEventListener('click', async function(ev) {
+        row.querySelector('.wi-list-del').addEventListener('click', backupWriteEvent(async function(ev) {
             ev.stopPropagation();
             if (!await showGlassConfirm('\u5220\u9664\u6b64\u6761\u76ee\uff1f', { title: '\u5220\u9664\u4e16\u754c\u4e66\u6761\u76ee', danger: true, okText: '\u5220\u9664' })) return;
             delete wi.entries[uidStr];
@@ -24182,7 +24199,7 @@ function renderWIEntryList(filter) {
                 showNoSelection();
             }
             renderWIEntryList(dom.wiSearch.value.trim());
-        });
+        }));
 
         container.appendChild(row);
     });
@@ -24200,16 +24217,18 @@ function worldBookBindingKey(bookId, scope, convId) {
 // Choices made before a queued save starts share that save, so a burst of clicks writes the
 // snapshot once with the latest choice for each checkbox.
 async function setWorldBookBinding(bookId, scope, enabled, convId) {
-    if (scope !== 'global' && scope !== 'conversation') return false;
-    var conv = scope === 'conversation' ? state.conversations && state.conversations[convId] : null;
-    if (!normalizeWorldBookBindingIds([bookId]).length || (scope === 'conversation' && !conv)) return false;
-    var pending = wiState.bindingPending || (wiState.bindingPending = Object.create(null));
-    var flush = wiState.bindingFlush || (wiState.bindingFlush = queueWorldBookBindingFlush());
-    var intent = { bookId: bookId, scope: scope, conv: conv, enabled: enabled === true, flush: flush };
-    pending[worldBookBindingKey(bookId, scope, convId)] = intent;
-    refreshWorldBookBindingControls();
-    var saved = await flush.done;
-    return saved && !intent.skipped;
+    return backupAccessCoordinator.write(async function() {
+        if (scope !== 'global' && scope !== 'conversation') return false;
+        var conv = scope === 'conversation' ? state.conversations && state.conversations[convId] : null;
+        if (!normalizeWorldBookBindingIds([bookId]).length || (scope === 'conversation' && !conv)) return false;
+        var pending = wiState.bindingPending || (wiState.bindingPending = Object.create(null));
+        var flush = wiState.bindingFlush || (wiState.bindingFlush = queueWorldBookBindingFlush());
+        var intent = { bookId: bookId, scope: scope, conv: conv, enabled: enabled === true, flush: flush };
+        pending[worldBookBindingKey(bookId, scope, convId)] = intent;
+        refreshWorldBookBindingControls();
+        var saved = await flush.done;
+        return saved && !intent.skipped;
+    });
 }
 
 // Applies every pending choice of this flush inside the shared persistence queue and undoes them
@@ -24334,10 +24353,10 @@ function renderWorldBookBindingControls(bookId, withHint) {
         input.type = 'checkbox';
         input.dataset.wiBindingScope = scope;
         input.className = 'accent-amber-500';
-        input.addEventListener('change', function() {
+        input.addEventListener('change', backupWriteEvent(function() {
             var conv = getActiveConv();
             setWorldBookBinding(bookId, scope, input.checked, conv && conv.id);
-        });
+        }));
         label.appendChild(input);
         label.appendChild(document.createTextNode(t(scope === 'global' ? 'world_book_global_binding' : 'world_book_local_binding')));
         choices.appendChild(label);
@@ -24353,6 +24372,7 @@ function renderWorldBookBindingControls(bookId, withHint) {
 
 // Render the reusable library; display order is independent of binding order.
 function renderWorldBookList(filter) {
+    if (deferBackupRender(renderWorldBookList, arguments)) return;
     var container = dom.wiEntryList;
     if (!container) return;
     container.innerHTML = '';
@@ -24415,17 +24435,17 @@ function renderWorldBookList(filter) {
         }
         var upBtn = row.querySelector('.world-book-up-btn');
         if (upBtn) {
-            upBtn.addEventListener('click', function(e) {
+            upBtn.addEventListener('click', backupWriteEvent(function(e) {
                 e.stopPropagation();
                 if (moveWorldBookInOrder(wb.id, -1, { filteredIds: visibleIds })) persistWorldBookOrderAndRefresh();
-            });
+            }));
         }
         var downBtn = row.querySelector('.world-book-down-btn');
         if (downBtn) {
-            downBtn.addEventListener('click', function(e) {
+            downBtn.addEventListener('click', backupWriteEvent(function(e) {
                 e.stopPropagation();
                 if (moveWorldBookInOrder(wb.id, 1, { filteredIds: visibleIds })) persistWorldBookOrderAndRefresh();
-            });
+            }));
         }
 
         // Delete button handler
@@ -24623,6 +24643,7 @@ function openWiActivationOverrideDialog() {
 }
 
 function chooseWorldInfoActivationOverride(value) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) {
         if (typeof newConversation === 'function') newConversation(null);
@@ -26228,6 +26249,31 @@ function backupMutationBlocked() {
     if (backupAccessCoordinator.getState().phase !== 'reading') return false;
     showGlassAlert(t('backup_read_busy'));
     return true;
+}
+
+function deferBackupRender(render, args) {
+    if (backupAccessCoordinator.getState().phase !== 'reading') return false;
+    var pending = backupDeferredRenders.has(render);
+    backupDeferredRenders.set(render, Array.prototype.slice.call(args));
+    if (!pending) backupAccessCoordinator.write(function() {
+        var latest = backupDeferredRenders.get(render);
+        backupDeferredRenders.delete(render);
+        return render.apply(null, latest);
+    });
+    return true;
+}
+
+function backupWriteEvent(handler) {
+    return function(event) {
+        if (backupMutationBlocked()) {
+            if (event && event.preventDefault) event.preventDefault();
+            if (event && event.stopImmediatePropagation) event.stopImmediatePropagation();
+            return;
+        }
+        var receiver = this;
+        var args = arguments;
+        return backupAccessCoordinator.write(function() { return handler.apply(receiver, args); });
+    };
 }
 
 function beginChatGenerationTurn(conv) {

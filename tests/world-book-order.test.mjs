@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -90,6 +91,7 @@ let finishFirstSave;
 let alertCount = 0;
 const modalClasses = new Set();
 const modalContext = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     wiState: { dirty: true, editRevision: 1, closing: false, modalOpen: true, selectedUid: 'entry' },
     dom: { worldBookModal: { classList: {
         add: value => modalClasses.add(value),

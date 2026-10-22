@@ -10,7 +10,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Test-only access to the real application closure; no hooks enter the shipped HTML.
-const html = original.replace(tail, '\nwindow.__bindingTest = { state, wiState, StorageService, persistState, updateInputState, newConversation, loadConversation, getActiveConv, openWorldBookModal, closeWorldBookModal, renderWorldBookList, normalizeImportedWorldInfo, createNewWorldBook, getEffectiveWorldBookIds, getActivatedWorldInfo, getWorldBookExportPlan, buildMvuInitialData, conversationHasMvuMarkers, lookupWorldInfoEntryContent, preview: () => buildMessagesForAPI("normal", { preview: true }) };$1');
+const html = original.replace(tail, '\nwindow.__bindingTest = { state, wiState, StorageService, backupAccessCoordinator, renderWIEntryList, selectWIEntry, persistState, updateInputState, newConversation, loadConversation, getActiveConv, openWorldBookModal, closeWorldBookModal, renderWorldBookList, normalizeImportedWorldInfo, createNewWorldBook, getEffectiveWorldBookIds, getActivatedWorldInfo, getWorldBookExportPlan, buildMvuInitialData, conversationHasMvuMarkers, lookupWorldInfoEntryContent, preview: () => buildMessagesForAPI("normal", { preview: true }) };$1');
 const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(root, rel);
@@ -84,6 +84,43 @@ try {
             return { book: book.id, chat: chat.id };
         });
         const id = fixture.book;
+        // Live field callbacks and async deletion confirmation participate in
+        // the same read barrier as persistence; rendering may normalize order.
+        await page.evaluate(async id => {
+            const api = __bindingTest;
+            api.wiState.currentWorldBookId = id;
+            api.wiState.viewMode = 'entries';
+            api.renderWIEntryList('');
+            api.selectWIEntry('0');
+            await api.persistState(true);
+            api.state.worldBooks[id].entryDisplayOrder = ['missing'];
+            window.backupLease = await api.backupAccessCoordinator.acquireRead();
+            api.renderWIEntryList(''); api.renderWIEntryList('');
+        }, id);
+        assert.deepEqual(await page.evaluate(id => __bindingTest.state.worldBooks[id].entryDisplayOrder, id), ['missing']);
+        assert.equal(await page.evaluate(() => __bindingTest.backupAccessCoordinator.getState().deferredWrites), 1);
+        await page.locator('#wiContent').fill('BLOCKED_DURING_READ');
+        await page.locator('#appDialogModal:not(.hidden)').waitFor();
+        assert.match(await page.evaluate(id => __bindingTest.state.worldBooks[id].entries['0'].content, id), /GLOBAL_BINDING_NEEDLE/);
+        await page.locator('#appDialogOkBtn').click();
+        await page.evaluate(() => backupLease.release());
+        assert.deepEqual(await page.evaluate(id => __bindingTest.state.worldBooks[id].entryDisplayOrder, id), ['0']);
+        await page.locator('#wiContent').fill('通用设定 GLOBAL_BINDING_NEEDLE');
+        // Use the list delete control, whose confirmation is an async listener.
+        if (await page.locator('#wiBackToEntriesBtn').isVisible()) await page.locator('#wiBackToEntriesBtn').click();
+        await page.locator('.wi-list-del').first().click();
+        await page.locator('#appDialogModal:not(.hidden)').waitFor();
+        await page.evaluate(() => {
+            window.backupRead = __bindingTest.backupAccessCoordinator.acquireRead().then(value => { window.backupLease = value; });
+        });
+        assert.equal(await page.evaluate(() => __bindingTest.backupAccessCoordinator.getState().phase), 'waiting');
+        await page.locator('#appDialogCancelBtn').click();
+        await page.evaluate(() => backupRead);
+        await page.evaluate(() => {
+            backupLease.release();
+            __bindingTest.wiState.viewMode = 'books';
+            __bindingTest.renderWorldBookList('');
+        });
         assert.deepEqual(await selection(page), [], 'an imported or created book is not global by default');
         await checkbox(page, id, 'global').check();
         await settled(page);

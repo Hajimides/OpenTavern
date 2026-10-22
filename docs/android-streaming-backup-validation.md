@@ -175,3 +175,10 @@ Node v26.8.1 单次诊断：
 - 扩展 `tests/backup-write-coordination-browser.test.mjs`：读取期间背景图尚未应用，释放后实际 PNG 解码为 JPEG；清除等待释放；已有工作流 text() 与持久化完成后才授予读取；封面文件 change 回调排队，释放后真实解码且删除临时 input。
 - 同一页面用真实 FileReader 读取世界书与预设 JSON，确认两条回调排队时库数量不变，释放后两者均成功导入。
 - 核心 74 项通过；完整恢复、多预设浏览器回归通过；build:check 和 CRLF 差异检查通过。本批未构建或验证 Android APK。
+
+## 15. 世界书编辑与列表渲染（2026-10-23）
+
+- 新增 `tests/backup-ui-coordination.test.mjs`：事件包装保持 this、参数和同步返回，异步回调完成前阻止读取，读取期间阻止事件，重复渲染合并为最新参数的一次执行。
+- `tests/global-world-book-binding-browser.test.mjs`：桌面和手机均通过；读取期间正文输入不写入，显示顺序规范化延迟；删除确认尚未结束时读取保持 waiting，取消后正常授予。原有绑定、持久化、提示词预览与模拟生成请求场景通过。
+- 首轮发现委托 change 事件在不匹配的 textarea 上重复提示；修正目标过滤顺序后重跑通过。世界书关闭单元测试使用真实协调器补齐环境，原有并发关闭／二次保存断言保持。
+- 核心 75 项通过；build:check 和 CRLF 差异检查通过。尚无 Android 设备或完整导出往返验收。
