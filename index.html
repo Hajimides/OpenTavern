@@ -7831,6 +7831,7 @@ var i18n = {
         export_android_no_space_save: '{target}的存储空间不足，备份未保存。请清理空间后重试，或改存到其他位置。',
         export_android_save_failed: '无法将备份保存到{target}，备份未保存。请重试，或改存到其他位置。',
         export_android_source_unreadable: '临时导出文件无法读取，备份未保存。请重新导出。',
+        backup_read_busy: '备份正在读取存档。请等待导出读取完成或取消备份后再操作；当前输入会保留。',
         export_android_save_busy: '另一个导出尚未完成（可能正在等待你选择保存位置）。请先完成或取消它，再重试。',
         export_android_residue_after_save: '备份已保存，但另一个位置未完成的文件「{filename}」（位于{target}）未能删除，请手动删除。',
         export_android_previous_unconfirmed: '无法确认上次导出是否已保存，相关文件已保留。应用会在下次启动时再次检查；也可以到「下载 / OpenTavern」或你选择的位置查看。',
@@ -8945,6 +8946,7 @@ var i18n = {
         export_android_no_space_save: '{target}的儲存空間不足，備份未儲存。請清理空間後重試，或改存到其他位置。',
         export_android_save_failed: '無法將備份儲存到{target}，備份未儲存。請重試，或改存到其他位置。',
         export_android_source_unreadable: '暫存匯出檔案無法讀取，備份未儲存。請重新匯出。',
+        backup_read_busy: '備份正在讀取存檔。請等待匯出讀取完成或取消備份後再操作；目前輸入會保留。',
         export_android_save_busy: '另一個匯出尚未完成（可能正在等待你選擇儲存位置）。請先完成或取消它，再重試。',
         export_android_residue_after_save: '備份已儲存，但另一個位置未完成的檔案「{filename}」（位於{target}）未能刪除，請手動刪除。',
         export_android_previous_unconfirmed: '無法確認上次匯出是否已儲存，相關檔案已保留。應用程式會在下次啟動時再次檢查；也可以到「下載 / OpenTavern」或你選擇的位置查看。',
@@ -10032,6 +10034,7 @@ var i18n = {
         export_android_no_space_save: 'Not enough storage space in {target}. The backup was not saved. Free up space and try again, or save it somewhere else.',
         export_android_save_failed: 'Could not save the backup to {target}. The backup was not saved. Try again, or save it somewhere else.',
         export_android_source_unreadable: 'The temporary export file could not be read. The backup was not saved. Please export again.',
+        backup_read_busy: 'A backup is reading your data. Wait for the read to finish or cancel the backup, then try again. Your current input is kept.',
         export_android_save_busy: 'Another export has not finished yet (it may be waiting for you to choose a save location). Finish or cancel it, then try again.',
         export_android_residue_after_save: 'The backup was saved, but an incomplete file named "{filename}" in {target} could not be deleted. Please delete it manually.',
         export_android_previous_unconfirmed: 'Whether the previous export was saved cannot be confirmed, so its file was kept. The app checks again the next time it starts; you can also look in Downloads / OpenTavern or the location you chose.',
@@ -26210,16 +26213,37 @@ function fetchChatCompletion(endpoint, apiKey, payload, signal, kind, attempt, p
 // Retry state stays in these closures; only reply versions use existing persistence.
 var chatRequestSequence = 0;
 
+function backupMutationBlocked() {
+    if (backupAccessCoordinator.getState().phase !== 'reading') return false;
+    showGlassAlert(t('backup_read_busy'));
+    return true;
+}
+
 function beginChatGenerationTurn(conv) {
+    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
     var turn = { convId: conv.id, ended: false, lastRequest: 0 };
-    emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id });
+    var completed = new Promise(function(resolve) { turn.releaseBackupWrite = resolve; });
+    // Keep WebLLM setup, tokens, second stage and synchronous cleanup in one
+    // write lifetime. Resolving settles on a microtask after this callback exits.
+    backupAccessCoordinator.write(function() { return completed; });
+    try {
+        emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id });
+    } catch (error) {
+        turn.ended = true;
+        turn.releaseBackupWrite();
+        throw error;
+    }
     return turn;
 }
 
 function endChatGenerationTurn(turn, requestSerial) {
     if (!turn || turn.ended || (requestSerial && turn.lastRequest !== requestSerial)) return;
     turn.ended = true;
-    emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: turn.convId });
+    try {
+        emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: turn.convId });
+    } finally {
+        if (turn.releaseBackupWrite) turn.releaseBackupWrite();
+    }
 }
 
 function chatRetryFingerprint(conv, kind) {
@@ -26327,19 +26351,22 @@ function runRetryableChatRequest(messages, onToken, onComplete, onError, request
             }
             return;
         }
-        if (!valid()) { task.closed = true; expired(); return; }
-        // Lock synchronously before touching conversation state or starting an async backend.
-        state.isGenerating = true;
-        appStore.notify('isGenerating');
-        if (!prepareRetry()) {
-            state.isGenerating = false;
+        return backupAccessCoordinator.write(function() {
+            if (!valid()) { task.closed = true; expired(); return; }
+            // Lock synchronously before touching conversation state or starting an async backend.
+            state.isGenerating = true;
             appStore.notify('isGenerating');
-            task.closed = true;
-            expired();
-            return;
-        }
-        generationTurn = beginChatGenerationTurn(conv);
-        attempt();
+            if (!prepareRetry()) {
+                state.isGenerating = false;
+                appStore.notify('isGenerating');
+                task.closed = true;
+                expired();
+                return;
+            }
+            generationTurn = beginChatGenerationTurn(conv);
+            try { attempt(); }
+            catch (error) { endChatGenerationTurn(generationTurn); throw error; }
+        });
     }
     function attempt() {
         task.serial = ++chatRequestSequence;
@@ -26356,8 +26383,8 @@ function runRetryableChatRequest(messages, onToken, onComplete, onError, request
             task.settled = true;
             task.closed = true;
             // A synchronous second stage adopts this turn and becomes its last request.
-            onComplete(content, cot, usage, requestTurn);
-            endChatGenerationTurn(requestTurn, serial);
+            try { onComplete(content, cot, usage, requestTurn); }
+            finally { endChatGenerationTurn(requestTurn, serial); }
         }, function(error) {
             if (task.settled || serial !== task.serial) return;
             task.settled = true;
@@ -26365,8 +26392,8 @@ function runRetryableChatRequest(messages, onToken, onComplete, onError, request
             var snap = getStreamUiSnapshotForConv(conv);
             var generationId = snap && snap.generationId;
             if (task.sent) error.chatRetryTask = task;
-            onError(error);
-            endChatGenerationTurn(requestTurn, serial);
+            try { onError(error); }
+            finally { endChatGenerationTurn(requestTurn, serial); }
             task.fingerprint = chatRetryFingerprint(conv, kind);
             if (task.sent) offerRetry(error, generationId).catch(function(failure) {
                 task.closed = true;
@@ -26382,7 +26409,8 @@ function runRetryableChatRequest(messages, onToken, onComplete, onError, request
         }));
         updateInputState();
     }
-    attempt();
+    try { attempt(); }
+    catch (error) { endChatGenerationTurn(generationTurn); throw error; }
 }
 
 function streamChatWithMessages(messages, onToken, onComplete, onError, requestOptions) {
@@ -26727,8 +26755,8 @@ function streamChat(onToken, onComplete, onError, generationType, generationTurn
         console.error('buildMessagesForAPI failed:', err);
         state.isGenerating = false;
         appStore.notify('isGenerating');
-        onError(new Error('构建提示词时出错：' + (err.message || err)));
-        endChatGenerationTurn(generationTurn);
+        try { onError(new Error('构建提示词时出错：' + (err.message || err))); }
+        finally { endChatGenerationTurn(generationTurn); }
         return;
     }
     streamChatWithMessages(messages, onToken, onComplete, onError, { chatRetry: { kind: generationType || 'normal', turn: generationTurn } });
@@ -28359,6 +28387,7 @@ function salvagePartialAssistantOnError(conv) {
 }
 
 function runSecondStageGeneration(firstStageMessage, onDone, generationTurn) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv || !firstStageMessage) {
         if (onDone) onDone();
@@ -42392,6 +42421,7 @@ function deleteMessage(actualIdx) {
 }
 
 function continueMessage(actualIdx) {
+    if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
@@ -42556,6 +42586,7 @@ function continueMessage(actualIdx) {
 }
 
 function regenerateMessage(actualIdx) {
+    if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
@@ -43083,6 +43114,7 @@ function invalidateConversationAfterUserEdit(conv, actualIdx) {
 }
 
 function generateAfterUserEdit(conv) {
+    if (backupMutationBlocked()) return;
     if (presetCommitInProgress()) return;
     var lastMsg = conv && conv.messages && conv.messages[conv.messages.length - 1];
     if (!conv || !lastMsg || lastMsg.role !== 'user') return;
@@ -43774,6 +43806,7 @@ function impersonateUser() {
 
 // ==================== Send Message ====================
 function sendMessage() {
+    if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
     var text = dom.messageInput.value.trim();
     if (!text && !pendingComposerImages.length) return;

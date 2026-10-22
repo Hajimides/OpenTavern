@@ -11,7 +11,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Instrument the served copy only; no product hooks or shortened product timeouts.
-const html = original.replace(tail, '\nwindow.__retryTest = { state, appStore, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, renderAll, sendMessage, regenerateMessage, continueMessage, switchResponseVersion, runSecondStageGeneration, setActiveGroupSpeaker, normalizeImportedWorldInfo, applyTranslations, stopGeneration, dialogQueue: () => _appDialogQueue, presetBusy: (value) => { pendingPresetDraft = value ? { status: "saving" } : null; }, localEngine: (engine) => { webllmEngine = engine; webllmCurrentModel = getWebLLMModelId(); } };$1');
+const html = original.replace(tail, '\nwindow.__retryTest = { state, appStore, backupAccessCoordinator, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, renderAll, sendMessage, regenerateMessage, continueMessage, switchResponseVersion, runSecondStageGeneration, setActiveGroupSpeaker, normalizeImportedWorldInfo, applyTranslations, stopGeneration, dialogQueue: () => _appDialogQueue, presetBusy: (value) => { pendingPresetDraft = value ? { status: "saving" } : null; }, localEngine: (engine) => { webllmEngine = engine; webllmCurrentModel = getWebLLMModelId(); } };$1');
 const requests = [];
 let responses = [];
 const sockets = new Set();
@@ -189,6 +189,61 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     page.on('dialog', async dialog => { errors.push('Unexpected native dialog: ' + dialog.message()); await dialog.dismiss(); });
     await load(page);
+
+    // No new send may consume the composer or append a message during a read.
+    await fixture(page);
+    await page.evaluate(async () => { window.backupLease = await __retryTest.backupAccessCoordinator.acquireRead(); });
+    await send(page, 'KEEP_THIS_DRAFT');
+    await page.locator('#appDialogModal:not(.hidden)').waitFor();
+    assert.equal((await snapshot(page)).conv.messages.length, 0);
+    assert.equal(await page.locator('#messageInput').inputValue(), 'KEEP_THIS_DRAFT');
+    assert.equal(requests.length, 0);
+    await page.locator('#appDialogOkBtn').click();
+    await page.evaluate(() => backupLease.release());
+
+    // The read must span both stages, including the async gap between them.
+    await fixture(page, { twoStage: true });
+    let releaseBackupMain, releaseBackupSecond;
+    responses = [
+        { content: 'BACKUP_MAIN', gate: new Promise(resolve => { releaseBackupMain = resolve; }) },
+        { content: 'BACKUP_SECOND', gate: new Promise(resolve => { releaseBackupSecond = resolve; }) }
+    ];
+    await send(page);
+    await page.waitForFunction(() => __retryTest.state.isGenerating);
+    await page.evaluate(() => {
+        window.backupGranted = false;
+        window.backupReading = __retryTest.backupAccessCoordinator.acquireRead().then(lease => {
+            window.backupLease = lease; window.backupGranted = true;
+        });
+    });
+    assert.equal(await page.evaluate(() => backupGranted), false);
+    releaseBackupMain();
+    await page.waitForFunction(() => __retryTest.getActiveConv().messages.some(msg => msg.content === 'BACKUP_MAIN'));
+    assert.equal(await page.evaluate(() => backupGranted), false);
+    releaseBackupSecond();
+    await page.evaluate(() => backupReading);
+    assert.equal((await snapshot(page)).conv.messages.at(-1).content, 'BACKUP_SECOND');
+    assert.deepEqual(counts((await snapshot(page)).events), [1, 1, 1]);
+    await page.evaluate(() => backupLease.release());
+    await idle(page);
+
+    // A failure prompt can remain open while export reads; accepting retry
+    // cannot mutate/restart until release, and still uses the original payload.
+    await fixture(page);
+    responses = [fail, success('AFTER_BACKUP')];
+    await send(page);
+    await errorDialog(page);
+    await page.evaluate(async () => { window.backupLease = await __retryTest.backupAccessCoordinator.acquireRead(); });
+    await page.locator('#appDialogOkBtn').click();
+    await page.waitForFunction(() => __retryTest.backupAccessCoordinator.getState().deferredWrites > 0);
+    assert.equal(requests.length, 1);
+    assert.equal((await snapshot(page)).generating, false);
+    await page.evaluate(() => backupLease.release());
+    await page.waitForFunction(() => __retryTest.getActiveConv().messages.at(-1)?.content === 'AFTER_BACKUP');
+    await idle(page);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+    console.log('backup: send guard, two-stage wait and delayed retry passed');
 
     // Three dismissal paths and a network failure issue no implicit retries.
     for (const dismissal of ['button', 'escape', 'backdrop']) {
