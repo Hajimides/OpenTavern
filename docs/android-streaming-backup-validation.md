@@ -182,3 +182,9 @@ Node v26.8.1 单次诊断：
 - `tests/global-world-book-binding-browser.test.mjs`：桌面和手机均通过；读取期间正文输入不写入，显示顺序规范化延迟；删除确认尚未结束时读取保持 waiting，取消后正常授予。原有绑定、持久化、提示词预览与模拟生成请求场景通过。
 - 首轮发现委托 change 事件在不匹配的 textarea 上重复提示；修正目标过滤顺序后重跑通过。世界书关闭单元测试使用真实协调器补齐环境，原有并发关闭／二次保存断言保持。
 - 核心 75 项通过；build:check 和 CRLF 差异检查通过。尚无 Android 设备或完整导出往返验收。
+
+## 16. 角色与对话编辑（2026-10-23）
+
+- `character-editor-create`、`blank-conversation-create`、`world-book-entry-card-deletion` 增加读取协调断言：角色草稿保留并延迟保存，新建被阻止，移除等待；失败删除先恢复角色与世界书、完成第二笔回滚保存，再授予读取。
+- `blank-conversation-create-browser` 四种视口通过；`card-library-browser` 通过；`authors-note-dialog-browser` 的 18 种原生／降级场景通过。
+- 核心 75 项通过；build:check、CRLF 差异检查通过。只验证本地网页及模拟持久化失败，未新增 Android 设备证据。

@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 /**
  * Editing a character card must keep library cover/avatar art that lives only
  * on the registry. Conversation copies omit data URLs on purpose.
@@ -59,6 +60,7 @@ function makeCharacter(extra) {
 }
 
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     charEditorMode: 'conversation',
     state: { characters: {} },
     t(key) { return key; },

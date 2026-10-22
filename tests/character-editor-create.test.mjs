@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 /**
  * Creating a character from the library must not preload the active chat's card.
  */
@@ -74,6 +75,7 @@ const existingConv = {
 };
 
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     charEditorMode: 'conversation',
     state: {
         characters: {
@@ -217,4 +219,15 @@ assert.ok(context.libraryRenders >= 1);
 assert.equal(context.charEditorMode, 'conversation');
 assert.equal(context.dom.charEditorModal.classList.contains('hidden'), true);
 
+context.openCharacterEditor({ mode: 'create' });
+context.dom.charEditName.value = 'After Read';
+const readLease = await context.backupAccessCoordinator.acquireRead();
+const deferredSave = context.saveCharacterEdits();
+assert.equal(context.state.characters['after read'], undefined);
+assert.equal(context.dom.charEditName.value, 'After Read');
+assert.equal(context.dom.charEditorModal.classList.contains('hidden'), false);
+readLease.release();
+await deferredSave;
+assert.equal(context.state.characters['after read'].name, 'After Read');
+assert.equal(context.backupAccessCoordinator.getState().activeWrites, 0);
 console.log('character-editor-create: all assertions passed');

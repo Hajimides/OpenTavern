@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +27,7 @@ function extractFunction(name) {
 
 const renders = [];
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     state: { conversations: {} },
     console,
     Date,

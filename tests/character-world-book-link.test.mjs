@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,6 +33,7 @@ function extractFunction(name) {
 let idSeq = 0;
 let deleteDecision = { accepted: false, checked: true };
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     state: {
         worldBooks: {},
         worldBookOrder: [],

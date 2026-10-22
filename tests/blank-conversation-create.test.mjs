@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -25,6 +26,7 @@ function setup(character = a) {
         messages: [{ role: 'user', content: 'KEEP_ORIGINAL' }], worldInfo: { entries: { a: { content: 'WORLD_A' } } },
         worldBookIds: ['book-a'], authorsNote: { text: 'NOTE_A' }, mvu: { current: { secret: 'MVU_A' } } };
     const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
         state: { conversations: { original }, conversationOrder: ['original'], characters: { a: clone(a) },
             settings: { activeUserPersonaId: 'persona', summaryEnabled: false }, isGenerating: false },
         currentView: 'chat', CONVERSATION_SCHEMA_VERSION: 2,
@@ -62,6 +64,7 @@ function setup(character = a) {
         set: id => { activeId = id; context.assignments.push({ id, character: context.getCurrentChatCharacter()?.name || null }); }
     });
     vm.createContext(context);
+    vm.runInContext(extract('backupMutationBlocked'), context);
     for (const name of ['isPlainObject', 'cloneJsonData', 'getCharacterRegistryKey', 'defaultConversation',
         'getActiveConv', 'isGroupChat', 'isPlaceholderConversation', 'isDisposablePlaceholderConversation',
         'pruneDisposablePlaceholderConversations', 'getConversationContextCharacter', 'getCurrentChatCharacter',
@@ -321,4 +324,17 @@ for (const name of ['pruneDisposablePlaceholderConversations', 'applyPreferredWo
     assert.equal(context.getCurrentChatCharacter().name, 'A');
 }
 
+{
+    const context = setup();
+    context.showGlassAlert = value => context.alerts.push(value);
+    const lease = await context.backupAccessCoordinator.acquireRead();
+    assert.equal(context.createConversationFromUi(a), false);
+    context.newConversation(null);
+    assert.equal(Object.keys(context.state.conversations).length, 1);
+    const removing = context.removeCharacter();
+    assert.equal(context.getCurrentChatCharacter().name, 'A');
+    lease.release();
+    await removing;
+    assert.equal(context.getCurrentChatCharacter(), null);
+}
 console.log('blank-conversation-create: all assertions passed');

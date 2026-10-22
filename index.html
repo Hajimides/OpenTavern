@@ -11664,23 +11664,25 @@ function renameConversation(id, title) {
 }
 
 async function promptRenameConversation(id) {
-    var conv = (state && state.conversations) ? state.conversations[id] : null;
-    if (!conv) return false;
-    var next = await showGlassPrompt(t('rename_conversation_hint'), {
-        title: t('rename_conversation_title'),
-        okText: t('rename_conversation_ok'),
-        input: {
-            value: conv.title || '',
-            placeholder: t('rename_conversation_placeholder'),
-            maxLength: CONVERSATION_TITLE_MAX_LEN
+    return backupAccessCoordinator.write(async function() {
+        var conv = (state && state.conversations) ? state.conversations[id] : null;
+        if (!conv) return false;
+        var next = await showGlassPrompt(t('rename_conversation_hint'), {
+            title: t('rename_conversation_title'),
+            okText: t('rename_conversation_ok'),
+            input: {
+                value: conv.title || '',
+                placeholder: t('rename_conversation_placeholder'),
+                maxLength: CONVERSATION_TITLE_MAX_LEN
+            }
+        });
+        if (next == null) return false;
+        if (!renameConversation(id, next)) {
+            try { alert(t('rename_conversation_empty')); } catch (_) {}
+            return false;
         }
+        return true;
     });
-    if (next == null) return false;
-    if (!renameConversation(id, next)) {
-        try { alert(t('rename_conversation_empty')); } catch (_) {}
-        return false;
-    }
-    return true;
 }
 
 function isPlaceholderConversation(conv) {
@@ -29533,6 +29535,7 @@ function openSummaryManager() {
 }
 
 function archiveCurrentConversation() {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var hasMessages = conv.messages.some(function(m) { return m.role !== 'system'; });
@@ -29569,6 +29572,7 @@ function prepareNewConversationCharacters(charOrChars) {
 }
 
 function createConversationFromUi(charOrChars, modal) {
+    if (backupMutationBlocked()) return false;
     var characters;
     try {
         characters = prepareNewConversationCharacters(charOrChars);
@@ -29587,6 +29591,7 @@ function createConversationFromUi(charOrChars, modal) {
 }
 
 function newConversation(charOrChars) {
+    if (backupMutationBlocked()) return;
     createConversationWithCharacters(prepareNewConversationCharacters(charOrChars));
 }
 
@@ -32264,79 +32269,81 @@ function showCardLibraryDetail(card) {
 }
 
 async function importPublicCard(cardMeta) {
-    const modal = dom.cardLibraryModal;
-    try {
-        const res = await fetch(cardMeta.jsonUrl);
-        if (!res.ok) throw new Error('无法获取角色卡数据 (' + res.status + ')');
-        const jsonData = await res.json();
-
-        // 1. 解析角色卡（支持 v1/v2/v3）
-        const character = importCharacterCard(jsonData);
-        if (!character || !character.name) {
-            throw new Error('角色卡格式无效或缺少名称');
-        }
-        character.compatibilityDiagnostics = analyzeCharacterCardCompatibility(jsonData);
-        character.fromPublicLibrary = true;
-        await requestCharacterRegexConsent(character);
-
-        // 2. 自动导入内嵌世界书（如果有），并记住角色 ↔ 世界书 id，供开对话时关联
+    return backupAccessCoordinator.write(async function() {
+        const modal = dom.cardLibraryModal;
         try {
-            upsertCharacterWorldBook(character, { materialize: true, restore: true });
-            materializeOpenTavernExtraWorldBooks(character);
-        } catch (e) {
-            console.warn('[Card Library] 嵌入世界书导入失败（不影响角色导入）:', e);
-        }
+            const res = await fetch(cardMeta.jsonUrl);
+            if (!res.ok) throw new Error('无法获取角色卡数据 (' + res.status + ')');
+            const jsonData = await res.json();
 
-        // 3. 从公共库元数据附加预览图 / 头像
-        // previewImage：卡片库 3:4 封面；avatar：导航栏与回复小头像（优先）
-        // Android 壳默认不打包图片：resolve 到线上站点，便于 APK 显示预览
-        if (cardMeta && cardMeta.previewImage) {
-            character.previewImage = resolvePublicCardAssetUrl(cardMeta.previewImage);
-        }
-        if (cardMeta && cardMeta.avatar) {
-            character.avatar = resolvePublicCardAssetUrl(cardMeta.avatar);
-        }
-        if (cardMeta && cardMeta.author && !character.author) {
-            character.author = cardMeta.author;
-        }
+            // 1. 解析角色卡（支持 v1/v2/v3）
+            const character = importCharacterCard(jsonData);
+            if (!character || !character.name) {
+                throw new Error('角色卡格式无效或缺少名称');
+            }
+            character.compatibilityDiagnostics = analyzeCharacterCardCompatibility(jsonData);
+            character.fromPublicLibrary = true;
+            await requestCharacterRegexConsent(character);
 
-        // 4. 注册到全局角色库（同名自动覆盖，并同步所有相关对话中的角色数据）
-        const reg = registerImportedCharacter(character);
+            // 2. 自动导入内嵌世界书（如果有），并记住角色 ↔ 世界书 id，供开对话时关联
+            try {
+                upsertCharacterWorldBook(character, { materialize: true, restore: true });
+                materializeOpenTavernExtraWorldBooks(character);
+            } catch (e) {
+                console.warn('[Card Library] 嵌入世界书导入失败（不影响角色导入）:', e);
+            }
 
-        // 5. 持久化 + 刷新界面
-        persistState();
-        requestFullRender();
+            // 3. 从公共库元数据附加预览图 / 头像
+            // previewImage：卡片库 3:4 封面；avatar：导航栏与回复小头像（优先）
+            // Android 壳默认不打包图片：resolve 到线上站点，便于 APK 显示预览
+            if (cardMeta && cardMeta.previewImage) {
+                character.previewImage = resolvePublicCardAssetUrl(cardMeta.previewImage);
+            }
+            if (cardMeta && cardMeta.avatar) {
+                character.avatar = resolvePublicCardAssetUrl(cardMeta.avatar);
+            }
+            if (cardMeta && cardMeta.author && !character.author) {
+                character.author = cardMeta.author;
+            }
 
-        // 关闭弹窗
-        if (modal) modal.classList.add('hidden');
+            // 4. 注册到全局角色库（同名自动覆盖，并同步所有相关对话中的角色数据）
+            const reg = registerImportedCharacter(character);
 
-        // 提示（使用现有风格的简单提示）
-        const successMsg = reg.overwritten
-            ? (t('card_library_import_overwrite') || '已覆盖本地同名角色卡！')
-            : (t('card_library_import_success') || '角色卡已成功导入到本地库！');
-        if (!window.__suppressPublicCardImportToast) {
-            showToast(successMsg, { type: 'success', duration: 2600 });
+            // 5. 持久化 + 刷新界面
+            persistState();
+            requestFullRender();
+
+            // 关闭弹窗
+            if (modal) modal.classList.add('hidden');
+
+            // 提示（使用现有风格的简单提示）
+            const successMsg = reg.overwritten
+                ? (t('card_library_import_overwrite') || '已覆盖本地同名角色卡！')
+                : (t('card_library_import_success') || '角色卡已成功导入到本地库！');
+            if (!window.__suppressPublicCardImportToast) {
+                showToast(successMsg, { type: 'success', duration: 2600 });
+            }
+
+            if (currentView === 'library' && typeof renderLibraryGrids === 'function') {
+                renderLibraryGrids();
+            }
+
+            // 如果新对话选择器当前打开，刷新它
+            const picker = document.getElementById('newChatPickerList');
+            if (picker && !document.getElementById('newChatPickerModal').classList.contains('hidden')) {
+                // 简单粗暴刷新
+                showNewChatCharacterPicker();
+            }
+            return character;
+
+        } catch (err) {
+            console.error('[Card Library] Import failed:', err);
+            if (!window.__suppressPublicCardImportToast) {
+                alert('导入失败：' + (err.message || err));
+            }
+            return null;
         }
-
-        if (currentView === 'library' && typeof renderLibraryGrids === 'function') {
-            renderLibraryGrids();
-        }
-
-        // 如果新对话选择器当前打开，刷新它
-        const picker = document.getElementById('newChatPickerList');
-        if (picker && !document.getElementById('newChatPickerModal').classList.contains('hidden')) {
-            // 简单粗暴刷新
-            showNewChatCharacterPicker();
-        }
-        return character;
-
-    } catch (err) {
-        console.error('[Card Library] Import failed:', err);
-        if (!window.__suppressPublicCardImportToast) {
-            alert('导入失败：' + (err.message || err));
-        }
-        return null;
-    }
+    });
 }
 
 // 侧边栏按钮事件（在 DOM 就绪后绑定）
@@ -33167,6 +33174,7 @@ function showPublicCardDetail(card) {
 }
 
 function loadOrCreateChatForCharacter(char) {
+    if (backupMutationBlocked()) return;
     if (!isValidNewConversationCharacter(char)) {
         alert(t('new_chat_create_failed'));
         return;
@@ -33277,82 +33285,86 @@ function renderLibrary() {
 }
 
 async function loadConversation(id) {
-    if (state.isGenerating) {
-        if (!await showGlassConfirm(t('generation_abort_confirm'), { title: '\u505c\u6b62\u751f\u6210' })) return;
-        stopGeneration();
-    }
-    saveCurrentConversation();
-    var c = state.conversations[id];
-    if (!c) return;
-    normalizeConversation(c, { recoverPendingRegeneration: true });
-    if (typeof syncConversationUserPersona === 'function') syncConversationUserPersona(c);
-    // Do not rematerialize or re-link character world books here: unlinking and
-    // deleting a book must survive refresh / re-entering the chat.
-    pruneMissingWorldBookIds(c);
-    state.activeConvId = id;           // triggers granular renders via subscription
+    return backupAccessCoordinator.write(async function() {
+        if (state.isGenerating) {
+            if (!await showGlassConfirm(t('generation_abort_confirm'), { title: '\u505c\u6b62\u751f\u6210' })) return;
+            stopGeneration();
+        }
+        saveCurrentConversation();
+        var c = state.conversations[id];
+        if (!c) return;
+        normalizeConversation(c, { recoverPendingRegeneration: true });
+        if (typeof syncConversationUserPersona === 'function') syncConversationUserPersona(c);
+        // Do not rematerialize or re-link character world books here: unlinking and
+        // deleting a book must survive refresh / re-entering the chat.
+        pruneMissingWorldBookIds(c);
+        state.activeConvId = id;           // triggers granular renders via subscription
 
-    // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
-    if (typeof clearPendingGroupMention === 'function') {
-        const c = state.conversations[id];
-        if (!c || !isGroupChat(c)) clearPendingGroupMention();
-    }
+        // 切换对话时清理 @ 指定气泡（只在群聊输入时有意义）
+        if (typeof clearPendingGroupMention === 'function') {
+            const c = state.conversations[id];
+            if (!c || !isGroupChat(c)) clearPendingGroupMention();
+        }
 
-    // 切换对话时重置增量渲染状态和“显示全部消息”状态
-    var newConv = getActiveConv();
-    if (newConv) {
-        newConv._showAllMessages = false;
-        newConv._lastRenderedVisibleCount = 0;   // 关键：重置增量计数，避免跨对话污染
-        newConv._historyWindow = 150;
-        newConv._historyScrollHandler = null;
-        newConv._wiCache = null;                 // 切换对话时清除世界书缓存
-    }
+        // 切换对话时重置增量渲染状态和“显示全部消息”状态
+        var newConv = getActiveConv();
+        if (newConv) {
+            newConv._showAllMessages = false;
+            newConv._lastRenderedVisibleCount = 0;   // 关键：重置增量计数，避免跨对话污染
+            newConv._historyWindow = 150;
+            newConv._historyScrollHandler = null;
+            newConv._wiCache = null;                 // 切换对话时清除世界书缓存
+        }
 
-    // 关键修复：load 其它对话时立即清空消息容器，根除旧 DOM 残留
-    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+        // 关键修复：load 其它对话时立即清空消息容器，根除旧 DOM 残留
+        if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
 
-    persistState();
-    if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
+        persistState();
+        if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
 
-    // 显式通知 activeConvId 变更
-    requestRender('activeConvId');
+        // 显式通知 activeConvId 变更
+        requestRender('activeConvId');
 
-    // 确保切换对话时进度条也实时更新
-    renderTokenBar();
+        // 确保切换对话时进度条也实时更新
+        renderTokenBar();
 
-    // 关键修复：切换到历史对话时，主动用当前阈值检查一次自动总结
-    // 解决用户打开旧对话后修改阈值（尤其是调低）却不触发的问题
-    if (state.settings.summaryEnabled) {
-        setTimeout(function() { autoSummarize(); }, 650);
-    }
+        // 关键修复：切换到历史对话时，主动用当前阈值检查一次自动总结
+        // 解决用户打开旧对话后修改阈值（尤其是调低）却不触发的问题
+        if (state.settings.summaryEnabled) {
+            setTimeout(function() { autoSummarize(); }, 650);
+        }
 
-    if (currentView === 'library') {
-        switchView('chat');
-    }
+        if (currentView === 'library') {
+            switchView('chat');
+        }
 
-    if (isMobile()) closeSidebar();
+        if (isMobile()) closeSidebar();
+    });
 }
 
 async function deleteConversation(id) {
-    if (!await showGlassConfirm(t('delete_confirm'), { title: '\u5220\u9664\u5bf9\u8bdd', danger: true, okText: '\u5220\u9664' })) return;
-    discardPendingStreamDraftWrite(id);
-    try { await _streamDraftFlushPromise; } catch (_) {}
-    discardPendingStreamDraftWrite(id);
-    try { await StreamDraftStorage.remove(id); } catch (error) { StreamDraftStorage.warn(error); }
-    delete state.conversations[id];
-    state.conversationOrder = state.conversationOrder.filter(function(x) { return x !== id; });
-    if (state.activeConvId === id) {
-        if (state.conversationOrder.length > 0) {
-            state.activeConvId = state.conversationOrder[0];
-        } else {
-            var conv = defaultConversation();
-            conv.autoPlaceholder = true;
-            state.conversations[conv.id] = conv;
-            state.conversationOrder.push(conv.id);
-            state.activeConvId = conv.id;
+    return backupAccessCoordinator.write(async function() {
+        if (!await showGlassConfirm(t('delete_confirm'), { title: '\u5220\u9664\u5bf9\u8bdd', danger: true, okText: '\u5220\u9664' })) return;
+        discardPendingStreamDraftWrite(id);
+        try { await _streamDraftFlushPromise; } catch (_) {}
+        discardPendingStreamDraftWrite(id);
+        try { await StreamDraftStorage.remove(id); } catch (error) { StreamDraftStorage.warn(error); }
+        delete state.conversations[id];
+        state.conversationOrder = state.conversationOrder.filter(function(x) { return x !== id; });
+        if (state.activeConvId === id) {
+            if (state.conversationOrder.length > 0) {
+                state.activeConvId = state.conversationOrder[0];
+            } else {
+                var conv = defaultConversation();
+                conv.autoPlaceholder = true;
+                state.conversations[conv.id] = conv;
+                state.conversationOrder.push(conv.id);
+                state.activeConvId = conv.id;
+            }
         }
-    }
-    persistState();
-    requestRender(['conversations', 'conversationOrder', 'activeConvId']);
+        persistState();
+        requestRender(['conversations', 'conversationOrder', 'activeConvId']);
+    });
 }
 
 // ==================== Modal stack (UI-01) ====================
@@ -37596,17 +37608,19 @@ function renderCharacterCard() {
 }
 
 async function removeCharacter() {
-    if (!await showGlassConfirm(t('char_remove_confirm'), { title: '\u79fb\u9664\u89d2\u8272\u5361', danger: true, okText: '\u79fb\u9664' })) return;
-    var conv = getActiveConv();
-    if (!conv) return;
-    var shouldResetTitle = isAutoManagedConversationTitle(conv);
-    conv.character = null;
-    if (shouldResetTitle) {
-        conv.title = t('new_chat_title');
-    }
-    conv.updated = Date.now();
-    persistState();
-    requestFullRender();
+    return backupAccessCoordinator.write(async function() {
+        if (!await showGlassConfirm(t('char_remove_confirm'), { title: '\u79fb\u9664\u89d2\u8272\u5361', danger: true, okText: '\u79fb\u9664' })) return;
+        var conv = getActiveConv();
+        if (!conv) return;
+        var shouldResetTitle = isAutoManagedConversationTitle(conv);
+        conv.character = null;
+        if (shouldResetTitle) {
+            conv.title = t('new_chat_title');
+        }
+        conv.updated = Date.now();
+        persistState();
+        requestFullRender();
+    });
 }
 
 function forEachConversationCopyOfCharacter(key, fn) {
@@ -37673,85 +37687,87 @@ function getCharacterLibraryDeletionPlan(key) {
  * that have not yet been materialized. Existing chat character copies remain.
  */
 async function deleteCharacterFromLibrary(nameOrKey) {
-    if (!nameOrKey) return false;
-    var key = nameOrKey.trim().toLowerCase();
-    var plan = getCharacterLibraryDeletionPlan(key);
-    if (!plan) return false;
-    var displayName = plan.character.name || nameOrKey;
-    var message = t('char_delete_confirm_library').replace('{name}', displayName);
-    var details = [];
-    if (plan.hasBooks) {
-        message = t('char_delete_with_books')
-            .replace('{name}', displayName)
-            .replace('{books}', plan.names.join('、'))
-            .replace('{chats}', String(plan.affectedChats));
-        if (plan.globalIds.length) {
-            details.push({ level: 'info', text: t('char_delete_global_books').replace('{books}',
-                plan.globalIds.map(function(id) { return state.worldBooks[id].name || id; }).join('、')) });
+    return backupAccessCoordinator.write(async function() {
+        if (!nameOrKey) return false;
+        var key = nameOrKey.trim().toLowerCase();
+        var plan = getCharacterLibraryDeletionPlan(key);
+        if (!plan) return false;
+        var displayName = plan.character.name || nameOrKey;
+        var message = t('char_delete_confirm_library').replace('{name}', displayName);
+        var details = [];
+        if (plan.hasBooks) {
+            message = t('char_delete_with_books')
+                .replace('{name}', displayName)
+                .replace('{books}', plan.names.join('、'))
+                .replace('{chats}', String(plan.affectedChats));
+            if (plan.globalIds.length) {
+                details.push({ level: 'info', text: t('char_delete_global_books').replace('{books}',
+                    plan.globalIds.map(function(id) { return state.worldBooks[id].name || id; }).join('、')) });
+            }
+            var sharedWithOthers = plan.sharedIds.filter(function(id) { return !plan.globalIds.includes(id); });
+            if (sharedWithOthers.length) {
+                details.push({ level: 'info', text: t('char_delete_shared_books').replace('{books}',
+                    sharedWithOthers.map(function(id) { return state.worldBooks[id].name || id; }).join('、')) });
+            }
         }
-        var sharedWithOthers = plan.sharedIds.filter(function(id) { return !plan.globalIds.includes(id); });
-        if (sharedWithOthers.length) {
-            details.push({ level: 'info', text: t('char_delete_shared_books').replace('{books}',
-                sharedWithOthers.map(function(id) { return state.worldBooks[id].name || id; }).join('、')) });
-        }
-    }
-    var decision = await showGlassConfirm(message, {
-        title: t('char_delete_from_library'), danger: true, okText: t('world_book_delete'),
-        checkbox: plan.hasBooks ? { label: t('char_delete_keep_books'), checked: true } : null,
-        details: details, returnDetails: true
-    });
-    if (!decision || !decision.accepted) return false;
-    var keepBooks = !plan.hasBooks || decision.checked;
-    var before = cloneJsonData({
-        characters: state.characters, worldBooks: state.worldBooks,
-        worldBookOrder: state.worldBookOrder, conversations: state.conversations
-    });
-    try {
-        if (keepBooks) {
-            if (!plan.character.characterBookDismissed) upsertCharacterWorldBook(plan.character, { materialize: true });
-            materializeOpenTavernExtraWorldBooks(plan.character);
-            if (plan.hasBooks) forEachConversationCopyOfCharacter(key, function(copy) {
-                var primaryId = plan.character.linkedWorldBookId;
-                if (primaryId && state.worldBooks[primaryId]) copy.linkedWorldBookId = primaryId;
-                else delete copy.linkedWorldBookId;
-                copy.linkedExtraWorldBookIds = (plan.character.linkedExtraWorldBookIds || []).filter(function(id) {
-                    return !!state.worldBooks[id];
+        var decision = await showGlassConfirm(message, {
+            title: t('char_delete_from_library'), danger: true, okText: t('world_book_delete'),
+            checkbox: plan.hasBooks ? { label: t('char_delete_keep_books'), checked: true } : null,
+            details: details, returnDetails: true
+        });
+        if (!decision || !decision.accepted) return false;
+        var keepBooks = !plan.hasBooks || decision.checked;
+        var before = cloneJsonData({
+            characters: state.characters, worldBooks: state.worldBooks,
+            worldBookOrder: state.worldBookOrder, conversations: state.conversations
+        });
+        try {
+            if (keepBooks) {
+                if (!plan.character.characterBookDismissed) upsertCharacterWorldBook(plan.character, { materialize: true });
+                materializeOpenTavernExtraWorldBooks(plan.character);
+                if (plan.hasBooks) forEachConversationCopyOfCharacter(key, function(copy) {
+                    var primaryId = plan.character.linkedWorldBookId;
+                    if (primaryId && state.worldBooks[primaryId]) copy.linkedWorldBookId = primaryId;
+                    else delete copy.linkedWorldBookId;
+                    copy.linkedExtraWorldBookIds = (plan.character.linkedExtraWorldBookIds || []).filter(function(id) {
+                        return !!state.worldBooks[id];
+                    });
+                    if (plan.character.characterBookDismissed) copy.characterBookDismissed = true;
+                    else delete copy.characterBookDismissed;
+                    delete copy.extraWorldBooksDismissed;
                 });
-                if (plan.character.characterBookDismissed) copy.characterBookDismissed = true;
-                else delete copy.characterBookDismissed;
-                delete copy.extraWorldBooksDismissed;
-            });
-        } else {
-            plan.ids.forEach(function(id) {
-                if (!plan.sharedIds.includes(id)) forgetWorldBook(id);
-            });
-            forEachConversationCopyOfCharacter(key, function(copy) {
-                delete copy.linkedWorldBookId;
-                copy.linkedExtraWorldBookIds = [];
-                copy.characterBookDismissed = true;
-                copy.extraWorldBooksDismissed = true;
-            });
+            } else {
+                plan.ids.forEach(function(id) {
+                    if (!plan.sharedIds.includes(id)) forgetWorldBook(id);
+                });
+                forEachConversationCopyOfCharacter(key, function(copy) {
+                    delete copy.linkedWorldBookId;
+                    copy.linkedExtraWorldBookIds = [];
+                    copy.characterBookDismissed = true;
+                    copy.extraWorldBooksDismissed = true;
+                });
+            }
+            delete state.characters[key];
+            if (!await persistState(true)) throw new Error('Library deletion was not saved');
+        } catch (error) {
+            state.characters = before.characters;
+            state.worldBooks = before.worldBooks;
+            state.worldBookOrder = before.worldBookOrder;
+            state.conversations = before.conversations;
+            await persistState(true);
+            if (typeof requestFullRender === 'function') requestFullRender();
+            console.error('[Library] Delete failed:', error);
+            await showGlassAlert(t('char_delete_save_failed'));
+            return false;
         }
-        delete state.characters[key];
-        if (!await persistState(true)) throw new Error('Library deletion was not saved');
-    } catch (error) {
-        state.characters = before.characters;
-        state.worldBooks = before.worldBooks;
-        state.worldBookOrder = before.worldBookOrder;
-        state.conversations = before.conversations;
-        await persistState(true);
-        if (typeof requestFullRender === 'function') requestFullRender();
-        console.error('[Library] Delete failed:', error);
-        await showGlassAlert(t('char_delete_save_failed'));
-        return false;
-    }
-    if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
-    var pickerList = document.getElementById('newChatPickerList');
-    if (pickerList && !document.getElementById('newChatPickerModal').classList.contains('hidden')) {
-        showNewChatCharacterPicker();
-    }
-    renderWorldInfoBadge();
-    return true;
+        if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+        var pickerList = document.getElementById('newChatPickerList');
+        if (pickerList && !document.getElementById('newChatPickerModal').classList.contains('hidden')) {
+            showNewChatCharacterPicker();
+        }
+        renderWorldInfoBadge();
+        return true;
+    });
 }
 
 var charEditorMode = 'conversation';
@@ -38032,6 +38048,7 @@ function closeAuthorsNoteDialog() {
 }
 
 function saveAuthorsNoteFromDialog() {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     conv.authorsNote = readAuthorsNoteFields('chatAuthorsNote');
@@ -38043,6 +38060,7 @@ function saveAuthorsNoteFromDialog() {
 }
 
 function resetAuthorsNoteToDefault() {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     delete conv.authorsNote;
@@ -38054,57 +38072,59 @@ function resetAuthorsNoteToDefault() {
 }
 
 async function saveCharacterEdits() {
-    if (charEditorMode === 'create') {
-        var created = buildCharacterFromEditorForm({});
-        created.group_only_greetings = [];
-        created.rawCard = null;
-        created.regexScriptsEnabled = false;
-        created.regexScriptsPromptEnabled = false;
-        upsertCharacterInLibrary(created);
+    return backupAccessCoordinator.write(async function() {
+        if (charEditorMode === 'create') {
+            var created = buildCharacterFromEditorForm({});
+            created.group_only_greetings = [];
+            created.rawCard = null;
+            created.regexScriptsEnabled = false;
+            created.regexScriptsPromptEnabled = false;
+            upsertCharacterInLibrary(created);
+            persistState();
+            if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+            closeCharacterEditor();
+            return;
+        }
+
+        var conv = getActiveConv();
+        if (!conv) return;
+
+        var previous = conv.character || {};
+        var character = buildCharacterFromEditorForm(previous);
+
+        if (character.regexScriptsEnabled && character.regexScriptsPrompted !== true) {
+            await requestCharacterRegexConsent(character, { enablePrompt: character.regexScriptsPromptEnabled === true });
+        }
+        if (!character.regexScriptsEnabled) character.regexScriptsPromptEnabled = false;
+
+        var wasNew = !conv.character || !conv.character.name || conv.character.name === 'Unnamed';
+        var canAutoTitle = isAutoManagedConversationTitle(conv) || (wasNew && !conv.titleCustom);
+        writeConversationCharacter(conv, previous, character);
+
+        if (wasNew && conv.messages.length === 0) {
+            var greetingMessage = createGreetingMessage(character, false);
+            if (greetingMessage) conv.messages.push(greetingMessage);
+        }
+
+        if (canAutoTitle) {
+            conv.title = t('chat_with') + character.name;
+        }
+        conv.updated = Date.now();
         persistState();
-        if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+
+        // 让卡片库立刻反映新建/编辑的角色
+        if (typeof renderLibraryGrids === 'function') {
+            renderLibraryGrids();
+        }
+
         closeCharacterEditor();
-        return;
-    }
 
-    var conv = getActiveConv();
-    if (!conv) return;
-
-    var previous = conv.character || {};
-    var character = buildCharacterFromEditorForm(previous);
-
-    if (character.regexScriptsEnabled && character.regexScriptsPrompted !== true) {
-        await requestCharacterRegexConsent(character, { enablePrompt: character.regexScriptsPromptEnabled === true });
-    }
-    if (!character.regexScriptsEnabled) character.regexScriptsPromptEnabled = false;
-
-    var wasNew = !conv.character || !conv.character.name || conv.character.name === 'Unnamed';
-    var canAutoTitle = isAutoManagedConversationTitle(conv) || (wasNew && !conv.titleCustom);
-    writeConversationCharacter(conv, previous, character);
-
-    if (wasNew && conv.messages.length === 0) {
-        var greetingMessage = createGreetingMessage(character, false);
-        if (greetingMessage) conv.messages.push(greetingMessage);
-    }
-
-    if (canAutoTitle) {
-        conv.title = t('chat_with') + character.name;
-    }
-    conv.updated = Date.now();
-    persistState();
-
-    // 让卡片库立刻反映新建/编辑的角色
-    if (typeof renderLibraryGrids === 'function') {
-        renderLibraryGrids();
-    }
-
-    closeCharacterEditor();
-
-    // 角色信息变更后显式触发相关渲染
-    renderCharacterUI();
-    renderMessagesOnly();
-    renderConversationListOnly();
-    appStore.notify('conversations'); // 对话列表可能显示角色名
+        // 角色信息变更后显式触发相关渲染
+        renderCharacterUI();
+        renderMessagesOnly();
+        renderConversationListOnly();
+        appStore.notify('conversations'); // 对话列表可能显示角色名
+    });
 }
 
 // ==================== Regex scripts manager ====================

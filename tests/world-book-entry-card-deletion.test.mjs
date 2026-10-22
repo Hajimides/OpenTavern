@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,7 @@ let alertCount = 0;
 let lastDialog;
 let idSequence = 0;
 const context = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     state: { characters: {}, worldBooks: {}, worldBookOrder: [], conversations: {} },
     console,
     document: { getElementById: () => null },
@@ -209,4 +211,25 @@ assert.ok(lastDialog.options.details.some(detail => detail.text.includes('char_d
 assert.deepEqual(Array.from(context.state.settings.globalWorldBookIds), ['shared']);
 context.forgetWorldBook('shared');
 assert.deepEqual(Array.from(context.state.settings.globalWorldBookIds), [], 'explicit book deletion cleans the global selection');
+
+reset();
+context.state.characters.alice = { name: 'Alice', linkedWorldBookId: 'backup-book' };
+context.state.worldBooks['backup-book'] = { id: 'backup-book', name: 'Backup Book', entries: {} };
+nextDecision = { accepted: true, checked: false };
+let releaseFailedSave;
+let deletionSaves = 0;
+context.persistState = () => ++deletionSaves === 1
+    ? new Promise(resolve => { releaseFailedSave = resolve; }) : Promise.resolve(true);
+const deleting = context.deleteCharacterFromLibrary('alice');
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(context.state.characters.alice, undefined);
+const reading = context.backupAccessCoordinator.acquireRead();
+assert.equal(context.backupAccessCoordinator.getState().phase, 'waiting');
+releaseFailedSave(false);
+assert.equal(await deleting, false);
+const lease = await reading;
+assert.ok(context.state.characters.alice, 'read waits for failed deletion to restore the card');
+assert.ok(context.state.worldBooks['backup-book'], 'read waits for its book rollback as well');
+assert.equal(deletionSaves, 2, 'rollback persistence also finishes before reading');
+lease.release();
 console.log('world-book-entry-card-deletion: all assertions passed');
