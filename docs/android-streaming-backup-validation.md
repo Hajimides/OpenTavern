@@ -200,3 +200,9 @@ Node v26.8.1 单次诊断：
 - `regex-manager` 新增读取隔离、保存等待和异常释放验证；原有列表移动、导入授权与预设备份合并保持通过。
 - `multi-preset-library-browser` 增加读取期间切换，释放前活动 ID 和草稿均不变，释放后完成保存；完整脚本通过。`regex-manager-browser` 完整通过。
 - 核心 75 项、build:check、CRLF 差异检查通过。无本批 APK／设备证据。
+
+## 19. 设置与身份保护（2026-10-23）
+
+- `user-persona-presets` 使用真实协调器验证输入草稿保留、切换／新增不写入，释放后正常应用。`backup-write-coordination-browser` 验证真实设置表单读取期间不关闭、不改存档，释放后保存输入。
+- `settings-interaction-browser`、`full-backup-restore-browser` 完整通过，覆盖放弃设置保存等待、清空确认词及恢复后的旧表单保护。核心 75 项、build:check、CRLF 检查通过。
+- 一个旧静态断言要求打开设置的首句必须设置版本戳，现调整为先检查读取状态后设置版本戳；旧表单覆盖防护断言仍保留。无新增设备证据。

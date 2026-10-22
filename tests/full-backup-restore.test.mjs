@@ -902,7 +902,7 @@ async function settle() {
     }
 
     const openSource = source.slice(source.indexOf('    function openSettings() {'), source.indexOf('    function closeSettings() {'));
-    assert.match(openSource, /^    function openSettings\(\) \{\s*settingsFormStamp = _settingsReplacedStamp;/);
+    assert.match(openSource, /^    function openSettings\(\) \{\s*if \(backupMutationBlocked\(\)\) return false;\s*settingsFormStamp = _settingsReplacedStamp;/);
     const closeStart = source.indexOf('    function closeSettings() {');
     const closeEnd = source.indexOf("    if (dom.sidebarSettingsBtn) dom.sidebarSettingsBtn.addEventListener('click', openSettings);", closeStart);
     assert.ok(closeStart !== -1 && closeEnd > closeStart);

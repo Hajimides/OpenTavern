@@ -307,6 +307,26 @@ try {
     assert.equal(renderedUnderRead.queued, 3, 'repeat calls coalesce per root render function');
     await page.evaluate(() => lease.release());
     assert.ok(await page.evaluate(() => __backupWriteTest.getActiveConv().messages[0].responseVersions.length >= 1));
+    const guardedSettings = await page.evaluate(async () => {
+        document.getElementById('sidebarSettingsBtn').click();
+        const api = __backupWriteTest;
+        await api.persistState(true);
+        const before = JSON.stringify(api.state.settings);
+        const lease = await api.backupAccessCoordinator.acquireRead();
+        const name = document.getElementById('userName');
+        name.value = 'Kept draft while reading';
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('settingsDoneBtn').click();
+        const unchanged = JSON.stringify(api.state.settings) === before;
+        const open = !document.getElementById('settingsModal').classList.contains('hidden');
+        const draft = name.value;
+        lease.release();
+        document.getElementById('settingsDoneBtn').click();
+        await api.persistState(true);
+        return { unchanged, open, draft, saved: api.state.settings.userName };
+    });
+    assert.deepEqual(guardedSettings, { unchanged: true, open: true,
+        draft: 'Kept draft while reading', saved: 'Kept draft while reading' });
     assert.deepEqual(errors, []);
     console.log('backup write coordination: persistence, preset, rollback, nested import, RPC and image/workflow files passed');
 } finally {

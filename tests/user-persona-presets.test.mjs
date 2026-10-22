@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 /**
  * User persona library: migrate legacy single description into named presets
  * and keep display labels stable.
@@ -110,3 +111,32 @@ assert.match(source, /id="userPersonaTitle"/);
 assert.doesNotMatch(source, /id="chatUserPersonaSelect"/);
 assert.doesNotMatch(source, /id="userPersonaQuickBar"/);
 console.log('user-persona-presets.test.mjs ok');
+
+// Form inputs and persona selection preserve the export source and the unsaved form.
+Object.assign(context, {
+    backupAccessCoordinator: createBackupReadCoordinator(), backupDeferredRenders: new Map(),
+    state: { settings: { userName: 'Original', userDescription: 'Description' } },
+    dom: { userName: { value: 'Unsaved' }, userDescription: { value: 'Draft description' },
+        userPersonaTitle: { value: 'Draft title' }, settingsModal: { classList: { contains: () => false } } },
+    _userPersonaFormSyncing: false, t: key => key, showGlassAlert() {},
+    getActiveConv: () => null, persistState: () => Promise.resolve(true)
+});
+for (const name of ['backupMutationBlocked', 'deferBackupRender', 'ensureUserPersonas',
+    'getUserPersonaById', 'getActiveUserPersona', 'isUserPersonaSettingsOpen',
+    'writeActiveUserPersonaFromForm', 'populateUserPersonaForm', 'fillUserPersonaSelect',
+    'renderUserPersonaSelects', 'applyUserPersona', 'addUserPersona', 'onUserPersonaFormInput']) {
+    vm.runInContext(extractFunction(name), context);
+}
+context.ensureUserPersonas();
+const beforeRead = JSON.stringify(context.state);
+const readLease = await context.backupAccessCoordinator.acquireRead();
+context.onUserPersonaFormInput();
+context.addUserPersona();
+assert.equal(context.applyUserPersona(context.state.settings.activeUserPersonaId), false);
+assert.equal(JSON.stringify(context.state), beforeRead);
+assert.equal(context.dom.userName.value, 'Unsaved', 'blocked input retains draft text');
+readLease.release();
+context.onUserPersonaFormInput();
+assert.equal(context.state.settings.userName, 'Unsaved');
+assert.equal(context.getActiveUserPersona().description, 'Draft description');
+console.log('user persona read coordination: draft retention and delayed application passed');

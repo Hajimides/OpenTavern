@@ -14804,6 +14804,7 @@ function writeActiveUserPersonaFromForm(options) {
 }
 
 function populateUserPersonaForm() {
+    if (deferBackupRender(populateUserPersonaForm, arguments)) return;
     var persona = getActiveUserPersona();
     if (!persona || !dom) return;
     _userPersonaFormSyncing = true;
@@ -14836,6 +14837,7 @@ function fillUserPersonaSelect(selectEl) {
 }
 
 function renderUserPersonaSelects() {
+    if (deferBackupRender(renderUserPersonaSelects, arguments)) return;
     if (!state || !state.settings) return;
     fillUserPersonaSelect(dom && dom.userPersonaSelect);
     if (dom && dom.userPersonaDeleteBtn) {
@@ -14844,6 +14846,7 @@ function renderUserPersonaSelects() {
 }
 
 function applyUserPersona(id, options) {
+    if (backupMutationBlocked()) return false;
     options = options || {};
     ensureUserPersonas();
     if (!options.skipFlush && isUserPersonaSettingsOpen()) {
@@ -14868,6 +14871,7 @@ function applyUserPersona(id, options) {
 }
 
 function addUserPersona() {
+    if (backupMutationBlocked()) return false;
     ensureUserPersonas();
     if (isUserPersonaSettingsOpen()) writeActiveUserPersonaFromForm({ trim: true });
     var current = getActiveUserPersona();
@@ -14888,6 +14892,7 @@ function addUserPersona() {
 }
 
 function duplicateUserPersona() {
+    if (backupMutationBlocked()) return false;
     ensureUserPersonas();
     if (isUserPersonaSettingsOpen()) writeActiveUserPersonaFromForm({ trim: true });
     var current = getActiveUserPersona();
@@ -14904,30 +14909,33 @@ function duplicateUserPersona() {
 }
 
 async function deleteUserPersona() {
-    ensureUserPersonas();
-    if ((state.settings.userPersonas || []).length <= 1) {
-        if (typeof showGlassAlert === 'function') {
-            await showGlassAlert(t('settings_user_persona_delete_last'), { title: t('settings_user_persona_delete') });
+    return backupAccessCoordinator.write(async function() {
+        ensureUserPersonas();
+        if ((state.settings.userPersonas || []).length <= 1) {
+            if (typeof showGlassAlert === 'function') {
+                await showGlassAlert(t('settings_user_persona_delete_last'), { title: t('settings_user_persona_delete') });
+            }
+            return;
         }
-        return;
-    }
-    var confirmed = typeof showGlassConfirm === 'function'
-        ? await showGlassConfirm(t('settings_user_persona_delete_confirm'), {
-            title: t('settings_user_persona_delete'),
-            okText: t('settings_user_persona_delete'),
-            danger: true
-        })
-        : true;
-    if (!confirmed) return;
-    var id = state.settings.activeUserPersonaId;
-    state.settings.userPersonas = state.settings.userPersonas.filter(function(item) {
-        return item.id !== id;
+        var confirmed = typeof showGlassConfirm === 'function'
+            ? await showGlassConfirm(t('settings_user_persona_delete_confirm'), {
+                title: t('settings_user_persona_delete'),
+                okText: t('settings_user_persona_delete'),
+                danger: true
+            })
+            : true;
+        if (!confirmed) return;
+        var id = state.settings.activeUserPersonaId;
+        state.settings.userPersonas = state.settings.userPersonas.filter(function(item) {
+            return item.id !== id;
+        });
+        var next = state.settings.userPersonas[0];
+        if (next) applyUserPersona(next.id, { skipFlush: true, immediate: true });
     });
-    var next = state.settings.userPersonas[0];
-    if (next) applyUserPersona(next.id, { skipFlush: true, immediate: true });
 }
 
 function onUserPersonaFormInput() {
+    if (backupMutationBlocked()) return false;
     if (_userPersonaFormSyncing) return;
     writeActiveUserPersonaFromForm();
     renderUserPersonaSelects();
@@ -16776,6 +16784,7 @@ function setConversationCharacters(conv, characters) {
 }
 
 function showConversationCharactersManager() {
+    if (backupMutationBlocked()) return false;
     var conv = getActiveConv();
     var modal = dom.conversationCharactersModal;
     var list = dom.conversationCharactersList;
@@ -16859,7 +16868,7 @@ function showConversationCharactersManager() {
     dom.conversationCharactersCloseBtn.onclick = close;
     dom.conversationCharactersBackdrop.onclick = close;
     dom.conversationCharactersCancelBtn.onclick = close;
-    dom.conversationCharactersSaveBtn.onclick = function() {
+    dom.conversationCharactersSaveBtn.onclick = backupWriteEvent(function() {
         if (selectedOrder.length === 0) {
             updateCount();
             return;
@@ -16870,7 +16879,7 @@ function showConversationCharactersManager() {
         persistState(true);
         requestRender(['conversations', 'activeConvId']);
         renderTokenBar();
-    };
+    });
 
     render();
     modal.classList.remove('hidden');
@@ -18136,6 +18145,7 @@ function applyTranslations() {
 }
 
 function setLanguage(lang) {
+    if (backupMutationBlocked()) return false;
     state.settings.lang = lang;
     document.documentElement.lang = lang;
     // Update lang buttons
@@ -28697,6 +28707,7 @@ function applySummaryPromptStyleUi(style) {
 }
 
 function setSummaryPromptStyle(style, persistNow) {
+    if (backupMutationBlocked()) return false;
     style = normalizeSummaryPromptStyle(style);
     if (!state.settings) state.settings = defaultSettings();
     state.settings.summaryPromptStyle = style;
@@ -38037,6 +38048,7 @@ function renderAuthorsNoteStatus() {
 }
 
 function openAuthorsNoteDialog() {
+    if (backupMutationBlocked()) return false;
     var dialog = dom.authorsNoteDialog;
     if (!dialog || dialog.hasAttribute('open') || dialog.classList.contains('is-fallback-open')) return;
     var conv = getActiveConv();
@@ -44092,7 +44104,7 @@ function bindEvents() {
         dom.charManageBtn.addEventListener('click', showConversationCharactersManager);
     }
     if (dom.comfyGenerateBtn) dom.comfyGenerateBtn.addEventListener('click', generateComfyImageForCurrentChat);
-    dom.messageInput.addEventListener('keydown', function(e) {
+    dom.messageInput.addEventListener('keydown', backupWriteEvent(function(e) {
         if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
         var requireMod = !(state && state.settings && state.settings.submitWithCmdEnter === false);
         if (requireMod) {
@@ -44108,7 +44120,7 @@ function bindEvents() {
             e.preventDefault();
             sendMessage();
         }
-    });
+    }));
     dom.messageInput.addEventListener('input', function() {
         this.style.height = 'auto';
         this.style.height = Math.min(this.scrollHeight, 160) + 'px';
@@ -44590,6 +44602,7 @@ function bindEvents() {
         return true;
     }
     function openSettings() {
+        if (backupMutationBlocked()) return false;
         settingsFormStamp = _settingsReplacedStamp;
         captureSettingsDiscardSnapshot();
         document.getElementById('settingsSaveHelp').removeAttribute('open');
@@ -44698,11 +44711,11 @@ function bindEvents() {
         if (dom.thinkingEnabled) dom.thinkingEnabled.checked = !!state.settings.thinkingEnabled;
         if (dom.thinkingType) dom.thinkingType.value = normalizeThinkingType(state.settings.thinkingType);
         if (dom.restoreTwoStagePromptBtn && dom.twoStageSystemPrompt) {
-            dom.restoreTwoStagePromptBtn.onclick = function() {
+            dom.restoreTwoStagePromptBtn.onclick = backupWriteEvent(function() {
                 dom.twoStageSystemPrompt.value = DEFAULT_TWO_STAGE_PROMPT;
                 state.settings.twoStageSystemPrompt = DEFAULT_TWO_STAGE_PROMPT;
                 persistState(true);
-            };
+            });
         }
         if (dom.fillRoleplayPromptBtn) {
             dom.fillRoleplayPromptBtn.onclick = function() {
@@ -44710,11 +44723,11 @@ function bindEvents() {
             };
         }
         if (dom.fillPostHistoryBtn && dom.postHistoryInstructions) {
-            dom.fillPostHistoryBtn.onclick = function() {
+            dom.fillPostHistoryBtn.onclick = backupWriteEvent(function() {
                 dom.postHistoryInstructions.value = DEFAULT_FIRST_STAGE_POST_HISTORY_INSTRUCTIONS;
                 state.settings.postHistoryInstructions = DEFAULT_FIRST_STAGE_POST_HISTORY_INSTRUCTIONS;
                 persistState(true);
-            };
+            });
         }
         if (typeof ensureUserPersonas === 'function') ensureUserPersonas();
         if (typeof populateUserPersonaForm === 'function') populateUserPersonaForm();
@@ -44732,9 +44745,9 @@ function bindEvents() {
         }
         if (dom.summaryMaxWords) {
             dom.summaryMaxWords.value = (state.settings.summaryMaxWords != null ? state.settings.summaryMaxWords : 0);
-            dom.summaryMaxWords.addEventListener('input', function() {
+            dom.summaryMaxWords.addEventListener('input', backupWriteEvent(function() {
                 state.settings.summaryMaxWords = parseInt(this.value) || 0;
-            });
+            }));
         }
         if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
         if (dom.summaryTemperature) {
@@ -44954,7 +44967,7 @@ function bindEvents() {
         if (clearBtn) {
             clearBtn.textContent = t('clear_opfs_data') || '清除所有用户数据（OPFS + LS 快照）';
 
-            clearBtn.onclick = async function() {
+            clearBtn.onclick = backupWriteEvent(async function() {
                 // UI-08: deleting everything needs the confirmation word typed, not a single click.
                 var confirmWord = t('clear_all_confirm_word') || '删除';
                 var typed = await showGlassPrompt(String(t('clear_all_confirm_prompt') || '').replace('{word}', confirmWord), {
@@ -44999,7 +45012,7 @@ function bindEvents() {
                     console.error('[Storage] 清除所有数据失败:', err);
                     alert('清除失败：' + (err.message || err));
                 }
-            };
+            });
         }
 
         // 【Storage Fix】绑定清除 WebLLM 缓存按钮
@@ -45076,56 +45089,60 @@ function bindEvents() {
     // immediately lets a reload in the next moment read the discarded values: the write takes a
     // few dozen milliseconds, and pagehide does not wait for it.
     async function discardSettings() {
-        if (settingsDiscardBusy) return;
-        settingsDiscardBusy = true;
-        var discardBtn = document.getElementById('settingsDiscardBtn');
-        var doneBtn = document.getElementById('settingsDoneBtn');
-        try {
-            // Block Done, Escape's form copy, and further edits while the restored snapshot is saved,
-            // and show that it is saving: a large archive or a slow phone can take a while.
-            dom.settingsModal.inert = true;
-            dom.settingsModal.setAttribute('aria-busy', 'true');
-            if (discardBtn) {
-                discardBtn.disabled = true;
-                discardBtn.setAttribute('aria-busy', 'true');
-                discardBtn.textContent = t('settings_discard_saving');
-            }
-            if (doneBtn) doneBtn.disabled = true;
-            var restored = restoreSettingsDiscardSnapshot();
-            if (restored) {
-                if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
-                appStore.notify('settings');
-            }
-            if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
-            applyReadingSettings(state.settings);
-            if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
-            if (typeof updateInputState === 'function') updateInputState();
-            if (restored && typeof persistState === 'function') {
-                var timer = null;
-                var saved = Promise.resolve(persistState(true)).then(function() { return true; }, function() { return true; });
-                var timedOut = new Promise(function(resolve) {
-                    timer = setTimeout(function() { resolve(false); }, SETTINGS_DISCARD_SAVE_TIMEOUT_MS);
-                });
-                var settled = await Promise.race([saved, timedOut]);
-                clearTimeout(timer);
-                if (!settled && typeof showToast === 'function') {
-                    showToast(t('settings_discard_save_slow'), { type: 'warning' });
+    return backupAccessCoordinator.write(async function() {
+            if (settingsDiscardBusy) return;
+            settingsDiscardBusy = true;
+            var discardBtn = document.getElementById('settingsDiscardBtn');
+            var doneBtn = document.getElementById('settingsDoneBtn');
+            try {
+                // Block Done, Escape's form copy, and further edits while the restored snapshot is saved,
+                // and show that it is saving: a large archive or a slow phone can take a while.
+                dom.settingsModal.inert = true;
+                dom.settingsModal.setAttribute('aria-busy', 'true');
+                if (discardBtn) {
+                    discardBtn.disabled = true;
+                    discardBtn.setAttribute('aria-busy', 'true');
+                    discardBtn.textContent = t('settings_discard_saving');
                 }
+                if (doneBtn) doneBtn.disabled = true;
+                var restored = restoreSettingsDiscardSnapshot();
+                if (restored) {
+                    if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
+                    appStore.notify('settings');
+                }
+                if (typeof applyUiTheme === 'function') applyUiTheme(state.settings.uiTheme || 'new-light');
+                applyReadingSettings(state.settings);
+                if (typeof applyPerformanceMode === 'function') applyPerformanceMode(state.settings.lowPowerMode);
+                if (typeof updateInputState === 'function') updateInputState();
+                if (restored && typeof persistState === 'function') {
+                    var timer = null;
+                    var saved = Promise.resolve(persistState(true)).then(function() { return true; }, function() { return true; });
+                    var timedOut = new Promise(function(resolve) {
+                        timer = setTimeout(function() { resolve(false); }, SETTINGS_DISCARD_SAVE_TIMEOUT_MS);
+                    });
+                    var settled = await Promise.race([saved, timedOut]);
+                    clearTimeout(timer);
+                    if (!settled && typeof showToast === 'function') {
+                        showToast(t('settings_discard_save_slow'), { type: 'warning' });
+                    }
+                }
+            } finally {
+                dom.settingsModal.removeAttribute('aria-busy');
+                if (discardBtn) {
+                    discardBtn.disabled = false;
+                    discardBtn.removeAttribute('aria-busy');
+                    discardBtn.textContent = t('settings_discard');
+                }
+                if (doneBtn) doneBtn.disabled = false;
+                dom.settingsModal.inert = false;
+                dom.settingsModal.classList.add('hidden');
+                settingsDiscardBusy = false;
             }
-        } finally {
-            dom.settingsModal.removeAttribute('aria-busy');
-            if (discardBtn) {
-                discardBtn.disabled = false;
-                discardBtn.removeAttribute('aria-busy');
-                discardBtn.textContent = t('settings_discard');
-            }
-            if (doneBtn) doneBtn.disabled = false;
-            dom.settingsModal.inert = false;
-            dom.settingsModal.classList.add('hidden');
-            settingsDiscardBusy = false;
-        }
-    }
+
+    });
+}
     function closeSettings() {
+        if (backupMutationBlocked()) return false;
         if (settingsDiscardBusy) return;
         if (settingsFormStamp !== _settingsReplacedStamp) {
             // A restore swapped the settings after this form was filled: it applied them (its save
@@ -45562,21 +45579,21 @@ function bindEvents() {
         dom.contextLength.addEventListener('input', updateSummaryThresholdWarning);
     }
     if (dom.summaryThreshold) {
-        dom.summaryThreshold.addEventListener('input', function() {
+        dom.summaryThreshold.addEventListener('input', backupWriteEvent(function() {
             // 实时更新 state.settings + 关闭设置时会主动调用 autoSummarize() 兜底检查
             state.settings.summaryThreshold = parseInt(this.value) || 12;
             if (dom.summaryThresholdVal) {
                 dom.summaryThresholdVal.textContent = state.settings.summaryThreshold;
             }
             updateSummaryThresholdWarning();
-        });
+        }));
     }
 
     // 实时更新 summaryEnabled（复选框）
     if (dom.summaryEnabled) {
-        dom.summaryEnabled.addEventListener('change', function() {
+        dom.summaryEnabled.addEventListener('change', backupWriteEvent(function() {
             state.settings.summaryEnabled = this.checked;
-        });
+        }));
     }
 
     // Import modal close
@@ -45584,7 +45601,7 @@ function bindEvents() {
     dom.importBackdrop.addEventListener('click', function() { dom.importModal.classList.add('hidden'); });
 
     // File import (supports .json and SillyTavern .png embedded cards)
-    dom.importFileInput.addEventListener('change', async function(e) {
+    dom.importFileInput.addEventListener('change', backupWriteEvent(async function(e) {
         var file = e.target.files[0];
         if (!file) return;
 
@@ -45670,7 +45687,7 @@ function bindEvents() {
         } finally {
             if (dom.importFileInput) dom.importFileInput.value = '';
         }
-    });
+    }));
 
     // Prompt viewer
     var currentPromptViewerStage = 'main';
@@ -46067,9 +46084,9 @@ function bindEvents() {
     bindSlider(dom.summaryThreshold, dom.summaryThresholdVal);
     if (dom.summaryTemperature && dom.summaryTempVal) {
         bindSlider(dom.summaryTemperature, dom.summaryTempVal);
-        dom.summaryTemperature.addEventListener('input', function() {
+        dom.summaryTemperature.addEventListener('input', backupWriteEvent(function() {
             state.settings.summaryTemperature = normalizeSummaryTemperature(this.value);
-        });
+        }));
     }
     updateSummaryThresholdWarning();
 
