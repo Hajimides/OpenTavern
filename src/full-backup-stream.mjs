@@ -2,6 +2,7 @@
 // not lock application state and must not be connected to live state without that lock.
 const STRING_WINDOW = 4096;
 const MAX_CHUNK_BYTES = 240 * 1024;
+const SCALAR_END = Symbol('scalar-end');
 
 function checkAbort(signal) {
     if (!signal || !signal.aborted) return;
@@ -12,7 +13,8 @@ function checkAbort(signal) {
 
 // Let JSON.stringify handle escaping, but never give it the whole large string.
 // Keep a surrogate pair together: stringify deliberately escapes lone surrogates.
-function* stringTokens(value) {
+function* stringTokens(value, path) {
+    yield { scalarPath: path };
     yield '"';
     for (let start = 0; start < value.length;) {
         let end = Math.min(start + STRING_WINDOW, value.length);
@@ -23,6 +25,7 @@ function* stringTokens(value) {
         start = end;
     }
     yield '"';
+    yield SCALAR_END;
 }
 
 function prepare(holder, key, replacer) {
@@ -42,9 +45,14 @@ function omitted(value) {
     return value === undefined || typeof value === 'function' || typeof value === 'symbol';
 }
 
-function* valueTokens(value, replacer, ancestors, depth, maxDepth) {
-    if (typeof value === 'string') { yield* stringTokens(value); return; }
-    if (value === null || typeof value !== 'object') { yield JSON.stringify(value); return; }
+function* valueTokens(value, replacer, ancestors, depth, maxDepth, path) {
+    if (typeof value === 'string') { yield* stringTokens(value, path); return; }
+    if (value === null || typeof value !== 'object') {
+        yield { scalarPath: path };
+        yield JSON.stringify(value);
+        yield SCALAR_END;
+        return;
+    }
     if (ancestors.has(value)) throw new TypeError('Circular reference in backup');
     if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
     ancestors.add(value);
@@ -55,7 +63,7 @@ function* valueTokens(value, replacer, ancestors, depth, maxDepth) {
             for (let i = 0; i < length; i++) {
                 if (i) yield ',';
                 const item = prepare(value, String(i), replacer);
-                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth);
+                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth, path + '[' + i + ']');
             }
             yield ']';
         } else {
@@ -68,9 +76,10 @@ function* valueTokens(value, replacer, ancestors, depth, maxDepth) {
                 if (omitted(item)) { yield ''; continue; }
                 if (!first) yield ',';
                 first = false;
-                yield* stringTokens(key);
+                yield* stringTokens(key, path + '.<key>');
                 yield ':';
-                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth);
+                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth,
+                    (path ? path + '.' : '') + key.slice(0, 80));
             }
             yield '}';
         }
@@ -86,12 +95,13 @@ function* valueTokens(value, replacer, ancestors, depth, maxDepth) {
  * Object key lists and the ancestor stack are additional, data-shaped overhead.
  */
 export async function* createFullBackupByteStream(value, options = {}) {
-    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256,
+    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256, maxScalarBytes = 256 * 1024 * 1024,
         yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = options;
     if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
         throw new RangeError('Invalid backup chunk size');
     }
     if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid backup depth');
+    if (!Number.isSafeInteger(maxScalarBytes) || maxScalarBytes < 1) throw new RangeError('Invalid backup scalar budget');
     if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid backup time budget');
     if (replacer != null && typeof replacer !== 'function') throw new TypeError('Invalid backup replacer');
     checkAbort(signal);
@@ -101,14 +111,26 @@ export async function* createFullBackupByteStream(value, options = {}) {
     let buffer = new Uint8Array(chunkBytes);
     let used = 0;
     let deadline = performance.now() + yieldAfterMs;
-    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth)) {
+    let scalarPath = null, scalarBytes = 0;
+    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth, '')) {
         checkAbort(signal);
+        if (token === SCALAR_END) { scalarPath = null; continue; }
+        if (typeof token === 'object') { scalarPath = token.scalarPath; scalarBytes = 0; continue; }
         if (performance.now() >= deadline) {
             await yieldToHost();
             checkAbort(signal);
             deadline = performance.now() + yieldAfterMs;
         }
         const bytes = encoder.encode(token);
+        if (scalarPath !== null) {
+            scalarBytes += bytes.length;
+            if (scalarBytes > maxScalarBytes) {
+                const error = new Error('Backup field exceeds the restore budget');
+                error.exportCode = 'EXPORT_ENTRY_TOO_LARGE';
+                error.exportDetails = { path: scalarPath, limitBytes: maxScalarBytes };
+                throw error;
+            }
+        }
         for (let offset = 0; offset < bytes.length;) {
             checkAbort(signal);
             const count = Math.min(chunkBytes - used, bytes.length - offset);

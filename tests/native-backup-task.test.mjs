@@ -74,6 +74,17 @@ for (const failedAt of ['append', 'validate', 'remember', 'finish']) {
     assert.equal(s.log.filter(x => x === 'cancel').length, 1);
     assert.ok(!s.log.includes('wait'));
 }
+{
+    // Serialization may fail after acknowledged chunks. Never seal or publish
+    // that prefix; cancel the native session and release the source exactly once.
+    const s = setup();
+    s.data.invalid = 1n;
+    await assert.rejects(createNativeBackupTask(s.callbacks).run('x', { chunkBytes: 16 }), /BigInt/);
+    assert.ok(s.log.includes('append'));
+    assert.equal(s.log.filter(x => x === 'cancel').length, 1);
+    assert.equal(s.log.filter(x => x === 'release').length, 1);
+    for (const action of ['remember', 'finish', 'wait']) assert.ok(!s.log.includes(action));
+}
 for (const fail of ['finish-timeout', 'status-unknown', 'status-throws', 'finish-rejected']) {
     const s = setup();
     if (fail === 'finish-timeout') s.native.finishStreamExport = async () => { throw Object.assign(Error(), { code: 'BRIDGE_TIMEOUT' }); };

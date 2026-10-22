@@ -64,6 +64,34 @@ await assert.rejects(collect(undefined), /root/);
 await assert.rejects(collect({ a: { b: {} } }, { maxDepth: 2 }), /nesting/);
 for (const chunkBytes of [0, -1, NaN, Infinity, 245761, 1.5]) await assert.rejects(collect({}, { chunkBytes }), /chunk size/);
 
+// Restore budgets count encoded JSON scalars (including quotes and escaping),
+// independently of container size, output chunk boundaries, and UTF-16 length.
+for (const value of [...strings, '', 12345, null, false]) {
+    const encoded = JSON.stringify(value);
+    const size = Buffer.byteLength(encoded);
+    for (const chunkBytes of [1, 137]) {
+        assert.equal(await collect(value, { maxScalarBytes: size, chunkBytes }), encoded);
+        await assert.rejects(collect(value, { maxScalarBytes: size - 1, chunkBytes }), error =>
+            error.exportCode === 'EXPORT_ENTRY_TOO_LARGE' && error.exportDetails.path === '' &&
+            error.exportDetails.limitBytes === size - 1);
+    }
+}
+for (const maxScalarBytes of [0, -1, NaN, Infinity, 1.5]) {
+    await assert.rejects(collect({}, { maxScalarBytes }), /scalar budget/);
+}
+const manySmallScalars = { a: Array.from({ length: 1000 }, () => '中😀') };
+assert.equal(await collect(manySmallScalars, { maxScalarBytes: 9 }), JSON.stringify(manySmallScalars));
+await assert.rejects(collect({ a: [{ b: '中😀' }] }, { maxScalarBytes: 8 }), error =>
+    error.exportCode === 'EXPORT_ENTRY_TOO_LARGE' && error.exportDetails.path === 'a[0].b');
+await assert.rejects(collect({ ['中😀']: 1 }, { maxScalarBytes: 8 }), error =>
+    error.exportCode === 'EXPORT_ENTRY_TOO_LARGE' && error.exportDetails.path === '.<key>');
+let acceptedBytes = 0;
+await assert.rejects(writeFullBackupStream(['ok', 'x'.repeat(5000)], async (bytes, offset) => {
+    acceptedBytes += bytes.length;
+    return { success: true, writtenBytes: offset + bytes.length };
+}, { chunkBytes: 32, maxScalarBytes: 4500 }), { exportCode: 'EXPORT_ENTRY_TOO_LARGE' });
+assert.ok(acceptedBytes > 0, 'failure after partial writes must propagate to the task for cleanup');
+
 let seed = 42;
 function random() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32; }
 function randomValue(depth = 0) {
