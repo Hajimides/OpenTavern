@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -16,6 +17,7 @@ const writes = [];
 const alerts = [];
 let save = async () => true;
 const runtime = {
+    backupAccessCoordinator: createBackupReadCoordinator(),
     state: {
         settings: {}, conversations: { chat: { id: 'chat', worldBookIds: ['local'] } },
         worldBooks: {

@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 /**
  * Full backup restore (docs/android-large-backup-export-import-plan.md §6.1–6.2):
  * merge into this device (local copies win on collisions), each part valid on its own,
@@ -49,6 +50,7 @@ function templateT(key) {
 
 function makeRuntime({ state, confirms = [], saved = true, presetImported = true } = {}) {
     const runtime = {
+        backupAccessCoordinator: createBackupReadCoordinator(),
         state,
         alerts: [],
         confirmAsked: [],
@@ -583,7 +585,8 @@ function startImport(runtime, text) {
     return runtime.importConversations({ name: 'x.json', text });
 }
 async function settle() {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    // Drain promise continuations without depending on a fixed wrapper depth.
+    await new Promise(resolve => setImmediate(resolve));
 }
 {
     // B must not count A's unsaved conversation as "already here" and report success without saving.

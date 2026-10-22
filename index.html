@@ -6510,6 +6510,126 @@ window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerpr
 })();
 </script>
 <!-- OT_PHASE2_CORE_END -->
+<!-- OT_BACKUP_ACCESS_START -->
+<script id="ot-backup-access">
+(function() {
+'use strict';
+/**
+ * Coordinates admitted writes with one exclusive backup reader. This is not a
+ * state proxy: every mutation and async result application must use write().
+ * Do not enable live-state export until the application writer audit is complete.
+ */
+function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
+    let activeWrites = 0;
+    let reader = null;
+    let waiting = null;
+    let deferred = [];
+    let draining = false;
+
+    function getState() {
+        return { phase: reader ? 'reading' : waiting ? 'waiting' : 'idle',
+            activeWrites, deferredWrites: deferred.length };
+    }
+    function notify() {
+        try { onStateChange(getState()); } catch (_) { /* UI cannot own the lock. */ }
+    }
+    function cancelled() {
+        const error = new Error('Backup cancelled while waiting for writers');
+        error.name = 'AbortError';
+        return error;
+    }
+    function grantWhenIdle() {
+        if (!waiting || activeWrites || reader || draining) return;
+        const request = waiting;
+        waiting = null;
+        request.detach();
+        const token = {};
+        reader = token; // Protect the source before resolving the acquisition promise.
+        request.resolve({
+            validate: () => reader === token,
+            release() {
+                if (reader !== token) return;
+                reader = null;
+                const tasks = deferred;
+                deferred = [];
+                // Admit the entire deferred batch before granting another reader.
+                // Their existing application queues still determine commit order.
+                draining = true;
+                try {
+                    for (const task of tasks) {
+                        try { task.resolve(startWrite(task.operation)); }
+                        catch (error) { task.reject(error); }
+                    }
+                } finally {
+                    draining = false;
+                    grantWhenIdle();
+                    notify();
+                }
+            }
+        });
+        notify();
+    }
+    function finishWrite() {
+        activeWrites--;
+        grantWhenIdle();
+        notify();
+    }
+    function startWrite(operation) {
+        activeWrites++;
+        notify();
+        let result;
+        try {
+            result = operation();
+            if (result != null && typeof result.then === 'function') {
+                return Promise.resolve(result).finally(finishWrite);
+            }
+        } catch (error) {
+            finishWrite();
+            throw error;
+        }
+        finishWrite();
+        return result;
+    }
+    function write(operation) {
+        if (typeof operation !== 'function') throw new TypeError('A write operation is required');
+        if (reader) {
+            const promise = new Promise((resolve, reject) => deferred.push({ operation, resolve, reject }));
+            notify();
+            return promise;
+        }
+        // While waiting, existing async operations must still be able to call
+        // nested writes (e.g. import -> persistence). Blocking those deadlocks.
+        // The read window begins atomically only when all admitted writes settle.
+        return startWrite(operation);
+    }
+    function acquireRead({ signal } = {}) {
+        if (signal && signal.aborted) return Promise.reject(cancelled());
+        if (reader || waiting) {
+            const error = new Error('A backup reader is already pending or active');
+            error.exportCode = 'EXPORT_SAVE_BUSY';
+            return Promise.reject(error);
+        }
+        return new Promise((resolve, reject) => {
+            const request = { resolve, reject, detach: () => signal && signal.removeEventListener('abort', abort) };
+            function abort() {
+                if (waiting !== request) return;
+                waiting = null;
+                request.detach();
+                reject(cancelled());
+                notify();
+            }
+            waiting = request;
+            if (signal) signal.addEventListener('abort', abort, { once: true });
+            grantWhenIdle();
+            notify();
+        });
+    }
+    return Object.freeze({ write, acquireRead, getState });
+}
+window.OpenTavernBackupAccess = Object.freeze({ createBackupReadCoordinator });
+})();
+</script>
+<!-- OT_BACKUP_ACCESS_END -->
 <script>
 (function() {
 'use strict';
@@ -17586,6 +17706,8 @@ async function initState() {
 }
 
 // ==================== Debounced Persist ====================
+// Export read windows remain unused until all state writers are coordinated.
+var backupAccessCoordinator = OpenTavernBackupAccess.createBackupReadCoordinator();
 var _persistTimeout = null;
 var _persistRevision = 0;
 var _persistCommittedRevision = 0;
@@ -17674,67 +17796,69 @@ function buildCurrentPersistenceSnapshot(presetLibrary) {
 // queued saves have already run and later ones only run after a failed import is undone, so no
 // other save ever writes this import's unconfirmed changes to storage.
 function queueStatePersistence(presetLibrary, saveOptions, onCommit, staged) {
-    const persistRevision = ++_persistRevision;
-    updateStorageCommitStatusUI();
-    if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
-        console.warn('[Storage] persist skipped until startup hydration finishes');
-        if (StorageService._loadStatus === 'uncertain') showStorageSaveProblem(StorageService._lastSaveErrorCode || 'STORAGE_UNCERTAIN');
-        return Promise.resolve(false);
-    }
-
-    const doPersist = async () => {
-        _persistInFlight += 1;
+    return backupAccessCoordinator.write(function() {
+        const persistRevision = ++_persistRevision;
         updateStorageCommitStatusUI();
-        let stagedApplied = false;
-        try {
-            if (staged) {
-                stagedApplied = true;
-                try {
-                    staged.apply();
-                } catch (applyError) {
-                    console.error('[persistState] staged change failed:', applyError);
-                    staged.undo();
-                    stagedApplied = false;
-                    return false;
-                }
-            }
-            // Build inside the shared queue: no queued autosave can replay an
-            // older copy of the active library after a preset commit.
-            const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
-            const saved = await StorageService.saveAll(dataToSave, saveOptions || {});
-            if (saved === true) {
-                if (onCommit) onCommit();
-                _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
-                if (_persistCommittedRevision >= _persistRevision && !StorageService._deletionRecoveryUnsafe) {
-                    const bar = document.getElementById('ot-storage-save-problem');
-                    if (bar) bar.remove();
-                }
-                return true;
-            }
-            if (stagedApplied) staged.undo();
-            showStorageSaveProblem('STORAGE_UNCERTAIN');
-            return false;
-        } catch (e) {
-            if (stagedApplied) staged.undo();
-            showStorageSaveProblem(e && e.code);
-            // Quota 错误已在 StorageService._handleQuotaExceeded 中处理并导出备份
-            if (!StorageService._isQuotaError || !StorageService._isQuotaError(e)) {
-                console.error('[persistState] Save error:', e);
-            }
-            return false;
-        } finally {
-            _persistInFlight -= 1;
-            updateStorageCommitStatusUI();
-            // 【Storage Fix】每次持久化后立即刷新存储用量显示
-            if (typeof updateStorageInfo === 'function') {
-                updateStorageInfo();
-            }
+        if (typeof StorageService !== 'undefined' && StorageService && StorageService._savesArmed === false) {
+            console.warn('[Storage] persist skipped until startup hydration finishes');
+            if (StorageService._loadStatus === 'uncertain') showStorageSaveProblem(StorageService._lastSaveErrorCode || 'STORAGE_UNCERTAIN');
+            return Promise.resolve(false);
         }
-    };
 
-    var task = _persistQueue.catch(function() {}).then(doPersist);
-    _persistQueue = task;
-    return task;
+        const doPersist = async () => {
+            _persistInFlight += 1;
+            updateStorageCommitStatusUI();
+            let stagedApplied = false;
+            try {
+                if (staged) {
+                    stagedApplied = true;
+                    try {
+                        staged.apply();
+                    } catch (applyError) {
+                        console.error('[persistState] staged change failed:', applyError);
+                        staged.undo();
+                        stagedApplied = false;
+                        return false;
+                    }
+                }
+                // Build inside the shared queue: no queued autosave can replay an
+                // older copy of the active library after a preset commit.
+                const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
+                const saved = await StorageService.saveAll(dataToSave, saveOptions || {});
+                if (saved === true) {
+                    if (onCommit) onCommit();
+                    _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
+                    if (_persistCommittedRevision >= _persistRevision && !StorageService._deletionRecoveryUnsafe) {
+                        const bar = document.getElementById('ot-storage-save-problem');
+                        if (bar) bar.remove();
+                    }
+                    return true;
+                }
+                if (stagedApplied) staged.undo();
+                showStorageSaveProblem('STORAGE_UNCERTAIN');
+                return false;
+            } catch (e) {
+                if (stagedApplied) staged.undo();
+                showStorageSaveProblem(e && e.code);
+                // Quota 错误已在 StorageService._handleQuotaExceeded 中处理并导出备份
+                if (!StorageService._isQuotaError || !StorageService._isQuotaError(e)) {
+                    console.error('[persistState] Save error:', e);
+                }
+                return false;
+            } finally {
+                _persistInFlight -= 1;
+                updateStorageCommitStatusUI();
+                // 【Storage Fix】每次持久化后立即刷新存储用量显示
+                if (typeof updateStorageInfo === 'function') {
+                    updateStorageInfo();
+                }
+            }
+        };
+
+        var task = _persistQueue.catch(function() {}).then(doPersist);
+        _persistQueue = task;
+        return task;
+    });
 }
 
 function persistState(immediate) {
@@ -17756,50 +17880,52 @@ function persistState(immediate) {
 }
 
 async function commitPresetDraft() {
-    var draft = pendingPresetDraft;
-    if (!draft || draft.status === 'saving') return false;
-    if (state.isGenerating) return false;
-    draft.status = 'saving';
-    renderSillyTavernPresetSettings();
-    updateInputState();
-    if (_persistTimeout) {
-        clearTimeout(_persistTimeout);
-        _persistTimeout = null;
-        if (await queueStatePersistence() !== true) {
+    return backupAccessCoordinator.write(async function() {
+        var draft = pendingPresetDraft;
+        if (!draft || draft.status === 'saving') return false;
+        if (state.isGenerating) return false;
+        draft.status = 'saving';
+        renderSillyTavernPresetSettings();
+        updateInputState();
+        if (_persistTimeout) {
+            clearTimeout(_persistTimeout);
+            _persistTimeout = null;
+            if (await queueStatePersistence() !== true) {
+                draft.status = 'failed';
+                renderSillyTavernPresetSettings();
+                updateInputState();
+                return false;
+            }
+        }
+        await _persistQueue.catch(function() {});
+        if (!StorageService._savesArmed || !StorageService._idbExpectedKnown) {
             draft.status = 'failed';
             renderSillyTavernPresetSettings();
             updateInputState();
             return false;
         }
-    }
-    await _persistQueue.catch(function() {});
-    if (!StorageService._savesArmed || !StorageService._idbExpectedKnown) {
-        draft.status = 'failed';
+        draft.expectedMeta = StorageService._idbExpectedMeta;
+        if (draft.emptyDeletion) draft.emptyDeletion.expectedMeta = draft.expectedMeta;
+        var saveOptions = draft.emptyDeletion ? { emptyPresetDeletion: draft.emptyDeletion } : {};
+        var saved = await queueStatePersistence(draft.library, saveOptions, function() {
+            state.settings.sillyTavernPresetLibrary = draft.library;
+            delete state.settings.sillyTavernPreset;
+            pendingPresetDraft = null;
+        });
+        if (!saved && pendingPresetDraft === draft) draft.status = 'failed';
         renderSillyTavernPresetSettings();
         updateInputState();
-        return false;
-    }
-    draft.expectedMeta = StorageService._idbExpectedMeta;
-    if (draft.emptyDeletion) draft.emptyDeletion.expectedMeta = draft.expectedMeta;
-    var saveOptions = draft.emptyDeletion ? { emptyPresetDeletion: draft.emptyDeletion } : {};
-    var saved = await queueStatePersistence(draft.library, saveOptions, function() {
-        state.settings.sillyTavernPresetLibrary = draft.library;
-        delete state.settings.sillyTavernPreset;
-        pendingPresetDraft = null;
-    });
-    if (!saved && pendingPresetDraft === draft) draft.status = 'failed';
-    renderSillyTavernPresetSettings();
-    updateInputState();
-    if (saved) {
-        renderTokenBar();
-        if (typeof renderMessages === 'function') {
-            var activeConv = getActiveConv();
-            if (activeConv) activeConv._lastRenderedVisibleCount = 0;
-            renderMessages();
+        if (saved) {
+            renderTokenBar();
+            if (typeof renderMessages === 'function') {
+                var activeConv = getActiveConv();
+                if (activeConv) activeConv._lastRenderedVisibleCount = 0;
+                renderMessages();
+            }
+            appStore.notify('settings');
         }
-        appStore.notify('settings');
-    }
-    return saved;
+        return saved;
+    });
 }
 
 function discardPresetDraft() {
@@ -36337,18 +36463,20 @@ function renderAfterImport() {
 // can never write it to storage, and if adding or saving fails only this import's changes are
 // undone before any later save runs.
 async function commitImportChanges(apply) {
-    var changes = newImportChanges();
-    var saved = false;
-    try {
-        saved = await queueStatePersistence(null, null, null, {
-            apply: function() { apply(changes); },
-            undo: function() { undoImportChanges(changes); }
-        }) === true;
-    } catch (e) {
-        console.error('[Import] failed while adding or saving:', e);
-    }
-    renderAfterImport();
-    return saved;
+    return backupAccessCoordinator.write(async function() {
+        var changes = newImportChanges();
+        var saved = false;
+        try {
+            saved = await queueStatePersistence(null, null, null, {
+                apply: function() { apply(changes); },
+                undo: function() { undoImportChanges(changes); }
+            }) === true;
+        } catch (e) {
+            console.error('[Import] failed while adding or saving:', e);
+        }
+        renderAfterImport();
+        return saved;
+    });
 }
 
 // Runs inside the save queue, possibly long after planFullBackupRestore: whatever appeared
@@ -36613,9 +36741,11 @@ function hasOpenEditor() {
 // changes still waiting to be saved.
 var _importQueue = Promise.resolve();
 function runImportExclusively(task) {
-    var run = _importQueue.then(task, task);
-    _importQueue = run.catch(function() {});
-    return run;
+    return backupAccessCoordinator.write(function() {
+        var run = _importQueue.then(task, task);
+        _importQueue = run.catch(function() {});
+        return run;
+    });
 }
 
 async function importConversations(file) {

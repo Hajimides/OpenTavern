@@ -41,9 +41,22 @@ const generated = [
     end
 ].join(newline);
 const pattern = new RegExp(`${start}[\\s\\S]*?${end}`);
-const next = html.replace(pattern, () => generated);
+let next = html.replace(pattern, () => generated);
+const accessStart = '<!-- OT_BACKUP_ACCESS_START -->';
+const accessEnd = '<!-- OT_BACKUP_ACCESS_END -->';
+if (!next.includes(accessStart) || !next.includes(accessEnd) || next.indexOf(accessStart) >= next.indexOf(accessEnd)) {
+    throw new Error('Missing or reversed backup access markers in index.html');
+}
+const accessSource = readFileSync(join(root, 'src', 'backup-read-coordinator.mjs'), 'utf8');
+if (!accessSource.includes('export function createBackupReadCoordinator(')) throw new Error('Missing backup coordinator export');
+const accessInline = accessSource.replace(/^export function /gm, 'function ').replace(/<\/script/gi, '<\\/script');
+const accessGenerated = [accessStart, '<script id="ot-backup-access">', '(function() {', "'use strict';",
+    accessInline.trim().replace(/\r?\n/g, newline),
+    'window.OpenTavernBackupAccess = Object.freeze({ createBackupReadCoordinator });',
+    '})();', '</script>', accessEnd].join(newline);
+next = next.replace(new RegExp(`${accessStart}[\\s\\S]*?${accessEnd}`), () => accessGenerated);
 if (process.argv.includes('--check') && next !== html) {
-    throw new Error('index.html generated phase 2 core is stale; run npm run build');
+    throw new Error('index.html generated modules are stale; run npm run build');
 }
 if (next !== html) writeFileSync(htmlPath, next, 'utf8');
-console.log(next === html ? 'Single HTML is up to date' : 'Updated single HTML phase 2 core');
+console.log(next === html ? 'Single HTML is up to date' : 'Updated single HTML modules');
