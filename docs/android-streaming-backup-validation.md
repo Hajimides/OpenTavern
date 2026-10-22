@@ -267,3 +267,16 @@ Node v26.8.1 单次诊断：
 - 驱动通过 IndexedDB 创建合成输入，其后使用未修改的 APK 页面和桥接。文件选择必须经系统 UI 取得 URI 授权；直接 CDP 路径出现 Permission/NotReadable 异常，未当作产品恢复缺陷。预设合并确认是中间步骤，最终摘要及落盘哈希才算完成。
 - 证据：`/tmp/ot-apk-small-{seed,export,restore,verify}.json`、`/tmp/ot-apk-small-verify-before-restart.json`、`/tmp/ot-apk-small-verify-restart.log`、`/tmp/ot-stream-apk-build.log`。这些为本机临时证据，仓库保留驱动与核对摘要。
 - 尚未完成本轮 >512 MiB 往返及物理设备验证，不能据此宣称超过旧上限已正式支持。
+
+## 30. 576 MiB 真实 APK 导出、空库恢复、重启（2026-10-23）
+
+- APK 同第 29 节（产品代码 `6823be2`），测试驱动基于 `74a7ce0` 并增加心跳间隔和浏览器粗略堆采样；Android 15、WebView `124.0.6367.219`，AVD 启动内存 4096 MiB。开始时共享数据卷约剩余 7.5 GiB。
+- 样本为 3 个对话、193 条正文、96 个活动回复版本、1 张角色卡、1 个世界书以及设置／默认预设；两个主要对话各有 48 个约 3 MiB 中文回复及其活动版本。正文含 emoji、引号、反斜线与换行。导出字段遵循正常准备与过滤，不向桥接直接注入数据。
+- 最终文件 `opentavern_all_2026-10-22_025547.json`：604,046,448 字节，SHA-256 `38b02cb085f5c94afd0d61aedb23c4e627e02a93b0e451ba79b207b5595bcfad`。Android 与拉取到本机后的校验一致。文件日期来自模拟器时钟／页面格式，不作为真实执行日期依据。
+- 真实完整备份按钮最终显示 Downloads 已保存，last-backup 只在完成后出现。每 2 秒采样：22.07 秒时传输 530.39 MiB，24.08 秒进入原生保存，26.08 秒确认完成；复制阶段只得到采样区间，不能当精确复制耗时。100 ms 心跳共 260 次，最大间隔 122.7 ms，95 分位 105.1 ms。
+- 独立包清空后，经系统选择器读取同一文件，设置覆盖和预设合并后 16.12 秒看到最终已保存摘要（包含 2 秒轮询和确认耗时）。落盘快照中的 193 条消息和 96 个回复版本全部逐字段哈希一致；角色、世界书正文和设置核对一致。
+- `am force-stop` 后重新启动，真实列表完成加载，再从 IndexedDB 读取并核对同一组哈希通过。恢复保留本地新建的空占位对话，因而落盘有 4 个对话，其中 3 个是备份对话，符合合并语义。
+- 浏览器 `performance.memory` 为粗粒度／缓存值，不能解释为精确 JS 堆峰值；导出后 WebView 单次 PSS 约 315.66 MiB 也不是峰值。重复测量与按进程采样待后续补充。
+- 自动权限审核有一次超时，命令未执行；按工具允许重试一次后哈希与重启核对实际完成。
+- 本机证据：`/tmp/ot-apk-large-{seed,export,restore,verify}.json`、`/tmp/ot-apk-large-verify-before-restart.json`、`/tmp/ot-apk-large-verify-restart.log`、`/tmp/ot-apk-large-backup.json`。大文件不入 Git。
+- 结论限于本数据形状和模拟器。未完成全部规模／合并／升级／低内存矩阵或物理设备验证；当前尚不能将整个 P4 标记完成。

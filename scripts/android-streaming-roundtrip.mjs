@@ -47,6 +47,7 @@ const status = () => page.evaluate(() => ({
         ? document.getElementById('appDialogMessage')?.innerText : '',
     lastBackup: localStorage.getItem('opentavern-last-backup'),
     storageProblem: document.getElementById('ot-storage-save-problem')?.innerText || '',
+    jsHeap: performance.memory ? { used: performance.memory.usedJSHeapSize, total: performance.memory.totalJSHeapSize } : null,
     text: document.body.innerText.slice(-2000)
 }));
 
@@ -106,8 +107,8 @@ try {
         report.status = await status();
     } else if (action === 'export') {
         await page.evaluate(() => {
-            window.__apkHeartbeat = { last: performance.now(), maxGap: 0, ticks: 0 };
-            window.__apkTimer = setInterval(() => { const h = window.__apkHeartbeat, now = performance.now(); h.maxGap = Math.max(h.maxGap, now - h.last); h.last = now; h.ticks++; }, 100);
+            window.__apkHeartbeat = { last: performance.now(), maxGap: 0, ticks: 0, gaps: [] };
+            window.__apkTimer = setInterval(() => { const h = window.__apkHeartbeat, now = performance.now(), gap = now - h.last; h.maxGap = Math.max(h.maxGap, gap); if (h.gaps.length < 10000) h.gaps.push(gap); h.last = now; h.ticks++; }, 100);
             localStorage.removeItem('opentavern-last-backup');
             document.getElementById('exportAllBtn').click();
         });
