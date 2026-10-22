@@ -22,6 +22,7 @@ function extractFunction(name) {
 const events = [];
 let persistCalls = 0;
 const context = {
+    AbortController, setTimeout, clearTimeout,
     backupAccessCoordinator: createBackupReadCoordinator(),
     console,
     Date,

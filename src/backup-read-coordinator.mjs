@@ -41,6 +41,8 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
                 draining = true;
                 try {
                     for (const task of tasks) {
+                        if (task.cancelled) continue;
+                        task.detach();
                         try { task.resolve(startWrite(task.operation)); }
                         catch (error) { task.reject(error); }
                     }
@@ -74,10 +76,24 @@ export function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         finishWrite();
         return result;
     }
-    function write(operation) {
+    function write(operation, { signal } = {}) {
         if (typeof operation !== 'function') throw new TypeError('A write operation is required');
+        const abortReason = () => signal.reason || Object.assign(new Error('Queued write cancelled'), { name: 'AbortError' });
+        if (signal && signal.aborted) return Promise.reject(abortReason());
         if (reader) {
-            const promise = new Promise((resolve, reject) => deferred.push({ operation, resolve, reject }));
+            const promise = new Promise((resolve, reject) => {
+                const task = { operation, resolve, reject, cancelled: false,
+                    detach: () => signal && signal.removeEventListener('abort', abort) };
+                function abort() {
+                    task.cancelled = true;
+                    task.detach();
+                    deferred = deferred.filter(item => item !== task);
+                    reject(abortReason());
+                    notify();
+                }
+                deferred.push(task);
+                if (signal) signal.addEventListener('abort', abort, { once: true });
+            });
             notify();
             return promise;
         }

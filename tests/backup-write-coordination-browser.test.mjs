@@ -12,7 +12,7 @@ assert.ok(original.includes(tail));
 const html = original.replace(tail, `
 window.__backupWriteTest = { state, StorageService, backupAccessCoordinator,
     queueStatePersistence, commitImportChanges, runImportExclusively, commitPresetDraft,
-    ensureSillyTavernPresetLibrary, handleFrontendRuntimeData,
+    ensureSillyTavernPresetLibrary, handleFrontendRuntimeData, persistState,
     setDraft: value => { pendingPresetDraft = value; }, getDraft: () => pendingPresetDraft,
     settle: () => _persistQueue, inFlight: () => _persistInFlight };
 ` + tail);
@@ -182,6 +182,28 @@ try {
     assert.deepEqual(rpcDone.vars, { counter: 3 });
     assert.equal(rpcDone.status.activeWrites, 0);
     assert.equal(rpcDone.status.deferredWrites, 0);
+
+    // A card stops waiting after 6 s. Expired queued writes must be removed
+    // before that deadline and must never run when a long backup finishes.
+    await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        await api.persistState(true);
+        window.expiredReply = null;
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+        api.handleFrontendRuntimeData(rpcEntry, { type: 'ot-frontend-rpc', token: rpcEntry.token,
+            id: 'expired', method: 'triggerSlash', args: ['/setvar key=expired value=yes'] }, reply => { expiredReply = reply; });
+    });
+    await page.waitForFunction(() => !!window.expiredReply, null, { timeout: 5800 });
+    const expired = await page.evaluate(() => {
+        const api = __backupWriteTest;
+        const remaining = api.backupAccessCoordinator.getState().deferredWrites;
+        lease.release();
+        return { reply: expiredReply, remaining, value: api.state.conversations['rpc-lease'].stLocalVars.expired || null };
+    });
+    assert.equal(expired.reply.ok, false);
+    assert.match(expired.reply.error, /Backup is in progress/);
+    assert.equal(expired.remaining, 0);
+    assert.equal(expired.value, null);
     assert.deepEqual(errors, []);
     console.log('backup write coordination: persistence, preset, rollback, nested import and RPC paths passed');
 } finally {

@@ -100,4 +100,42 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     assert.equal(second.validate(), true, 'stale release must not unlock a newer lease');
     second.release();
 }
+{
+    const access = createBackupReadCoordinator();
+    const lease = await access.acquireRead();
+    const controller = new AbortController();
+    let ran = false;
+    const writing = access.write(() => { ran = true; }, { signal: controller.signal });
+    controller.abort(new Error('RPC queue expired'));
+    await assert.rejects(writing, /RPC queue expired/);
+    assert.equal(access.getState().deferredWrites, 0);
+    lease.release();
+    assert.equal(ran, false);
+    await assert.rejects(access.write(() => { ran = true; }, { signal: controller.signal }), /RPC queue expired/);
+    assert.equal(ran, false);
+}
+{
+    const access = createBackupReadCoordinator();
+    const lease = await access.acquireRead();
+    const controller = new AbortController();
+    const trigger = deferred();
+    const writing = access.write(() => trigger.promise, { signal: controller.signal });
+    lease.release();
+    controller.abort();
+    assert.equal(access.getState().activeWrites, 1, 'abort only cancels queued admission, not an admitted operation');
+    trigger.resolve('committed');
+    assert.equal(await writing, 'committed');
+}
+{
+    const access = createBackupReadCoordinator();
+    const lease = await access.acquireRead();
+    const controller = new AbortController();
+    const first = access.write(() => controller.abort());
+    let ran = false;
+    const second = access.write(() => { ran = true; }, { signal: controller.signal });
+    lease.release();
+    await first;
+    await assert.rejects(second, { name: 'AbortError' });
+    assert.equal(ran, false, 'cancellation while the batch is draining skips the not-yet-admitted task');
+}
 console.log('backup read coordinator: nesting, admission, cancellation, deferred writes and failure release passed');

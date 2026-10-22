@@ -6557,6 +6557,8 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
                 draining = true;
                 try {
                     for (const task of tasks) {
+                        if (task.cancelled) continue;
+                        task.detach();
                         try { task.resolve(startWrite(task.operation)); }
                         catch (error) { task.reject(error); }
                     }
@@ -6590,10 +6592,24 @@ function createBackupReadCoordinator({ onStateChange = () => {} } = {}) {
         finishWrite();
         return result;
     }
-    function write(operation) {
+    function write(operation, { signal } = {}) {
         if (typeof operation !== 'function') throw new TypeError('A write operation is required');
+        const abortReason = () => signal.reason || Object.assign(new Error('Queued write cancelled'), { name: 'AbortError' });
+        if (signal && signal.aborted) return Promise.reject(abortReason());
         if (reader) {
-            const promise = new Promise((resolve, reject) => deferred.push({ operation, resolve, reject }));
+            const promise = new Promise((resolve, reject) => {
+                const task = { operation, resolve, reject, cancelled: false,
+                    detach: () => signal && signal.removeEventListener('abort', abort) };
+                function abort() {
+                    task.cancelled = true;
+                    task.detach();
+                    deferred = deferred.filter(item => item !== task);
+                    reject(abortReason());
+                    notify();
+                }
+                deferred.push(task);
+                if (signal) signal.addEventListener('abort', abort, { once: true });
+            });
             notify();
             return promise;
         }
@@ -41369,108 +41385,121 @@ function runFrontendTriggerSlash(entry, raw) {
 
 function handleFrontendRpc(event, entry, data) {
     // Reads may initialize MVU state; admit every RPC before resolving its context.
-    return backupAccessCoordinator.write(function() {
-        var context = getFrontendRpcContext(entry), result;
-        var currentMessage = getFrontendRpcMessage(entry, context.conv);
-        if (entry && entry.runtimeStopped) throw new Error('Pinned runtime has been stopped');
-        assertFrontendRpcCapability(entry, data && data.method);
-        switch (data.method) {
-            case 'getChatMessages': result = getFrontendRpcMessages(entry, data.args && data.args[0]); break;
-            case 'getCurrentMessageId': result = entry.messageId; break;
-            case 'getLastMessageId': {
-                var chatMessages = getFrontendRpcMessages(entry, { limit: 1 });
-                result = chatMessages.length ? chatMessages[chatMessages.length - 1].id : null;
-                break;
-            }
-            case 'getLastMessageIndex': {
-                var indexedMessages = getFrontendRpcMessages(entry, {});
-                result = indexedMessages.length ? indexedMessages.length - 1 : 0;
-                break;
-            }
-            case 'getCharacter': result = context.character ? { name: context.character.name || '', avatar: context.character.avatar || '', description: context.character.description || '' } : null; break;
-            case 'getTheme': result = { bodyClass: document.body.className, language: document.documentElement.lang || 'zh-CN' }; break;
-            case 'getVariables': result = cloneJsonData(getFrontendRpcVariableData(entry, data.args && data.args[0])); break;
-            case 'replaceMvuData':
-                result = replaceFrontendCurrentMessageVariables(entry, data.args && data.args[0]);
-                break;
-            case 'replaceVariables':
-                result = replaceFrontendCurrentMessageVariables(entry, data.args && data.args[0]);
-                break;
-            case 'updateVariablesWith': {
-                var currentVariables = getFrontendRpcVariableData(entry);
-                var updates = data.args && data.args[0];
-                if (!isPlainObject(updates)) throw new Error('Variable update must be an object');
-                var nextVariables = normalizeMvuData(currentVariables);
-                if (isPlainObject(updates.stat_data) || isPlainObject(updates.display_data) || isPlainObject(updates.schema)) {
-                    nextVariables = deepMergeMvuObject(nextVariables, updates);
-                } else {
-                    nextVariables.stat_data = deepMergeMvuObject(nextVariables.stat_data, updates);
+    // The card-side RPC deadline is 6 s. Expire queued admission before that;
+    // a request that timed out in the card must never mutate the chat later.
+    var queuedAbort = new AbortController();
+    var queuedDeadline = Date.now() + 5000;
+    var queuedError = new Error('Backup is in progress; retry this card action after export finishes');
+    var queuedTimer = setTimeout(function() { queuedAbort.abort(queuedError); }, 5000);
+    try {
+        var operation = backupAccessCoordinator.write(function() {
+            if (Date.now() >= queuedDeadline) throw queuedError;
+            var context = getFrontendRpcContext(entry), result;
+            var currentMessage = getFrontendRpcMessage(entry, context.conv);
+            if (entry && entry.runtimeStopped) throw new Error('Pinned runtime has been stopped');
+            assertFrontendRpcCapability(entry, data && data.method);
+            switch (data.method) {
+                case 'getChatMessages': result = getFrontendRpcMessages(entry, data.args && data.args[0]); break;
+                case 'getCurrentMessageId': result = entry.messageId; break;
+                case 'getLastMessageId': {
+                    var chatMessages = getFrontendRpcMessages(entry, { limit: 1 });
+                    result = chatMessages.length ? chatMessages[chatMessages.length - 1].id : null;
+                    break;
                 }
-                result = replaceFrontendCurrentMessageVariables(entry, nextVariables);
-                break;
-            }
-            case 'patchMvuData': {
-                var patchOps = data.args && data.args[0];
-                if (!Array.isArray(patchOps)) throw new Error('Mvu.patch expects an array of operations');
-                var patchCurrent = getFrontendRpcVariableData(entry);
-                var patchResult = applyMvuJsonPatchToMvuData(patchCurrent, patchOps);
-                var patchErrors = (patchResult.errors || []).map(function(error) {
-                    return { index: error.index, reason: error.reason };
-                });
-                var patchChanged = (patchResult.commands || []).some(function(command) { return command.op !== 'test'; });
-                if (!patchChanged) {
-                    if (patchErrors.length) throw new Error('Mvu.patch rejected all operations: ' + JSON.stringify(patchErrors));
+                case 'getLastMessageIndex': {
+                    var indexedMessages = getFrontendRpcMessages(entry, {});
+                    result = indexedMessages.length ? indexedMessages.length - 1 : 0;
+                    break;
+                }
+                case 'getCharacter': result = context.character ? { name: context.character.name || '', avatar: context.character.avatar || '', description: context.character.description || '' } : null; break;
+                case 'getTheme': result = { bodyClass: document.body.className, language: document.documentElement.lang || 'zh-CN' }; break;
+                case 'getVariables': result = cloneJsonData(getFrontendRpcVariableData(entry, data.args && data.args[0])); break;
+                case 'replaceMvuData':
+                    result = replaceFrontendCurrentMessageVariables(entry, data.args && data.args[0]);
+                    break;
+                case 'replaceVariables':
+                    result = replaceFrontendCurrentMessageVariables(entry, data.args && data.args[0]);
+                    break;
+                case 'updateVariablesWith': {
+                    var currentVariables = getFrontendRpcVariableData(entry);
+                    var updates = data.args && data.args[0];
+                    if (!isPlainObject(updates)) throw new Error('Variable update must be an object');
+                    var nextVariables = normalizeMvuData(currentVariables);
+                    if (isPlainObject(updates.stat_data) || isPlainObject(updates.display_data) || isPlainObject(updates.schema)) {
+                        nextVariables = deepMergeMvuObject(nextVariables, updates);
+                    } else {
+                        nextVariables.stat_data = deepMergeMvuObject(nextVariables.stat_data, updates);
+                    }
+                    result = replaceFrontendCurrentMessageVariables(entry, nextVariables);
+                    break;
+                }
+                case 'patchMvuData': {
+                    var patchOps = data.args && data.args[0];
+                    if (!Array.isArray(patchOps)) throw new Error('Mvu.patch expects an array of operations');
+                    var patchCurrent = getFrontendRpcVariableData(entry);
+                    var patchResult = applyMvuJsonPatchToMvuData(patchCurrent, patchOps);
+                    var patchErrors = (patchResult.errors || []).map(function(error) {
+                        return { index: error.index, reason: error.reason };
+                    });
+                    var patchChanged = (patchResult.commands || []).some(function(command) { return command.op !== 'test'; });
+                    if (!patchChanged) {
+                        if (patchErrors.length) throw new Error('Mvu.patch rejected all operations: ' + JSON.stringify(patchErrors));
+                        result = true;
+                        break;
+                    }
+                    replaceFrontendCurrentMessageVariables(entry, patchResult.data);
+                    result = patchErrors.length
+                        ? { applied: patchResult.commands.length, errors: patchErrors }
+                        : true;
+                    break;
+                }
+                case 'substituteMacros': result = substituteFrontendMacros(data.args && data.args[0] || '', entry); break;
+                case 'eventOn': {
+                    var onName = normalizeFrontendEventName(data.args && data.args[0]);
+                    if (!onName) throw new Error('Invalid event name');
+                    entry.eventSubscriptions[onName] = true;
                     result = true;
                     break;
                 }
-                replaceFrontendCurrentMessageVariables(entry, patchResult.data);
-                result = patchErrors.length
-                    ? { applied: patchResult.commands.length, errors: patchErrors }
-                    : true;
-                break;
+                case 'eventOnce': {
+                    var onceName = normalizeFrontendEventName(data.args && data.args[0]);
+                    if (!onceName) throw new Error('Invalid event name');
+                    entry.eventSubscriptions[onceName] = true;
+                    entry.eventOnce[onceName] = true;
+                    result = true;
+                    break;
+                }
+                case 'eventEmit': result = emitFrontendLocalEvent(entry, data.args && data.args[0], data.args && data.args[1]); break;
+                case 'refreshOneMessage':
+                    renderMessagesOnly();
+                    result = true;
+                    break;
+                case 'getContext': result = { chatId: context.conv && context.conv.id || '', character: context.character ? { name: context.character.name || '' } : null, chat: getFrontendRpcMessages(entry, { limit: 50 }) }; break;
+                case 'formatAsDisplayedMessage': {
+                    var displayText = String(data.args && data.args[0] || '');
+                    result = typeof formatMessage === 'function'
+                        ? formatMessage(displayText, { conv: context.conv, msg: currentMessage, character: context.character, forPrompt: false, processingPhase: 'display', sourcePlacement: 'AI_OUTPUT' })
+                        : displayText;
+                    break;
+                }
+                case 'setInputText':
+                    result = applyFrontendComposerText(data.args && data.args[0], 'set');
+                    break;
+                case 'appendInputText':
+                    result = applyFrontendComposerText(data.args && data.args[0], 'append');
+                    break;
+                case 'triggerSlash':
+                    result = runFrontendTriggerSlash(entry, data.args && data.args[0]);
+                    break;
+                default: throw new Error('RPC method is not available in safe mode');
             }
-            case 'substituteMacros': result = substituteFrontendMacros(data.args && data.args[0] || '', entry); break;
-            case 'eventOn': {
-                var onName = normalizeFrontendEventName(data.args && data.args[0]);
-                if (!onName) throw new Error('Invalid event name');
-                entry.eventSubscriptions[onName] = true;
-                result = true;
-                break;
-            }
-            case 'eventOnce': {
-                var onceName = normalizeFrontendEventName(data.args && data.args[0]);
-                if (!onceName) throw new Error('Invalid event name');
-                entry.eventSubscriptions[onceName] = true;
-                entry.eventOnce[onceName] = true;
-                result = true;
-                break;
-            }
-            case 'eventEmit': result = emitFrontendLocalEvent(entry, data.args && data.args[0], data.args && data.args[1]); break;
-            case 'refreshOneMessage':
-                renderMessagesOnly();
-                result = true;
-                break;
-            case 'getContext': result = { chatId: context.conv && context.conv.id || '', character: context.character ? { name: context.character.name || '' } : null, chat: getFrontendRpcMessages(entry, { limit: 50 }) }; break;
-            case 'formatAsDisplayedMessage': {
-                var displayText = String(data.args && data.args[0] || '');
-                result = typeof formatMessage === 'function'
-                    ? formatMessage(displayText, { conv: context.conv, msg: currentMessage, character: context.character, forPrompt: false, processingPhase: 'display', sourcePlacement: 'AI_OUTPUT' })
-                    : displayText;
-                break;
-            }
-            case 'setInputText':
-                result = applyFrontendComposerText(data.args && data.args[0], 'set');
-                break;
-            case 'appendInputText':
-                result = applyFrontendComposerText(data.args && data.args[0], 'append');
-                break;
-            case 'triggerSlash':
-                result = runFrontendTriggerSlash(entry, data.args && data.args[0]);
-                break;
-            default: throw new Error('RPC method is not available in safe mode');
-        }
-        return Promise.resolve(result);
-    });
+            return Promise.resolve(result);
+        }, { signal: queuedAbort.signal });
+        return Promise.resolve(operation).finally(function() { clearTimeout(queuedTimer); });
+    } catch (error) {
+        clearTimeout(queuedTimer);
+        throw error;
+    }
 }
 
 function stopFrontendRuntime(entry, error) {
