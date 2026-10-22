@@ -17286,6 +17286,7 @@ function renderMessagesOnly() {
 }
 
 function switchGreetingSwipe(actualIdx, delta) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     var msg = conv && conv.messages[actualIdx];
     if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.swipes) || msg.swipes.length < 2) return;
@@ -21635,10 +21636,12 @@ function replaceMvuDataForMessage(conv, messageRef, value) {
 }
 
 function getActiveMvuData(messageRef) {
+    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
     return getMvuDataForMessage(getActiveConv(), messageRef);
 }
 
 function replaceActiveMvuData(value, messageRef) {
+    if (backupAccessCoordinator.getState().phase === 'reading') throw new Error(t('backup_read_busy'));
     return replaceMvuDataForMessage(getActiveConv(), messageRef, value);
 }
 
@@ -27593,6 +27596,7 @@ function openFavoritesManager() {
 }
 
 function toggleMessageFavorite(actualIdx) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv || !conv.messages[actualIdx]) return;
     var msg = conv.messages[actualIdx];
@@ -42266,6 +42270,7 @@ function renderResponseHistoryVersion(msg, row, conv) {
 }
 
 function openReplyHistory(actualIdx) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var msg = conv.messages[actualIdx];
@@ -42295,6 +42300,7 @@ function openReplyHistory(actualIdx) {
 }
 
 function switchResponseVersion(actualIdx, versionIdx) {
+    if (backupMutationBlocked()) return;
     if (state.isGenerating) return;
     var conv = getActiveConv();
     if (!conv) return;
@@ -42384,6 +42390,7 @@ async function requestDeleteMessage(actualIdx) {
 }
 
 function deleteMessage(actualIdx) {
+    if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
     var msg = conv.messages[actualIdx];
@@ -43255,6 +43262,7 @@ function editMessage(actualIdx, triggerBtn) {
     }
     async function saveEdit(mode) {
         if (saving || state.isGenerating) return;
+        if (backupMutationBlocked()) return;
         var newVal = ta.value.trim();
         if (!newVal) {
             ta.classList.add('is-invalid');
@@ -43287,6 +43295,14 @@ function editMessage(actualIdx, triggerBtn) {
                     return;
                 }
             }
+        }
+
+        // Confirmation can outlive the start of an export; retain the editor draft.
+        if (backupMutationBlocked()) {
+            saving = false;
+            updateSaveButtons();
+            ta.focus();
+            return;
         }
 
         if (msg.role === 'user') {

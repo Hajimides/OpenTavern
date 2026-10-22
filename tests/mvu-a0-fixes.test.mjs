@@ -60,6 +60,7 @@ const context = {
 vm.createContext(context);
 
 [
+    'backupMutationBlocked',
     'createEmptyMvuData',
     'normalizeMvuData',
     'deepMergeMvuObject',

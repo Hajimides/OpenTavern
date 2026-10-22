@@ -11,7 +11,7 @@ const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(original, tail);
 // Access the real closure only in the served test page; ship no test hooks.
-const html = original.replace(tail, '\nwindow.__editTest = { state, appStore, StorageService, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, syncActiveResponseVersion, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
+const html = original.replace(tail, '\nwindow.__editTest = { state, appStore, StorageService, backupAccessCoordinator, switchResponseVersion, switchGreetingSwipe, deleteMessage, toggleMessageFavorite, persistState, newConversation, loadConversation, getActiveConv, normalizeConversation, syncActiveResponseVersion, renderAll, renderTokenBar, captureSummarySources, getActivatedWorldInfo, normalizeImportedWorldInfo, createEmptyMvuData, rebuildMvuSnapshots, applyTranslations, buildMessagesForAPI, saved: () => !_persistTimeout && !_persistInFlight && _persistCommittedRevision >= _persistRevision };$1');
 const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(root, rel);
@@ -216,6 +216,54 @@ try {
             body: JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'GENERATED_REPLY' }, finish_reason: 'stop' }] }) });
     });
     await load(page);
+
+    {
+    // An editor opened before export must preserve its draft and message data.
+    await fixture(page, { history: true });
+    const guardedBefore = await snapshot(page);
+    const guardedEditor = await edit(page);
+    await guardedEditor.fill('KEPT_DURING_BACKUP');
+    await page.evaluate(async () => { window.backupLease = await __editTest.backupAccessCoordinator.acquireRead(); });
+    await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
+    await page.locator('#appDialogModal:not(.hidden)').waitFor();
+    assert.deepEqual((await snapshot(page)).messages, guardedBefore.messages);
+    await page.locator('#appDialogOkBtn').click();
+    assert.equal(await guardedEditor.inputValue(), 'KEPT_DURING_BACKUP');
+    // Synchronous history/delete/favorite entry points are protected as well.
+    for (const name of ['switchResponseVersion', 'switchGreetingSwipe', 'deleteMessage', 'toggleMessageFavorite']) {
+        await page.evaluate(name => __editTest[name](1, 1), name);
+        await page.locator('#appDialogModal:not(.hidden)').waitFor();
+        await page.locator('#appDialogOkBtn').click();
+    }
+    assert.deepEqual((await snapshot(page)).messages, guardedBefore.messages);
+    assert.equal(await page.evaluate(() => {
+        try { window.Mvu.replaceMvuData({ stat_data: { score: 999 } }, 'a1'); return false; }
+        catch (error) { return error.message.includes('备份'); }
+    }), true);
+    await page.evaluate(() => backupLease.release());
+    await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).click();
+    await idle(page);
+    assert.equal((await snapshot(page)).messages[0].content, 'KEPT_DURING_BACKUP');
+
+    // The read can begin while the destructive regeneration confirmation is open.
+    await fixture(page);
+    const confirmBefore = await snapshot(page);
+    const confirmEditor = await edit(page);
+    await confirmEditor.fill('RETRY_AFTER_READ');
+    await message(page, 'u1').getByRole('button', { name: '保存并重新生成', exact: true }).click();
+    await page.locator('#appDialogModal:not(.hidden)').waitFor();
+    await page.evaluate(async () => { window.backupLease = await __editTest.backupAccessCoordinator.acquireRead(); });
+    await page.locator('#appDialogOkBtn').click();
+    await page.waitForFunction(() => document.getElementById('appDialogBody').textContent.includes('备份正在读取'));
+    assert.deepEqual((await snapshot(page)).messages, confirmBefore.messages);
+    assert.equal(requests.length, 0);
+    await page.locator('#appDialogOkBtn').click();
+    assert.equal(await confirmEditor.inputValue(), 'RETRY_AFTER_READ');
+    assert.equal(await message(page, 'u1').getByRole('button', { name: '只保存', exact: true }).isEnabled(), true);
+    await page.evaluate(() => backupLease.release());
+    await message(page, 'u1').getByRole('button', { name: '取消', exact: true }).click();
+    console.log('backup: draft preservation, late confirmation and direct message mutations passed');
+    }
     await fixture(page);
 
     const before = await snapshot(page);
