@@ -1,3 +1,4 @@
+import { createBackupReadCoordinator } from '../src/backup-read-coordinator.mjs';
 /**
  * Regex scripts manager: global / preset / character lists, SillyTavern field normalization,
  * panel import, consent, list writes through the preset draft, and moves between lists.
@@ -28,6 +29,7 @@ function extractVar(name) {
 }
 
 const FUNCTIONS = [
+    'deferBackupRender',
     'isPlainObject', 'cloneJsonData', 'getCharacterRegexScripts', 'characterHasRegexScripts',
     'normalizeRegexSourcePlacement', 'getRegexScriptPlacements', 'regexScriptHasPlacement',
     'regexScriptMatchesProcessingPhase', 'getRegexScriptFindSource', 'getRegexScriptReplacement',
@@ -52,6 +54,7 @@ function clone(value) {
 function makeRuntime(options = {}) {
     let idCounter = 0;
     const runtime = {
+        backupAccessCoordinator: createBackupReadCoordinator(), backupDeferredRenders: new Map(),
         console: { warn() {}, log() {} },
         JSON, Object, Array, String, Number, Math, Date, Promise,
         crypto: { randomUUID: () => 'uuid-' + (++idCounter) },
@@ -368,6 +371,30 @@ const script = (name, find, replace, extra = {}) => Object.assign({ id: name, sc
     const first = runtime.mergeGlobalRegexScripts([], [noId]);
     assert.equal(runtime.mergeGlobalRegexScripts(first.list, [clone(noId)]).added, 0, 'an id-less script already here is not added twice');
     assert.equal(runtime.mergeGlobalRegexScripts([], [noId, clone(noId)]).added, 1);
+}
+
+// A move remains one writer across its two persistent list changes.
+{
+    const runtime = makeRuntime({ settings: { regexScripts: [script('lease', 'a', 'b')], regexScriptsEnabled: true } });
+    const access = runtime.backupAccessCoordinator;
+    const lease = await access.acquireRead();
+    const before = JSON.stringify(runtime.state);
+    const pending = runtime.commitRegexListChange('global', list => list.push(script('later', 'b', 'c')));
+    assert.equal(JSON.stringify(runtime.state), before, 'no IDs or settings initialized while reading');
+    assert.equal(access.getState().deferredWrites, 1);
+    lease.release();
+    assert.equal(await pending, true);
+    let finishSave;
+    runtime.persistState = () => new Promise(resolve => { finishSave = resolve; });
+    const writing = runtime.commitRegexListChange('global', list => list.pop());
+    const reading = access.acquireRead();
+    assert.equal(access.getState().phase, 'waiting');
+    finishSave(true);
+    await writing;
+    (await reading).release();
+    runtime.persistState = async () => { throw new Error('save failure'); };
+    await assert.rejects(runtime.commitRegexListChange('global', () => {}), /save failure/);
+    assert.equal(access.getState().activeWrites, 0, 'failed writers release the barrier');
 }
 
 console.log('regex-manager: all assertions passed');

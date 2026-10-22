@@ -10,7 +10,7 @@ const originalHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const hookTail = /(\r?\n\}\)\(\);\r?\n<\/script>\r?\n<\/body>)/;
 assert.match(originalHtml, hookTail);
 const testHtml = originalHtml.replace(hookTail,
-    '\nwindow.__presetTest = { StorageService, OPFSStorage, state, persistState, getSafeSettingsForPersist, importLibrary: importPresetLibraryFile, installLibrary: library => { state.settings.sillyTavernPresetLibrary = library; renderSillyTavernPresetSettings(); }, isReadOnly: () => presetLibraryIsReadOnly(), getActiveId: () => ensureSillyTavernPresetLibrary().activeId, getActiveContent: () => getActiveSillyTavernPreset().prompts[0]?.content, getDraft: () => pendingPresetDraft };$1');
+    '\nwindow.__presetTest = { backupAccessCoordinator, activatePreset, StorageService, OPFSStorage, state, persistState, getSafeSettingsForPersist, importLibrary: importPresetLibraryFile, installLibrary: library => { state.settings.sillyTavernPresetLibrary = library; renderSillyTavernPresetSettings(); }, isReadOnly: () => presetLibraryIsReadOnly(), getActiveId: () => ensureSillyTavernPresetLibrary().activeId, getActiveContent: () => getActiveSillyTavernPreset().prompts[0]?.content, getDraft: () => pendingPresetDraft };$1');
 const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
@@ -97,6 +97,16 @@ try {
         await page.locator('#stPresetSelect option').nth(2).getAttribute('value'));
 
     const firstId = await page.locator('#stPresetSelect option').nth(1).getAttribute('value');
+    await page.evaluate(async id => {
+        const app = window.__presetTest;
+        await app.persistState(true);
+        const before = app.getActiveId();
+        const lease = await app.backupAccessCoordinator.acquireRead();
+        const switching = app.activatePreset(id);
+        if (app.getActiveId() !== before || app.getDraft()) throw new Error('preset changed during read');
+        lease.release();
+        if (await switching !== true || app.getActiveId() !== id) throw new Error('queued activation failed');
+    }, firstId);
     await page.evaluate(id => {
         const select = document.getElementById('stPresetSelect');
         select.value = id;

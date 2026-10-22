@@ -194,3 +194,9 @@ Node v26.8.1 单次诊断：
 - `backup-write-coordination-browser`：读取期间重复刷新消息、全页和输入控件只产生三个待处理入口，消息没有提前补写回复版本；释放后完成规范化。
 - `library-initial-render` 使用真实协调器，验证同一渲染函数合并执行以及资源库／聊天视图原有差异。
 - 核心 75 项通过；build:check、CRLF 检查通过。最初一项隔离测试未注入新增依赖，补齐后通过；本批无 APK 或设备验收。
+
+## 18. 预设与正则写任务（2026-10-23）
+
+- `regex-manager` 新增读取隔离、保存等待和异常释放验证；原有列表移动、导入授权与预设备份合并保持通过。
+- `multi-preset-library-browser` 增加读取期间切换，释放前活动 ID 和草稿均不变，释放后完成保存；完整脚本通过。`regex-manager-browser` 完整通过。
+- 核心 75 项、build:check、CRLF 差异检查通过。无本批 APK／设备证据。

@@ -34465,6 +34465,7 @@ function closeSillyTavernPromptEditor() {
 }
 
 function openSillyTavernPromptEditor(index) {
+    if (backupMutationBlocked()) return;
     var preset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
         ? editableSillyTavernPreset('edit') : ensureSillyTavernPresetSettings();
     var prompt = preset.prompts[index];
@@ -34506,6 +34507,7 @@ function copySillyTavernPromptEditorFields(prompt) {
 }
 
 function saveSillyTavernPromptEditor() {
+    if (backupMutationBlocked()) return false;
     var index = stPresetEditingIndex;
     if (index == null) return false;
     var sourcePreset = pendingPresetDraft && pendingPresetDraft.status === 'editing'
@@ -34522,31 +34524,34 @@ function saveSillyTavernPromptEditor() {
 }
 
 async function removeSillyTavernPromptEditor() {
-    var preset = ensureSillyTavernPresetSettings();
-    var index = stPresetEditingIndex;
-    var prompt = index == null ? null : preset.prompts[index];
-    if (!prompt || prompt.marker) return;
-    if (!await showGlassConfirm(t('settings_st_preset_remove_confirm'), { danger: true })) return;
-    preset = editableSillyTavernPreset('edit');
-    if (!preset) return;
-    prompt = preset.prompts[index];
-    var id = String(prompt.identifier || prompt.id || '').toLowerCase();
-    preset.prompts.splice(index, 1);
-    preset.promptOrder = preset.promptOrder.filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
-    (preset.promptOrderGroups || []).forEach(function(group) {
-        group.items = (group.items || []).filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+    return backupAccessCoordinator.write(async function() {
+        var preset = ensureSillyTavernPresetSettings();
+        var index = stPresetEditingIndex;
+        var prompt = index == null ? null : preset.prompts[index];
+        if (!prompt || prompt.marker) return;
+        if (!await showGlassConfirm(t('settings_st_preset_remove_confirm'), { danger: true })) return;
+        preset = editableSillyTavernPreset('edit');
+        if (!preset) return;
+        prompt = preset.prompts[index];
+        var id = String(prompt.identifier || prompt.id || '').toLowerCase();
+        preset.prompts.splice(index, 1);
+        preset.promptOrder = preset.promptOrder.filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+        (preset.promptOrderGroups || []).forEach(function(group) {
+            group.items = (group.items || []).filter(function(item) { return String(item.identifier || '').toLowerCase() !== id; });
+        });
+        syncSillyTavernPromptOrder(preset);
+        if (pendingPresetDraft && pendingPresetDraft.library.activeId === 'builtin' &&
+            pendingPresetDraft.library.items.length === 1 && !presetHasContent(preset)) {
+            pendingPresetDraft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true,
+                expectedMeta: pendingPresetDraft.expectedMeta };
+        }
+        closeSillyTavernPromptEditor();
+        persistSillyTavernPresetChange();
     });
-    syncSillyTavernPromptOrder(preset);
-    if (pendingPresetDraft && pendingPresetDraft.library.activeId === 'builtin' &&
-        pendingPresetDraft.library.items.length === 1 && !presetHasContent(preset)) {
-        pendingPresetDraft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true,
-            expectedMeta: pendingPresetDraft.expectedMeta };
-    }
-    closeSillyTavernPromptEditor();
-    persistSillyTavernPresetChange();
 }
 
 function addSillyTavernPrompt() {
+    if (backupMutationBlocked()) return false;
     var preset = editableSillyTavernPreset('edit');
     if (!preset) return;
     var id = 'custom_prompt_' + Date.now();
@@ -34559,6 +34564,7 @@ function addSillyTavernPrompt() {
 }
 
 function moveSillyTavernPrompt(index, delta) {
+    if (backupMutationBlocked()) return false;
     var current = ensureSillyTavernPresetSettings();
     var currentSorted = current.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     var currentAt = currentSorted.indexOf(current.prompts[index]);
@@ -34775,55 +34781,62 @@ async function resolvePresetEditorBeforeSwitch(action) {
 }
 
 async function activatePreset(id) {
-    var library = ensureSillyTavernPresetLibrary();
-    if (id === library.activeId) return true;
-    if (state.isGenerating) { alert(t('preset_generating')); return false; }
-    if (!library.items.some(function(item) { return item.id === id; })) return false;
-    if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
-        !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) {
-        alert(t('preset_pending_block')); return false;
-    }
-    if (!await resolvePresetEditorBeforeSwitch()) return false;
-    if (pendingPresetDraft) { alert(t('preset_pending_block')); return false; }
-    var draft = startPresetDraft('activate');
-    if (!draft) return false;
-    draft.library.activeId = id;
-    return commitPresetDraft();
+    return backupAccessCoordinator.write(async function() {
+        var library = ensureSillyTavernPresetLibrary();
+        if (id === library.activeId) return true;
+        if (state.isGenerating) { alert(t('preset_generating')); return false; }
+        if (!library.items.some(function(item) { return item.id === id; })) return false;
+        if (pendingPresetDraft && (pendingPresetDraft.status !== 'editing' ||
+            !dom.stPromptEditor || dom.stPromptEditor.classList.contains('hidden'))) {
+            alert(t('preset_pending_block')); return false;
+        }
+        if (!await resolvePresetEditorBeforeSwitch()) return false;
+        if (pendingPresetDraft) { alert(t('preset_pending_block')); return false; }
+        var draft = startPresetDraft('activate');
+        if (!draft) return false;
+        draft.library.activeId = id;
+        return commitPresetDraft();
+    });
 }
 
 async function createPreset(duplicate) {
-    if (state.isGenerating || pendingPresetDraft || !await resolvePresetEditorBeforeSwitch()) return false;
-    var library = ensureSillyTavernPresetLibrary();
-    var current = getPresetById(library.activeId);
-    var initial = duplicate ? JSON.parse(JSON.stringify(current.preset)) : defaultSillyTavernPreset();
-    var proposed = duplicate ? (current.preset.name || t('preset_untitled')) + ' ' + t('preset_copy_suffix') : '';
-    var name = await showGlassPrompt(t(duplicate ? 'preset_duplicate_name' : 'preset_new_name'), { input: { value: proposed } });
-    if (name === null) return false;
-    name = String(name).trim() || t('preset_untitled');
-    var draft = startPresetDraft(duplicate ? 'duplicate' : 'new');
-    if (!draft) return false;
-    initial.name = uniquePresetDisplayName(draft.library, name);
-    var now = new Date().toISOString();
-    var id = 'preset-' + makeId();
-    draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: initial });
-    draft.library.activeId = id;
-    return commitPresetDraft();
+    return backupAccessCoordinator.write(async function() {
+        if (state.isGenerating || pendingPresetDraft || !await resolvePresetEditorBeforeSwitch()) return false;
+        var library = ensureSillyTavernPresetLibrary();
+        var current = getPresetById(library.activeId);
+        var initial = duplicate ? JSON.parse(JSON.stringify(current.preset)) : defaultSillyTavernPreset();
+        var proposed = duplicate ? (current.preset.name || t('preset_untitled')) + ' ' + t('preset_copy_suffix') : '';
+        var name = await showGlassPrompt(t(duplicate ? 'preset_duplicate_name' : 'preset_new_name'), { input: { value: proposed } });
+        if (name === null) return false;
+        name = String(name).trim() || t('preset_untitled');
+        var draft = startPresetDraft(duplicate ? 'duplicate' : 'new');
+        if (!draft) return false;
+        initial.name = uniquePresetDisplayName(draft.library, name);
+        var now = new Date().toISOString();
+        var id = 'preset-' + makeId();
+        draft.library.items.push({ id: id, kind: 'imported', createdAt: now, updatedAt: now, preset: initial });
+        draft.library.activeId = id;
+        return commitPresetDraft();
+    });
 }
 
 async function renameActivePreset() {
-    if (pendingPresetDraft || state.isGenerating) return false;
-    var active = getPresetById(ensureSillyTavernPresetLibrary().activeId);
-    var name = await showGlassPrompt(t('preset_rename_name'), { input: { value: active.preset.name || t('settings_st_preset_default_name') } });
-    if (name === null || !String(name).trim()) return false;
-    var draft = startPresetDraft('rename');
-    if (!draft) return false;
-    var item = draft.library.items.find(function(candidate) { return candidate.id === draft.library.activeId; });
-    item.preset.name = String(name).trim();
-    item.updatedAt = new Date().toISOString();
-    return commitPresetDraft();
+    return backupAccessCoordinator.write(async function() {
+        if (pendingPresetDraft || state.isGenerating) return false;
+        var active = getPresetById(ensureSillyTavernPresetLibrary().activeId);
+        var name = await showGlassPrompt(t('preset_rename_name'), { input: { value: active.preset.name || t('settings_st_preset_default_name') } });
+        if (name === null || !String(name).trim()) return false;
+        var draft = startPresetDraft('rename');
+        if (!draft) return false;
+        var item = draft.library.items.find(function(candidate) { return candidate.id === draft.library.activeId; });
+        item.preset.name = String(name).trim();
+        item.updatedAt = new Date().toISOString();
+        return commitPresetDraft();
+    });
 }
 
 function exportPresetLibrary(draftOnly) {
+    if (backupMutationBlocked()) return;
     var currentLibrary = ensureSillyTavernPresetLibrary();
     var library = draftOnly && pendingPresetDraft ? pendingPresetDraft.library :
         (presetLibraryIsReadOnly() ? unsupportedPresetLibraryRef : currentLibrary);
@@ -35089,6 +35102,7 @@ async function importSillyTavernPresetFile(file) {
 }
 
 function exportSillyTavernPreset() {
+    if (backupMutationBlocked()) return;
     var preset = ensureSillyTavernPresetSettings();
     var prompts = preset.prompts.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     if (prompts.length === 0) {
@@ -35157,28 +35171,30 @@ function exportSillyTavernPreset() {
 }
 
 async function deleteSillyTavernPreset(id) {
-    if (pendingPresetDraft || state.isGenerating) return false;
-    if (!await resolvePresetEditorBeforeSwitch()) return false;
-    var library = ensureSillyTavernPresetLibrary();
-    var current = getPresetById(typeof id === 'string' ? id : library.activeId);
-    if (!current) return false;
-    if (!await showGlassConfirm(t(current.id === 'builtin' ? 'preset_reset_builtin_confirm' : 'preset_delete_confirm'), { danger: true })) return false;
-    var draft = startPresetDraft(current.id === 'builtin' ? 'reset' : 'delete');
-    if (!draft) return false;
-    if (current.id === 'builtin') {
-        draft.library.items[0].preset = defaultSillyTavernPreset();
-        if (draft.library.items.length === 1 && presetHasContent(current.preset)) {
-            draft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true, expectedMeta: draft.expectedMeta };
+    return backupAccessCoordinator.write(async function() {
+        if (pendingPresetDraft || state.isGenerating) return false;
+        if (!await resolvePresetEditorBeforeSwitch()) return false;
+        var library = ensureSillyTavernPresetLibrary();
+        var current = getPresetById(typeof id === 'string' ? id : library.activeId);
+        if (!current) return false;
+        if (!await showGlassConfirm(t(current.id === 'builtin' ? 'preset_reset_builtin_confirm' : 'preset_delete_confirm'), { danger: true })) return false;
+        var draft = startPresetDraft(current.id === 'builtin' ? 'reset' : 'delete');
+        if (!draft) return false;
+        if (current.id === 'builtin') {
+            draft.library.items[0].preset = defaultSillyTavernPreset();
+            if (draft.library.items.length === 1 && presetHasContent(current.preset)) {
+                draft.emptyDeletion = { deletedId: 'builtin', resetBuiltin: true, expectedMeta: draft.expectedMeta };
+            }
+        } else {
+            draft.library.items = draft.library.items.filter(function(item) { return item.id !== current.id; });
+            if (draft.library.activeId === current.id) draft.library.activeId = 'builtin';
+            if (draft.library.items.length === 1 && !presetHasContent(draft.library.items[0].preset)) {
+                draft.emptyDeletion = { deletedId: current.id, expectedMeta: draft.expectedMeta };
+            }
         }
-    } else {
-        draft.library.items = draft.library.items.filter(function(item) { return item.id !== current.id; });
-        if (draft.library.activeId === current.id) draft.library.activeId = 'builtin';
-        if (draft.library.items.length === 1 && !presetHasContent(draft.library.items[0].preset)) {
-            draft.emptyDeletion = { deletedId: current.id, expectedMeta: draft.expectedMeta };
-        }
-    }
-    closeSillyTavernPromptEditor();
-    if (await commitPresetDraft()) alert(t('settings_st_preset_delete_success'));
+        closeSillyTavernPromptEditor();
+        if (await commitPresetDraft()) alert(t('settings_st_preset_delete_success'));
+    });
 }
 
 function describeSillyTavernPresetPlacement(prompt) {
@@ -38214,63 +38230,65 @@ function syncCharacterEditorRegexControls() {
 
 // Applies mutate(list, holder) to one list and saves it. mutate returns false to abort.
 async function commitRegexListChange(kind, mutate) {
-    var current = getRegexListState(kind);
-    if (!current.writable) {
-        await showGlassAlert(t(current.reason));
-        return false;
-    }
-    if (kind === 'preset') {
-        if (!startPresetDraft('regex')) {
-            await showGlassAlert(t('regex_reason_preset_pending'));
+    return backupAccessCoordinator.write(async function() {
+        var current = getRegexListState(kind);
+        if (!current.writable) {
+            await showGlassAlert(t(current.reason));
             return false;
         }
-        var preset = editableSillyTavernPreset('regex');
-        if (!Array.isArray(preset.regexScripts)) preset.regexScripts = [];
-        ensureRegexScriptIds(preset.regexScripts);
-        if (mutate(preset.regexScripts, preset) === false) {
-            discardPresetDraft();
+        if (kind === 'preset') {
+            if (!startPresetDraft('regex')) {
+                await showGlassAlert(t('regex_reason_preset_pending'));
+                return false;
+            }
+            var preset = editableSillyTavernPreset('regex');
+            if (!Array.isArray(preset.regexScripts)) preset.regexScripts = [];
+            ensureRegexScriptIds(preset.regexScripts);
+            if (mutate(preset.regexScripts, preset) === false) {
+                discardPresetDraft();
+                return false;
+            }
+            if (await commitPresetDraft()) {
+                updateRegexManagerOpenSummary();
+                return true;
+            }
+            await showGlassAlert(t('regex_preset_save_failed'));
             return false;
         }
-        if (await commitPresetDraft()) {
-            updateRegexManagerOpenSummary();
+        if (kind === 'character') {
+            var conv = getActiveConv();
+            var previous = conv.character;
+            var character = cloneJsonData(previous);
+            if (!isPlainObject(character.extensions)) character.extensions = {};
+            if (!Array.isArray(character.extensions.regex_scripts)) character.extensions.regex_scripts = [];
+            ensureRegexScriptIds(character.extensions.regex_scripts);
+            if (mutate(character.extensions.regex_scripts, character) === false) return false;
+            if (character.regexScriptsEnabled !== true) character.regexScriptsPromptEnabled = false;
+            writeConversationCharacter(conv, previous, character);
+            conv.updated = Date.now();
+            regexManagerState.characterSaved = true;
+            var characterSaved = await persistState(true);
+            if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+            rerenderMessagesAfterRegexChange();
+            syncCharacterEditorRegexControls();
+            if (characterSaved === false) {
+                await showGlassAlert(t('regex_save_failed'));
+                return false;
+            }
             return true;
         }
-        await showGlassAlert(t('regex_preset_save_failed'));
-        return false;
-    }
-    if (kind === 'character') {
-        var conv = getActiveConv();
-        var previous = conv.character;
-        var character = cloneJsonData(previous);
-        if (!isPlainObject(character.extensions)) character.extensions = {};
-        if (!Array.isArray(character.extensions.regex_scripts)) character.extensions.regex_scripts = [];
-        ensureRegexScriptIds(character.extensions.regex_scripts);
-        if (mutate(character.extensions.regex_scripts, character) === false) return false;
-        if (character.regexScriptsEnabled !== true) character.regexScriptsPromptEnabled = false;
-        writeConversationCharacter(conv, previous, character);
-        conv.updated = Date.now();
-        regexManagerState.characterSaved = true;
-        var characterSaved = await persistState(true);
-        if (typeof renderLibraryGrids === 'function') renderLibraryGrids();
+        var settings = ensureRegexSettings();
+        ensureRegexScriptIds(settings.regexScripts);
+        if (mutate(settings.regexScripts, settings) === false) return false;
+        var saved = await persistState(true);
         rerenderMessagesAfterRegexChange();
-        syncCharacterEditorRegexControls();
-        if (characterSaved === false) {
+        updateRegexManagerOpenSummary();
+        if (saved === false) {
             await showGlassAlert(t('regex_save_failed'));
             return false;
         }
         return true;
-    }
-    var settings = ensureRegexSettings();
-    ensureRegexScriptIds(settings.regexScripts);
-    if (mutate(settings.regexScripts, settings) === false) return false;
-    var saved = await persistState(true);
-    rerenderMessagesAfterRegexChange();
-    updateRegexManagerOpenSummary();
-    if (saved === false) {
-        await showGlassAlert(t('regex_save_failed'));
-        return false;
-    }
-    return true;
+    });
 }
 
 function locateRegexScript(list, ref) {
@@ -38291,82 +38309,88 @@ function regexScriptRef(list, index) {
 
 // Target first, then the source: a failure part-way leaves a duplicate, never a lost script.
 async function moveRegexScriptToList(fromKind, ref, toKind) {
-    if (fromKind === toKind || REGEX_LIST_KINDS.indexOf(toKind) < 0) return false;
-    var from = getRegexListState(fromKind);
-    var to = getRegexListState(toKind);
-    if (!from.writable || !to.writable) {
-        await showGlassAlert(t(from.writable ? to.reason : from.reason));
-        return false;
-    }
-    var index = locateRegexScript(from.scripts, ref);
-    if (index < 0) return false;
-    var original = from.scripts[index];
-    var hadId = regexScriptHasId(original);
-    var snapshot = JSON.stringify(original);
-    var moved = cloneJsonData(original);
-    if (!hadId) moved.id = makeRegexScriptId();
-    function matches(item) {
-        if (!isPlainObject(item)) return false;
-        if (hadId) return String(item.id) === String(original.id);
-        var copy = Object.assign({}, item);
-        delete copy.id;
-        return JSON.stringify(copy) === snapshot;
-    }
-    if (!await commitRegexListChange(toKind, function(list) { list.push(moved); })) return false;
-    var removed = await commitRegexListChange(fromKind, function(list) {
-        var at = matches(list[index]) ? index : list.findIndex(matches);
-        if (at < 0) return false;
-        list.splice(at, 1);
+    return backupAccessCoordinator.write(async function() {
+        if (fromKind === toKind || REGEX_LIST_KINDS.indexOf(toKind) < 0) return false;
+        var from = getRegexListState(fromKind);
+        var to = getRegexListState(toKind);
+        if (!from.writable || !to.writable) {
+            await showGlassAlert(t(from.writable ? to.reason : from.reason));
+            return false;
+        }
+        var index = locateRegexScript(from.scripts, ref);
+        if (index < 0) return false;
+        var original = from.scripts[index];
+        var hadId = regexScriptHasId(original);
+        var snapshot = JSON.stringify(original);
+        var moved = cloneJsonData(original);
+        if (!hadId) moved.id = makeRegexScriptId();
+        function matches(item) {
+            if (!isPlainObject(item)) return false;
+            if (hadId) return String(item.id) === String(original.id);
+            var copy = Object.assign({}, item);
+            delete copy.id;
+            return JSON.stringify(copy) === snapshot;
+        }
+        if (!await commitRegexListChange(toKind, function(list) { list.push(moved); })) return false;
+        var removed = await commitRegexListChange(fromKind, function(list) {
+            var at = matches(list[index]) ? index : list.findIndex(matches);
+            if (at < 0) return false;
+            list.splice(at, 1);
+        });
+        if (!removed) await showGlassAlert(t('regex_move_failed'));
+        return removed;
     });
-    if (!removed) await showGlassAlert(t('regex_move_failed'));
-    return removed;
 }
 
 async function setRegexListEnabled(kind, enabled) {
-    var current = getRegexListState(kind);
-    var accept = enabled === true;
-    if (accept && !current.prompted) accept = await confirmRegexListEnable(kind);
-    return commitRegexListChange(kind, function(list, holder) {
-        if (enabled === true) holder.regexScriptsPrompted = true;
-        holder.regexScriptsEnabled = accept;
-        if (kind === 'character' && accept) holder.regexScriptsPromptEnabled = true;
+    return backupAccessCoordinator.write(async function() {
+        var current = getRegexListState(kind);
+        var accept = enabled === true;
+        if (accept && !current.prompted) accept = await confirmRegexListEnable(kind);
+        return commitRegexListChange(kind, function(list, holder) {
+            if (enabled === true) holder.regexScriptsPrompted = true;
+            holder.regexScriptsEnabled = accept;
+            if (kind === 'character' && accept) holder.regexScriptsPromptEnabled = true;
+        });
     });
 }
 
 async function importRegexScriptsIntoList(kind, raw) {
-    var parsed = parseRegexScriptsForImport(raw);
-    if (!parsed) {
-        await showGlassAlert(t('settings_st_preset_import_error'));
-        return false;
-    }
-    if (!parsed.scripts.length) {
-        await showGlassAlert(t('regex_import_empty').replace('{skipped}', String(parsed.skipped)));
-        return false;
-    }
-    var current = getRegexListState(kind);
-    if (!current.writable) {
-        await showGlassAlert(t(current.reason));
-        return false;
-    }
-    var ask = !current.enabled;
-    var accept = ask ? await confirmRegexListEnable(kind) : false;
-    var ok = await commitRegexListChange(kind, function(list, holder) {
-        parsed.scripts.forEach(function(script) { list.push(script); });
-        if (!ask) return;
-        holder.regexScriptsPrompted = true;
-        if (!accept) return;
-        holder.regexScriptsEnabled = true;
-        if (kind === 'character') holder.regexScriptsPromptEnabled = true;
+    return backupAccessCoordinator.write(async function() {
+        var parsed = parseRegexScriptsForImport(raw);
+        if (!parsed) {
+            await showGlassAlert(t('settings_st_preset_import_error'));
+            return false;
+        }
+        if (!parsed.scripts.length) {
+            await showGlassAlert(t('regex_import_empty').replace('{skipped}', String(parsed.skipped)));
+            return false;
+        }
+        var current = getRegexListState(kind);
+        if (!current.writable) {
+            await showGlassAlert(t(current.reason));
+            return false;
+        }
+        var ask = !current.enabled;
+        var accept = ask ? await confirmRegexListEnable(kind) : false;
+        var ok = await commitRegexListChange(kind, function(list, holder) {
+            parsed.scripts.forEach(function(script) { list.push(script); });
+            if (!ask) return;
+            holder.regexScriptsPrompted = true;
+            if (!accept) return;
+            holder.regexScriptsEnabled = true;
+            if (kind === 'character') holder.regexScriptsPromptEnabled = true;
+        });
+        if (!ok) return false;
+        var message = t('regex_import_result')
+            .replace('{count}', String(parsed.scripts.length))
+            .replace('{skipped}', String(parsed.skipped));
+        if (parsed.legacyDisplayOnly) {
+            message += '\n' + t('regex_import_legacy').replace('{count}', String(parsed.legacyDisplayOnly));
+        }
+        await showGlassAlert(message);
+        return true;
     });
-    if (!ok) return false;
-    var message = t('regex_import_result')
-        .replace('{count}', String(parsed.scripts.length))
-        .replace('{skipped}', String(parsed.skipped));
-    if (parsed.legacyDisplayOnly) {
-        message += '\n' + t('regex_import_legacy').replace('{count}', String(parsed.legacyDisplayOnly));
-    }
-    await showGlassAlert(message);
-    return true;
 }
 
 function readRegexImportFile(file) {
@@ -38396,6 +38420,7 @@ function regexExportFileName(name) {
 }
 
 function exportRegexScripts(kind, ref) {
+    if (backupMutationBlocked()) return;
     var current = getRegexListState(kind);
     if (ref) {
         var index = locateRegexScript(current.scripts, ref);
@@ -38425,6 +38450,7 @@ function describeRegexScriptMeta(script) {
 }
 
 function updateRegexManagerOpenSummary() {
+    if (deferBackupRender(updateRegexManagerOpenSummary, arguments)) return;
     if (!dom.regexManagerOpenSummary) return;
     var settings = state.settings || {};
     var preset = getActiveSillyTavernPreset();
@@ -38551,6 +38577,7 @@ function buildRegexRow(kind, current, index) {
 }
 
 function renderRegexManager() {
+    if (deferBackupRender(renderRegexManager, arguments)) return;
     if (!dom.regexManagerModal) return;
     var kind = regexManagerState.kind;
     var current = getRegexListState(kind);
@@ -38669,14 +38696,16 @@ async function confirmDiscardRegexEdits() {
 }
 
 async function openRegexEditor(ref) {
-    if (!await confirmDiscardRegexEdits()) return;
-    var current = getRegexListState(regexManagerState.kind);
-    var index = locateRegexScript(current.scripts, ref);
-    if (index < 0) return;
-    regexManagerState.editRef = ref;
-    regexManagerState.creating = false;
-    fillRegexEditorForm(current.scripts[index]);
-    renderRegexManager();
+    return backupAccessCoordinator.write(async function() {
+        if (!await confirmDiscardRegexEdits()) return;
+        var current = getRegexListState(regexManagerState.kind);
+        var index = locateRegexScript(current.scripts, ref);
+        if (index < 0) return;
+        regexManagerState.editRef = ref;
+        regexManagerState.creating = false;
+        fillRegexEditorForm(current.scripts[index]);
+        renderRegexManager();
+    });
 }
 
 async function openRegexCreator() {
@@ -38698,49 +38727,53 @@ function closeRegexEditor() {
 }
 
 async function saveRegexEditor() {
-    if (!String(dom.regexEditFind.value || '').trim()) {
-        await showGlassAlert(t('regex_find_required'));
-        return false;
-    }
-    var kind = regexManagerState.kind;
-    var creating = regexManagerState.creating;
-    var ref = regexManagerState.editRef;
-    var current = getRegexListState(kind);
-    var original = null;
-    if (!creating) {
-        var index = locateRegexScript(current.scripts, ref);
-        if (index < 0) {
-            await showGlassAlert(t('regex_script_missing'));
-            closeRegexEditor();
+    return backupAccessCoordinator.write(async function() {
+        if (!String(dom.regexEditFind.value || '').trim()) {
+            await showGlassAlert(t('regex_find_required'));
             return false;
         }
-        original = current.scripts[index];
-    }
-    var script = readRegexEditorForm(original);
-    var saved = await commitRegexListChange(kind, function(list) {
-        if (creating) {
-            list.push(script);
-            return;
+        var kind = regexManagerState.kind;
+        var creating = regexManagerState.creating;
+        var ref = regexManagerState.editRef;
+        var current = getRegexListState(kind);
+        var original = null;
+        if (!creating) {
+            var index = locateRegexScript(current.scripts, ref);
+            if (index < 0) {
+                await showGlassAlert(t('regex_script_missing'));
+                closeRegexEditor();
+                return false;
+            }
+            original = current.scripts[index];
         }
-        var at = locateRegexScript(list, ref);
-        if (at < 0) return false;
-        if (!regexScriptHasId(script)) script.id = list[at].id;
-        list[at] = script;
+        var script = readRegexEditorForm(original);
+        var saved = await commitRegexListChange(kind, function(list) {
+            if (creating) {
+                list.push(script);
+                return;
+            }
+            var at = locateRegexScript(list, ref);
+            if (at < 0) return false;
+            if (!regexScriptHasId(script)) script.id = list[at].id;
+            list[at] = script;
+        });
+        if (saved) closeRegexEditor();
+        return saved;
     });
-    if (saved) closeRegexEditor();
-    return saved;
 }
 
 async function runRegexAction(action) {
-    if (regexManagerState.busy) return false;
-    regexManagerState.busy = true;
-    renderRegexManager();
-    try {
-        return await action();
-    } finally {
-        regexManagerState.busy = false;
+    return backupAccessCoordinator.write(async function() {
+        if (regexManagerState.busy) return false;
+        regexManagerState.busy = true;
         renderRegexManager();
-    }
+        try {
+            return await action();
+        } finally {
+            regexManagerState.busy = false;
+            renderRegexManager();
+        }
+    });
 }
 
 async function switchRegexManagerKind(kind) {
