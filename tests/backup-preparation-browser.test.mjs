@@ -8,7 +8,8 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tail = '\r\n})();\r\n</script>\r\n</body>';
 const html = original.replace(tail, `
-window.__prepareTest = { state, StorageService, backupAccessCoordinator, prepareFullBackupSource,
+window.__prepareTest = { state, StorageService, IDBStorage, backupAccessCoordinator, prepareFullBackupSource,
+    acquireFullBackupSource, persistState, rememberPendingStreamExport, forgetPendingNativeExport,
     normalizeConversation, syncActiveResponseVersion, settle: () => _persistQueue,
     deterministic: () => { const saved = makeId, now = Date.now; let next = 0;
         makeId = () => 'generated-' + (++next); Date.now = () => 1000;
@@ -87,6 +88,33 @@ try {
     for (const row of result.comparisons) { assert.equal(row.actual, row.expected); assert.equal(row.clean, true); }
     assert.ok(result.ticks > 0, 'preparation must let timer/input tasks run');
     for (const key of ['protectedRead', 'clean', 'queuedRan', 'aborted', 'cancelClean']) assert.equal(result[key], true, key);
-    assert.equal(result.phase, 'idle'); assert.deepEqual(errors, []);
+    assert.equal(result.phase, 'idle');
+    const sourceResult = await page.evaluate(async () => {
+        const api = __prepareTest;
+        await api.persistState(true);
+        const source = await api.acquireFullBackupSource(undefined, false);
+        const shared = source.data.conversations[0] === api.state.conversations.dense;
+        const before = await source.validate();
+        // Direct IndexedDB commit deliberately sends no application notification.
+        await api.IDBStorage.saveAll({ conversations: {}, lastSaved: Date.now() }, {
+            expectedMeta: await api.IDBStorage.readMeta(), writerId: 'other-page' });
+        let conflict;
+        try { await source.validate(); } catch (error) { conflict = error.exportCode; }
+        source.release();
+        const record = { id: 'pending-test', filename: 'backup.json', at: 1000, recordsBackup: true };
+        api.rememberPendingStreamExport(record);
+        api.forgetPendingNativeExport(record.id);
+        const originalSet = Storage.prototype.setItem;
+        let journalFailure;
+        Storage.prototype.setItem = function() { throw new Error('quota denied'); };
+        try { api.rememberPendingStreamExport({ ...record, id: 'unwritten' }); }
+        catch (error) { journalFailure = error.exportCode; }
+        finally { Storage.prototype.setItem = originalSet; }
+        return { shared, before, conflict, journalFailure,
+            phase: api.backupAccessCoordinator.getState().phase, armed: api.StorageService._savesArmed };
+    });
+    assert.deepEqual(sourceResult, { shared: true, before: true, conflict: 'EXPORT_SOURCE_CHANGED',
+        journalFailure: 'EXPORT_PENDING_STATE_FAILED', phase: 'idle', armed: false });
+    assert.deepEqual(errors, []);
     console.log('backup preparation: sync equivalence, indexed history, yielding, queued writes and cancellation passed');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

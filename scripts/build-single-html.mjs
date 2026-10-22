@@ -55,6 +55,19 @@ const accessGenerated = [accessStart, '<script id="ot-backup-access">', '(functi
     'window.OpenTavernBackupAccess = Object.freeze({ createBackupReadCoordinator });',
     '})();', '</script>', accessEnd].join(newline);
 next = next.replace(new RegExp(`${accessStart}[\\s\\S]*?${accessEnd}`), () => accessGenerated);
+const streamStart = '<!-- OT_BACKUP_STREAM_START -->';
+const streamEnd = '<!-- OT_BACKUP_STREAM_END -->';
+if (!next.includes(streamStart) || !next.includes(streamEnd) || next.indexOf(streamStart) >= next.indexOf(streamEnd)) {
+    throw new Error('Missing or reversed backup stream markers in index.html');
+}
+const streamModules = ['full-backup-stream.mjs', 'native-backup-task.mjs', 'full-backup-view.mjs', 'backup-source-lease.mjs'];
+const streamInline = streamModules.map(name => readFileSync(join(root, 'src', name), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '').replace(/<\/script/gi, '<\\/script')).join('\n');
+const streamGenerated = [streamStart, '<script id="ot-backup-stream">', '(function() {', "'use strict';",
+    streamInline.trim().replace(/\r?\n/g, newline),
+    'window.OpenTavernBackupStream = Object.freeze({ createFullBackupByteStream, writeFullBackupStream, readNativeBackupStreamCapabilities, createNativeBackupTask, createFullBackupReadView, acquireRevisionCheckedBackupSource });',
+    '})();', '</script>', streamEnd].join(newline);
+next = next.replace(new RegExp(`${streamStart}[\\s\\S]*?${streamEnd}`), () => streamGenerated);
 if (process.argv.includes('--check') && next !== html) {
     throw new Error('index.html generated modules are stale; run npm run build');
 }

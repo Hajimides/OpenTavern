@@ -6664,6 +6664,452 @@ window.OpenTavernBackupAccess = Object.freeze({ createBackupReadCoordinator });
 })();
 </script>
 <!-- OT_BACKUP_ACCESS_END -->
+<!-- OT_BACKUP_STREAM_START -->
+<script id="ot-backup-stream">
+(function() {
+'use strict';
+// The caller must keep the input stable for the entire iteration. This module does
+// not lock application state and must not be connected to live state without that lock.
+const STRING_WINDOW = 4096;
+const MAX_CHUNK_BYTES = 240 * 1024;
+const SCALAR_END = Symbol('scalar-end');
+
+function checkAbort(signal) {
+    if (!signal || !signal.aborted) return;
+    const error = new Error('Backup cancelled');
+    error.name = 'AbortError';
+    throw error;
+}
+
+// Let JSON.stringify handle escaping, but never give it the whole large string.
+// Keep a surrogate pair together: stringify deliberately escapes lone surrogates.
+function* stringTokens(value, path) {
+    yield { scalarPath: path };
+    yield '"';
+    for (let start = 0; start < value.length;) {
+        let end = Math.min(start + STRING_WINDOW, value.length);
+        const last = value.charCodeAt(end - 1);
+        const next = value.charCodeAt(end);
+        if (end < value.length && last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+        yield JSON.stringify(value.slice(start, end)).slice(1, -1);
+        start = end;
+    }
+    yield '"';
+    yield SCALAR_END;
+}
+
+function prepare(holder, key, replacer) {
+    let value = holder[key];
+    if (value && typeof value === 'object' && typeof value.toJSON === 'function') value = value.toJSON(key);
+    if (replacer) value = replacer.call(holder, key, value);
+    // Persisted backup data contains JSON values. Match the boxed primitives that
+    // JSON.stringify accepts too; BigInt still fails rather than losing precision.
+    if (value instanceof Number || value instanceof String || value instanceof Boolean) value = value.valueOf();
+    if (typeof value === 'bigint' || Object.prototype.toString.call(value) === '[object BigInt]') {
+        throw new TypeError('BigInt is not supported in backups');
+    }
+    return value;
+}
+
+function omitted(value) {
+    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function* valueTokens(value, replacer, ancestors, depth, maxDepth, path) {
+    if (typeof value === 'string') { yield* stringTokens(value, path); return; }
+    if (value === null || typeof value !== 'object') {
+        yield { scalarPath: path };
+        yield JSON.stringify(value);
+        yield SCALAR_END;
+        return;
+    }
+    if (ancestors.has(value)) throw new TypeError('Circular reference in backup');
+    if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            yield '[';
+            const length = value.length;
+            for (let i = 0; i < length; i++) {
+                if (i) yield ',';
+                const item = prepare(value, String(i), replacer);
+                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth, path + '[' + i + ']');
+            }
+            yield ']';
+        } else {
+            yield '{';
+            let first = true;
+            for (const key of Object.keys(value)) {
+                const item = prepare(value, key, replacer);
+                // Empty tokens are scheduling checkpoints even for a large object
+                // whose properties are all removed by the backup replacer.
+                if (omitted(item)) { yield ''; continue; }
+                if (!first) yield ',';
+                first = false;
+                yield* stringTokens(key, path + '.<key>');
+                yield ':';
+                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth,
+                    (path ? path + '.' : '') + key.slice(0, 80));
+            }
+            yield '}';
+        }
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
+ * Produce independently owned UTF-8 chunks with pull-based backpressure.
+ * No whole-backup string, Blob, ArrayBuffer, or token list is constructed.
+ * The caller supplies the application's backupJsonReplacer and immutable view.
+ * Object key lists and the ancestor stack are additional, data-shaped overhead.
+ */
+async function* createFullBackupByteStream(value, options = {}) {
+    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256, maxScalarBytes = 256 * 1024 * 1024,
+        yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = options;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
+        throw new RangeError('Invalid backup chunk size');
+    }
+    if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid backup depth');
+    if (!Number.isSafeInteger(maxScalarBytes) || maxScalarBytes < 1) throw new RangeError('Invalid backup scalar budget');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid backup time budget');
+    if (replacer != null && typeof replacer !== 'function') throw new TypeError('Invalid backup replacer');
+    checkAbort(signal);
+    const root = prepare({ '': value }, '', replacer);
+    if (omitted(root)) throw new TypeError('Backup root must be serializable');
+    const encoder = new TextEncoder();
+    let buffer = new Uint8Array(chunkBytes);
+    let used = 0;
+    let deadline = performance.now() + yieldAfterMs;
+    let scalarPath = null, scalarBytes = 0;
+    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth, '')) {
+        checkAbort(signal);
+        if (token === SCALAR_END) { scalarPath = null; continue; }
+        if (typeof token === 'object') { scalarPath = token.scalarPath; scalarBytes = 0; continue; }
+        if (performance.now() >= deadline) {
+            await yieldToHost();
+            checkAbort(signal);
+            deadline = performance.now() + yieldAfterMs;
+        }
+        const bytes = encoder.encode(token);
+        if (scalarPath !== null) {
+            scalarBytes += bytes.length;
+            if (scalarBytes > maxScalarBytes) {
+                const error = new Error('Backup field exceeds the restore budget');
+                error.exportCode = 'EXPORT_ENTRY_TOO_LARGE';
+                error.exportDetails = { path: scalarPath, limitBytes: maxScalarBytes };
+                throw error;
+            }
+        }
+        for (let offset = 0; offset < bytes.length;) {
+            checkAbort(signal);
+            const count = Math.min(chunkBytes - used, bytes.length - offset);
+            buffer.set(bytes.subarray(offset, offset + count), used);
+            used += count;
+            offset += count;
+            if (used === chunkBytes) {
+                yield buffer;
+                checkAbort(signal);
+                buffer = new Uint8Array(chunkBytes);
+                used = 0;
+            }
+            if (performance.now() >= deadline) {
+                await yieldToHost();
+                checkAbort(signal);
+                deadline = performance.now() + yieldAfterMs;
+            }
+        }
+    }
+    checkAbort(signal);
+    if (used) yield buffer.slice(0, used);
+}
+
+/** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
+async function writeFullBackupStream(value, append, options = {}) {
+    let written = 0;
+    for await (const bytes of createFullBackupByteStream(value, options)) {
+        checkAbort(options.signal);
+        const next = written + bytes.byteLength;
+        if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
+        const result = await append(bytes, written);
+        checkAbort(options.signal);
+        if (!result || result.success !== true || result.writtenBytes !== next) {
+            const error = new Error('Backup append acknowledgement mismatch');
+            error.exportCode = 'EXPORT_SIZE_MISMATCH';
+            throw error;
+        }
+        written = next;
+        if (options.onProgress) options.onProgress(written);
+    }
+    return written;
+}
+
+
+/** Capability absence/failure is a legacy path, never an unlimited stream. */
+async function readNativeBackupStreamCapabilities(native) {
+    if (!native || ['getExportCapabilities', 'beginStreamExport', 'appendExportChunk',
+        'finishStreamExport', 'cancelExport', 'getExportStatus'].some(key => typeof native[key] !== 'function')) return null;
+    let caps;
+    try { caps = await native.getExportCapabilities(); } catch (_) { return null; }
+    if (!caps || caps.streamExportVersion !== 1 || !Number.isSafeInteger(caps.protocolVersion)
+        || caps.protocolVersion < 4 || !Number.isSafeInteger(caps.streamChunkBytes)
+        || caps.streamChunkBytes < 1 || caps.streamChunkBytes > 240 * 1024) return null;
+    return { chunkBytes: caps.streamChunkBytes };
+}
+
+function failure(code, details = {}) {
+    const error = new Error(code);
+    error.exportCode = code;
+    error.exportDetails = details;
+    return error;
+}
+
+function checked(result, stage) {
+    if (!result || result.success !== true) {
+        throw failure(result && result.code || 'EXPORT_FAILED', { ...result, stage });
+    }
+    return result;
+}
+
+function base64(bytes) {
+    // Avoid both a whole-backup string and apply(...largeArray) argument limits.
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    }
+    return btoa(binary);
+}
+
+/**
+ * Single-use lifecycle for an explicitly negotiated stream. Source acquisition is
+ * an application responsibility: it must return a stable view, a revision check,
+ * and an idempotent release. This module must never acquire live state itself.
+ *
+ * rememberPending must be durable before finish; waitForSave resolves only with a
+ * confirmed terminal result, or rejects with EXPORT_SAVE_UNCONFIRMED if unknown.
+ */
+function createNativeBackupTask({ native, acquireSource, rememberPending, forgetPending,
+    waitForSave, onProgress = () => {} }) {
+    for (const fn of [acquireSource, rememberPending, forgetPending, waitForSave]) {
+        if (typeof fn !== 'function') throw new TypeError('Missing backup lifecycle callback');
+    }
+    const controller = new AbortController();
+    let started = false;
+    let closed = false;
+    let id = '';
+    let cancelRequest = null;
+    function progress(phase, bytes) {
+        // A detached/rebuilt UI must not interrupt native saving.
+        try { onProgress(phase, bytes); } catch (_) {}
+    }
+    function checkCancelled() {
+        if (controller.signal.aborted) throw failure('EXPORT_CANCELLED');
+    }
+    async function cancelNative() {
+        if (!id) return;
+        if (!cancelRequest) cancelRequest = Promise.resolve().then(() => native.cancelExport(id)).catch(() => {});
+        await cancelRequest;
+    }
+    return {
+        async cancel() {
+            if (closed) return;
+            controller.abort();
+            await cancelNative();
+        },
+        async run(filename, caps, { fallbackText = null, replacer } = {}) {
+            if (started) throw new Error('Backup task has already started');
+            started = true;
+            let source = null;
+            let pending = false;
+            let finishing = false;
+            let uncertain = false;
+            async function release() {
+                const held = source;
+                source = null;
+                if (held && typeof held.release === 'function') await held.release();
+            }
+            try {
+                if (!caps || !Number.isSafeInteger(caps.chunkBytes) || caps.chunkBytes < 1 || caps.chunkBytes > 240 * 1024) {
+                    throw failure('EXPORT_INVALID_REQUEST');
+                }
+                checkCancelled();
+                progress('preparing', 0);
+                source = await acquireSource(controller.signal);
+                if (!source || typeof source.release !== 'function' || typeof source.validate !== 'function') {
+                    throw new TypeError('A stable backup source lease is required');
+                }
+                checkCancelled();
+                const begun = checked(await native.beginStreamExport(filename, 'application/json'), 'begin');
+                if (typeof begun.exportId !== 'string' || !begun.exportId) throw failure('EXPORT_INVALID_REQUEST');
+                id = begun.exportId;
+                checkCancelled();
+                const total = await writeFullBackupStream(source.data, async (bytes, offset) => {
+                    checkCancelled();
+                    return checked(await native.appendExportChunk(id, base64(bytes), offset), 'transfer');
+                }, { chunkBytes: caps.chunkBytes, signal: controller.signal, replacer,
+                    onProgress: bytes => progress('transfer', bytes) });
+                // Revision validation happens while the source is still protected.
+                if (await source.validate() !== true) throw failure('EXPORT_SOURCE_CHANGED');
+                checkCancelled();
+                await release();
+                checkCancelled();
+                await rememberPending({ id, filename, recordsBackup: true, at: Date.now() });
+                pending = true;
+                checkCancelled();
+                progress('saving', total);
+                finishing = true;
+                let finished;
+                try { finished = await native.finishStreamExport(id, total, fallbackText); }
+                catch (error) {
+                    // Rejected dispatch did not start a save; a lost reply may have.
+                    if (error && error.code === 'BRIDGE_REJECTED') finishing = false;
+                    else {
+                        uncertain = true;
+                        throw failure('EXPORT_SAVE_UNCONFIRMED', { stage: 'save' });
+                    }
+                    throw error;
+                }
+                if (!finished || finished.success !== true) finishing = false;
+                checked(finished, 'save');
+                const result = checked(await waitForSave(native, id, progress), 'save');
+                await forgetPending(id);
+                pending = false;
+                return result;
+            } catch (error) {
+                const terminalFailure = error && ['EXPORT_CANCELLED', 'EXPORT_INTERRUPTED',
+                    'EXPORT_SAVE_FAILED', 'EXPORT_NO_SPACE', 'EXPORT_WRITE_FAILED',
+                    'EXPORT_SIZE_MISMATCH'].includes(error.exportCode);
+                uncertain = uncertain || (finishing && !terminalFailure);
+                // A save already in progress is settled by native status, never by a JS timeout.
+                if (!finishing) await cancelNative();
+                if (pending && !uncertain) await forgetPending(id);
+                if (!finishing && controller.signal.aborted) throw failure('EXPORT_CANCELLED');
+                if (uncertain) throw failure('EXPORT_SAVE_UNCONFIRMED', { ...error && error.exportDetails, stage: 'save' });
+                throw error;
+            } finally {
+                closed = true;
+                await release();
+            }
+        }
+    };
+}
+
+/**
+ * A shallow export view over canonical application state, not a snapshot.
+ * The caller must finish hydration/migrations and hold a source read lease until
+ * serialization ends. Nested objects and immutable strings are deliberately shared.
+ */
+function createFullBackupReadView(state, {
+    stateSchemaVersion, messageHistoryVersion, includeApiKeys = false,
+    exportedAt = new Date().toISOString(), isPlaceholderConversation,
+    globalWorldBookIds, presetLibraryReadOnly = false
+}) {
+    if (!state || !state.settings || !Array.isArray(state.conversationOrder)
+        || typeof isPlaceholderConversation !== 'function' || !Array.isArray(globalWorldBookIds)) {
+        throw new TypeError('A hydrated backup source and filtering policy are required');
+    }
+    const conversations = state.conversationOrder.map(id => state.conversations[id])
+        .filter(conv => conv && !isPlaceholderConversation(conv));
+    const settings = Object.assign({}, state.settings);
+    settings.globalWorldBookIds = globalWorldBookIds.slice();
+    if (settings.sillyTavernPresetLibrary && !presetLibraryReadOnly) delete settings.sillyTavernPreset;
+    if (!includeApiKeys || !settings.saveApiKey) {
+        settings.apiKey = '';
+        settings.summarizeApiKey = '';
+    }
+    if (!includeApiKeys || !settings.saveTtsApiKey) settings.ttsApiKey = '';
+    return {
+        version: 4,
+        stateSchemaVersion,
+        type: 'opentavern-full-export',
+        messageHistoryVersion,
+        exported_at: exportedAt,
+        settings,
+        conversations,
+        conversationOrder: conversations.map(conv => conv.id),
+        worldBookOrder: state.worldBookOrder || [],
+        characters: state.characters || {},
+        worldBooks: state.worldBooks || {},
+        charactersMigrated: !!state._charactersMigrated
+    };
+}
+
+function sourceFailure(code) {
+    const error = new Error(code);
+    error.exportCode = code;
+    return error;
+}
+function checkSourceAbort(signal) {
+    if (signal && signal.aborted) throw Object.assign(new Error('Backup cancelled'), { name: 'AbortError' });
+}
+function waitForSourceFlush(promise, signal) {
+    if (!signal) return Promise.resolve(promise);
+    return new Promise((resolve, reject) => {
+        function abort() { reject(Object.assign(new Error('Backup cancelled'), { name: 'AbortError' })); }
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+        Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+}
+
+/**
+ * Acquires the live source only after pending persistence and existing writers.
+ * Preparation is the coordinator's sole protected writer; it must not enqueue
+ * persistence or await coordinator.write(). Revision readers must fail closed
+ * when storage cannot be checked; null denotes a confirmed empty archive only.
+ */
+async function acquireRevisionCheckedBackupSource({ coordinator, flushPending, prepare,
+    readRevision, getExpectedRevision, sameRevision, getMemoryRevision, buildView,
+    onConflict = () => {}, signal }) {
+    for (const fn of [flushPending, prepare, readRevision, getExpectedRevision, sameRevision, getMemoryRevision, buildView]) {
+        if (typeof fn !== 'function') throw new TypeError('Missing backup source dependency');
+    }
+    checkSourceAbort(signal);
+    await waitForSourceFlush(flushPending(), signal);
+    checkSourceAbort(signal);
+    let baseline;
+    let memoryRevision;
+    function conflict() {
+        try { onConflict(); } catch (_) {}
+        throw sourceFailure('EXPORT_SOURCE_CHANGED');
+    }
+    const lease = await coordinator.acquireRead({ signal, prepare: async () => {
+        const expectedValue = getExpectedRevision();
+        const expected = expectedValue == null ? expectedValue : Object.assign({}, expectedValue);
+        baseline = await readRevision();
+        checkSourceAbort(signal);
+        if (!sameRevision(expected, baseline) || !sameRevision(getExpectedRevision(), baseline)) conflict();
+        // Metadata is tiny and must not stay aliased to a mutable cache.
+        if (baseline != null) baseline = Object.assign({}, baseline);
+        memoryRevision = getMemoryRevision();
+        await prepare(signal);
+        checkSourceAbort(signal);
+    } });
+    try {
+        checkSourceAbort(signal);
+        const data = buildView();
+        return {
+            data,
+            async validate() {
+                checkSourceAbort(signal);
+                if (!lease.validate() || memoryRevision !== getMemoryRevision()) return false;
+                const current = await readRevision();
+                checkSourceAbort(signal);
+                if (!lease.validate() || memoryRevision !== getMemoryRevision()) return false;
+                if (!sameRevision(baseline, current) || !sameRevision(getExpectedRevision(), current)) conflict();
+                return true;
+            },
+            release: () => lease.release()
+        };
+    } catch (error) {
+        lease.release();
+        throw error;
+    }
+}
+window.OpenTavernBackupStream = Object.freeze({ createFullBackupByteStream, writeFullBackupStream, readNativeBackupStreamCapabilities, createNativeBackupTask, createFullBackupReadView, acquireRevisionCheckedBackupSource });
+})();
+</script>
+<!-- OT_BACKUP_STREAM_END -->
 <script>
 (function() {
 'use strict';
@@ -35493,6 +35939,45 @@ async function prepareFullBackupSource(signal, onProgress) {
         }
         if (typeof onProgress === 'function') onProgress(ci + 1, convs.length);
         await checkpoint();
+    }
+}
+
+function acquireFullBackupSource(signal, includeApiKeys, onProgress) {
+    return OpenTavernBackupStream.acquireRevisionCheckedBackupSource({
+        coordinator: backupAccessCoordinator,
+        signal: signal,
+        flushPending: function() { return _persistTimeout ? persistState(true) : _persistQueue; },
+        prepare: function(signal) { return prepareFullBackupSource(signal, onProgress); },
+        readRevision: function() { return IDBStorage.readMeta(); },
+        getExpectedRevision: function() {
+            if (!StorageService._idbExpectedKnown || !StorageService._savesArmed) {
+                throw makeExportError('EXPORT_SOURCE_UNAVAILABLE');
+            }
+            return StorageService._idbExpectedMeta;
+        },
+        sameRevision: storageMetaMatches,
+        getMemoryRevision: function() { return _persistRevision; },
+        onConflict: function() { StorageService._markCrossPageConflict(); },
+        buildView: function() {
+            return OpenTavernBackupStream.createFullBackupReadView(state, {
+                stateSchemaVersion: STATE_SCHEMA_VERSION,
+                messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+                includeApiKeys: includeApiKeys,
+                isPlaceholderConversation: isPlaceholderConversation,
+                globalWorldBookIds: getGlobalWorldBookIds(),
+                presetLibraryReadOnly: presetLibraryIsReadOnly()
+            });
+        }
+    });
+}
+
+// Before native finish, prove that restart recovery can find this task. The old
+// download helper intentionally tolerates localStorage failures; streams cannot.
+function rememberPendingStreamExport(record) {
+    rememberPendingNativeExport(record);
+    var stored = readPendingNativeExports().find(function(item) { return item.id === record.id; });
+    if (!stored || stored.filename !== record.filename || stored.at !== record.at || stored.recordsBackup !== true) {
+        throw makeExportError('EXPORT_PENDING_STATE_FAILED');
     }
 }
 

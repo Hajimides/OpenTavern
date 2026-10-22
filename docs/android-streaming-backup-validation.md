@@ -244,3 +244,9 @@ Node v26.8.1 单次诊断：
 - 新增 `backup-preparation-browser`：正常和缺失／重复消息 ID 两组数据，异步准备输出与原同步导出准备路径相同；覆盖群聊、swipe、失效收藏、历史版本、第二阶段和旧摘要。
 - 12,000 条消息的真实 Chromium 页面测试确认宏任务计时器在准备期间执行、写入在读取结束前不运行、正常和取消路径均清理临时索引。
 - 核心 79 项、`full-backup-restore-browser`、`message-edit-browser`（含九种语言／视口布局）通过；构建与 CRLF 检查通过。未新增 Android 设备或完整大备份验收。
+
+## 27. 已打包页面来源（2026-10-23）
+
+- `backup-preparation-browser` 新增真实 `acquireFullBackupSource` 与 IndexedDB 验证：初始来源有效且共享对话引用，无通知的新 revision 使发布验证抛出 `EXPORT_SOURCE_CHANGED`，释放后 idle。
+- 原生 pending 记录正常写入／删除通过；拒绝 localStorage 写入时抛出 `EXPORT_PENDING_STATE_FAILED`，不伪造持久成功。
+- 核心 79 项、生成区 build:check、CRLF 检查通过。尚未切按钮、未新增 APK 或设备验收。
