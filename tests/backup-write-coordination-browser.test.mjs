@@ -15,6 +15,7 @@ window.__backupWriteTest = { state, StorageService, backupAccessCoordinator,
     ensureSillyTavernPresetLibrary, handleFrontendRuntimeData, persistState,
     importCustomBackgroundFile, clearCustomBackgroundImage, importComfyWorkflowFile,
     triggerCardImageUpload, handleWIFileImport, importSillyTavernPresetFile,
+    newConversation, getActiveConv, renderAll, renderMessagesOnly, updateInputState,
     setDraft: value => { pendingPresetDraft = value; }, getDraft: () => pendingPresetDraft,
     settle: () => _persistQueue, inFlight: () => _persistInFlight };
 ` + tail);
@@ -287,6 +288,25 @@ try {
     await page.waitForFunction(() => Object.values(__backupWriteTest.state.worldBooks).some(book => book.name === 'Lease World'));
     await page.waitForFunction(() => __backupWriteTest.state.settings.sillyTavernPresetLibrary.items.some(item => item.preset.name === 'Lease Preset'));
     await page.evaluate(() => __backupWriteTest.settle());
+    const renderedUnderRead = await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        api.newConversation(null);
+        const conv = api.getActiveConv();
+        conv.messages = [{ role: 'assistant', id: 'render-lease', content: 'Read-only rendering fixture' }];
+        await api.persistState(true);
+        delete conv.messages[0].responseVersions;
+        delete conv.messages[0].activeResponseVersion;
+        window.lease = await api.backupAccessCoordinator.acquireRead();
+        api.renderMessagesOnly(); api.renderMessagesOnly();
+        api.renderAll(); api.renderAll();
+        api.updateInputState(); api.updateInputState();
+        return { versions: conv.messages[0].responseVersions || null,
+            queued: api.backupAccessCoordinator.getState().deferredWrites };
+    });
+    assert.equal(renderedUnderRead.versions, null, 'rendering cannot initialize response history during a read');
+    assert.equal(renderedUnderRead.queued, 3, 'repeat calls coalesce per root render function');
+    await page.evaluate(() => lease.release());
+    assert.ok(await page.evaluate(() => __backupWriteTest.getActiveConv().messages[0].responseVersions.length >= 1));
     assert.deepEqual(errors, []);
     console.log('backup write coordination: persistence, preset, rollback, nested import, RPC and image/workflow files passed');
 } finally {

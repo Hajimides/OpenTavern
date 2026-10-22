@@ -188,3 +188,9 @@ Node v26.8.1 单次诊断：
 - `character-editor-create`、`blank-conversation-create`、`world-book-entry-card-deletion` 增加读取协调断言：角色草稿保留并延迟保存，新建被阻止，移除等待；失败删除先恢复角色与世界书、完成第二笔回滚保存，再授予读取。
 - `blank-conversation-create-browser` 四种视口通过；`card-library-browser` 通过；`authors-note-dialog-browser` 的 18 种原生／降级场景通过。
 - 核心 75 项通过；build:check、CRLF 差异检查通过。只验证本地网页及模拟持久化失败，未新增 Android 设备证据。
+
+## 17. 渲染延迟与消息规范化（2026-10-23）
+
+- `backup-write-coordination-browser`：读取期间重复刷新消息、全页和输入控件只产生三个待处理入口，消息没有提前补写回复版本；释放后完成规范化。
+- `library-initial-render` 使用真实协调器，验证同一渲染函数合并执行以及资源库／聊天视图原有差异。
+- 核心 75 项通过；build:check、CRLF 检查通过。最初一项隔离测试未注入新增依赖，补齐后通过；本批无 APK 或设备验收。
