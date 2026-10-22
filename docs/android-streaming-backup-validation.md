@@ -280,3 +280,33 @@ Node v26.8.1 单次诊断：
 - 自动权限审核有一次超时，命令未执行；按工具允许重试一次后哈希与重启核对实际完成。
 - 本机证据：`/tmp/ot-apk-large-{seed,export,restore,verify}.json`、`/tmp/ot-apk-large-verify-before-restart.json`、`/tmp/ot-apk-large-verify-restart.log`、`/tmp/ot-apk-large-backup.json`。大文件不入 Git。
 - 结论限于本数据形状和模拟器。未完成全部规模／合并／升级／低内存矩阵或物理设备验证；当前尚不能将整个 P4 标记完成。
+
+## 31. 合并恢复、覆盖安装与协议 v3 升级（2026-10-23）
+
+- 使用第 30 节的原文件，测试库预先存在同 ID 的两个对话、一个角色、一个世界书和一条独有对话，并改变本机正文／角色名／世界书内容／设置。恢复选择保留本机设置。最终只新增 `apk-large-1`，合并顺序为 `apk-large-1, apk-control, apk-large-0, apk-local-only`；99 条正文及 48 个助手版本 SHA-256 正确，本机冲突值和独有消息保留。
+- `adb install -r` 覆盖安装当前隔离 debug APK，再加载和核对该合并结果通过。证据：`/tmp/ot-apk-large-{seed-merge,merge,verify-merge}.json` 和 `/tmp/ot-apk-large-verify-merge-reinstall.json`。
+- 旧版对照：本地 main `c210addaf8400206d350992fcafabfb624ce6762` 通过 `git archive` 提取到 `/tmp/ot-stream-upgrade.HlcJ2O`，只将 applicationId 改为 `.backuptest`，使用相同本地依赖／JDK 21 构建 debug。没有变动工作分支源码、版本或签名配置。旧 APK SHA-256：`339c917686c0816221bde75ceeeebca3032afdd182dcfb03ffb5300f510cca41`；构建、同步日志为 `/tmp/ot-stream-upgrade-{sync,build}.log`。
+- 旧 APK 实际能力 protocol 3，数据库 schema 1。合成源显式保存用户版本和助手回复版本，避免把运行时尚未持久化的惰性字段当作升级输入。保留应用数据 `install -r` 新 APK 后，实际 schema 为 2；小样本 9 条正文、5 个用户版本、4 个助手版本，以及大样本 193 条正文、97 个用户版本、96 个助手版本哈希／顺序／角色／世界书／设置全部通过，密钥为空。
+- 证据：`/tmp/ot-apk-{small,large}-seed-legacy.json`、`/tmp/ot-apk-{small,large}-verify-upgraded.json` 和对应日志。本轮没有验证旧 APK 降级读 schema 2；既有 VersionError 边界仍然存在。
+
+## 32. 同设备重复导出与小样本对照（2026-10-23）
+
+- Android 15 / WebView 124 / 4096 MiB 模拟器，与第 30 节相同 APK。先完成一次测量预热，再在同一运行页面连续导出 3 次；每次在开始和完成后用 CDP 显式 GC。采样间隔约 2 秒；进度 MutationObserver 记录页面反馈、首次非零字节、进入原生保存和完成时间，长任务 PerformanceObserver 与 100 ms 心跳同时记录。
+
+| 测量项 | 第 1 次 | 第 2 次 | 第 3 次 |
+| --- | ---: | ---: | ---: |
+| 总完成时间 | 23.979 s | 24.737 s | 25.050 s |
+| 首次页面反馈 | 3.5 ms | 2.8 ms | 2.0 ms |
+| 首次非零进度显示 | 220.8 ms | 228.8 ms | 222.4 ms |
+| 进入保存至确认完成 | 493.0 ms | 830.3 ms | 833.4 ms |
+| JS 堆：开始 / 采样峰值 / 完成 GC 后 | 201.26 / 208.63 / 201.27 MiB | 201.84 / 209.26 / 201.84 MiB | 202.41 / 209.64 / 202.40 MiB |
+| WebView PSS 采样峰值 | 324.34 MiB | 324.64 MiB | 323.34 MiB |
+| 原生进程 PSS 采样峰值 | 99.97 MiB | 102.02 MiB | 100.28 MiB |
+| 100 ms 心跳最大间隔 | 111.1 ms | 111.5 ms | 108.0 ms |
+| 观测到的 >50 ms longtask | 0 | 0 | 0 |
+
+- 总完成时间中位数 24.737 s，范围 23.979–25.050 s；读取传输仍是主要部分。保存阶段含原生复制／校验与状态确认，并非纯文件复制计时。首次非零显示受 200 ms UI 节流影响，不等同于首次实际原生写入时间。
+- 堆值来自 `Runtime.getHeapUsage`，PSS 根据 activity processes 中归属 `.backuptest` 的主进程／WebView PID 采集。这里报告采样峰值，不能替代连续峰值；测量之间约 0.6 MiB 基线变化可能包含调试连接与测试对象开销，本证据不证明任意次数完全无增长。
+- 小样本约 104 KiB，相同已持久化历史在旧 APK 三次完成时间 149.5 / 129.3 / 130.1 ms；升级后的新 APK 为 137.1 / 128.3 / 128.0 ms。中位数分别 130.1 / 128.3 ms，未观察到明显回退；没有据此声称普遍加速比例。
+- 本机原始数据：`/tmp/ot-apk-large-export-measured-{1,2,3,4}.json`（1 为预热，2–4 对应表格）、`/tmp/ot-apk-small-export-legacy-baseline-{1,2,3}.json` 和 `/tmp/ot-apk-small-export-new-{1,2,3}.json`。
+- 低内存、≥1 GiB、物理设备及更多故障矩阵仍待测。条件性目标直写／压缩尚未启用，当前数据不足以证明其必要性。
