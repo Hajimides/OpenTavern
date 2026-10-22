@@ -70,11 +70,11 @@ vm.createContext(context);
 vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
 
 const imported = context.importCharacterCard(fixture);
-assert.deepEqual(imported.rawCard, fixture);
-assert.deepEqual(imported.extensions, fixture.data.extensions);
-assert.deepEqual(imported.alternate_greetings, fixture.data.alternate_greetings);
-assert.deepEqual(imported.group_only_greetings, fixture.data.group_only_greetings);
-assert.deepEqual(imported.assets, fixture.data.assets);
+assert.deepEqual(JSON.parse(JSON.stringify(imported.rawCard)), fixture);
+assert.deepEqual(JSON.parse(JSON.stringify(imported.extensions)), fixture.data.extensions);
+assert.deepEqual(JSON.parse(JSON.stringify(imported.alternate_greetings)), fixture.data.alternate_greetings);
+assert.deepEqual(JSON.parse(JSON.stringify(imported.group_only_greetings)), fixture.data.group_only_greetings);
+assert.deepEqual(JSON.parse(JSON.stringify(imported.assets)), fixture.data.assets);
 assert.equal(imported.depth_prompt.prompt, 'Keep the lantern lit.');
 assert.equal(imported.depth_prompt.depth, 3);
 assert.equal(imported.depth_prompt.role, 'system');
@@ -84,13 +84,13 @@ const exported = JSON.parse(JSON.stringify(context.buildCharacterCardForExport({
 assert.equal(exported.spec, 'chara_card_v3');
 assert.equal(exported.spec_version, '3.0');
 assert.equal(exported.data.description, 'Edited description');
-assert.deepEqual(exported.root_vendor_metadata, fixture.root_vendor_metadata);
-assert.deepEqual(exported.data.unknown_data_field, fixture.data.unknown_data_field);
-assert.deepEqual(exported.data.extensions, fixture.data.extensions);
-assert.deepEqual(exported.data.character_book, fixture.data.character_book);
-assert.deepEqual(exported.data.alternate_greetings, fixture.data.alternate_greetings);
-assert.deepEqual(exported.data.group_only_greetings, fixture.data.group_only_greetings);
-assert.deepEqual(exported.data.extensions.depth_prompt, fixture.data.extensions.depth_prompt);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.root_vendor_metadata)), fixture.root_vendor_metadata);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.unknown_data_field)), fixture.data.unknown_data_field);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.extensions)), fixture.data.extensions);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.character_book)), fixture.data.character_book);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.alternate_greetings)), fixture.data.alternate_greetings);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.group_only_greetings)), fixture.data.group_only_greetings);
+assert.deepEqual(JSON.parse(JSON.stringify(exported.data.extensions.depth_prompt)), fixture.data.extensions.depth_prompt);
 
 const singleGreeting = context.createGreetingMessage(imported, false);
 assert.equal(singleGreeting.content, 'Hello Tester, I am Phase Zero.');

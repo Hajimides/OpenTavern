@@ -16399,13 +16399,53 @@ async function recompressOversizedCharacterCovers() {
 }
 
 function cloneJsonData(value) {
-    // Strings are immutable. Copying their full contents adds no isolation and can
-    // double large message text during response-version normalization.
-    if (typeof value === 'string') return value;
-    if (typeof structuredClone === 'function') {
-        try { return structuredClone(value); } catch (e) {}
+    // JSON containers need independent objects, but their text is immutable.
+    // Cloning containers explicitly avoids structuredClone duplicating large
+    // text nested in message content, attachments, cards or response history.
+    function fallback() {
+        if (typeof structuredClone === 'function') {
+            try { return structuredClone(value); } catch (e) {}
+        }
+        return JSON.parse(JSON.stringify(value));
     }
-    return JSON.parse(JSON.stringify(value));
+    function isContainer(item) {
+        if (!item || typeof item !== 'object') return false;
+        if (Array.isArray(item)) return true;
+        var proto = Object.getPrototypeOf(item);
+        return proto === null || Object.getPrototypeOf(proto) === null;
+    }
+    function isScalar(item) {
+        return item === null || typeof item === 'string' || typeof item === 'boolean' ||
+            (typeof item === 'number' && Number.isFinite(item));
+    }
+    if (isScalar(value)) return value;
+    if (!isContainer(value)) return fallback();
+    var copy = Array.isArray(value) ? new Array(value.length) : {};
+    var seen = new Map([[value, copy]]);
+    var pending = [[value, copy]];
+    while (pending.length) {
+        var pair = pending.pop();
+        var keys = Object.keys(pair[0]);
+        for (var i = 0; i < keys.length; i++) {
+            var key = keys[i];
+            var descriptor = Object.getOwnPropertyDescriptor(pair[0], key);
+            if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) return fallback();
+            var item = descriptor.value, cloned = item;
+            if (!isScalar(item)) {
+                if (!isContainer(item)) return fallback();
+                if (seen.has(item)) {
+                    if (typeof structuredClone !== 'function') return fallback();
+                    cloned = seen.get(item);
+                } else {
+                    cloned = Array.isArray(item) ? new Array(item.length) : {};
+                    seen.set(item, cloned);
+                    pending.push([item, cloned]);
+                }
+            }
+            Object.defineProperty(pair[1], key, { value: cloned, enumerable: true, writable: true, configurable: true });
+        }
+    }
+    return copy;
 }
 
 function normalizeUserVersionRecord(record, fallbackTime) {

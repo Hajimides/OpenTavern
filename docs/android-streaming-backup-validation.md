@@ -232,3 +232,9 @@ Node v26.8.1 单次诊断：
 
 - 新增 `backup-source-lease`：保存等待、期望版本不符、传输中跨页面重建 generation、读取／准备／建视图异常、取消后迟到保存、租约释放后校验失败。
 - 真实 `createNativeBackupTask` 与来源模块联合模拟桥接，确认跨页提交后不发布且取消一次临时会话。核心 78 项、构建一致性、CRLF 检查通过；这些是模块证据，尚非页面或设备接入验收。
+
+## 25. 嵌套文本复制资源与回归（2026-10-23）
+
+- `backup-json-container-clone` 覆盖嵌套大文本、源／副本隔离、共享引用、循环、日期／访问器回退以及不安全键；`backup-normalization-memory` 验证实际回复快照不再调用 native 克隆普通元数据。
+- 核心 79 项通过；完整 `message-edit-browser` 与 `chat-error-retry-browser` 通过。后者的故意中断日志为预期网络错误样本。build:check、CRLF 检查通过。
+- Node 诊断：64 Mi 字符文本在两个字段出现，容器复制额外堆四舍五入 0 MiB，native structuredClone 为 128 MiB；耗时分别小于 1 ms 和 33 ms。未据此声称 APK 资源达标。

@@ -27,7 +27,7 @@ const message = { role: 'assistant', content: text, metadata: { values: [1, 2] }
     _runtime: {}, absent: undefined };
 const snapshot = api.createResponseMessageSnapshot(message);
 assert.deepEqual(snapshot, { role: 'assistant', content: text, metadata: { values: [1, 2] } });
-assert.equal(copies, 1, 'only the mutable metadata requires cloning');
+assert.equal(copies, 0, 'JSON metadata containers are copied without whole-value native cloning');
 message.content = 'replacement';
 message.metadata.values.push(3);
 assert.equal(snapshot.content, text);
