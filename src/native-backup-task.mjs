@@ -98,6 +98,7 @@ export function createNativeBackupTask({ native, acquireSource, rememberPending,
                 if (typeof begun.exportId !== 'string' || !begun.exportId) throw failure('EXPORT_INVALID_REQUEST');
                 id = begun.exportId;
                 checkCancelled();
+                progress('transfer', 0);
                 const total = await writeFullBackupStream(source.data, async (bytes, offset) => {
                     checkCancelled();
                     return checked(await native.appendExportChunk(id, base64(bytes), offset), 'transfer');

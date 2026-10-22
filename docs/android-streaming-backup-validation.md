@@ -250,3 +250,10 @@ Node v26.8.1 单次诊断：
 - `backup-preparation-browser` 新增真实 `acquireFullBackupSource` 与 IndexedDB 验证：初始来源有效且共享对话引用，无通知的新 revision 使发布验证抛出 `EXPORT_SOURCE_CHANGED`，释放后 idle。
 - 原生 pending 记录正常写入／删除通过；拒绝 localStorage 写入时抛出 `EXPORT_PENDING_STATE_FAILED`，不伪造持久成功。
 - 核心 79 项、生成区 build:check、CRLF 检查通过。尚未切按钮、未新增 APK 或设备验收。
+
+## 28. 完整备份按钮集成（2026-10-23）
+
+- 新增 `streaming-backup-button-browser`，使用真实按钮和页面来源、模拟原生桥接：新路径不调用 Blob builder；旧协议和能力查询失败各调用一次旧路径。三语言与窄屏／桌面布局通过。
+- 校验传输内容、偏移与总字节一致，默认密钥被过滤，显式确认后才导出密钥，拒绝确认不开始会话；读期间输入草稿保留且源不变，排队写在释放后应用，原生 finish 开始时读取保护已释放。
+- 覆盖能力查询挂起取消、等待已有写任务取消、首块传输取消、追加失败、保存期取消／最终成功、finish 丢失回复／pending 保留；只有确认的最终保存才更新备份时间。
+- 核心 79 项和 `backup-write-coordination-browser` 通过，build:check、CRLF 检查通过。原生桥接为模拟，本节不替代 APK 设备验收。

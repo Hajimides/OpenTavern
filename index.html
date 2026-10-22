@@ -6943,6 +6943,7 @@ function createNativeBackupTask({ native, acquireSource, rememberPending, forget
                 if (typeof begun.exportId !== 'string' || !begun.exportId) throw failure('EXPORT_INVALID_REQUEST');
                 id = begun.exportId;
                 checkCancelled();
+                progress('transfer', 0);
                 const total = await writeFullBackupStream(source.data, async (bytes, offset) => {
                     checkCancelled();
                     return checked(await native.appendExportChunk(id, base64(bytes), offset), 'transfer');
@@ -8306,6 +8307,17 @@ var i18n = {
         export_android_save_failed: '无法将备份保存到{target}，备份未保存。请重试，或改存到其他位置。',
         export_android_source_unreadable: '临时导出文件无法读取，备份未保存。请重新导出。',
         backup_read_busy: '备份正在读取存档。请等待导出读取完成或取消备份后再操作；当前输入会保留。',
+        backup_stream_waiting: '正在等待已有生成、导入或保存完成（{count} 项）…',
+        backup_stream_readonly: '正在读取存档。可以滚动阅读；编辑暂不可用，草稿会保留。',
+        backup_stream_prepared: '正在整理对话 {current}/{total}…',
+        backup_stream_written: '已写入 {size}',
+        backup_stream_cancel: '取消备份',
+        backup_stream_cancelling: '正在请求取消，等待确认…',
+        backup_stream_cancelled: '已取消备份。',
+        backup_stream_source_changed: '存档在备份期间被其他页面修改，本次文件未发布。请重新加载最新存档后再试。',
+        backup_stream_source_unavailable: '暂时无法确认存档版本。请检查存储状态后重试；现有数据未删除。',
+        backup_stream_pending_failed: '无法保存备份任务的恢复记录，本次导出已停止。请检查应用存储空间后重试。',
+        backup_stream_field_large: '单个字段超过当前恢复支持的 {limit}，本次文件未发布。存档总大小没有触发旧版限制。',
         export_android_save_busy: '另一个导出尚未完成（可能正在等待你选择保存位置）。请先完成或取消它，再重试。',
         export_android_residue_after_save: '备份已保存，但另一个位置未完成的文件「{filename}」（位于{target}）未能删除，请手动删除。',
         export_android_previous_unconfirmed: '无法确认上次导出是否已保存，相关文件已保留。应用会在下次启动时再次检查；也可以到「下载 / OpenTavern」或你选择的位置查看。',
@@ -9421,6 +9433,17 @@ var i18n = {
         export_android_save_failed: '無法將備份儲存到{target}，備份未儲存。請重試，或改存到其他位置。',
         export_android_source_unreadable: '暫存匯出檔案無法讀取，備份未儲存。請重新匯出。',
         backup_read_busy: '備份正在讀取存檔。請等待匯出讀取完成或取消備份後再操作；目前輸入會保留。',
+        backup_stream_waiting: '正在等待既有生成、匯入或儲存完成（{count} 項）…',
+        backup_stream_readonly: '正在讀取存檔。可以捲動閱讀；暫時無法編輯，草稿會保留。',
+        backup_stream_prepared: '正在整理對話 {current}/{total}…',
+        backup_stream_written: '已寫入 {size}',
+        backup_stream_cancel: '取消備份',
+        backup_stream_cancelling: '正在請求取消，等待確認…',
+        backup_stream_cancelled: '已取消備份。',
+        backup_stream_source_changed: '備份期間其他頁面修改了存檔，本次檔案未發布。請重新載入最新存檔後再試。',
+        backup_stream_source_unavailable: '暫時無法確認存檔版本。請檢查儲存狀態後重試；既有資料未刪除。',
+        backup_stream_pending_failed: '無法儲存備份任務的恢復記錄，本次匯出已停止。請檢查應用程式儲存空間後重試。',
+        backup_stream_field_large: '單一欄位超過目前恢復支援的 {limit}，本次檔案未發布。存檔總大小沒有觸發舊版限制。',
         export_android_save_busy: '另一個匯出尚未完成（可能正在等待你選擇儲存位置）。請先完成或取消它，再重試。',
         export_android_residue_after_save: '備份已儲存，但另一個位置未完成的檔案「{filename}」（位於{target}）未能刪除，請手動刪除。',
         export_android_previous_unconfirmed: '無法確認上次匯出是否已儲存，相關檔案已保留。應用程式會在下次啟動時再次檢查；也可以到「下載 / OpenTavern」或你選擇的位置查看。',
@@ -10509,6 +10532,17 @@ var i18n = {
         export_android_save_failed: 'Could not save the backup to {target}. The backup was not saved. Try again, or save it somewhere else.',
         export_android_source_unreadable: 'The temporary export file could not be read. The backup was not saved. Please export again.',
         backup_read_busy: 'A backup is reading your data. Wait for the read to finish or cancel the backup, then try again. Your current input is kept.',
+        backup_stream_waiting: 'Waiting for existing generation, import or save tasks ({count})…',
+        backup_stream_readonly: 'Reading your archive. You can scroll and read; editing is temporarily unavailable and drafts are kept.',
+        backup_stream_prepared: 'Preparing conversation {current}/{total}…',
+        backup_stream_written: 'Written {size}',
+        backup_stream_cancel: 'Cancel backup',
+        backup_stream_cancelling: 'Requesting cancellation; waiting for confirmation…',
+        backup_stream_cancelled: 'Backup cancelled.',
+        backup_stream_source_changed: 'Another page changed the archive during backup. This file was not published. Reload the latest archive and try again.',
+        backup_stream_source_unavailable: 'The archive version cannot be verified right now. Check storage status and try again; existing data has not been deleted.',
+        backup_stream_pending_failed: 'The backup recovery record could not be saved, so export stopped. Check application storage space and try again.',
+        backup_stream_field_large: 'One field exceeds the current restore limit of {limit}; this file was not published. The archive total did not hit the legacy size limit.',
         export_android_save_busy: 'Another export has not finished yet (it may be waiting for you to choose a save location). Finish or cancel it, then try again.',
         export_android_residue_after_save: 'The backup was saved, but an incomplete file named "{filename}" in {target} could not be deleted. Please delete it manually.',
         export_android_previous_unconfirmed: 'Whether the previous export was saved cannot be confirmed, so its file was kept. The app checks again the next time it starts; you can also look in Downloads / OpenTavern or the location you chose.',
@@ -35981,7 +36015,131 @@ function rememberPendingStreamExport(record) {
     }
 }
 
+var activeFullBackupRun = null;
+
+function createStreamBackupProgress(cancel) {
+    var panel = document.createElement('section');
+    panel.id = 'ot-stream-backup-progress';
+    panel.setAttribute('aria-label', t('export_preparing'));
+    panel.style.cssText = 'position:fixed;z-index:2147483647;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));max-width:680px;margin:auto;padding:14px;border:1px solid #64748b;border-radius:12px;background:#0f172a;color:#f8fafc;box-shadow:0 8px 32px #0008;font-size:14px;';
+    var status = document.createElement('div');
+    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    var hint = document.createElement('p');
+    hint.style.cssText = 'font-size:12px;margin:6px 0;color:#cbd5e1';
+    var button = document.createElement('button');
+    button.type = 'button'; button.textContent = t('backup_stream_cancel');
+    button.style.cssText = 'padding:8px 14px;border:1px solid #94a3b8;border-radius:8px;background:#1e293b;color:white;';
+    panel.appendChild(status); panel.appendChild(hint); panel.appendChild(button);
+    document.body.appendChild(panel);
+    var phase = 'preparing', value = 0, lastPaint = 0, cancelling = false, preparedText = '';
+    function refresh(force) {
+        if (!force && performance.now() - lastPaint < 200) return;
+        lastPaint = performance.now();
+        var access = backupAccessCoordinator.getState();
+        var protectedSource = access.phase === 'preparing' || access.phase === 'reading';
+        hint.textContent = protectedSource ? t('backup_stream_readonly') : '';
+        var label;
+        if (cancelling) label = t('backup_stream_cancelling');
+        else if (phase === 'transfer') label = t('backup_stream_written').replace('{size}', formatExportBytes(value));
+        else if (phase === 'saving') label = t(value === 'awaiting_picker' ? 'export_android_awaiting_location'
+            : value === 'awaiting_choice' ? 'export_android_awaiting_choice' : 'export_android_saving');
+        else if (access.activeWrites > 0) label = t('backup_stream_waiting').replace('{count}', String(access.activeWrites));
+        else label = preparedText || t('export_preparing');
+        status.textContent = label;
+        setExportAllBusy(true, label);
+    }
+    button.addEventListener('click', function() {
+        cancelling = true; button.disabled = true; refresh(true);
+        Promise.resolve(cancel()).catch(function() {});
+    });
+    // This is an interaction guard, in addition to the source-writer barriers.
+    // File results may arrive after a picker closes; their callbacks queue writes.
+    function guard(event) {
+        var access = backupAccessCoordinator.getState();
+        if (access.phase !== 'preparing' && access.phase !== 'reading') return;
+        if (panel.contains(event.target)) {
+            if (event.type === 'keydown' && event.key === 'Escape') {
+                event.preventDefault(); event.stopImmediatePropagation(); button.click();
+            }
+            return;
+        }
+        if (event.type === 'change' && event.target && event.target.type === 'file') return;
+        if (event.type === 'keydown' &&
+            (['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].indexOf(event.key) !== -1 ||
+             (event.ctrlKey || event.metaKey) && ['a', 'c'].indexOf(String(event.key).toLowerCase()) !== -1)) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+    }
+    var events = ['click', 'beforeinput', 'input', 'change', 'submit', 'paste', 'drop', 'cut', 'keydown'];
+    events.forEach(function(type) { window.addEventListener(type, guard, true); });
+    var timer = setInterval(function() { refresh(false); }, 200);
+    refresh(true);
+    return {
+        progress: function(nextPhase, nextValue) { var changed = phase !== nextPhase; phase = nextPhase; value = nextValue; refresh(changed); },
+        prepared: function(current, total) { preparedText = t('backup_stream_prepared').replace('{current}', String(current)).replace('{total}', String(total)); refresh(false); },
+        close: function() {
+            clearInterval(timer);
+            events.forEach(function(type) { window.removeEventListener(type, guard, true); });
+            panel.remove();
+        }
+    };
+}
+
+function exportAllConversationsWithNativeStream() {
+    if (activeFullBackupRun) return activeFullBackupRun;
+    var task = null, cancelled = false, ui = null, cancelDiscovery;
+    var discoveryCancelled = new Promise(function(resolve) { cancelDiscovery = resolve; });
+    function requestCancel() { cancelled = true; cancelDiscovery(null); return task ? task.cancel() : undefined; }
+    function checkCancelled() { if (cancelled) throw makeExportError('EXPORT_CANCELLED'); }
+    activeFullBackupRun = (async function() {
+        ui = createStreamBackupProgress(requestCancel);
+        var caps = await Promise.race([OpenTavernBackupStream.readNativeBackupStreamCapabilities(window.OpenTavernNative), discoveryCancelled]);
+        checkCancelled();
+        if (!caps) {
+            ui.close(); ui = null;
+            return await exportAllConversations(true);
+        }
+        var convs = state.conversationOrder.map(function(id) { return state.conversations[id]; })
+            .filter(function(conv) { return conv && !isPlaceholderConversation(conv); });
+        if (!convs.length && !snapshotHasSubstantialUserData(state)) { alert(t('nothing_to_archive')); return; }
+        ui.close(); ui = null;
+        if (pendingPresetDraft && !await showGlassConfirm(t('preset_backup_excludes_draft'))) return;
+        checkCancelled();
+        var settings = state.settings || {};
+        var includeKeys = !!settings.backupIncludeApiKeys && !!((settings.saveApiKey && (settings.apiKey || settings.summarizeApiKey)) ||
+            (settings.saveTtsApiKey && settings.ttsApiKey));
+        if (includeKeys && !await showGlassConfirm(t('backup_api_keys_confirm'), { danger: true })) return;
+        checkCancelled();
+        var filename = 'opentavern_all_' + new Date().toISOString().slice(0, 10) + '.json';
+        ui = createStreamBackupProgress(requestCancel);
+        task = OpenTavernBackupStream.createNativeBackupTask({
+            native: window.OpenTavernNative,
+            acquireSource: function(signal) { return acquireFullBackupSource(signal, includeKeys, ui.prepared); },
+            rememberPending: rememberPendingStreamExport,
+            forgetPending: forgetPendingNativeExport,
+            waitForSave: waitForNativeExport,
+            onProgress: ui.progress
+        });
+        var result = await task.run(filename, caps, { fallbackText: nativeExportFallbackText(), replacer: backupJsonReplacer });
+        if (exportCountsAsBackup(result)) recordBackupMade();
+        showAndroidExportSuccess(result, filename);
+        return result;
+    })().catch(function(error) {
+        if (error && error.exportCode === 'EXPORT_CANCELLED') alert(t('backup_stream_cancelled'));
+        else if (isExportResourceError(error)) alertExportPrepareError(error);
+        else alert(formatAndroidExportError(error));
+        return { success: false, code: error && error.exportCode || 'EXPORT_FAILED' };
+    }).finally(function() {
+        if (ui) ui.close();
+        setExportAllBusy(false);
+        activeFullBackupRun = null;
+    });
+    return activeFullBackupRun;
+}
+
 function exportAllConversations() {
+    if (arguments[0] !== true && typeof OpenTavernBackupStream !== 'undefined' && isAndroidShellDownload()) {
+        return exportAllConversationsWithNativeStream();
+    }
     var convs = state.conversationOrder.map(function(id) { return state.conversations[id]; })
         .filter(function(conv) { return conv && !isPlaceholderConversation(conv); });
     if (convs.length === 0 && !snapshotHasSubstantialUserData(state)) { alert(t('nothing_to_archive')); return; }
@@ -36487,6 +36645,9 @@ function groupExportBytes(bytes) {
 
 var ANDROID_EXPORT_ERROR_KEYS = {
     EXPORT_PREPARE_FAILED: 'export_prepare_failed',
+    EXPORT_SOURCE_CHANGED: 'backup_stream_source_changed',
+    EXPORT_SOURCE_UNAVAILABLE: 'backup_stream_source_unavailable',
+    EXPORT_PENDING_STATE_FAILED: 'backup_stream_pending_failed',
     EXPORT_INVALID_REQUEST: 'export_android_invalid_request',
     EXPORT_SESSION_MISSING: 'export_android_session_missing',
     EXPORT_INVALID_CHUNK: 'export_android_invalid_chunk',
@@ -36523,6 +36684,7 @@ function formatAndroidExportError(err) {
 }
 
 function formatAndroidExportCode(code, details) {
+    if (code === 'EXPORT_ENTRY_TOO_LARGE') return t('backup_stream_field_large').replace('{limit}', formatExportBytes(details.limitBytes));
     var target = t('export_android_target_' + (details.target === 'saf' || details.target === 'app' ? details.target : 'downloads'));
     if (code === 'EXPORT_TOO_LARGE') {
         if (typeof details.sizeBytes === 'number') {
@@ -46253,7 +46415,7 @@ function bindEvents() {
     dom.importBackdrop.addEventListener('click', function() { dom.importModal.classList.add('hidden'); });
 
     // File import (supports .json and SillyTavern .png embedded cards)
-    dom.importFileInput.addEventListener('change', backupWriteEvent(async function(e) {
+    dom.importFileInput.addEventListener('change', backupWriteCallback(async function(e) {
         var file = e.target.files[0];
         if (!file) return;
 
