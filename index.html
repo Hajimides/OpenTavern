@@ -27124,15 +27124,17 @@ function updateComfyWorkflowStatus() {
 }
 
 async function testComfyConnection() {
-    ensureComfySettings();
-    var server = normalizeComfyServer(dom.comfyServer ? dom.comfyServer.value : state.settings.comfyServer);
-    try {
-        var res = await fetch(server + '/system_stats');
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        alert(t('settings_comfy_test_success'));
-    } catch (e) {
-        alert(t('comfy_error_prefix') + (e.message || e));
-    }
+    return backupAccessCoordinator.write(async function() {
+        ensureComfySettings();
+        var server = normalizeComfyServer(dom.comfyServer ? dom.comfyServer.value : state.settings.comfyServer);
+        try {
+            var res = await fetch(server + '/system_stats');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            alert(t('settings_comfy_test_success'));
+        } catch (e) {
+            alert(t('comfy_error_prefix') + (e.message || e));
+        }
+    });
 }
 
 function formatComfyError(e) {
@@ -27618,6 +27620,7 @@ function syncFavoriteStarButtons(actualIdx, on) {
 }
 
 function updateFavoritesManagerButton() {
+    if (deferBackupRender(updateFavoritesManagerButton, arguments)) return;
     var badge = document.getElementById('favoritesCountBadge');
     var button = dom.favoritesManagerBtn;
     var conv = getActiveConv();
@@ -27633,6 +27636,7 @@ function updateFavoritesManagerButton() {
 }
 
 function renderFavoritesManagerList() {
+    if (deferBackupRender(renderFavoritesManagerList, arguments)) return;
     var list = dom.favoritesManagerList;
     var empty = dom.favoritesManagerEmpty;
     if (!list || !empty) return;
@@ -27942,18 +27946,20 @@ function refreshMessageSearchDialog() {
 }
 
 async function jumpToMessageSearchResult(result) {
-    if (!result) return;
-    closeMessageSearch();
-    var convId = result.convId;
-    if (convId && state.conversations[convId] && state.activeConvId !== convId) {
-        await loadConversation(convId);
-    } else if (typeof currentView !== 'undefined' && currentView !== 'chat') {
-        switchView('chat');
-        if (typeof renderMessagesOnly === 'function') renderMessagesOnly();
-    }
-    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
-    if (!conv) return;
-    scrollToConversationMessage(conv, result.messageId, result.actualIdx, { flashClass: 'msg-search-flash' });
+    return backupAccessCoordinator.write(async function() {
+        if (!result) return;
+        closeMessageSearch();
+        var convId = result.convId;
+        if (convId && state.conversations[convId] && state.activeConvId !== convId) {
+            await loadConversation(convId);
+        } else if (typeof currentView !== 'undefined' && currentView !== 'chat') {
+            switchView('chat');
+            if (typeof renderMessagesOnly === 'function') renderMessagesOnly();
+        }
+        var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+        if (!conv) return;
+        scrollToConversationMessage(conv, result.messageId, result.actualIdx, { flashClass: 'msg-search-flash' });
+    });
 }
 
 function isMessagesNearBottom(container) {
@@ -38742,14 +38748,16 @@ async function openRegexEditor(ref) {
 }
 
 async function openRegexCreator() {
-    if (!await confirmDiscardRegexEdits()) return;
-    regexManagerState.editRef = null;
-    regexManagerState.creating = true;
-    fillRegexEditorForm(null);
-    renderRegexManager();
-    if (dom.regexEditName) {
-        try { dom.regexEditName.focus(); } catch (_) {}
-    }
+    return backupAccessCoordinator.write(async function() {
+        if (!await confirmDiscardRegexEdits()) return;
+        regexManagerState.editRef = null;
+        regexManagerState.creating = true;
+        fillRegexEditorForm(null);
+        renderRegexManager();
+        if (dom.regexEditName) {
+            try { dom.regexEditName.focus(); } catch (_) {}
+        }
+    });
 }
 
 function closeRegexEditor() {
@@ -43191,71 +43199,73 @@ function speakMessageText(actualIdx, btn) {
 }
 
 async function testTtsApiConnection() {
-    var resultEl = document.getElementById('ttsApiTestResult');
-    if (!resultEl) return;
-    resultEl.classList.remove('hidden');
-    resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-amber-500/30 bg-amber-500/10 text-amber-300';
-    resultEl.textContent = t('api_test_testing');
+    return backupAccessCoordinator.write(async function() {
+        var resultEl = document.getElementById('ttsApiTestResult');
+        if (!resultEl) return;
+        resultEl.classList.remove('hidden');
+        resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-amber-500/30 bg-amber-500/10 text-amber-300';
+        resultEl.textContent = t('api_test_testing');
 
-    var snapshot = Object.assign({}, state.settings || {});
-    ensureTtsSettings();
-    state.settings.ttsEnabled = true;
-    state.settings.ttsProvider = (document.getElementById('ttsProvider') || {}).value === 'fish' ? 'fish' : 'openai';
-    state.settings.ttsApiEndpoint = ((document.getElementById('ttsApiEndpoint') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 'https://api.fish.audio/v1/tts' : defaultSettings().ttsApiEndpoint);
-    state.settings.ttsApiKey = ((document.getElementById('ttsApiKey') || {}).value || '').trim();
-    state.settings.ttsModel = ((document.getElementById('ttsModel') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 's2.1-pro-free' : 'tts-1');
-    state.settings.ttsVoice = ((document.getElementById('ttsVoice') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? '' : 'alloy');
-    state.settings.ttsSpeed = Math.min(4, Math.max(0.25, parseFloat(((document.getElementById('ttsSpeed') || {}).value || '1')) || 1));
-    state.settings.ttsStream = !!((document.getElementById('ttsStream') || {}).checked);
-    state.settings.ttsResponseFormat = ((document.getElementById('ttsResponseFormat') || {}).value || 'mp3');
+        var snapshot = Object.assign({}, state.settings || {});
+        ensureTtsSettings();
+        state.settings.ttsEnabled = true;
+        state.settings.ttsProvider = (document.getElementById('ttsProvider') || {}).value === 'fish' ? 'fish' : 'openai';
+        state.settings.ttsApiEndpoint = ((document.getElementById('ttsApiEndpoint') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 'https://api.fish.audio/v1/tts' : defaultSettings().ttsApiEndpoint);
+        state.settings.ttsApiKey = ((document.getElementById('ttsApiKey') || {}).value || '').trim();
+        state.settings.ttsModel = ((document.getElementById('ttsModel') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? 's2.1-pro-free' : 'tts-1');
+        state.settings.ttsVoice = ((document.getElementById('ttsVoice') || {}).value || '').trim() || (state.settings.ttsProvider === 'fish' ? '' : 'alloy');
+        state.settings.ttsSpeed = Math.min(4, Math.max(0.25, parseFloat(((document.getElementById('ttsSpeed') || {}).value || '1')) || 1));
+        state.settings.ttsStream = !!((document.getElementById('ttsStream') || {}).checked);
+        state.settings.ttsResponseFormat = ((document.getElementById('ttsResponseFormat') || {}).value || 'mp3');
 
-    try {
-        var cfgErr = getTtsConfigError();
-        if (cfgErr) throw new Error(cfgErr);
-        var response;
-        if (getTtsProvider() === 'fish') {
-            response = await fetch(normalizeFishTtsEndpoint(state.settings.ttsApiEndpoint), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + state.settings.ttsApiKey,
-                    'model': state.settings.ttsModel || 's2.1-pro-free'
-                },
-                body: JSON.stringify({
-                    text: 'test',
-                    reference_id: state.settings.ttsVoice,
-                    prosody: { speed: state.settings.ttsSpeed, volume: 0, normalize_loudness: true },
-                    normalize: true,
-                    format: getFishAudioFormat(state.settings.ttsResponseFormat)
-                })
-            });
-        } else {
-            response = await fetch(normalizeTtsEndpoint(state.settings.ttsApiEndpoint), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + state.settings.ttsApiKey
-                },
-                body: JSON.stringify({
-                    model: state.settings.ttsModel,
-                    input: 'test',
-                    voice: state.settings.ttsVoice,
-                    speed: state.settings.ttsSpeed,
-                    stream: !!state.settings.ttsStream,
-                    response_format: state.settings.ttsResponseFormat
-                })
-            });
+        try {
+            var cfgErr = getTtsConfigError();
+            if (cfgErr) throw new Error(cfgErr);
+            var response;
+            if (getTtsProvider() === 'fish') {
+                response = await fetch(normalizeFishTtsEndpoint(state.settings.ttsApiEndpoint), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer ' + state.settings.ttsApiKey,
+                        'model': state.settings.ttsModel || 's2.1-pro-free'
+                    },
+                    body: JSON.stringify({
+                        text: 'test',
+                        reference_id: state.settings.ttsVoice,
+                        prosody: { speed: state.settings.ttsSpeed, volume: 0, normalize_loudness: true },
+                        normalize: true,
+                        format: getFishAudioFormat(state.settings.ttsResponseFormat)
+                    })
+                });
+            } else {
+                response = await fetch(normalizeTtsEndpoint(state.settings.ttsApiEndpoint), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer ' + state.settings.ttsApiKey
+                    },
+                    body: JSON.stringify({
+                        model: state.settings.ttsModel,
+                        input: 'test',
+                        voice: state.settings.ttsVoice,
+                        speed: state.settings.ttsSpeed,
+                        stream: !!state.settings.ttsStream,
+                        response_format: state.settings.ttsResponseFormat
+                    })
+                });
+            }
+            var blob = await handleTtsAudioResponse(response);
+            if (!blob || !blob.size) throw new Error('Empty audio response');
+            resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
+            resultEl.textContent = t('tts_test_success') + ' (' + Math.round(blob.size / 1024) + ' KB)';
+        } catch (err) {
+            resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-red-500/30 bg-red-500/10 text-red-300 whitespace-pre-wrap';
+            resultEl.textContent = t('tts_test_failed') + (err && err.message ? err.message : String(err));
+        } finally {
+            state.settings = Object.assign(state.settings || {}, snapshot);
         }
-        var blob = await handleTtsAudioResponse(response);
-        if (!blob || !blob.size) throw new Error('Empty audio response');
-        resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
-        resultEl.textContent = t('tts_test_success') + ' (' + Math.round(blob.size / 1024) + ' KB)';
-    } catch (err) {
-        resultEl.className = 'mt-1.5 text-xs rounded-lg p-2 border border-red-500/30 bg-red-500/10 text-red-300 whitespace-pre-wrap';
-        resultEl.textContent = t('tts_test_failed') + (err && err.message ? err.message : String(err));
-    } finally {
-        state.settings = Object.assign(state.settings || {}, snapshot);
-    }
+    });
 }
 window.testTtsApiConnection = testTtsApiConnection;
 

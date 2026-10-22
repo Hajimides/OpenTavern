@@ -212,3 +212,8 @@ Node v26.8.1 单次诊断：
 - 新增 `backup-model-initialization`：使用真实页面函数与模拟引擎，读取期间失败／取消不改设置，释放后回退；取消后迟到失败不弹窗。
 - `backup-ui-coordination` 验证排队回调保留 this、参数及返回值。`onboarding-wizard-browser` 与 `backup-write-coordination-browser` 完整通过。
 - 核心 76 项、build:check、CRLF 检查通过；模型测试未下载模型，不能视作 WebGPU 或 Android 设备验证。
+
+## 21. 收藏渲染与异步入口补齐（2026-10-23）
+
+- 页面协调专项新增收藏清理验证：读取期间重复刷新徽标／列表不修改收藏 ID，释放后清理。核心 76 项、build:check、CRLF 检查通过。
+- 本批未运行真实 Comfy／TTS 服务，也未提供 Android 导出往返验收。

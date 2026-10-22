@@ -15,7 +15,7 @@ window.__backupWriteTest = { state, StorageService, backupAccessCoordinator,
     ensureSillyTavernPresetLibrary, handleFrontendRuntimeData, persistState,
     importCustomBackgroundFile, clearCustomBackgroundImage, importComfyWorkflowFile,
     triggerCardImageUpload, handleWIFileImport, importSillyTavernPresetFile,
-    newConversation, getActiveConv, renderAll, renderMessagesOnly, updateInputState,
+    newConversation, getActiveConv, renderAll, renderMessagesOnly, updateInputState, updateFavoritesManagerButton, renderFavoritesManagerList,
     setDraft: value => { pendingPresetDraft = value; }, getDraft: () => pendingPresetDraft,
     settle: () => _persistQueue, inFlight: () => _persistInFlight };
 ` + tail);
@@ -307,6 +307,18 @@ try {
     assert.equal(renderedUnderRead.queued, 3, 'repeat calls coalesce per root render function');
     await page.evaluate(() => lease.release());
     assert.ok(await page.evaluate(() => __backupWriteTest.getActiveConv().messages[0].responseVersions.length >= 1));
+    const favoriteRead = await page.evaluate(async () => {
+        const api = __backupWriteTest;
+        const conv = api.getActiveConv();
+        conv.favoriteMessageIds = ['stale-message'];
+        const lease = await api.backupAccessCoordinator.acquireRead();
+        api.updateFavoritesManagerButton(); api.updateFavoritesManagerButton();
+        api.renderFavoritesManagerList();
+        const during = conv.favoriteMessageIds.slice();
+        lease.release();
+        return { during, after: conv.favoriteMessageIds.slice() };
+    });
+    assert.deepEqual(favoriteRead, { during: ['stale-message'], after: [] });
     const guardedSettings = await page.evaluate(async () => {
         document.getElementById('sidebarSettingsBtn').click();
         const api = __backupWriteTest;
