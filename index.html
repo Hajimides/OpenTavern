@@ -16536,6 +16536,7 @@ function createLinkedResponseMessageSnapshot(msg) {
 function getLinkedSecondStageMessages(conv, parentMsg) {
     if (!conv || !parentMsg || !Array.isArray(conv.messages)) return [];
     ensureMessageIdentity(parentMsg, 'main');
+    if (conv._backupResponseLookup) return conv._backupResponseLookup.linked.get(parentMsg.id) || [];
     return conv.messages.filter(function(msg) {
         return msg && msg.role === 'assistant' && msg.stage === 'second' && msg.parentId === parentMsg.id;
     });
@@ -16543,6 +16544,12 @@ function getLinkedSecondStageMessages(conv, parentMsg) {
 
 function getTurnUserMessage(conv, assistantMsg) {
     if (!conv || !assistantMsg || !Array.isArray(conv.messages)) return null;
+    if (conv._backupResponseLookup) {
+        var lookup = conv._backupResponseLookup;
+        var indexedAnchor = assistantMsg.stage === 'second' && assistantMsg.parentId
+            ? (lookup.byId.get(assistantMsg.parentId) || assistantMsg) : assistantMsg;
+        return lookup.userBefore.get(indexedAnchor) || null;
+    }
     var anchor = assistantMsg;
     if (assistantMsg.stage === 'second' && assistantMsg.parentId) {
         anchor = conv.messages.find(function(item) {
@@ -16674,6 +16681,12 @@ function restorePendingResponseRegeneration(conv) {
 }
 
 function normalizeConversation(conv, options) {
+    var steps = normalizeConversationSteps(conv, options);
+    while (!steps.next().done) {}
+    return conv;
+}
+
+function* normalizeConversationSteps(conv, options) {
     if (!conv) return conv;
 
     if (!Array.isArray(conv.messages)) conv.messages = [];
@@ -16758,7 +16771,8 @@ function normalizeConversation(conv, options) {
     }
 
     if (!Array.isArray(conv.favoriteMessageIds)) conv.favoriteMessageIds = [];
-    conv.messages.forEach(function(msg) {
+    for (var messageIndex = 0; messageIndex < conv.messages.length; messageIndex++) {
+        var msg = conv.messages[messageIndex];
         if (msg) ensureMessageIdentity(msg);
         if (msg && msg.role === 'assistant' && Array.isArray(msg.swipes)) {
             msg.swipes = msg.swipes.filter(function(item) { return typeof item === 'string'; });
@@ -16774,7 +16788,8 @@ function normalizeConversation(conv, options) {
         }
         if (msg && msg.role === 'assistant') ensureResponseVersions(conv, msg);
         if (msg && msg.role === 'user') ensureUserVersions(conv, msg);
-    });
+        yield msg;
+    }
     pruneConversationFavorites(conv);
     if (Array.isArray(conv.summaries)) {
         rekeyUnsafeSummaryIds([conv]);
@@ -35426,6 +35441,59 @@ function exportConversation(id) {
         { version: 4, stateSchemaVersion: STATE_SCHEMA_VERSION, type: 'opentavern-export', messageHistoryVersion: MESSAGE_HISTORY_VERSION, exported_at: new Date().toISOString(), conversations: [payload] },
         (conv.title || 'conversation').replace(/[^a-zA-Z0-9一-鿿]/g, '_') + '.json'
     );
+}
+
+// Called only by the coordinator's exclusive prepare callback. Never await a
+// coordinated writer here: the preparer owns the source until its lease releases.
+async function prepareFullBackupSource(signal, onProgress) {
+    if (backupAccessCoordinator.getState().phase !== 'preparing') throw new Error('Backup preparation requires exclusive access');
+    var lastYield = performance.now();
+    async function checkpoint() {
+        if (signal && signal.aborted) throw Object.assign(new Error('Backup cancelled'), { name: 'AbortError' });
+        if (performance.now() - lastYield >= 8) {
+            await new Promise(function(resolve) { setTimeout(resolve, 0); });
+            lastYield = performance.now();
+            if (signal && signal.aborted) throw Object.assign(new Error('Backup cancelled'), { name: 'AbortError' });
+        }
+    }
+    ensureSillyTavernPresetLibrary();
+    var convs = state.conversationOrder.map(function(id) { return state.conversations[id]; })
+        .filter(function(conv) { return conv && !isPlaceholderConversation(conv); });
+    for (var ci = 0; ci < convs.length; ci++) {
+        var conv = convs[ci];
+        var lookup = { byId: new Map(), linked: new Map(), userBefore: new Map() };
+        var previousUser = null, canIndex = true;
+        for (var mi = 0; mi < (conv.messages || []).length; mi++) {
+            var msg = conv.messages[mi];
+            if (msg) {
+                if (!msg.id || lookup.byId.has(msg.id)) canIndex = false;
+                lookup.byId.set(msg.id, msg);
+                lookup.userBefore.set(msg, previousUser);
+                if (msg.role === 'user') previousUser = msg;
+                if (msg.role === 'assistant' && msg.stage === 'second') {
+                    if (!lookup.linked.has(msg.parentId)) lookup.linked.set(msg.parentId, []);
+                    lookup.linked.get(msg.parentId).push(msg);
+                }
+            }
+            await checkpoint();
+        }
+        // Legacy/malformed IDs retain the original search behavior. Hydrated,
+        // uniquely identified conversations use linear indexes, not N scans per reply.
+        if (canIndex) Object.defineProperty(conv, '_backupResponseLookup', { value: lookup, configurable: true });
+        try {
+            var steps = normalizeConversationSteps(conv);
+            while (!steps.next().done) await checkpoint();
+            for (var si = 0; si < conv.messages.length; si++) {
+                var message = conv.messages[si];
+                if (message && message.role === 'assistant') syncActiveResponseVersion(conv, message);
+                await checkpoint();
+            }
+        } finally {
+            delete conv._backupResponseLookup;
+        }
+        if (typeof onProgress === 'function') onProgress(ci + 1, convs.length);
+        await checkpoint();
+    }
 }
 
 function exportAllConversations() {

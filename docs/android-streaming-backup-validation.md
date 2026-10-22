@@ -238,3 +238,9 @@ Node v26.8.1 单次诊断：
 - `backup-json-container-clone` 覆盖嵌套大文本、源／副本隔离、共享引用、循环、日期／访问器回退以及不安全键；`backup-normalization-memory` 验证实际回复快照不再调用 native 克隆普通元数据。
 - 核心 79 项通过；完整 `message-edit-browser` 与 `chat-error-retry-browser` 通过。后者的故意中断日志为预期网络错误样本。build:check、CRLF 检查通过。
 - Node 诊断：64 Mi 字符文本在两个字段出现，容器复制额外堆四舍五入 0 MiB，native structuredClone 为 128 MiB；耗时分别小于 1 ms 和 33 ms。未据此声称 APK 资源达标。
+
+## 26. 页面分批准备（2026-10-23）
+
+- 新增 `backup-preparation-browser`：正常和缺失／重复消息 ID 两组数据，异步准备输出与原同步导出准备路径相同；覆盖群聊、swipe、失效收藏、历史版本、第二阶段和旧摘要。
+- 12,000 条消息的真实 Chromium 页面测试确认宏任务计时器在准备期间执行、写入在读取结束前不运行、正常和取消路径均清理临时索引。
+- 核心 79 项、`full-backup-restore-browser`、`message-edit-browser`（含九种语言／视口布局）通过；构建与 CRLF 检查通过。未新增 Android 设备或完整大备份验收。
