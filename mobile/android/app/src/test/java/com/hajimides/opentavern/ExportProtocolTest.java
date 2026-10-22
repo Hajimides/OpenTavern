@@ -13,6 +13,35 @@ public class ExportProtocolTest {
     private static final long MAX = ExportProtocol.MAX_EXPORT_BYTES;
 
     @Test
+    public void streamAppendsCrossTheLegacyLimitButStayWithinSafeIntegers() {
+        assertNull(ExportProtocol.checkStreamAppend(MAX, 1));
+        assertNull(ExportProtocol.checkStreamAppend(2L * 1024 * 1024 * 1024, ExportProtocol.CHUNK_BYTES));
+        assertNull(ExportProtocol.checkStreamAppend(ExportProtocol.MAX_SAFE_BYTES - 1, 1));
+        for (long written : new long[] {-1, ExportProtocol.MAX_SAFE_BYTES, Long.MAX_VALUE}) {
+            assertEquals(ExportProtocol.INVALID_CHUNK, ExportProtocol.checkStreamAppend(written, 1));
+        }
+        for (long chunk : new long[] {-1, 0, ExportProtocol.CHUNK_BYTES + 1, Long.MAX_VALUE}) {
+            assertEquals(ExportProtocol.INVALID_CHUNK, ExportProtocol.checkStreamAppend(0, chunk));
+        }
+        assertEquals(ExportProtocol.INVALID_CHUNK, ExportProtocol.checkAppend(Long.MAX_VALUE, 1, Long.MAX_VALUE));
+        assertEquals(-1, ExportProtocol.parseExpectedBytes(ExportProtocol.MAX_SAFE_BYTES + 1));
+        assertEquals(-1, ExportProtocol.parseExpectedBytes(Long.MAX_VALUE));
+        assertEquals(ExportProtocol.MAX_SAFE_BYTES, ExportProtocol.parseExpectedBytes((double) ExportProtocol.MAX_SAFE_BYTES));
+    }
+
+    @Test
+    public void encodedChunksAndSpaceChecksCannotOverflow() {
+        assertFalse(ExportProtocol.validEncodedChunk(null));
+        assertFalse(ExportProtocol.validEncodedChunk(""));
+        assertTrue(ExportProtocol.validEncodedChunk("A".repeat(ExportProtocol.MAX_BASE64_CHARS)));
+        assertFalse(ExportProtocol.validEncodedChunk("A".repeat(ExportProtocol.MAX_BASE64_CHARS + 1)));
+        assertFalse(ExportProtocol.hasRoomForTemp(Long.MAX_VALUE, Long.MAX_VALUE));
+        assertFalse(ExportProtocol.hasRoomForTemp(0, -1));
+        assertTrue(ExportProtocol.hasRoomForTemp(ExportProtocol.TEMP_SPACE_MARGIN_BYTES + ExportProtocol.CHUNK_BYTES,
+                ExportProtocol.CHUNK_BYTES));
+    }
+
+    @Test
     public void maxExportBytesIs512MiB() {
         assertEquals(512L * 1024L * 1024L, MAX);
     }

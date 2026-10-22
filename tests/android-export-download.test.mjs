@@ -91,7 +91,15 @@ assert.match(mainActivitySource, /saveDocumentLauncher/);
 assert.doesNotMatch(mainActivitySource, /addJavascriptInterface/);
 
 assert.match(androidBootstrapSource, /timeoutMsForAction/);
-assert.match(androidBootstrapSource, /appendExportChunk' \|\| action === 'finishExport'\) return 60 \* 1000/);
+const timeoutFunction = androidBootstrapSource.match(/function timeoutMsForAction\(action\) \{[\s\S]*?\n    \}/);
+assert.ok(timeoutFunction);
+const timeoutFor = vm.runInNewContext('(' + timeoutFunction[0] + ')');
+for (const action of ['appendExportChunk', 'finishExport', 'finishStreamExport']) {
+    assert.equal(timeoutFor(action), 60 * 1000);
+}
+for (const action of ['beginExport', 'beginStreamExport', 'getExportStatus']) {
+    assert.equal(timeoutFor(action), 30 * 1000);
+}
 
 function i18n(key) {
     return {

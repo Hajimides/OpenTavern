@@ -30,7 +30,7 @@
     // finishExport only starts the save; its result is followed with getExportStatus,
     // so no call has to outlast a save-as picker left open.
     function timeoutMsForAction(action) {
-      if (action === 'appendExportChunk' || action === 'finishExport') return 60 * 1000;
+      if (action === 'appendExportChunk' || action === 'finishExport' || action === 'finishStreamExport') return 60 * 1000;
       return 30 * 1000;
     }
 
@@ -63,7 +63,7 @@
         var timer = setTimeout(function () {
           delete pending[id];
           reject(bridgeError('BRIDGE_TIMEOUT', action,
-            action === 'finishExport' ? 'Native bridge timeout while saving' : 'Native bridge timeout'));
+            (action === 'finishExport' || action === 'finishStreamExport') ? 'Native bridge timeout while saving' : 'Native bridge timeout'));
         }, timeoutMsForAction(action));
         pending[id] = { resolve: resolve, reject: reject, timer: timer, action: action };
         try {
@@ -78,6 +78,8 @@
 
     window.OpenTavernNative = Object.freeze({
       getExportCapabilities: function () { return call('getExportCapabilities', []); },
+      beginStreamExport: function (filename, mimeType) { return call('beginStreamExport', [filename, mimeType]); },
+      finishStreamExport: function (exportId, finalBytes, fallbackText) { return call('finishStreamExport', [exportId, finalBytes, fallbackText || null]); },
       beginExport: function (filename, mimeType, expectedBytes) { return call('beginExport', [filename, mimeType, expectedBytes]); },
       appendExportChunk: function (exportId, chunk, offset) { return call('appendExportChunk', [exportId, chunk, offset]); },
       finishExport: function (exportId, fallbackText) { return call('finishExport', [exportId, fallbackText || null]); },

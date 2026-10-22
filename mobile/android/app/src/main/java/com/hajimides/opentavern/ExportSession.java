@@ -79,7 +79,12 @@ final class ExportSession {
     final String filename;
     final String mimeType;
     final File file;
-    final long expected;
+    // -1 is used only by the new stream constructor path, never by the legacy bridge.
+    final boolean streaming;
+    volatile long expected;
+    private boolean sealed;
+    private long spaceCheckWritten = -1;
+    private long spaceCheckAt;
 
     private FileOutputStream out;
     private Phase phase = Phase.TRANSFERRING;
@@ -96,6 +101,7 @@ final class ExportSession {
         this.file = file;
         this.out = out;
         this.expected = expected;
+        this.streaming = expected == -1;
         this.lastActivityMillis = nowMillis;
     }
 
@@ -109,7 +115,31 @@ final class ExportSession {
 
     /** The open temporary file while transferring, otherwise null. */
     synchronized FileOutputStream transferStream() {
-        return phase == Phase.TRANSFERRING && !cancelRequested ? out : null;
+        return phase == Phase.TRANSFERRING && !cancelRequested && !sealed ? out : null;
+    }
+
+    synchronized boolean canSeal(long finalBytes, long fileBytes) {
+        return streaming && !sealed && phase == Phase.TRANSFERRING && !cancelRequested
+                && finalBytes > 0 && finalBytes <= ExportProtocol.MAX_SAFE_BYTES
+                && finalBytes == written && finalBytes == fileBytes;
+    }
+
+    // Call only after the final size has been committed to the journal.
+    synchronized boolean seal(long finalBytes, long fileBytes) {
+        if (!canSeal(finalBytes, fileBytes)) return false;
+        expected = finalBytes;
+        sealed = true;
+        return true;
+    }
+
+    synchronized boolean needsSpaceCheck(long now) {
+        return spaceCheckWritten < 0 || written - spaceCheckWritten >= ExportProtocol.SPACE_CHECK_BYTES
+                || now - spaceCheckAt >= ExportProtocol.SPACE_CHECK_MILLIS;
+    }
+
+    synchronized void recordSpaceCheck(long now) {
+        spaceCheckWritten = written;
+        spaceCheckAt = now;
     }
 
     synchronized void recordWrite(long bytes, long nowMillis) {
@@ -135,7 +165,8 @@ final class ExportSession {
      */
     synchronized boolean moveTo(Phase next) {
         if (next.isTerminal() || next == Phase.COMMITTING
-                || phase.isTerminal() || phase == Phase.COMMITTING || cancelRequested) {
+                || phase.isTerminal() || phase == Phase.COMMITTING || cancelRequested
+                || (streaming && !sealed && next != Phase.TRANSFERRING)) {
             return false;
         }
         phase = next;
@@ -147,7 +178,7 @@ final class ExportSession {
      * before it, a pending cancel wins and the caller must clean up instead.
      */
     synchronized boolean beginCommit() {
-        if (phase.isTerminal() || phase == Phase.COMMITTING || cancelRequested) {
+        if (phase.isTerminal() || phase == Phase.COMMITTING || cancelRequested || (streaming && !sealed)) {
             return false;
         }
         phase = Phase.COMMITTING;

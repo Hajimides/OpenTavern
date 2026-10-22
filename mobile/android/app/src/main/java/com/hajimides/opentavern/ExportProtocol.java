@@ -12,7 +12,10 @@ import java.io.IOException;
 final class ExportProtocol {
     // 3: appends carry their byte offset; finishExport returns at once and the save is
     // followed through getExportStatus.
-    static final int PROTOCOL_VERSION = 3;
+    // 4: separate unknown-length stream entry points; legacy calls retain their cap.
+    static final int PROTOCOL_VERSION = 4;
+    static final int STREAM_EXPORT_VERSION = 1;
+    static final long MAX_SAFE_BYTES = 9007199254740991L;
     static final int ERROR_PROTOCOL_VERSION = 1;
     // The largest single export file. The transfer is chunked and written to disk, so this bounds
     // disk use (temporary file plus target), not memory. 512 MiB is the candidate from
@@ -21,6 +24,9 @@ final class ExportProtocol {
     static final long MAX_EXPORT_BYTES = 512L * 1024L * 1024L;
     // ~240 KiB raw becomes ~320 KiB base64 per bridge message.
     static final int CHUNK_BYTES = 240 * 1024;
+    static final int MAX_BASE64_CHARS = ((CHUNK_BYTES + 2) / 3) * 4;
+    static final long SPACE_CHECK_BYTES = 4L * 1024L * 1024L;
+    static final long SPACE_CHECK_MILLIS = 1000L;
     // Room kept free beyond the temporary file itself when checking the export volume.
     static final long TEMP_SPACE_MARGIN_BYTES = 8L * 1024L * 1024L;
     // A transfer with no chunk for this long belongs to a page that went away.
@@ -109,7 +115,7 @@ final class ExportProtocol {
         }
         Number number = (Number) value;
         long whole = number.longValue();
-        return whole >= 0 && whole == number.doubleValue() ? whole : -1;
+        return whole >= 0 && whole <= MAX_SAFE_BYTES && whole == number.doubleValue() ? whole : -1;
     }
 
     /**
@@ -117,6 +123,8 @@ final class ExportProtocol {
      * already written {@code written} bytes, or null when the chunk fits.
      */
     static String checkAppend(long written, long chunkBytes, long expected) {
+        if (written < 0 || chunkBytes <= 0 || written > MAX_SAFE_BYTES
+                || chunkBytes > MAX_SAFE_BYTES - written) return INVALID_CHUNK;
         long next = written + chunkBytes;
         if (next > MAX_EXPORT_BYTES) {
             return TOO_LARGE;
@@ -125,6 +133,16 @@ final class ExportProtocol {
             return SIZE_MISMATCH;
         }
         return null;
+    }
+
+    static String checkStreamAppend(long written, long chunkBytes) {
+        if (written < 0 || written > MAX_SAFE_BYTES || chunkBytes <= 0 || chunkBytes > CHUNK_BYTES
+                || chunkBytes > MAX_SAFE_BYTES - written) return INVALID_CHUNK;
+        return null;
+    }
+
+    static boolean validEncodedChunk(String chunk) {
+        return chunk != null && !chunk.isEmpty() && chunk.length() <= MAX_BASE64_CHARS;
     }
 
     /**
@@ -137,7 +155,8 @@ final class ExportProtocol {
 
     /** The export volume must hold the whole temporary file plus a safety margin. */
     static boolean hasRoomForTemp(long usableBytes, long expectedBytes) {
-        return usableBytes >= expectedBytes + TEMP_SPACE_MARGIN_BYTES;
+        return expectedBytes >= 0 && usableBytes >= TEMP_SPACE_MARGIN_BYTES
+                && expectedBytes <= usableBytes - TEMP_SPACE_MARGIN_BYTES;
     }
 
     /**

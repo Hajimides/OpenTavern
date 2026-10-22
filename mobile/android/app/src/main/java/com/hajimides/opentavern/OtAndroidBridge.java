@@ -16,6 +16,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
+import android.os.SystemClock;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -200,6 +202,8 @@ public final class OtAndroidBridge {
                 "errorProtocolVersion", ExportProtocol.ERROR_PROTOCOL_VERSION,
                 "maxExportBytes", ExportProtocol.MAX_EXPORT_BYTES,
                 "chunkBytes", ExportProtocol.CHUNK_BYTES,
+                "streamExportVersion", ExportProtocol.STREAM_EXPORT_VERSION,
+                "streamChunkBytes", ExportProtocol.CHUNK_BYTES,
                 "saveTargets", targets);
     }
 
@@ -218,6 +222,14 @@ public final class OtAndroidBridge {
                     "expectedBytes", expected, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
             return;
         }
+        beginExportSession(filename, mimeType, expected, false, reply);
+    }
+
+    void beginStreamExport(String filename, String mimeType, Reply reply) {
+        beginExportSession(filename, mimeType, -1, true, reply);
+    }
+
+    private void beginExportSession(String filename, String mimeType, long expected, boolean streaming, Reply reply) {
         transferExecutor.execute(() -> {
             expireIdleTransfers();
             // One export at a time: the fallback choice, the picker and the page's pending
@@ -234,11 +246,12 @@ public final class OtAndroidBridge {
                     return;
                 }
                 // Early hint only: the temporary file must fit. Writes and copies still handle ENOSPC.
-                long usable = exportsDir.getUsableSpace();
-                if (!ExportProtocol.hasRoomForTemp(usable, expected)) {
+                long required = streaming ? ExportProtocol.CHUNK_BYTES : expected;
+                long usable = streaming ? streamUsableSpace() : exportsDir.getUsableSpace();
+                if (usable >= 0 && !ExportProtocol.hasRoomForTemp(usable, required)) {
                     Log.w(TAG, "export stage=begin low space expected=" + expected + " usable=" + usable);
                     respond(reply, outcome(ExportProtocol.NO_SPACE, "stage", "begin", "evidence", "precheck",
-                            "requiredBytes", expected + ExportProtocol.TEMP_SPACE_MARGIN_BYTES,
+                            "requiredBytes", required + ExportProtocol.TEMP_SPACE_MARGIN_BYTES,
                             "availableBytes", usable));
                     return;
                 }
@@ -250,7 +263,7 @@ public final class OtAndroidBridge {
                 File file = new File(exportsDir, id + ".part");
                 ExportSession session = new ExportSession(id, safe, mime, file, new FileOutputStream(file),
                         expected, System.currentTimeMillis());
-                if (!journal.markActive(id, expected, safe)) {
+                if (!(streaming ? journal.markStreamActive(id, safe) : journal.markActive(id, expected, safe))) {
                     // Without a durable record a killed process could not settle this export.
                     closeQuietly(session.takeStream());
                     deleteQuietly(file);
@@ -258,7 +271,8 @@ public final class OtAndroidBridge {
                     return;
                 }
                 sessions.put(id, session);
-                respond(reply, outcome(null, "exportId", id, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
+                respond(reply, streaming ? outcome(null, "exportId", id, "streamExportVersion", ExportProtocol.STREAM_EXPORT_VERSION)
+                        : outcome(null, "exportId", id, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES));
             } catch (Exception e) {
                 Log.e(TAG, "export stage=begin failed error=" + e.getClass().getSimpleName(), e);
                 respond(reply, outcome(ExportProtocol.isNoSpace(e) ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED,
@@ -272,6 +286,15 @@ public final class OtAndroidBridge {
     }
 
     void finishExport(String exportId, JSONObject fallbackText, Reply reply) {
+        finishExportSession(exportId, false, null, fallbackText, reply);
+    }
+
+    void finishStreamExport(String exportId, Object finalBytes, JSONObject fallbackText, Reply reply) {
+        finishExportSession(exportId, true, finalBytes, fallbackText, reply);
+    }
+
+    private void finishExportSession(String exportId, boolean streaming, Object finalBytes,
+                                     JSONObject fallbackText, Reply reply) {
         transferExecutor.execute(() -> {
             ExportSession session = sessions.get(exportId);
             FileOutputStream out = session == null ? null : session.transferStream();
@@ -279,10 +302,21 @@ public final class OtAndroidBridge {
                 respond(reply, toJson(notTransferring(exportId, session)));
                 return;
             }
+            // A wrong finish entry point never closes or publishes a session.
+            if (session.streaming != streaming) {
+                respond(reply, outcome(ExportProtocol.INVALID_REQUEST, "stage", "finish", "reason", "mode"));
+                return;
+            }
+            long finalSize = streaming ? ExportProtocol.parseExpectedBytes(finalBytes) : session.expected;
+            if (streaming && !session.canSeal(finalSize, session.file.length())) {
+                respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(
+                        ExportProtocol.SIZE_MISMATCH, "stage", "transfer", "writtenBytes", session.written()))));
+                return;
+            }
             try {
                 out.flush();
-                session.takeStream();
                 out.close();
+                session.takeStream();
             } catch (IOException e) {
                 boolean noSpace = ExportProtocol.isNoSpace(e);
                 Log.e(TAG, "export stage=finish id=" + exportId + " close failed noSpace=" + noSpace
@@ -291,7 +325,25 @@ public final class OtAndroidBridge {
                         noSpace ? ExportProtocol.NO_SPACE : ExportProtocol.WRITE_FAILED, "stage", "transfer"))));
                 return;
             }
-            if (session.written() != session.expected) {
+            if (streaming) {
+                // Seal only after close, and commit the size before any target can be created.
+                if (!session.canSeal(finalSize, session.file.length())) {
+                    respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SIZE_MISMATCH))));
+                    return;
+                }
+                if (!journal.sealStream(exportId, finalSize)) {
+                    respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(
+                            ExportProtocol.WRITE_FAILED, "stage", "transfer", "reason", "journal"))));
+                    return;
+                }
+                if (!session.seal(finalSize, session.file.length())) {
+                    boolean cancelled = session.isCancelRequested();
+                    respond(reply, toJson(finishSession(session, cancelled ? Phase.CANCELLED : Phase.FAILED,
+                            Outcome.of(cancelled ? ExportProtocol.CANCELLED : ExportProtocol.SIZE_MISMATCH))));
+                    return;
+                }
+            }
+            if (session.written() != session.expected || session.file.length() != session.expected) {
                 Log.w(TAG, "export stage=finish id=" + exportId + " size mismatch written=" + session.written()
                         + " expected=" + session.expected);
                 respond(reply, toJson(finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.SIZE_MISMATCH,
@@ -444,24 +496,38 @@ public final class OtAndroidBridge {
             return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.INVALID_CHUNK,
                     "reason", "offset", "writtenBytes", written));
         }
+        if (!ExportProtocol.validEncodedChunk(base64Chunk)) {
+            return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.INVALID_CHUNK, "reason", "encoded_size"));
+        }
         byte[] chunk;
         try {
             chunk = base64Chunk == null ? new byte[0] : Base64.decode(base64Chunk, Base64.DEFAULT);
         } catch (IllegalArgumentException e) {
             chunk = new byte[0];
         }
-        if (chunk.length == 0) {
+        if (chunk.length == 0 || chunk.length > ExportProtocol.CHUNK_BYTES) {
             Log.w(TAG, "export stage=append id=" + exportId + " invalid chunk written=" + written);
             return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.INVALID_CHUNK,
                     "writtenBytes", written));
         }
-        String limitError = ExportProtocol.checkAppend(written, chunk.length, session.expected);
+        String limitError = session.streaming ? ExportProtocol.checkStreamAppend(written, chunk.length)
+                : ExportProtocol.checkAppend(written, chunk.length, session.expected);
         if (limitError != null) {
             Log.w(TAG, "export stage=append id=" + exportId + " " + limitError + " written=" + written
                     + " chunk=" + chunk.length + " expected=" + session.expected);
             return finishSession(session, Phase.FAILED, ExportProtocol.TOO_LARGE.equals(limitError)
                     ? Outcome.of(limitError, "writtenBytes", written, "limitBytes", ExportProtocol.MAX_EXPORT_BYTES)
                     : Outcome.of(limitError, "writtenBytes", written, "expectedBytes", session.expected));
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (session.streaming && session.needsSpaceCheck(now)) {
+            long usable = streamUsableSpace();
+            session.recordSpaceCheck(now);
+            if (usable >= 0 && !ExportProtocol.hasRoomForTemp(usable, chunk.length)) {
+                return finishSession(session, Phase.FAILED, Outcome.of(ExportProtocol.NO_SPACE,
+                        "stage", "transfer", "evidence", "precheck", "availableBytes", usable,
+                        "requiredBytes", chunk.length + ExportProtocol.TEMP_SPACE_MARGIN_BYTES));
+            }
         }
         try {
             out.write(chunk);
@@ -476,6 +542,15 @@ public final class OtAndroidBridge {
         // Count bytes only once they are actually written.
         session.recordWrite(chunk.length, System.currentTimeMillis());
         return Outcome.of(null, "writtenBytes", session.written());
+    }
+
+    // Unknown is distinct from a measured zero; actual writes still classify ENOSPC.
+    private long streamUsableSpace() {
+        try {
+            return new StatFs(exportsDir.getAbsolutePath()).getAvailableBytes();
+        } catch (RuntimeException e) {
+            return -1;
+        }
     }
 
     private boolean hasUnfinishedExport() {
@@ -1006,7 +1081,11 @@ public final class OtAndroidBridge {
             JSONObject target = record.optJSONObject("target");
             String filename = record.optString("filename");
             String kind = target == null ? "" : target.optString("kind");
-            Probe probe = target == null ? Probe.of(TargetState.GONE) : probeTarget(target, record.optLong("expected", -1));
+            long expected = ExportJournal.expectedForRecovery(record);
+            // Unsealed streams never have a target. If a malformed/future record does,
+            // preserve it rather than interpreting an unknown size as incomplete.
+            Probe probe = target == null ? Probe.of(TargetState.GONE)
+                    : expected < 0 ? Probe.of(TargetState.UNKNOWN) : probeTarget(target, expected);
             Outcome interrupted = Outcome.of(ExportProtocol.INTERRUPTED);
             switch (probe.state) {
                 case SAVED:

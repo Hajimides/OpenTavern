@@ -202,6 +202,14 @@ public class MainActivity extends BridgeActivity {
                 case "getExportStatus":
                     result = nativeBridge.getExportStatus(args.optString(0, ""));
                     break;
+                case "beginStreamExport":
+                    respondNow = false;
+                    nativeBridge.beginStreamExport(args.optString(0, ""), args.optString(1, ""), reply);
+                    break;
+                case "finishStreamExport":
+                    respondNow = false;
+                    nativeBridge.finishStreamExport(args.optString(0, ""), args.opt(1), args.optJSONObject(2), reply);
+                    break;
                 case "beginExport":
                     respondNow = false;
                     nativeBridge.beginExport(args.optString(0, ""), args.optString(1, ""), args.opt(2), reply);

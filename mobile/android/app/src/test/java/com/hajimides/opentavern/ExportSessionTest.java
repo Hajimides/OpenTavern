@@ -16,6 +16,62 @@ import java.util.Map;
 import org.junit.Test;
 
 public class ExportSessionTest {
+    private static ExportSession stream() {
+        return new ExportSession("stream", "backup.json", "application/json", new File("unused"), null, -1, 0);
+    }
+
+    @Test
+    public void streamCannotSaveUntilItsExactNonEmptySizeIsSealedOnce() {
+        ExportSession s = stream();
+        assertTrue(s.streaming);
+        assertEquals(-1, s.expected);
+        assertFalse(s.seal(0, 0));
+        assertFalse(s.moveTo(Phase.SAVING));
+        assertFalse(s.moveTo(Phase.COPYING));
+        assertFalse(s.beginCommit());
+        long size = 700L * 1024L * 1024L;
+        s.recordWrite(size, 1);
+        assertFalse(s.seal(size - 1, size));
+        assertFalse(s.seal(size, size - 1));
+        assertTrue(s.canSeal(size, size));
+        assertTrue(s.seal(size, size));
+        assertEquals(size, s.expected);
+        assertFalse(s.seal(size, size));
+        assertNull(s.transferStream());
+        assertTrue(s.moveTo(Phase.SAVING));
+        assertFalse(s.isIdleTransfer(Long.MAX_VALUE));
+        assertTrue(s.beginCommit());
+    }
+
+    @Test
+    public void cancelledOrTerminalStreamsCannotSealAndLegacySessionsCannotUseStreamFinish() {
+        ExportSession cancelled = stream();
+        cancelled.recordWrite(12, 1);
+        cancelled.requestCancel();
+        assertFalse(cancelled.seal(12, 12));
+        ExportSession failed = stream();
+        failed.recordWrite(12, 1);
+        failed.finish(Phase.FAILED, Outcome.of(ExportProtocol.WRITE_FAILED));
+        assertFalse(failed.seal(12, 12));
+        ExportSession legacy = session(0);
+        legacy.recordWrite(12, 1);
+        assertFalse(legacy.seal(12, 12));
+    }
+
+    @Test
+    public void spaceIsRecheckedByWrittenBytesOrElapsedTime() {
+        ExportSession s = stream();
+        assertTrue(s.needsSpaceCheck(10));
+        s.recordSpaceCheck(10);
+        assertFalse(s.needsSpaceCheck(11));
+        s.recordWrite(ExportProtocol.SPACE_CHECK_BYTES - 1, 1);
+        assertFalse(s.needsSpaceCheck(11));
+        s.recordWrite(1, 1);
+        assertTrue(s.needsSpaceCheck(11));
+        s.recordSpaceCheck(11);
+        assertFalse(s.needsSpaceCheck(11 + ExportProtocol.SPACE_CHECK_MILLIS - 1));
+        assertTrue(s.needsSpaceCheck(11 + ExportProtocol.SPACE_CHECK_MILLIS));
+    }
     private static ExportSession session(long now) {
         return new ExportSession("exp_1", "backup.json", "application/json", new File("unused"), null, 12, now);
     }

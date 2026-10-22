@@ -779,6 +779,24 @@ assert.equal(exportAllRuntime.backups, 1, 'an unverified save is not recorded as
     assert.equal(posted[4].action, 'getExportStatus');
     transport.onmessage({ data: JSON.stringify({ id: posted[4].id, ok: true, result: { state: 'active', phase: 'awaiting_picker' } }) });
     assert.equal((await status).phase, 'awaiting_picker');
+
+    const streamBegin = bridge.beginStreamExport('large.json', 'application/json');
+    assert.equal(posted[5].action, 'beginStreamExport');
+    assert.deepEqual(posted[5].args, ['large.json', 'application/json']);
+    transport.onmessage({ data: JSON.stringify({ id: posted[5].id, ok: true, result: { success: true, exportId: 'stream_1' } }) });
+    assert.equal((await streamBegin).exportId, 'stream_1');
+    const streamFinish = bridge.finishStreamExport('stream_1', 700 * 1024 * 1024, { title: 'T' });
+    assert.equal(posted[6].action, 'finishStreamExport');
+    assert.deepEqual(posted[6].args, ['stream_1', 700 * 1024 * 1024, { title: 'T' }]);
+    transport.onmessage({ data: JSON.stringify({ id: posted[6].id, ok: true, result: { success: false, code: 'EXPORT_SIZE_MISMATCH' } }) });
+    assert.equal((await streamFinish).code, 'EXPORT_SIZE_MISMATCH', 'business failures are preserved');
+    const timeout = bridge.finishStreamExport('stream_1', 12);
+    timers[7]();
+    await assert.rejects(timeout, error => error.code === 'BRIDGE_TIMEOUT' && error.action === 'finishStreamExport');
+    const rejected = bridge.beginStreamExport('x.json', 'application/json');
+    transport.onmessage({ data: JSON.stringify({ id: posted[8].id, ok: false, error: 'denied' }) });
+    await assert.rejects(rejected, error => error.code === 'BRIDGE_REJECTED' && error.action === 'beginStreamExport');
+
 }
 // finishExport only starts the save, so no bridge call waits for a picker.
 assert.doesNotMatch(bootstrapSource, /5 \* 60 \* 1000/);
@@ -795,7 +813,7 @@ function javaMethod(source, signature) {
     return next === -1 ? source.slice(start) : source.slice(start, start + signature.length + next);
 }
 
-const beginSource = javaMethod(nativeBridgeSource, 'void beginExport(');
+const beginSource = javaMethod(nativeBridgeSource, 'void beginExport(') + javaMethod(nativeBridgeSource, 'private void beginExportSession(');
 assert.ok(beginSource.indexOf('parseExpectedBytes') < beginSource.indexOf('new FileOutputStream'), 'validate the declared size before creating the temporary file');
 assert.ok(beginSource.indexOf('ExportProtocol.TOO_LARGE') < beginSource.indexOf('new FileOutputStream'));
 assert.ok(beginSource.indexOf('hasRoomForTemp') < beginSource.indexOf('new FileOutputStream'), 'check the export volume before writing');
@@ -807,7 +825,7 @@ assert.ok(appendSource.indexOf('checkAppend') < appendSource.indexOf('out.write(
 assert.ok(appendSource.indexOf('out.write(chunk)') < appendSource.indexOf('session.recordWrite(chunk.length'), 'count bytes only after they are written');
 assert.match(javaMethod(nativeBridgeSource, 'void appendExportChunk('), /transferExecutor\.execute/);
 
-const finishSource = javaMethod(nativeBridgeSource, 'void finishExport(');
+const finishSource = javaMethod(nativeBridgeSource, 'private void finishExportSession(');
 assert.match(finishSource, /session\.written\(\) != session\.expected/);
 assert.match(finishSource, /moveTo\(Phase\.SAVING\)[\s\S]*saveExecutor\.execute\(\(\) -> runSave\(session\)\)/, 'the session keeps its identity while it saves');
 assert.doesNotMatch(finishSource, /sessions\.remove/, 'finishExport must not drop the session before the save ends');
@@ -851,7 +869,7 @@ assert.ok(beginSource.indexOf('hasUnfinishedExport()') < beginSource.indexOf('ne
 assert.match(beginSource, /hasUnfinishedExport\(\)\) \{[\s\S]*?ExportProtocol\.SAVE_BUSY/);
 assert.match(javaMethod(nativeBridgeSource, 'private void offerChoice('), /pendingChoice\.session != session[\s\S]*?SAVE_BUSY/, 'a pending choice is never replaced');
 // Journal records that recovery depends on reach disk before any external write.
-assert.match(beginSource, /if \(!journal\.markActive\(/);
+assert.match(beginSource, /if \(!\(streaming \? journal\.markStreamActive\(id, safe\) : journal\.markActive\(id, expected, safe\)\)\)/);
 assert.ok(javaMethod(nativeBridgeSource, 'private SaveResult saveToPublicDownloads(').indexOf('journal.setTarget') <
     javaMethod(nativeBridgeSource, 'private SaveResult saveToPublicDownloads(').indexOf('resolver.insert('), 'the Downloads name is registered before the insert');
 assert.ok(writeDownloadSource.indexOf('journal.setTarget') < writeDownloadSource.indexOf('openOutputStream(item)'));
@@ -890,3 +908,17 @@ assert.match(mainActivitySource, /nativeBridge\.detach\(exportHost\)/);
 assert.doesNotMatch(mainActivitySource, /finishRequestId, false, null, error/, 'finish failures travel as business results');
 
 console.log('android-export-protocol: all assertions passed');
+
+// Stream wiring checks supplement the behavioural JVM and transport tests.
+assert.match(protocolSource, /PROTOCOL_VERSION = 4/);
+assert.match(javaMethod(nativeBridgeSource, 'JSONObject getExportCapabilities('), /"streamExportVersion", ExportProtocol.STREAM_EXPORT_VERSION/);
+assert.match(javaMethod(nativeBridgeSource, 'void beginStreamExport('), /-1, true, reply/);
+assert.match(mainActivitySource, /finishStreamExport\(args\.optString\(0, ""\), args\.opt\(1\), args\.optJSONObject\(2\), reply\)/);
+assert.match(mainActivitySource, /beginStreamExport\(args\.optString\(0, ""\), args\.optString\(1, ""\), reply\)/);
+assert.ok(appendSource.indexOf('validEncodedChunk') < appendSource.indexOf('Base64.decode'));
+assert.ok(appendSource.indexOf('needsSpaceCheck') < appendSource.indexOf('out.write(chunk)'));
+assert.match(appendSource, /session.streaming \? ExportProtocol.checkStreamAppend/);
+assert.ok(finishSource.indexOf('out.close()') < finishSource.indexOf('journal.sealStream'));
+assert.ok(finishSource.indexOf('journal.sealStream') < finishSource.indexOf('session.seal('));
+assert.ok(finishSource.indexOf('session.seal(') < finishSource.indexOf('moveTo(Phase.SAVING)'));
+assert.match(recoverSource, /expected < 0 \? Probe.of\(TargetState.UNKNOWN\)/);

@@ -17,6 +17,67 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class ExportJournalTest {
+    @Test
+    public void unsealedStreamHasNoExpectedSizeAndCannotRegisterATarget() throws Exception {
+        FakePrefs prefs = new FakePrefs(new HashMap<>());
+        ExportJournal journal = new ExportJournal(prefs);
+        assertTrue(journal.markStreamActive("s", "backup.json"));
+        JSONObject record = new ExportJournal(prefs.restart()).find("s");
+        assertFalse(record.has("expected"));
+        assertEquals(-1, ExportJournal.expectedForRecovery(record));
+        assertFalse(journal.setTarget("s", target("content://doc/s")));
+        assertFalse(journal.sealStream("s", 0));
+        assertFalse(journal.sealStream("s", ExportProtocol.MAX_SAFE_BYTES + 1));
+    }
+
+    @Test
+    public void sealedSizeSurvivesRestartBeforeTargetAndAfterLostTerminal() throws Exception {
+        FakePrefs prefs = new FakePrefs(new HashMap<>());
+        ExportJournal journal = new ExportJournal(prefs);
+        long size = 700L * 1024L * 1024L;
+        assertTrue(journal.markStreamActive("s", "backup.json"));
+        assertTrue(journal.sealStream("s", size));
+        assertFalse(journal.sealStream("s", size));
+        JSONObject sealed = new ExportJournal(prefs.restart()).find("s");
+        assertEquals(size, ExportJournal.expectedForRecovery(sealed));
+        assertFalse(sealed.has("target"));
+        assertTrue(journal.setTarget("s", target("content://doc/s")));
+        journal.markTerminal("s", ExportJournal.COMPLETED, new JSONObject().put("success", true));
+        JSONObject recovered = new ExportJournal(prefs.restart()).recordsToRecover().get(0);
+        assertEquals(size, ExportJournal.expectedForRecovery(recovered));
+        assertNotNull(recovered.optJSONObject("target"));
+        assertEquals(ExportRecovery.TargetState.SAVED, ExportRecovery.documentProbeState(size, size, false));
+    }
+
+    @Test
+    public void failedSealCannotAuthorizeATargetEvenIfLaterCommitsWork() throws Exception {
+        FakePrefs prefs = new FakePrefs(new HashMap<>());
+        ExportJournal journal = new ExportJournal(prefs);
+        journal.markStreamActive("s", "backup.json");
+        prefs.failCommits = true;
+        assertFalse(journal.sealStream("s", 12));
+        assertEquals(-1, ExportJournal.expectedForRecovery(journal.find("s")));
+        assertEquals(-1, ExportJournal.expectedForRecovery(new ExportJournal(prefs.restart()).find("s")));
+        prefs.failCommits = false;
+        assertFalse(journal.setTarget("s", target("content://doc/s")));
+    }
+
+    @Test
+    public void legacyRecoveryWorksAndMalformedStreamSizesStayUnknown() throws Exception {
+        assertEquals(12, ExportJournal.expectedForRecovery(new JSONObject().put("expected", 12)));
+        assertEquals(-1, ExportJournal.expectedForRecovery(new JSONObject().put("expected", -1)));
+        assertEquals(-1, ExportJournal.expectedForRecovery(new JSONObject().put("expected", "12")));
+        JSONObject stream = new JSONObject().put("streamVersion", 1).put("expected", 12);
+        assertEquals(-1, ExportJournal.expectedForRecovery(stream));
+        stream.put("sealed", true);
+        assertEquals(12, ExportJournal.expectedForRecovery(stream));
+        stream.put("streamVersion", 2);
+        assertEquals(-1, ExportJournal.expectedForRecovery(stream));
+        stream.put("streamVersion", 1.5);
+        assertEquals(-1, ExportJournal.expectedForRecovery(stream));
+        stream.put("streamVersion", "1");
+        assertEquals(-1, ExportJournal.expectedForRecovery(stream));
+    }
     /**
      * SharedPreferences whose disk is a separate map: commit() writes it (or fails),
      * apply() only reaches memory until flush(). A "restart" reads the disk alone.

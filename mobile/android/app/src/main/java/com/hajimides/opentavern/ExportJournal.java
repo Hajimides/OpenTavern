@@ -56,13 +56,48 @@ final class ExportJournal {
 
     /** Returns false when the record did not reach disk; the export must not start then. */
     synchronized boolean markActive(String id, long expected, String filename) {
+        return markActive(id, expected, filename, false);
+    }
+
+    synchronized boolean markStreamActive(String id, String filename) {
+        return markActive(id, -1, filename, true);
+    }
+
+    private boolean markActive(String id, long expected, String filename, boolean streaming) {
         JSONObject record = new JSONObject();
         put(record, "state", ACTIVE);
         put(record, "at", System.currentTimeMillis());
-        put(record, "expected", expected);
+        if (streaming) {
+            put(record, "streamVersion", ExportProtocol.STREAM_EXPORT_VERSION);
+            put(record, "sealed", false);
+        } else {
+            put(record, "expected", expected);
+        }
         put(record, "filename", filename);
         put(records, id, record);
         return saveNow();
+    }
+
+    synchronized boolean sealStream(String id, long finalBytes) {
+        JSONObject record = records.optJSONObject(id);
+        if (record == null || !ACTIVE.equals(record.optString("state"))
+                || ExportProtocol.parseExpectedBytes(record.opt("streamVersion")) != ExportProtocol.STREAM_EXPORT_VERSION
+                || record.optBoolean("sealed") || record.has("target")
+                || finalBytes <= 0 || finalBytes > ExportProtocol.MAX_SAFE_BYTES) return false;
+        put(record, "expected", finalBytes);
+        put(record, "sealed", true);
+        if (saveNow()) return true;
+        // A failed commit must not leave an in-memory permission to write a target.
+        record.remove("expected");
+        put(record, "sealed", false);
+        return false;
+    }
+
+    static long expectedForRecovery(JSONObject record) {
+        if (record.has("streamVersion") && (ExportProtocol.parseExpectedBytes(record.opt("streamVersion")) != ExportProtocol.STREAM_EXPORT_VERSION
+                || !Boolean.TRUE.equals(record.opt("sealed")))) return -1;
+        long expected = ExportProtocol.parseExpectedBytes(record.opt("expected"));
+        return record.has("streamVersion") && expected == 0 ? -1 : expected;
     }
 
     /**
@@ -71,7 +106,7 @@ final class ExportJournal {
      */
     synchronized boolean setTarget(String id, JSONObject target) {
         JSONObject record = records.optJSONObject(id);
-        if (record == null || !ACTIVE.equals(record.optString("state"))) {
+        if (record == null || !ACTIVE.equals(record.optString("state")) || expectedForRecovery(record) < 0) {
             return false;
         }
         put(record, "target", target);
