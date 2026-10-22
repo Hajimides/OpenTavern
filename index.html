@@ -35837,9 +35837,8 @@ async function shouldRejectOversizedConversationImport(file) {
 // extra memory is the largest single entity instead of the whole backup. The result equals
 // JSON.parse of the whole text, and anything JSON.parse would reject is rejected.
 var FULL_BACKUP_READ_WINDOW_BYTES = 4 * 1024 * 1024;
-// One entity must stay well below the engine's string limit (2^29 - 24 characters in V8).
+// One scalar/key must stay well below the engine's string limit (2^29 - 24 characters in V8).
 var FULL_BACKUP_FRAGMENT_MAX_BYTES = 256 * 1024 * 1024;
-var FULL_BACKUP_SPLIT_FIELDS = ['conversations', 'characters', 'worldBooks'];
 
 function makeFullBackupReadError(code, details) {
     var error = new Error(code);
@@ -35853,25 +35852,20 @@ function defineParsedProperty(target, key, value) {
     Object.defineProperty(target, key, { value: value, writable: true, enumerable: true, configurable: true });
 }
 
-// Splits JSON bytes pushed in any number of pieces. Only quotes, backslashes, brackets, colons,
-// commas and whitespace are looked at, all ASCII; every byte of a multi-byte UTF-8 character is
-// 0x80 or above, so cuts never fall inside a character. The structure of the first two levels
-// is checked here; JSON.parse checks every piece in between.
+// Incrementally assemble every container. Only individual keys/scalars are captured
+// as JSON text; a conversation, message list, preset library or world book can span
+// many windows without ever becoming one parser fragment.
 function createFullBackupParser(options) {
     options = options || {};
-    var maxFragmentBytes = options.maxFragmentBytes || FULL_BACKUP_FRAGMENT_MAX_BYTES;
-    var splitFields = options.splitFields || FULL_BACKUP_SPLIT_FIELDS;
+    var maxFragmentBytes = options.maxFragmentBytes === undefined ? FULL_BACKUP_FRAGMENT_MAX_BYTES : options.maxFragmentBytes;
+    var maxDepth = options.maxDepth === undefined ? 256 : options.maxDepth;
+    if (!Number.isSafeInteger(maxFragmentBytes) || maxFragmentBytes < 1 ||
+        !Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new RangeError('Invalid backup parser budget');
     var decoder = new TextDecoder('utf-8', { ignoreBOM: true });
     var BOM = [0xEF, 0xBB, 0xBF];
-    var offset = 0;
-    var bomBytes = 0;
-    var state = 'root-value';
-    var result;
-    var level1 = null;
-    var level1Key = '';
-    var level2 = null;
-    var level2Key = '';
-    var capture = null;
+    var offset = 0, bomBytes = 0;
+    var stack = [];
+    var result, rootDone = false, capture = null, finished = false, failed = false;
 
     function syntaxError(reason) {
         return makeFullBackupReadError('BACKUP_SYNTAX', { reason: reason, offset: offset });
@@ -35879,10 +35873,17 @@ function createFullBackupParser(options) {
     function isWhitespace(c) {
         return c === 0x20 || c === 0x0A || c === 0x0D || c === 0x09;
     }
-    function entryPath() {
-        if (!level1) return '';
-        if (!level2) return level1Key;
-        return Array.isArray(level2) ? level1Key + '[' + level2.length + ']' : level1Key + '.' + level2Key.slice(0, 80);
+    function valuePath(frame) {
+        if (!frame) return '';
+        return frame.array ? frame.path + '[' + frame.value.length + ']'
+            : (frame.path ? frame.path + '.' : '') + frame.key.slice(0, 80);
+    }
+    function acceptValue(value) {
+        var frame = stack[stack.length - 1];
+        if (!frame) { result = value; rootDone = true; return; }
+        if (frame.array) frame.value.push(value);
+        else defineParsedProperty(frame.value, frame.key, value);
+        frame.state = 'separator';
     }
     function addCaptureBytes(bytes) {
         capture.length += bytes.length;
@@ -35892,213 +35893,146 @@ function createFullBackupParser(options) {
         capture.parts.push(bytes);
     }
     function parseCapture() {
-        var parts = capture.parts;
-        var bytes = parts[0];
-        if (parts.length > 1) {
-            bytes = new Uint8Array(capture.length);
-            for (var i = 0, at = 0; i < parts.length; i++) {
-                bytes.set(parts[i], at);
-                at += parts[i].length;
+        var current = capture;
+        var bytes = current.parts[0];
+        if (current.parts.length > 1) {
+            bytes = new Uint8Array(current.length);
+            for (var i = 0, at = 0; i < current.parts.length; i++) {
+                bytes.set(current.parts[i], at);
+                at += current.parts[i].length;
             }
         }
-        var done = capture.done;
         capture = null;
         var value;
-        try {
-            value = JSON.parse(decoder.decode(bytes));
-        } catch (e) {
+        try { value = JSON.parse(decoder.decode(bytes)); }
+        catch (e) {
             if (e && e.name === 'SyntaxError') throw syntaxError('value');
             throw e;
         }
-        done(value);
+        if (current.key) {
+            var frame = stack[stack.length - 1];
+            frame.key = value;
+            frame.state = 'colon';
+        } else acceptValue(value);
     }
-    // kind: 'string' (from the opening quote), 'container' (from its bracket) or 'scalar'.
-    function startCapture(bytes, i, done) {
-        var c = bytes[i];
-        if (c === 0x7D || c === 0x5D || c === 0x2C || c === 0x3A) throw syntaxError('value');
-        capture = {
-            kind: c === 0x22 ? 'string' : (c === 0x7B || c === 0x5B) ? 'container' : 'scalar',
-            start: i, scanFrom: i + 1, depth: 1, inString: false, escape: false,
-            parts: [], length: 0, path: entryPath(), done: done
-        };
-        return continueCapture(bytes);
-    }
-    // Returns the index after the captured value, or bytes.length when it goes on in the next piece.
     function continueCapture(bytes) {
-        var n = bytes.length;
-        var i = capture.scanFrom;
-        var end = -1;
-        if (capture.kind === 'scalar') {
-            for (; i < n; i++) {
-                var s = bytes[i];
-                if (isWhitespace(s) || s === 0x2C || s === 0x5D || s === 0x7D) { end = i; break; }
+        var i = capture.scanFrom, end = -1;
+        if (capture.string) {
+            for (; i < bytes.length; i++) {
+                if (capture.escape) { capture.escape = false; continue; }
+                if (bytes[i] === 0x5C) capture.escape = true;
+                else if (bytes[i] === 0x22) { end = i + 1; break; }
             }
-        } else if (capture.kind === 'string') {
-            var escape = capture.escape;
-            for (; i < n; i++) {
-                if (escape) { escape = false; continue; }
-                var q = bytes[i];
-                if (q === 0x5C) escape = true;
-                else if (q === 0x22) { end = i + 1; break; }
-            }
-            capture.escape = escape;
         } else {
-            var depth = capture.depth;
-            var inString = capture.inString;
-            var esc = capture.escape;
-            for (; i < n; i++) {
-                var b = bytes[i];
-                if (inString) {
-                    if (esc) esc = false;
-                    else if (b === 0x5C) esc = true;
-                    else if (b === 0x22) inString = false;
-                } else if (b === 0x22) {
-                    inString = true;
-                } else if (b === 0x7B || b === 0x5B) {
-                    depth++;
-                } else if (b === 0x7D || b === 0x5D) {
-                    if (--depth === 0) { end = i + 1; break; }
-                }
+            for (; i < bytes.length; i++) {
+                var c = bytes[i];
+                if (isWhitespace(c) || c === 0x2C || c === 0x5D || c === 0x7D) { end = i; break; }
             }
-            capture.depth = depth;
-            capture.inString = inString;
-            capture.escape = esc;
         }
-        if (end === -1) {
-            // Copied, so the window it came from can be freed.
+        if (end < 0) {
+            // Copy pending bytes so a reused input buffer cannot change the value.
             addCaptureBytes(bytes.slice(capture.start));
-            capture.start = 0;
-            capture.scanFrom = 0;
-            return n;
+            capture.start = capture.scanFrom = 0;
+            return bytes.length;
         }
         addCaptureBytes(bytes.subarray(capture.start, end));
         parseCapture();
         return end;
     }
-    function closeLevel2() {
-        var value = level2;
-        level2 = null;
-        defineParsedProperty(level1, level1Key, value);
-        state = 'l1-comma-or-end';
+    function startCapture(bytes, i, key) {
+        var frame = stack[stack.length - 1];
+        capture = { string: bytes[i] === 0x22, key: key, escape: false,
+            start: i, scanFrom: i + 1, parts: [], length: 0,
+            path: key ? (frame.path || '') + '.<key>' : valuePath(frame) };
+        return continueCapture(bytes);
     }
-    function closeLevel1() {
-        result = level1;
-        state = 'root-end';
+    function closeContainer() {
+        var frame = stack.pop();
+        acceptValue(frame.value);
     }
-    // Handles one non-whitespace byte outside any captured value; returns the next index.
+    function readValue(bytes, i) {
+        var c = bytes[i];
+        if (c === 0x7B || c === 0x5B) {
+            if (stack.length >= maxDepth) throw makeFullBackupReadError('BACKUP_DEPTH_TOO_LARGE', { limit: maxDepth });
+            var array = c === 0x5B;
+            stack.push({ value: array ? [] : {}, array: array, key: '',
+                path: valuePath(stack[stack.length - 1]), state: array ? 'first-value' : 'first-key' });
+            return i + 1;
+        }
+        if (c === 0x7D || c === 0x5D || c === 0x2C || c === 0x3A) throw syntaxError('value');
+        return startCapture(bytes, i, false);
+    }
     function step(bytes, i) {
         var c = bytes[i];
-        switch (state) {
-        case 'root-value':
-            if (c === 0x7B) {
-                level1 = {};
-                state = 'l1-key-or-end';
-                return i + 1;
-            }
-            state = 'root-capture';
-            return startCapture(bytes, i, function(value) { result = value; state = 'root-end'; });
-        case 'root-end':
-            throw syntaxError('trailing');
-        case 'l1-key-or-end':
-            if (c === 0x7D) { closeLevel1(); return i + 1; }
+        var frame = stack[stack.length - 1];
+        if (!frame) {
+            if (rootDone) throw syntaxError('trailing');
+            return readValue(bytes, i);
+        }
+        var close = frame.array ? 0x5D : 0x7D;
+        switch (frame.state) {
+        case 'first-key':
+            if (c === close) { closeContainer(); return i + 1; }
             // falls through
-        case 'l1-key':
+        case 'key':
             if (c !== 0x22) throw syntaxError('key');
-            state = 'l1-key-capture';
-            return startCapture(bytes, i, function(key) { level1Key = key; state = 'l1-colon'; });
-        case 'l1-colon':
+            return startCapture(bytes, i, true);
+        case 'colon':
             if (c !== 0x3A) throw syntaxError('colon');
-            state = 'l1-value';
+            frame.state = 'value';
             return i + 1;
-        case 'l1-value':
-            if ((c === 0x5B || c === 0x7B) && splitFields.indexOf(level1Key) !== -1) {
-                level2 = c === 0x5B ? [] : {};
-                state = c === 0x5B ? 'l2a-value-or-end' : 'l2o-key-or-end';
-                return i + 1;
-            }
-            state = 'l1-value-capture';
-            return startCapture(bytes, i, function(value) {
-                defineParsedProperty(level1, level1Key, value);
-                state = 'l1-comma-or-end';
-            });
-        case 'l1-comma-or-end':
-            if (c === 0x2C) { state = 'l1-key'; return i + 1; }
-            if (c === 0x7D) { closeLevel1(); return i + 1; }
-            throw syntaxError('separator');
-        case 'l2a-value-or-end':
-            if (c === 0x5D) { closeLevel2(); return i + 1; }
+        case 'first-value':
+            if (c === close) { closeContainer(); return i + 1; }
             // falls through
-        case 'l2a-value':
-            state = 'l2a-value-capture';
-            return startCapture(bytes, i, function(value) {
-                level2.push(value);
-                state = 'l2a-comma-or-end';
-            });
-        case 'l2a-comma-or-end':
-            if (c === 0x2C) { state = 'l2a-value'; return i + 1; }
-            if (c === 0x5D) { closeLevel2(); return i + 1; }
-            throw syntaxError('separator');
-        case 'l2o-key-or-end':
-            if (c === 0x7D) { closeLevel2(); return i + 1; }
-            // falls through
-        case 'l2o-key':
-            if (c !== 0x22) throw syntaxError('key');
-            state = 'l2o-key-capture';
-            return startCapture(bytes, i, function(key) { level2Key = key; state = 'l2o-colon'; });
-        case 'l2o-colon':
-            if (c !== 0x3A) throw syntaxError('colon');
-            state = 'l2o-value';
+        case 'value':
+            return readValue(bytes, i);
+        case 'separator':
+            if (c === close) { closeContainer(); return i + 1; }
+            if (c !== 0x2C) throw syntaxError('separator');
+            frame.state = frame.array ? 'value' : 'key';
             return i + 1;
-        case 'l2o-value':
-            state = 'l2o-value-capture';
-            return startCapture(bytes, i, function(value) {
-                defineParsedProperty(level2, level2Key, value);
-                state = 'l2o-comma-or-end';
-            });
-        case 'l2o-comma-or-end':
-            if (c === 0x2C) { state = 'l2o-key'; return i + 1; }
-            if (c === 0x7D) { closeLevel2(); return i + 1; }
-            throw syntaxError('separator');
         }
         throw syntaxError('state');
     }
-
     return {
         push: function(bytes) {
-            var n = bytes.length;
-            var i = 0;
-            // A UTF-8 byte order mark is dropped, as when the file is read as text.
-            while (bomBytes < BOM.length && offset + i === bomBytes && i < n) {
-                if (bytes[i] === BOM[bomBytes]) {
-                    bomBytes++;
-                    i++;
-                } else if (bomBytes > 0) {
-                    throw syntaxError('bom');
-                } else {
-                    bomBytes = BOM.length;
+            if (finished || failed) throw syntaxError('closed');
+            try {
+                var i = 0, n = bytes.length;
+                while (bomBytes < BOM.length && offset + i === bomBytes && i < n) {
+                    if (bytes[i] === BOM[bomBytes]) { bomBytes++; i++; }
+                    else if (bomBytes > 0) throw syntaxError('bom');
+                    else bomBytes = BOM.length;
                 }
-            }
-            if (capture) {
-                capture.start = i;
-                capture.scanFrom = i;
-                i = continueCapture(bytes);
-            }
-            // A value started by step() is captured to its end or to the end of this piece.
-            while (i < n) {
-                if (isWhitespace(bytes[i])) {
-                    i++;
-                    continue;
+                if (capture) {
+                    capture.start = capture.scanFrom = i;
+                    i = continueCapture(bytes);
                 }
-                i = step(bytes, i);
+                while (i < n) {
+                    if (isWhitespace(bytes[i])) i++;
+                    else i = step(bytes, i);
+                }
+                offset += n;
+            } catch (error) {
+                failed = true;
+                capture = result = null;
+                stack.length = 0;
+                throw error;
             }
-            offset += n;
         },
         finish: function() {
-            if (bomBytes > 0 && bomBytes < BOM.length) throw syntaxError('bom');
-            // A number or literal at the very end of the input has no delimiter after it.
-            if (capture && capture.kind === 'scalar' && state === 'root-capture') parseCapture();
-            if (capture || state !== 'root-end') throw syntaxError('truncated');
-            return result;
+            if (finished || failed) throw syntaxError('closed');
+            finished = true;
+            try {
+                if (bomBytes > 0 && bomBytes < BOM.length) throw syntaxError('bom');
+                if (capture && !capture.string) parseCapture();
+                if (capture || stack.length || !rootDone) throw syntaxError('truncated');
+                return result;
+            } finally {
+                // Failed reads must not retain a partially reconstructed backup.
+                result = capture = null;
+                stack.length = 0;
+            }
         }
     };
 }
@@ -36141,6 +36075,7 @@ function describeFullBackupReadError(error) {
             .replace('{entry}', String(details.path || ''))
             .replace('{limit}', formatExportBytes(details.limitBytes));
     }
+    if (code === 'BACKUP_DEPTH_TOO_LARGE') return t('import_backup_resource_failed');
     if (code === 'BACKUP_READ_FAILED') return t('import_backup_read_failed');
     if (!code && isExportResourceError(error)) return t('import_backup_resource_failed');
     return t('import_conv_error');

@@ -528,7 +528,7 @@ function watchImportButton(runtime) {
     assert.equal(runtime.dom.importConvBtn.disabled, false);
 }
 {
-    // One entity over the budget is named; nothing changes.
+    // One scalar over the budget is named; nothing changes.
     const state = localState();
     const runtime = makeRuntime({ state });
     vm.runInContext('FULL_BACKUP_FRAGMENT_MAX_BYTES = 1000;', runtime);
@@ -536,7 +536,7 @@ function watchImportButton(runtime) {
     const data = backup();
     data.conversations.push({ id: 'huge', messages: [{ role: 'user', content: 'x'.repeat(3000) }] });
     await runtime.importConversations(backupFile(JSON.stringify(data)));
-    assert.deepEqual(runtime.alerts, ['too_large conversations[' + (data.conversations.length - 1) + ']']);
+    assert.deepEqual(runtime.alerts, ['too_large conversations[' + (data.conversations.length - 1) + '].messages[0].content']);
     assert.equal(runtime.persistCalls, 0);
     assert.equal(state.conversations.huge, undefined);
 }

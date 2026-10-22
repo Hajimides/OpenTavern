@@ -1,7 +1,7 @@
 /**
  * Full backup reader (docs/android-large-backup-revised-plan.md §3): a full backup is parsed
- * entity by entity from byte windows. For every input the result equals JSON.parse of the
- * whole text, or both reject it; one entity over the budget is named; reading failures are
+ * scalar by scalar from byte windows. For every input the result equals JSON.parse of the
+ * whole text, or both reject it; one scalar over the budget is named; reading failures are
  * told apart from invalid files.
  */
 import assert from 'node:assert/strict';
@@ -31,14 +31,12 @@ const FUNCTIONS = [
 
 assert.match(source, /var FULL_BACKUP_READ_WINDOW_BYTES = 4 \* 1024 \* 1024;/);
 assert.match(source, /var FULL_BACKUP_FRAGMENT_MAX_BYTES = 256 \* 1024 \* 1024;/);
-assert.match(source, /var FULL_BACKUP_SPLIT_FIELDS = \['conversations', 'characters', 'worldBooks'\];/);
 
 // Built in this realm, so results and JSON.parse share Object.prototype for deep comparison.
 function makeApi({ windowBytes = 4 * 1024 * 1024, alerts = [] } = {}) {
     const factory = new Function('env', `
         var FULL_BACKUP_READ_WINDOW_BYTES = env.windowBytes;
         var FULL_BACKUP_FRAGMENT_MAX_BYTES = 256 * 1024 * 1024;
-        var FULL_BACKUP_SPLIT_FIELDS = ['conversations', 'characters', 'worldBooks'];
         var IMPORT_JSON_TYPE_PEEK_BYTES = 8 * 1024;
         var t = env.t, alert = env.alert, console = env.console, FileReader = env.FileReader;
         ${FUNCTIONS.map(extractFunction).join('\n')}
@@ -270,15 +268,15 @@ for (const text of INVALID) {
     assert.equal(compared, 40 * 25 * 3);
 }
 
-// ------------------------------------------------------------------ one entity over the budget is named
+// ------------------------------------------------------------------ one scalar over the budget is named
 {
     const big = 'x'.repeat(200);
     const cases = [
-        [{ conversations: [{ id: 'c0' }, { id: 'c1', text: big }] }, 'conversations[1]'],
-        [{ characters: { alice: { text: big } } }, 'characters.alice'],
-        [{ worldBooks: { wb1: { text: big } } }, 'worldBooks.wb1'],
-        [{ settings: { text: big } }, 'settings'],
-        [{ conversations: { old: { text: big } } }, 'conversations.old']
+        [{ conversations: [{ id: 'c0' }, { id: 'c1', text: big }] }, 'conversations[1].text'],
+        [{ characters: { alice: { text: big } } }, 'characters.alice.text'],
+        [{ worldBooks: { wb1: { text: big } } }, 'worldBooks.wb1.text'],
+        [{ settings: { text: big } }, 'settings.text'],
+        [{ conversations: { old: { text: big } } }, 'conversations.old.text']
     ];
     for (const [value, entry] of cases) {
         const bytes = encoder.encode(JSON.stringify(value));
@@ -288,11 +286,37 @@ for (const text of INVALID) {
                 error.backupReadDetails.limitBytes === 128, entry + ' piece=' + size);
         }
     }
-    // The whole file may be far larger than the budget: only single entities count.
+    // The whole file may be far larger than the budget: only single scalars count.
     const many = { type: 'opentavern-full-export', conversations: Array.from({ length: 50 }, (_, i) => ({ id: 'c' + i, text: 'y'.repeat(100) })) };
     const bytes = encoder.encode(JSON.stringify(many));
     assert.ok(bytes.length > 128 * 30);
     assertSameParse(parsePieces(bytes, 4096, { maxFragmentBytes: 128 }), many, 'many small entities');
+}
+
+// A single large conversation, preset collection or world book no longer needs
+// one large JSON.parse allocation. Its individual fields still obey the budget.
+{
+    const messages = Array.from({ length: 100 }, (_, i) => ({ role: 'assistant', content: '中😀'.repeat(10),
+        responseVersions: [{ message: { content: 'old-' + i } }] }));
+    const value = { conversations: [{ id: 'large', messages }], settings: { presets: messages },
+        worldBooks: { large: { entries: messages } }, characters: { nested: { entries: messages } } };
+    const bytes = encoder.encode(JSON.stringify(value));
+    assert.ok(bytes.length > 128 * 100);
+    for (const size of [7, 4096, bytes.length]) {
+        assertSameParse(parsePieces(bytes, size, { maxFragmentBytes: 128 }), value, 'nested collection split');
+    }
+    // Nested duplicate keys have the same last-value/first-position semantics.
+    assertEquivalent('{"conversations":[{"messages":[{"a":1,"b":2,"a":3,"__proto__":{"x":1}}]}]}', 'nested duplicate');
+    const deep = encoder.encode('['.repeat(257) + '0' + ']'.repeat(257));
+    assert.throws(() => parsePieces(deep, 13), error => error.backupReadCode === 'BACKUP_DEPTH_TOO_LARGE');
+    assertEquivalent('['.repeat(256) + '0' + ']'.repeat(256), 'maximum container depth');
+    const failed = api.createFullBackupParser();
+    assert.throws(() => failed.push(encoder.encode('{"a": [1,]}')));
+    assert.throws(() => failed.finish(), error => error.backupReadCode === 'BACKUP_SYNTAX');
+    const closed = api.createFullBackupParser();
+    closed.push(encoder.encode('{}')); assert.deepEqual(closed.finish(), {});
+    assert.throws(() => closed.push(encoder.encode('{}')));
+    assert.throws(() => closed.finish());
 }
 
 {
