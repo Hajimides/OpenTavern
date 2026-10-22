@@ -163,3 +163,9 @@ Node v26.8.1 单次诊断：
 - `tests/backup-image-generation.test.mjs`：执行页面 Comfy 任务函数，使用模拟网络／图片下载；读取等待图片写入消息和 UI 收尾，失败后释放，读取期间不开始设置归一化。
 - `tests/summary-xss-browser.test.mjs`：真实 Chromium 页面摘要编辑与安全渲染回归通过。
 - 核心 73 项通过；build:check 和 CRLF 差异检查通过。本批无真实 Comfy 服务、Android 构建或设备验收证据。
+
+## 13. 代写异步生命周期（2026-10-23）
+
+- `tests/backup-impersonation.test.mjs` 执行页面代写函数，模拟本地引擎初始化和流回调：读取等待初始化、token 和最终应用；三类失败后 activeWrites 归零；读取期间输入不被消费。
+- `tests/impersonate-button-browser.test.mjs`：真实页面代写入口、请求和图片发送回归通过。
+- 核心 74 项通过；build:check、CRLF 差异检查通过。模拟引擎测试不等于实际 WebGPU 模型或 Android 验收。

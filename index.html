@@ -43776,71 +43776,73 @@ function bindComposerPlusMenuEvents() {
 }
 
 function impersonateUser() {
+    if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
     var conv = getActiveConv();
     if (!conv) return;
-    var hint = dom.messageInput ? String(dom.messageInput.value || '').trim() : '';
-    state.isGenerating = true;
-    appStore.notify('isGenerating');
-    if (typeof emitTavernEvent === 'function') {
-        emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id, type: 'impersonate' });
-    }
-
-    var start = function() {
-        var messages;
-        try {
-            messages = preparePromptAssembly('impersonate', { hint: hint }).messages;
-        } catch (err) {
-            state.isGenerating = false;
+    return backupAccessCoordinator.write(function() {
+        return new Promise(function(resolve) {
+            var hint = dom.messageInput ? String(dom.messageInput.value || '').trim() : '';
+            state.isGenerating = true;
             appStore.notify('isGenerating');
-            updateInputState();
-            alert('Error: ' + (err.message || err));
-            return;
-        }
-        streamChatWithMessages(
-            messages,
-            function onToken(token, fullContent) {
-                if (!dom.messageInput) return;
-                dom.messageInput.value = fullContent || '';
-                dom.messageInput.style.height = 'auto';
-                dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
-            },
-            function onComplete(fullContent) {
-                state.isGenerating = false;
-                appStore.notify('isGenerating');
-                if (dom.messageInput) {
-                    var text = String(fullContent || '').trim();
-                    if (!text) text = hint;
-                    dom.messageInput.value = text;
-                    dom.messageInput.style.height = 'auto';
-                    dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
-                    try { dom.messageInput.focus(); } catch (_) {}
-                }
-                if (typeof emitTavernEvent === 'function') {
-                    emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: conv.id, type: 'impersonate' });
-                }
-                updateInputState();
-            },
-            function onError(err) {
-                state.isGenerating = false;
-                appStore.notify('isGenerating');
-                updateInputState();
-                alert('Error: ' + (err.message || err));
+            if (typeof emitTavernEvent === 'function') {
+                emitTavernEvent(frontendEventNames.GENERATION_STARTED, { chatId: conv.id, type: 'impersonate' });
             }
-        );
-        updateInputState();
-    };
 
-    if (isWebLLMBackend()) {
-        ensureWebLLMEngine(getWebLLMModelId()).then(start).catch(function(e) {
-            state.isGenerating = false;
-            appStore.notify('isGenerating');
-            updateInputState();
-            alert('Error: ' + (e.message || e));
+            function fail(error) {
+                try {
+                    state.isGenerating = false;
+                    appStore.notify('isGenerating');
+                    updateInputState();
+                    alert('Error: ' + (error.message || error));
+                } finally { resolve(); }
+            }
+            var start = function() {
+                var messages;
+                try {
+                    messages = preparePromptAssembly('impersonate', { hint: hint }).messages;
+                } catch (error) {
+                    fail(error);
+                    return;
+                }
+                streamChatWithMessages(
+                    messages,
+                    function onToken(token, fullContent) {
+                        if (!dom.messageInput) return;
+                        dom.messageInput.value = fullContent || '';
+                        dom.messageInput.style.height = 'auto';
+                        dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
+                    },
+                    function onComplete(fullContent) {
+                        try {
+                            state.isGenerating = false;
+                            appStore.notify('isGenerating');
+                            if (dom.messageInput) {
+                                var text = String(fullContent || '').trim();
+                                if (!text) text = hint;
+                                dom.messageInput.value = text;
+                                dom.messageInput.style.height = 'auto';
+                                dom.messageInput.style.height = Math.min(dom.messageInput.scrollHeight, 160) + 'px';
+                                try { dom.messageInput.focus(); } catch (_) {}
+                            }
+                            if (typeof emitTavernEvent === 'function') {
+                                emitTavernEvent(frontendEventNames.GENERATION_ENDED, { chatId: conv.id, type: 'impersonate' });
+                            }
+                            updateInputState();
+                        } finally { resolve(); }
+                    },
+                    fail
+                );
+                updateInputState();
+            };
+
+            if (isWebLLMBackend()) {
+                ensureWebLLMEngine(getWebLLMModelId()).then(start).catch(fail);
+            } else {
+                start();
+            }
         });
-    } else {
-        start();
-    }
+    });
 }
 
 // ==================== Send Message ====================
