@@ -257,3 +257,13 @@ Node v26.8.1 单次诊断：
 - 校验传输内容、偏移与总字节一致，默认密钥被过滤，显式确认后才导出密钥，拒绝确认不开始会话；读期间输入草稿保留且源不变，排队写在释放后应用，原生 finish 开始时读取保护已释放。
 - 覆盖能力查询挂起取消、等待已有写任务取消、首块传输取消、追加失败、保存期取消／最终成功、finish 丢失回复／pending 保留；只有确认的最终保存才更新备份时间。
 - 核心 79 项和 `backup-write-coordination-browser` 通过，build:check、CRLF 检查通过。原生桥接为模拟，本节不替代 APK 设备验收。
+
+## 29. 真实 APK 小样本完整往返（2026-10-23）
+
+- 源码批次：`6823be2`；APK：独立 `com.hajimides.opentavern.backuptest`，1.2.7 / 178，debug，未覆盖日常包。`Pixel_7_Android_15` 使用 `-read-only -no-snapshot` 启动，不保存 AVD 数据修改。
+- APK SHA-256：`0865aa1779320c8408fb0353e0dbf5f5368c04d2db7fd4d330aa9289bee25dd5`。Gradle assembleDebug 成功，testDebugUnitTest 52 项无失败。测试 APK 未发布。
+- 实际页面能力为 protocol 4 / stream 1 / 245760 字节块。原始完整备份按钮输出 106,424 字节，文件 SHA-256：`9bc76c6720cb4ccc13da3a19003ac46c56bb10532a31d6653d51ae94ba2ede22`。原生确认保存后页面记录 last-backup。
+- 独立包清空后从 Android 系统文件选择器选回同一文件，接受设置恢复和预设合并；页面报告 3 个对话、1 个角色、1 个世界书已保存。9 条正文及 4 个活动回复版本逐字段 SHA-256 与合成源一致；设置用户名、角色名、世界书正文一致。强制结束并重新启动，等待对话列表完成加载后再核对一致。
+- 驱动通过 IndexedDB 创建合成输入，其后使用未修改的 APK 页面和桥接。文件选择必须经系统 UI 取得 URI 授权；直接 CDP 路径出现 Permission/NotReadable 异常，未当作产品恢复缺陷。预设合并确认是中间步骤，最终摘要及落盘哈希才算完成。
+- 证据：`/tmp/ot-apk-small-{seed,export,restore,verify}.json`、`/tmp/ot-apk-small-verify-before-restart.json`、`/tmp/ot-apk-small-verify-restart.log`、`/tmp/ot-stream-apk-build.log`。这些为本机临时证据，仓库保留驱动与核对摘要。
+- 尚未完成本轮 >512 MiB 往返及物理设备验证，不能据此宣称超过旧上限已正式支持。
