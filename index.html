@@ -12196,6 +12196,7 @@ const IDBStorage = {
     _dbName: 'OpenTavernSnapshotDB',
     _storeName: 'snapshots',
     _key: 'main',
+    _metaIndex: 'storage-meta-v1',
     _dbPromise: null,
     _db: null,
     _lastStoredBytes: 0,
@@ -12214,29 +12215,41 @@ const IDBStorage = {
         if (this._dbPromise) return this._dbPromise;
 
         this._dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(this._dbName, 1);
+            let abandoned = false;
+            const fail = (error) => {
+                if (abandoned) return;
+                abandoned = true;
+                this._resetConnection();
+                reject(error);
+            };
+            const req = indexedDB.open(this._dbName, 2);
             req.onupgradeneeded = (ev) => {
+                // A blocked request cannot be cancelled by closing our connection.
+                // If its blocker closes later, do not perform an already-rejected upgrade.
+                if (abandoned) { ev.target.transaction.abort(); return; }
                 const db = ev.target.result;
-                if (!db.objectStoreNames.contains(this._storeName)) {
-                    db.createObjectStore(this._storeName);
+                const store = db.objectStoreNames.contains(this._storeName)
+                    ? ev.target.transaction.objectStore(this._storeName)
+                    : db.createObjectStore(this._storeName);
+                // Key cursors expose only the revision tuple, never the large data
+                // value. An index stays atomic with main, including external writes.
+                if (!store.indexNames.contains(this._metaIndex)) {
+                    store.createIndex(this._metaIndex, ['storageMeta.storageMetaVersion',
+                        'storageMeta.generationId', 'storageMeta.revision',
+                        'storageMeta.writerId', 'storageMeta.commitId']);
                 }
             };
             req.onsuccess = (ev) => {
                 const db = ev.target.result;
+                if (abandoned) { db.close(); return; }
                 this._db = db;
                 db.onversionchange = () => this._resetConnection();
                 db.onclose = () => this._resetConnection();
                 db.onerror = () => { /* transaction handlers report concrete errors */ };
                 resolve(db);
             };
-            req.onerror = () => {
-                this._resetConnection();
-                reject(req.error || new Error('IndexedDB open failed'));
-            };
-            req.onblocked = () => {
-                this._resetConnection();
-                reject(new Error('IndexedDB open blocked'));
-            };
+            req.onerror = () => fail(req.error || new Error('IndexedDB open failed'));
+            req.onblocked = () => fail(new Error('IndexedDB open blocked'));
         }).catch((err) => {
             this._resetConnection();
             throw err;
@@ -12295,13 +12308,33 @@ const IDBStorage = {
         }
     },
 
+    _readMetaFromStore(store, success, failure) {
+        // Legacy records without the complete tuple are not indexed. Read those
+        // once through the existing format until a successful save adds metadata.
+        const fallback = () => {
+            const req = store.get(this._key);
+            req.onsuccess = () => success(req.result && req.result.storageMeta || null);
+            req.onerror = () => failure(req.error || new Error('IndexedDB legacy metadata read failed'));
+        };
+        const req = store.index(this._metaIndex).openKeyCursor();
+        req.onerror = () => failure(req.error || new Error('IndexedDB metadata index read failed'));
+        req.onsuccess = () => {
+            try {
+                const cursor = req.result;
+                if (!cursor) { fallback(); return; }
+                if (cursor.primaryKey !== this._key) { cursor.continue(); return; }
+                const key = cursor.key;
+                success({ storageMetaVersion: key[0], generationId: key[1], revision: key[2],
+                    writerId: key[3], commitId: key[4] });
+            } catch (error) { failure(error); }
+        };
+    },
+
     async readMeta() {
         return this._withRetry((db) => new Promise((resolve, reject) => {
             try {
                 const tx = db.transaction(this._storeName, 'readonly');
-                const req = tx.objectStore(this._storeName).get(this._key);
-                req.onsuccess = () => resolve(req.result && req.result.storageMeta || null);
-                req.onerror = () => reject(req.error || tx.error || new Error('IndexedDB metadata read failed'));
+                this._readMetaFromStore(tx.objectStore(this._storeName), resolve, reject);
                 tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB metadata transaction failed'));
             } catch (e) { reject(e); }
         }), { fresh: true, retries: 1 });
@@ -12322,10 +12355,7 @@ const IDBStorage = {
                 };
                 tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
                 tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
-                const get = store.get(this._key);
-                get.onerror = () => reject(get.error || new Error('IndexedDB revision read failed'));
-                get.onsuccess = () => {
-                    const current = get.result && get.result.storageMeta || null;
+                this._readMetaFromStore(store, (current) => {
                     if (!storageMetaMatches(options.expectedMeta, current)) {
                         reject(storageConflictError());
                         try { tx.abort(); } catch (_) {}
@@ -12345,7 +12375,7 @@ const IDBStorage = {
                         lastSaved: data && data.lastSaved || Date.now(),
                         byteSize: Number(options.byteSize) || 0
                     }, this._key);
-                };
+                }, reject);
             } catch (e) { reject(e); }
         }), { fresh: !!options.fresh, retries: options.retries == null ? 1 : options.retries });
     },
@@ -12365,17 +12395,14 @@ const IDBStorage = {
                 const store = tx.objectStore(this._storeName);
                 tx.oncomplete = () => resolve();
                 tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB clear failed'));
-                const get = store.get(this._key);
-                get.onerror = () => reject(get.error || new Error('IndexedDB clear revision read failed'));
-                get.onsuccess = () => {
-                    const current = get.result && get.result.storageMeta || null;
+                this._readMetaFromStore(store, (current) => {
                     if (!storageMetaMatches(expectedMeta, current)) {
                         reject(storageConflictError());
                         try { tx.abort(); } catch (_) {}
                         return;
                     }
                     store.put({ data: emptyData, storageMeta: meta, lastSaved: emptyData.lastSaved, byteSize: 0 }, this._key);
-                };
+                }, reject);
             } catch (e) { reject(e); }
         }), { retries: 1 });
         this._lastReadMeta = meta;

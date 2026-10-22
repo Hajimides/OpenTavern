@@ -107,3 +107,20 @@ Node v26.8.1 单次诊断：
 结论：大文本样本表现好不能推导至对象密集样本。该结果不足以批准整库容器复制替代原定的一致性方案；仍需处理写入协调或版本化数据源。诊断仅针对普通 JSON 数据，不替代导出的循环、特殊对象及失败语义检查。
 
 另修正 `cloneJsonData()` 的字符串路径：字符串不可变，直接返回；其他值仍走原复制逻辑。回复版本的 content 不再经 structuredClone/JSON 往返制造完整文本副本。测试验证文本替换不会修改旧快照，而嵌套元数据仍双向隔离。核心测试 70 项通过，build:check、CRLF 差异检查通过。
+
+## 7. IndexedDB 元数据索引与升级边界（2026-10-23）
+
+`readMeta()`、saveAll 的提交前 revision 检查和 clear 的 revision 检查改用 `storage-meta-v1` 复合索引的 key cursor。正常记录只读取五项元数据，不再取回完整 main 值；索引随 main 的 put/delete 在同一事务内更新，不依赖容易失效的旁路缓存。
+
+数据库 `OpenTavernSnapshotDB` 从版本 1 升到 2，在 snapshots 上创建索引；main 数据格式及备份 JSON 格式不变。缺少完整索引字段的旧记录仍回退读取 main，以保留旧的 null／部分 metadata 语义；此兼容路径仍有整库读取开销。阻塞导致 open 已被拒绝时，后来的 upgrade 回调会中止事务，迟到成功连接会关闭，不能在报错后继续暗中升级。
+
+验证：
+
+- `node tests/storage-metadata-index-browser.test.mjs`：通过。真实 Chromium IndexedDB 从版本 1 升级并保留 64 MiB 数据；禁止 main.get 后验证正常 readMeta、并发 CAS、clear 均通过。验证外部直接 put 的索引更新、其他 primary key 不干扰 main、事务 abort 报错且不提交、旧／部分 metadata 回退、删除后 null，以及阻塞后重试。
+- `node tests/storage-concurrency-browser.test.mjs`：通过，真实页面跨标签保存、恢复、旧数据升级和清空的并发保护保持有效。
+- `node tests/full-backup-restore-browser.test.mjs`：通过，页面完整备份恢复的既有行为回归通过。
+- 核心测试 70 项通过；`build:check` 和差异检查通过；index.html 无裸 LF。
+
+兼容边界：版本 2 升级后，明确以版本 1 打开的旧页面／旧 APK 会收到 VersionError，不能继续写这个数据库。测试验证此行为，但没有验证旧 APK 覆盖安装及错误提示；上线前需做新 APK 升级保留数据验收，回退应采用支持版本 2 的修复版本。不得承诺直接降级 APK 能继续读取同一数据库。
+
+此改动只消除正常元数据校验的整库读取，不是记录化持久化、懒加载或导出一致性屏障的完成证明。尚未执行 Android WebView 或 Safari 对本次索引迁移的设备验收。
