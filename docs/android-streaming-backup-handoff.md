@@ -285,3 +285,11 @@ view.readRegexDepth(row,{maxScan,maxBytes,signal}) 从所属固定快照只读�
 15 场景 × 11 模板与旧函数一致，实际正则→宏／MVU 执行通过；大字段未请求读取 0，预算、扫描、entries 中途取消、租约保护、跨视图、旧新提交及源变量隔离通过。核心 90 项、显示读取专项、正式编辑及九种布局通过；构建与 CRLF 保持。
 
 下一步是 getwi 的记录世界书查询，须复现 collectMvuWorldBookEntries 的局部／全局顺序、角色过滤、内嵌／raw 卡片世界书、指纹去重和 lookupWorldInfoEntryContent 的最后 exact／首个 partial 规则。renderDeclarativeTemplateSubset 已接受显式 lookupWorldInfo，但现有测试使用可控查询函数，不能直接作为生产实现。之后继续公共资源／远程 HTML、组件 RPC、MVU 重建／效果、控制器格式化器以及其他业务迁移。正式启动和原 APK 大样本往返仍未完成；保持目标 active，逐批验证后本地提交。
+
+## getwi 记录世界书续作（2026-10-24，计划 76／验证 62）
+
+上一批 `e6fa861` 已提交。本批新增 view.prepareWorldInfoLookup(row,{names,...})，固定快照复现世界书来源、全局整体角色筛选、指纹去重与最后 exact／首个 partial 规则，返回可直接交给显式宏替换器的同步 lookup。准备完成后不依赖租约；未知未准备名字报错，真实不存在才返回空。worldInfo／内嵌／raw 来源、静音成员和 disable 原行为均保留。
+
+scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 有界处理数字键／重复键。15 场景 × 19 查询与旧函数一致，含实际哈希碰撞。实际正则／宏／getwi 执行通过；大世界书正文未整段解码，未请求消息／附件／描述大 payload 读取 0。预算、取消、租约、跨视图、旧新提交、核心 90 项、宏与快照回归通过。
+
+下一步自动准备模板里的 getwi 名字：必须先保留一次性的 ST 宏结果，再依据 MVU 条件查找需要的世界书，避免为准备数据重跑 random／pick 或悄悄漏查动态模板。可使用现有明确的 lookup 失败来暴露遗漏，不能用空查询替代正式依赖。之后继续公共资源／远程 HTML／组件 RPC、MVU 重建／事件、记录窗口启用及其余业务和 APK 全量往返。目标仍 active，按批本地提交，不推送／发布。

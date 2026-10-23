@@ -79,6 +79,17 @@ try {
             check(!await snapshot.textEquals(previews[index], value + 'z'), 'Prefix incorrectly compared equal');
         }
         const number = await snapshot.field(settings, 'number');
+        const hash = text => { let value = 2166136261; for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 16777619); return (value >>> 0).toString(16).padStart(8, '0'); };
+        const prefix = 'prefix😀\ud800\n';
+        for (const [index, value] of ['', 'ab', '😀x', '\ud800x', '\n"\\', '中文'].entries()) {
+            check((await snapshot.scalarTextFingerprint(previews[index], { prefix })).hash === hash(prefix + value), 'Fingerprint changed decoded UTF-16');
+        }
+        check((await snapshot.scalarTextFingerprint(number, { prefix })).hash === hash(prefix + '42'), 'Scalar coercion fingerprint changed');
+        await rejects(() => snapshot.scalarTextFingerprint(content, { maxBytes: 64 }), 'RECORD_READ_BUDGET');
+        check(largeReads === 0, 'Fingerprint budget read oversized payload');
+        await rejects(() => snapshot.scalarTextFingerprint(number, { signal: previewCancel.signal }), 'AbortError');
+        const pendingHash = snapshot.scalarTextFingerprint(previews[1]);
+        await rejects(() => snapshot.close(), 'RECORD_BUSY'); await pendingHash;
         check(!await snapshot.textEquals(number, '42'), 'Non-string compared as text');
         await rejects(() => snapshot.textEquals(number, '42', { signal: previewCancel.signal }), 'AbortError');
         await rejects(() => snapshot.textEquals(previews[1], {}, {}), 'RECORD_FOREIGN_HANDLE');
@@ -89,20 +100,27 @@ try {
         check(largeReads === 1, 'explicit body read accessed other bodies');
         check(await snapshot.textEquals(content, body + 'v4'), 'Multi-chunk text equality changed Unicode');
         check(!await snapshot.textEquals(content, body + 'v5'), 'Final-chunk mismatch ignored');
+        check((await snapshot.scalarTextFingerprint(content, { prefix })).hash === hash(prefix + body + 'v4'), 'Multi-chunk fingerprint changed');
         allowBody = false;
         await rejects(() => snapshot.readFields(msg, ['id', 'role'], { maxBytes: 10 }), 'RECORD_READ_BUDGET');
         await rejects(() => snapshot.arrayPage(messages, { limit: 201 }), 'RangeError');
         check((await snapshot.arrayPage(messages, { offset: 99 })).items.length === 0, 'out-of-range page is not empty');
         await rejects(() => snapshot.field({ kind: 'object' }, 'id'), 'RECORD_FOREIGN_HANDLE');
         const other = await openRecordSnapshot(store);
-        await rejects(() => other.read(conv), 'RECORD_FOREIGN_HANDLE'); await other.close();
+        await rejects(() => other.read(conv), 'RECORD_FOREIGN_HANDLE');
+        await rejects(() => other.scalarTextFingerprint(content), 'RECORD_FOREIGN_HANDLE');
+        await rejects(() => other.objectEntries(settings), 'RECORD_FOREIGN_HANDLE'); await other.close();
         const replacement = await store.createStaging({ expectedHead: oldHead }), replacementWriter = createJsonRecordTreeWriter(replacement);
         // Preserve an unread body by reference without decoding it. This is the
         // primitive the upcoming explicit dirty-field writer must use.
         const shared = await snapshot.project(replacementWriter, content);
         await replacementWriter.finish(await replacementWriter.object([
             { key: 'settings', child: await replacementWriter.value({ userName: 'after' }) },
-            { key: 'conversations', child: await replacementWriter.value({}) }, { key: 'shared', child: shared }
+            { key: 'conversations', child: await replacementWriter.value({}) }, { key: 'shared', child: shared },
+            { key: 'dictionary', child: await replacementWriter.object([
+                { key: '10', child: await replacementWriter.value('ten') }, { key: '2', child: await replacementWriter.value('old') },
+                { key: 'z', child: await replacementWriter.value('last') }, { key: '2', child: await replacementWriter.value('two') }
+            ]) }
         ]));
         await replacement.publish();
         const oldSettings = await snapshot.field(snapshot.root, 'settings');
@@ -115,6 +133,12 @@ try {
         await rejects(() => snapshot.field(conv, 'messages'), 'RECORD_CLOSED');
         await store.collectGeneration(oldHead.generationId);
         const current = await openRecordSnapshot(store);
+        const dictionary = await current.field(current.root, 'dictionary');
+        const entries = await current.objectEntries(dictionary);
+        check(entries.items.map(item => item.key).join() === '2,10,z' && await current.read(entries.items[0].handle) === 'two', 'Object keys lost numeric order or last duplicate value');
+        await rejects(() => current.objectEntries(dictionary, { maxEntries: 2 }), 'RECORD_READ_BUDGET');
+        await rejects(() => current.objectEntries(dictionary, { maxBytes: 1 }), 'RECORD_READ_BUDGET');
+        await rejects(() => current.objectEntries(dictionary, { signal: previewCancel.signal }), 'AbortError');
         check(await current.read(await current.field(current.root, 'shared')) === body + 'v4', 'shared unread body lost after retiring source');
         const cancel = new AbortController(), cancelled = await openRecordSnapshot(store, { signal: cancel.signal });
         cancel.abort(); await rejects(() => cancelled.collection('conversations'), 'AbortError'); await cancelled.close();

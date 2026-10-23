@@ -86,6 +86,31 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
             return { data, present: Object.freeze(present), bytesRead: maxBytes - remaining };
         });
     }
+    async function objectEntries(value, { maxEntries = 10000, maxBytes = 1024 * 1024, signal: requestedSignal = signal } = {}) {
+        byteBudget(maxBytes);
+        if (!Number.isSafeInteger(maxEntries) || maxEntries < 0 || maxEntries > 1000000) throw new RangeError('Invalid object entry limit');
+        return operation(async () => {
+            check(requestedSignal);
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            if ((await tree.metadata(ref)).count > maxEntries) throw fail('RECORD_READ_BUDGET', 'Object entry limit exceeded');
+            const values = new Map(), encoder = new TextEncoder(); let bytesRead = 0;
+            for await (const entry of tree.members(ref, { maxKeyBytes: maxBytes })) {
+                ensureOpen(); check(requestedSignal);
+                bytesRead += encoder.encode(JSON.stringify(entry)).byteLength;
+                if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Object key budget exceeded');
+                values.set(entry.key, entry.child);
+            }
+            const indexes = [], names = [];
+            for (const key of values.keys()) {
+                const n = Number(key);
+                (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key);
+            }
+            indexes.sort((a, b) => Number(a) - Number(b));
+            ensureOpen(); check(requestedSignal);
+            return Object.freeze({ bytesRead, items: Object.freeze(indexes.concat(names).map(key => Object.freeze({ key, handle: handle(values.get(key)) }))) });
+        });
+    }
     async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
         pageBounds(offset, limit);
         return operation(async () => {
@@ -106,6 +131,31 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
         return (await reader.recordInfo(ref.node)).bytes;
     });
+    // Legacy front-end fingerprints use UTF-16 FNV-1a over String(value || '').
+    // Strings are decoded in windows, never assembled into a whole body.
+    const scalarTextFingerprint = (value, { prefix = '', maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) => {
+        byteBudget(maxBytes);
+        if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
+        return operation(async () => {
+            check(requestedSignal);
+            const ref = reference(value);
+            if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+            const bytesRead = (await reader.recordInfo(ref.node)).bytes;
+            if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Fingerprint scan budget exceeded');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref); let hash = 2166136261, deadline = performance.now() + 8;
+            const add = text => { for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619); };
+            add(prefix);
+            if (await record.type() === 'string') {
+                for await (const part of recordStringWindows(record)) {
+                    ensureOpen(); check(requestedSignal); add(part);
+                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+                }
+            } else add(String(await record.native() || ''));
+            ensureOpen(); check(requestedSignal);
+            return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead });
+        });
+    };
     async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
         if (!Number.isInteger(maxCodeUnits) || maxCodeUnits < 0 || maxCodeUnits > 65536) throw new RangeError('Invalid text preview size');
         return operation(async () => {
@@ -201,6 +251,6 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         })();
         return closing;
     }
-    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
-        arrayPage, arrayLength, scalarBytes, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
+        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

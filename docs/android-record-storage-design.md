@@ -172,3 +172,11 @@ view.readMacroContext(row) 返回固定版本的原始显示宏资料，默认�
 createExplicitDisplayPlaceholderReplacer(sources,{lookupWorldInfo,promptSeed}) 返回可直接作为 regexEnvironment.replacePlaceholders 的函数。它保留旧显示宏的只读局部变量、空 history、角色名与用户名参数、每次独立 pick 计数；真实 MVU 模板通过同一个解释器执行。来源中的局部变量和 MVU 数据在创建环境时捕获，不依赖调用方以后修改投影。显式模式拒绝 allowStVarMutations:true。
 
 lookupWorldInfo 必须是已准备、同步的真实查询函数；声明式模板不再为此强制读取完整 conv，但世界书记录来源、全局角色筛选、重复条目和 exact／partial 选择尚待接入。当前接口也不负责 MVU 初始化／重建／事件或持久化。调用方不能用空查询或测试替身启用正式产品。
+
+## getwi 查询准备边界（计划 76）
+
+view.prepareWorldInfoLookup(row,{names,maxScan,maxMetadataBytes,maxFingerprintBytes,maxContentBytes,signal}) 为最多 200 个名字返回同步 lookup。只物化最终匹配正文，重复名字／同条多名共用结果；准备完成后 lookup 不再依赖活动租约。名字 trim 后匹配，空名字返回空文本，未准备的非空名字报错；已准备但不存在才返回空文本。
+
+不能仅扫描命中条目：旧 MVU 收集器按标签＋完整正文的 32 位指纹去重，碰撞也影响选择。字符串内容通过 scalarTextFingerprint 流式计算，扫描字节和最终正文预算独立，结果超限不降级成截断文本。非字符串内容受元数据预算约束后按旧 String 规则处理。字典 entries 通过有界 objectEntries 保持数字键与重复键语义。
+
+全局独有书按会话所有角色匹配 names／tags 后应用排除，静音角色不剔除；局部绑定绕过该筛选。其余来源顺序、rawCard.data 优先、重复指纹首条及最后 exact／首个 partial 保持旧规则。模板依赖名字的自动发现与一次性宏展开仍需接入，当前不能用未知名字返回空文本来掩盖未准备状态。

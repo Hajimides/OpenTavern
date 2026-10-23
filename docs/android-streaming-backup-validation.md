@@ -583,3 +583,13 @@ Node v26.8.1 单次诊断：
 大字段守卫涵盖消息正文、附件、角色描述／头像、被设置覆盖的角色提示词、MVU initial 与 checkpoints，未请求 payload 读取为 0。预算、群成员／历史扫描上限、调用前及 entries 读取中取消、busy release、跨视图与未准备 MVU 拒绝通过。新提交改变提示词、局部变量及 MVU current 后，旧 view 保持原值，新 view 读取新值；全部读者释放后 activeLeases 为 0。初次中途取消钩子误用不存在的 nodes 表，修正为实际 entries 表后验证通过。
 
 核心 90 项、现有显示读取 21 组差分、正式消息编辑及九种语言／视口布局通过；最后的替换器封装另复核 st-local-macros、phase4-mvu-adapter、record-regex-formatting 和宏浏览器专项。build:check、CRLF 感知 diff 检查通过。尚未验证正式记录窗口启用、MVU 生命周期、世界书记录查询或 Android 大样本，不能据此声称 P5 或原 OOM 已解决。
+
+## 62. 世界书记录查询与流式指纹（2026-10-24，计划 76）
+
+`record-world-info-lookup-browser.test.mjs` 对实际旧 collectMvuWorldBookEntries／lookupWorldInfoEntryContent 做 15 组 × 19 查询差分。覆盖局部／全局／会话／内嵌／raw 来源、muted 群成员、全体 exclusion、局部绕过筛选、键别名、Object.keys 顺序、非字符串内容、disable 原行为和精确／部分匹配。固定碰撞对 `entry-64735\nbody-ujwenj` 与 `entry-135926\nbody--7z76y2` 验证不能跳过非命中条目的去重指纹。实际 formatMessage→replacePlaceholders→getwi 已使用准备好的记录 lookup，通过与旧输出比较。
+
+大正文含 emoji、孤立代理项和换行。将超过 64 Ki 字符的 JSON.parse 设为报错，仍可完成世界书指纹与小结果查询，证明没有整段解码该大正文；世界书 payload 在专项多次查询中累计读取 17 块，消息／附件／卡片描述大 payload 读取为 0。指纹预算不足在读取大 payload 前拒绝，命中大正文时结果预算拒绝；多个查询命中同一条只读取／计费一次正文。元数据／扫描预算、调用前及 payload 读取中取消、busy release、跨视图、空名字跳过扫描、未准备名字拒绝、旧新 head 固定值及所有租约释放通过。
+
+快照专项补充流式 UTF-16 指纹对空串、转义、emoji、孤立代理项、数字及多块正文的验证；覆盖指纹预算与关闭保护。通过 writer.object 构造非排序数字键与重复键，确认 objectEntries 返回数字键排序和最后重复值，并验证数量／元数据预算、取消和跨快照拒绝。
+
+核心 90 项、ST／MVU 宏专项、快照读者专项、build:check、CRLF 感知 diff 检查通过。首次快照回归命令误写不存在的测试文件名，改用实际 record-snapshot-reader-browser.test.mjs 后通过。本批验证了固定名字集合的准备和实际宏执行，尚未完成任意替换模板的自动依赖准备、正式 UI 接线或 Android 大样本。
