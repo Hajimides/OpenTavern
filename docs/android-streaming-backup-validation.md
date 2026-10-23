@@ -319,3 +319,11 @@ Node v26.8.1 单次诊断：
 - `.backuptest` 空库恢复，4 GiB Android 15 / WebView 124，原 APK SHA-256 `0865aa1779320c8408fb0353e0dbf5f5368c04d2db7fd4d330aa9289bee25dd5`。采样 12.041 秒出现设置覆盖确认，接受后崩溃。03:26:15.908 PID 17227 的 V8 OOM，最后 GC 979.8 MiB，03:26:17.282 renderer crash code 5。不能报告恢复、保存或重启成功。
 - `/tmp/ot-apk-huge-restore.{json,log}`、`/tmp/ot-apk-huge-restore-native.log` 保留原始报告。之前直接整库 seed 的失败记录为 `/tmp/ot-apk-huge-seed*`，两次失败不可混为一次。
 - P5 已触发；下一批实现须保留该失败样本并用同样正式入口重新验收。
+
+## 34. P5-A 事务基础专项（2026-10-23）
+
+`node tests/record-generation-store-browser.test.mjs` 在本机 Chromium 真实 IndexedDB 通过。使用两个独立数据库连接验证同 revision 发布只允许一个成功；模拟 quota、提交事务 abort 和源生成器异常均保留旧 head，重试原子发布不重复提交。连续 410 个 240 KiB 块（100,761,600 字节）逐块生成、保存、读回，并重建页面后再次校验块内容。
+
+额外检查：未封存及失败 generation 不能发布；封存后不能修改；重复 key 不泄漏引用；共享 payload 不读取正文且回收旧 generation 后继续有效；活动／有读租约 generation 不可回收；renderer 退出模拟（关闭页面）后持久租约仍阻止删除；回收第 70 块时注入异常，重连后按 7 个键一批继续删除；损坏文件的缺失块明确拒绝。这里的 quota 是事务故障注入，并非真实磁盘耗尽设备验收。
+
+`npm run build:check` 与 CRLF 差异检查通过。基础模块未打包入页面，无产品入口切换；本批不重复声称已跑 APK、新版迁移或全部核心测试。

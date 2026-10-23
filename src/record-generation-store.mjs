@@ -1,0 +1,350 @@
+// P5 storage primitive. Explicit database name: importing this module never
+// upgrades the application's legacy database. No whole-record read API exists.
+export const RECORD_CHUNK_BYTES = 240 * 1024;
+const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
+const ACTIVE = 'active';
+const FORMAT = 1;
+const id = () => crypto.randomUUID();
+const failure = (code, message) => Object.assign(new Error(message), { code });
+const sameHead = (a, b) => a === null && b === null || !!(a && b &&
+    a.generationId === b.generationId && a.revision === b.revision && a.commitId === b.commitId);
+const safeAdd = (a, b) => {
+    const sum = a + b;
+    if (!Number.isSafeInteger(sum) || sum < 0) throw failure('RECORD_SIZE', 'Record size exceeds safe integer range');
+    return sum;
+};
+function keyCheck(key) {
+    if (typeof key !== 'string' || !key.length || key.length > 4096) {
+        throw failure('RECORD_KEY', 'Record keys must be nonempty strings of at most 4096 code units');
+    }
+}
+function abortCheck(signal) {
+    if (signal?.aborted) throw new DOMException('Record operation cancelled', 'AbortError');
+}
+function request(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+// Only IDB requests are awaited inside work. All file IO, generators and user
+// decisions run outside this short transaction; success waits for oncomplete.
+function transaction(db, tables, mode, work) {
+    return new Promise((resolve, reject) => {
+        let tx, result, cause;
+        try {
+            tx = db.transaction(tables, mode);
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = tx.onerror = () => reject(cause || tx.error || failure('RECORD_TX', 'Record transaction aborted'));
+            const stores = Object.fromEntries(tables.map(name => [name, tx.objectStore(name)]));
+            Promise.resolve(work(stores)).then(value => { result = value; }, error => {
+                cause = error;
+                try { tx.abort(); } catch (_) { reject(error); }
+            });
+        } catch (error) {
+            if (tx) { try { tx.abort(); } catch (_) {} }
+            reject(error);
+        }
+    });
+}
+const range = prefix => IDBKeyRange.bound([prefix], [prefix, []]);
+async function getGeneration(stores, generationId, token, status) {
+    const generation = await request(stores.generations.get(generationId));
+    if (!generation || generation.format !== FORMAT || generation.token !== token || generation.status !== status) {
+        throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+    }
+    return generation;
+}
+
+export async function openRecordGenerationStore({ databaseName, version = 1 } = {}) {
+    if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
+    // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
+    if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
+    const db = await new Promise((resolve, reject) => {
+        let abandoned = false;
+        const req = indexedDB.open(databaseName, version);
+        req.onupgradeneeded = () => {
+            if (abandoned) { req.transaction.abort(); return; }
+            for (const table of TABLES) if (!req.result.objectStoreNames.contains(table)) req.result.createObjectStore(table);
+        };
+        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
+    });
+    db.onversionchange = () => db.close();
+    const tx = (tables, mode, work) => transaction(db, tables, mode, work);
+    const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
+
+    async function createStaging({ expectedHead, writerId = '' } = {}) {
+        if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
+        const generationId = id(), token = id();
+        const expected = expectedHead === null ? null : structuredClone(expectedHead);
+        await tx(['control', 'generations'], 'readwrite', async s => {
+            if (!sameHead(expected, (await request(s.control.get(ACTIVE))) || null)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+            await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
+                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now() }, generationId));
+        });
+        async function failStage() {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (gen?.token === token && gen.status === 'staging') {
+                    gen.status = 'failed'; await request(s.generations.put(gen, generationId));
+                }
+            });
+        }
+        async function putRecord(key, source, { signal } = {}) {
+            let payloadId;
+            try {
+                keyCheck(key); abortCheck(signal);
+                payloadId = id();
+                await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    // add, not put: duplicate keys must never leak payload references.
+                    await request(s.entries.add({ payloadId }, [generationId, key]));
+                    await request(s.payloads.add({ sealed: false, refs: 1, chunks: 0, bytes: 0 }, payloadId));
+                    gen.records = safeAdd(gen.records, 1); gen.incomplete = safeAdd(gen.incomplete, 1);
+                    await request(s.generations.put(gen, generationId));
+                });
+                let sequence = 0, bytes = 0;
+                for await (const chunk of source) {
+                    abortCheck(signal);
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CHUNK', 'Expected a nonempty bounded Uint8Array chunk');
+                    }
+                    // Own the buffer before an awaited transaction lets the producer mutate it.
+                    const owned = chunk.slice();
+                    const nextBytes = safeAdd(bytes, owned.byteLength);
+                    await tx(['generations', 'payloads', 'chunks'], 'readwrite', async s => {
+                        const gen = await getGeneration(s, generationId, token, 'staging');
+                        const payload = await request(s.payloads.get(payloadId));
+                        if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                            throw failure('RECORD_STATE', 'Record append sequence mismatch');
+                        }
+                        await request(s.chunks.add(owned, [payloadId, sequence]));
+                        payload.chunks = safeAdd(sequence, 1); payload.bytes = nextBytes;
+                        gen.bytes = safeAdd(gen.bytes, owned.byteLength);
+                        await request(s.payloads.put(payload, payloadId));
+                        await request(s.generations.put(gen, generationId));
+                    });
+                    bytes = nextBytes; sequence++;
+                }
+                abortCheck(signal);
+                await tx(['generations', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                        throw failure('RECORD_STATE', 'Record completion mismatch');
+                    }
+                    payload.sealed = true; gen.incomplete--;
+                    await request(s.payloads.put(payload, payloadId));
+                    await request(s.generations.put(gen, generationId));
+                });
+                return { chunks: sequence, bytes };
+            } catch (error) {
+                // Preserve the original IO/abort error if marking fails (e.g. quota).
+                try { await failStage(); } catch (_) {}
+                throw error;
+            }
+        }
+        async function copyRecord(reader, sourceKey, destinationKey = sourceKey) {
+            keyCheck(sourceKey); keyCheck(destinationKey);
+            // Verify a durable pin in this database, rather than trusting an object
+            // claiming that a generation is still alive.
+            try {
+                await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const pin = await request(s.readers.get(reader.readerId));
+                    if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
+                    const entry = await request(s.entries.get([reader.generationId, sourceKey]));
+                    const payload = entry && await request(s.payloads.get(entry.payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
+                    await request(s.entries.add(entry, [generationId, destinationKey]));
+                    payload.refs = safeAdd(payload.refs, 1);
+                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    await request(s.payloads.put(payload, entry.payloadId));
+                    await request(s.generations.put(gen, generationId));
+                });
+            } catch (error) { try { await failStage(); } catch (_) {} throw error; }
+        }
+        async function seal({ records, bytes } = {}) {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await getGeneration(s, generationId, token, 'staging');
+                if (gen.incomplete || gen.records !== records || gen.bytes !== bytes) {
+                    throw failure('RECORD_INCOMPLETE', 'Record count or size does not match completed input');
+                }
+                gen.status = 'ready'; await request(s.generations.put(gen, generationId));
+            });
+        }
+        async function publish() {
+            return tx(['control', 'generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                const current = (await request(s.control.get(ACTIVE))) || null;
+                // Idempotent retry only while this exact commit remains current.
+                if (gen?.token === token && gen.status === 'published' && sameHead(gen.head, current)) return gen.head;
+                if (gen?.token !== token || gen.status !== 'ready') throw failure('RECORD_STATE', 'Generation is not ready');
+                if (!sameHead(gen.expectedHead, current)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+                const head = { format: FORMAT, generationId, revision: safeAdd(current?.revision || 0, 1),
+                    commitId: id(), writerId: gen.writerId };
+                gen.status = 'published'; gen.head = head;
+                await request(s.generations.put(gen, generationId));
+                await request(s.control.put(head, ACTIVE));
+                return head;
+            });
+        }
+        async function discard() {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (!gen) return;
+                if (gen.token !== token || gen.status === 'published') throw failure('RECORD_STATE', 'Cannot discard published generation');
+                gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+            });
+            await sweepDeleting();
+        }
+        return Object.freeze({ generationId, putRecord, copyRecord, seal, publish, discard });
+    }
+
+    async function openReader(expectedHead) {
+        const readerId = id();
+        const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            const chosen = expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead;
+            if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
+            const gen = await request(s.generations.get(chosen.generationId));
+            if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
+            await request(s.readers.add({ generationId: chosen.generationId }, readerId));
+            return gen.head;
+        });
+        let closed = false, operations = 0;
+        const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
+        async function lookup(key) {
+            keyCheck(key);
+            return tx(['entries', 'payloads'], 'readonly', async s => {
+                const entry = await request(s.entries.get([head.generationId, key]));
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+                return { payloadId: entry.payloadId, ...payload };
+            });
+        }
+        async function* keys() {
+            begin();
+            try {
+                let previous;
+                for (;;) {
+                    const key = await tx(['entries'], 'readonly', async s => {
+                        const bounds = previous === undefined ? range(head.generationId)
+                            : IDBKeyRange.bound([head.generationId, previous], [head.generationId, []], true);
+                        const cursor = await request(s.entries.openKeyCursor(bounds));
+                        return cursor ? cursor.key[1] : null;
+                    });
+                    if (key === null) return;
+                    previous = key; yield key;
+                }
+            } finally { operations--; }
+        }
+        async function* readRecord(key, { signal } = {}) {
+            begin();
+            try {
+                const payload = await lookup(key); let bytes = 0;
+                for (let sequence = 0; sequence < payload.chunks; sequence++) {
+                    abortCheck(signal);
+                    const chunk = await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
+                    }
+                    bytes = safeAdd(bytes, chunk.byteLength);
+                    yield chunk;
+                }
+                abortCheck(signal);
+                if (bytes !== payload.bytes) throw failure('RECORD_CORRUPT', 'Record byte count mismatch');
+            } finally { operations--; }
+        }
+        async function recordInfo(key) {
+            begin();
+            try { const p = await lookup(key); return { bytes: p.bytes, chunks: p.chunks }; }
+            finally { operations--; }
+        }
+        async function close() {
+            if (closed) return;
+            if (operations) throw failure('RECORD_BUSY', 'Close or return all record iterators before releasing reader');
+            closed = true;
+            try { await tx(['readers'], 'readwrite', s => request(s.readers.delete(readerId))); }
+            catch (error) { closed = false; throw error; }
+        }
+        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), keys, readRecord, recordInfo, close });
+    }
+
+    // Durable pins are conservative: a crashed page leaks a pin, never data.
+    // A later Web Locks recovery adapter must prove owner death before removing it.
+    async function collectGeneration(generationId) {
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            if ((await request(s.control.get(ACTIVE)))?.generationId === generationId) throw failure('RECORD_BUSY', 'Cannot collect active generation');
+            const gen = await request(s.generations.get(generationId));
+            if (!gen) return;
+            if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
+            // Keys alone would omit the generation pointer, so walk small pin records.
+            await new Promise((resolve, reject) => {
+                const req = s.readers.openCursor();
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    const cursor = req.result;
+                    if (!cursor) { resolve(); return; }
+                    if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
+                    cursor.continue();
+                };
+            });
+            gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+        });
+        await sweepDeleting();
+    }
+    async function sweepDeleting({ batchSize = 64, signal } = {}) {
+        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
+        // Only a bounded metadata page is held at once, including orphan payloads.
+        async function* metadataKeys(table) {
+            let after;
+            for (;;) {
+                abortCheck(signal);
+                const key = await tx([table], 'readonly', async s => {
+                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                    return cursor?.key ?? null;
+                });
+                if (key === null) return;
+                after = key; yield key;
+            }
+        }
+        for await (const generationId of metadataKeys('generations')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await request(s.generations.get(generationId));
+                    if (gen?.status !== 'deleting') return false;
+                    const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
+                    for (const key of keys) {
+                        const entry = await request(s.entries.get(key));
+                        const payload = await request(s.payloads.get(entry.payloadId));
+                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
+                        payload.refs--;
+                        await request(s.payloads.put(payload, entry.payloadId));
+                        await request(s.entries.delete(key));
+                    }
+                    if (keys.length < batchSize) await request(s.generations.delete(generationId));
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+        for await (const payloadId of metadataKeys('payloads')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.refs !== 0) return false;
+                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
+                    for (const key of keys) await request(s.chunks.delete(key));
+                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+    }
+    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, sweepDeleting, close: () => db.close() });
+}

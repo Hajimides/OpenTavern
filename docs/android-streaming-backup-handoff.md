@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 47 节）、[验证记录](android-streaming-backup-validation.md)（最新第 33 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 48 节）、[验证记录](android-streaming-backup-validation.md)（最新第 34 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -83,3 +83,9 @@ Android 构建／单元：`npm run cap:sync` 已实际执行；JDK 21，`-Pbacku
 4. 当前储存仍全库常驻，已必须实施 P5 记录化＋稳定 generation＋合并 staging，再回到 P4。不能用更小样本替换失败样本后宣称完成。
 5. P6 按实际瓶颈决定，目标直写／压缩需要单独故障与收益验证。当前不启用没有充分依据的新格式或写盘机制。
 6. 每个可验证批次本地提交；完成必要实现和验收后再更新交接／支持范围。无推送、PR、正式发布或改版本授权。未完成项必须保留在 active goal，不能因本轮取得大文件成功而 complete。
+
+## 7. P5 续作位置（2026-10-23）
+
+`bcb3e7e` 已提交 1.125 GiB 正式恢复 OOM 的复现脚本与证据。新增 P5 设计 `docs/android-record-storage-design.md`；P5-A 的独立事务模块为 `src/record-generation-store.mjs`，专项 `tests/record-generation-store-browser.test.mjs` 通过（见计划 48／验证 34）。基础支持不可变分块 payload、共享引用、CAS 发布、稳定读租约与可恢复回收；尚未接入页面，不能宣称 OOM 已修复。
+
+下一步按设计 B 实现增量解析与记录格式，然后 C／D 迁移、保存与按需加载，最后 E 回到原失败 APK 文件往返。持久读租约异常退出后的回收需要拥有者存活证明，当前采取保留而非按时间误删。不得直接把用户库传给独立模块：它暂时显式拒绝 `OpenTavernSnapshotDB`，正式接入必须先实现迁移适配层。
