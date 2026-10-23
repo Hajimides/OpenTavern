@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
+import { displayMacroFunctions } from './helpers/display-macro-functions.mjs';
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const bundle = html.match(/<script id="ot-record-application">([\s\S]*?)<\/script>/)[1];
 function extract(name) { const start = html.indexOf('function ' + name + '('); assert.ok(start >= 0, name); return html.slice(start, html.indexOf('\nfunction ', start + 1)); }
 const functions = ['tavernHelperScriptDedupeKey', 'getCharacterTavernHelperScriptRecords', 'collectCharacterMessageTagWidgets',
-    'collectMessageTagWidgetsFromScripts', 'decodeBase64Utf8'].map(extract).join('\n');
+    'collectMessageTagWidgetsFromScripts', 'decodeBase64Utf8', 'displayResourceLimit', 'createExplicitRegexRemoteHtmlRewriter',
+    'extractRegexRemoteHtmlLoadUrl', 'applyMessageTagWidgetHtmlWithBudget', 'createExplicitMessageTagWidgetRenderer'].map(extract).join('\n');
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<!doctype html><script>' + bundle + '\nfunction isPlainObject(v) { return !!v && typeof v === "object" && !Array.isArray(v); }\n' + functions + '</script>'); });
+    res.end('<!doctype html><script>' + bundle + '\n' + displayMacroFunctions({ regex: true }) + '\n' + functions + '</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
 try {
@@ -55,6 +57,30 @@ try {
             check(JSON.stringify(collectMessageTagWidgetsFromScripts(read.scripts)) === JSON.stringify(collectCharacterMessageTagWidgets(item.value)), item.name + ': actual widget parser differed');
             await view.release();
         }
+        // Real adapters, record scripts, macro preparation and the actual formatter.
+        const widgetCard = card(), widgetHtml = '<script>var PLAYER_NAMES = null;</script>';
+        widgetCard.extensions.tavern_helper.scripts = [script('names', { content: 'const HTML_B64 = "' + btoa(widgetHtml) + '"; /<tile>(.*?)<\\/tile>/' })];
+        delete widgetCard.rawCard;
+        const resourceInput = input(widgetCard), remoteUrl = 'https://example.invalid/widget.html';
+        resourceInput.settings = { regexScriptsEnabled: true, regexScripts: [
+            { findRegex: '<tile>.*?</tile>', replaceString: '', placement: [2] },
+            { findRegex: 'REMOTE', replaceString: "$('body').load('" + remoteUrl + "')", placement: [2] }
+        ] };
+        await install(resourceInput);
+        const resources = await open(), resourceRow = (await resources.view.messagePage({ conversationKey: 'chat' })).items[0];
+        const loadedWidgets = collectMessageTagWidgetsFromScripts((await resources.view.readMessageTagScripts(resources.context)).scripts);
+        const remoteCache = { [remoteUrl]: '<div>{{char}}</div>' };
+        const renderEmptyMatch = createExplicitMessageTagWidgetRenderer(loadedWidgets), rewriteReplacement = createExplicitRegexRemoteHtmlRewriter(remoteCache);
+        window.frontendRegexRemoteHtmlCache = new Proxy({}, { get() { throw Error('Implicit remote cache access'); } });
+        for (const name of ['state', 'getMessageTagWidgetHtml', 'rewriteRegexRemoteHtmlReplacement']) {
+            Object.defineProperty(window, name, { configurable: true, get() { throw Error('Implicit resource access: ' + name); } });
+        }
+        const prepared = await prepareRecordMessageRegexContext(resources.view, resourceRow, { renderEmptyMatch, rewriteReplacement });
+        remoteCache[remoteUrl] = 'changed'; loadedWidgets[0].html = 'changed';
+        const text = '<tile>A，B</tile> REMOTE', expectedText = '```html\n<script>var PLAYER_NAMES = ["A","B"];</script>\n``` ```html\n<div>Card</div>\n```';
+        check(formatMessage(text, prepared) === expectedText, 'Actual resource/regex/macro chain changed output');
+        await resources.view.release();
+        check(formatMessage(text, prepared) === expectedText, 'Prepared resources depended on released view');
         // The display context chooses the message speaker, not the current card.
         const group = input(card()), chosen = card(); chosen.extensions.tavern_helper.scripts = [script('speaker')]; delete chosen.rawCard; chosen.name = 'Other';
         group.conversations.chat.group = { members: [{ order: 0, character: group.conversations.chat.character }, { order: 1, character: chosen }] };

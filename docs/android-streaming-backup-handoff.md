@@ -315,3 +315,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 正则预算提交 `dc86805`。新增 view.readMessageTagScripts(context)，只读取消息角色的必要 TavernHelper 脚本字段，精确保留来源与禁用先去重规则；缺 ID 的正文以流式长度＋首尾 80 UTF-16 单位签名去重。scalarTextFingerprint 新增可选 edgeCodeUnits，不改变默认返回和旧世界书哈希。记录脚本数组可直接交给共用 collectMessageTagWidgetsFromScripts，旧页面也委托这个实际解析器。
 
 14 组差分、群聊消息角色、大正文流式签名（6 块）、未请求大字段零读取、取消／预算／跨 view／固定版本通过。核心 90 项、快照／世界书及 30 张社区卡片兼容通过。下一步补真实有界 PLAYER_NAMES 注入与远程 HTML 缓存快照适配，再与正则自动准备器衔接。最终 HTML／iframe、MVU effects、正式入口和 APK 往返仍未完成，保持逐批本地提交。
+
+## 真实资源回调续作（2026-10-24，计划 80／验证 66）
+
+脚本来源提交 `c9f794e`。createExplicitRegexRemoteHtmlRewriter 捕获明确传入的宿主缓存，createExplicitMessageTagWidgetRenderer 捕获实际组件解析结果；二者可直接作为自动正则准备器的 rewriteReplacement／renderEmptyMatch。组件名字按分段和分块 JSON 转义计量，保持旧美元替换语义；缓存与组件都检查准备／输出预算，准备后不随源对象修改或 view 释放改变。
+
+52 组组件差分、缓存对照及边界测试、真实记录脚本→解析→资源→宏准备→formatMessage 链路通过；禁止旧隐式资源访问后仍成功。核心现为 91 项全部通过，构建同步且 CRLF 保持。不存在网络下载或 iframe 交互验收，不能扩大这些证据的范围。
+
+接下来将真实格式化文本接入最终 HTML／iframe 消费者，继续公共头像／附件、TavernHelper 授权与 RPC、MVU 重建和事件／生成等业务 effects；随后才能完成正式记录启动、记录化导入导出入口及原 1.125 GiB APK 保存／重启／合并／编辑／再导出哈希往返。全目标仍 active，本地逐批提交，不推送、不发布、不升版。

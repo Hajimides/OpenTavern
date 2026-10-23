@@ -983,3 +983,13 @@ replacePlaceholders 的显式环境不读取全局 state、当前会话、旧提
 scalarTextFingerprint 可选 edgeCodeUnits，同时流式取得不含 prefix 的正文长度和首尾，保持 JS slice 的代理项边界。禁用但无 ID 的脚本仍须扫描签名；禁用有 ID 或重复 ID 的正文不读。仅选中且启用的唯一脚本完整读取正文。扫描数默认 10000，字段总读取默认 8 MiB，签名扫描默认 256 MiB；任何一项不足拒绝整个结果，不返回部分组件。
 
 实际 collectCharacterMessageTagWidgets 委托共用 collectMessageTagWidgetsFromScripts，记录读取结果直接进入同一解析器。14 组新旧脚本／组件差分、消息署名选择、流式大签名、未请求字段零读取、预算／取消／固定视图通过；核心 90 项、快照、世界书及 30 张社区卡片回归通过，见验证 65。尚未提供有界 PLAYER_NAMES 替换、远程缓存快照适配或 iframe RPC；正式记录窗口仍未启用。
+
+## 80. 真实远程缓存与消息标签组件适配器（2026-10-24）
+
+脚本来源批次已提交 `c9f794e`。新增 createExplicitRegexRemoteHtmlRewriter(cache,options)，捕获宿主明确传入的缓存文本，按实际 extractRegexRemoteHtmlLoadUrl 规则替换已缓存的 body.load；不存在／空缓存保留原替换内容。准备总字符、条目数和输出含 Markdown 围栏均有上限，拒绝 accessor／非文本缓存，不读全局缓存、不触发网络获取。默认准备和输出各 8 Mi UTF-16 单位、最多 10000 条，均可配置在验证范围内。
+
+新增 createExplicitMessageTagWidgetRenderer(widgets,options)，捕获共用解析器的结果，保持首个同标签组件和原外层标签匹配。实际 PLAYER_NAMES 注入按中英文逗号／分号扫描，含空段也计入默认 10000 段上限；名字 JSON 以 4096 单位窗口转义，避免先构造无限制的整组 JSON。窗口不拆有效代理对，仍保留孤立代理项与原 String.replace 的美元语义。输入、准备资料和输出分别检查，默认准备／输出 8 Mi UTF-16 单位；无占位符组件不进行无用名字拆分。
+
+52 组组件新旧输出对照、缓存命中／未命中与隔离、JSON／美元膨胀和名字段数边界通过。真实 IDB 脚本→实际组件解析器→两个资源适配器→prepareRecordMessageRegexContext→formatMessage 链路输出通过；禁止隐式全局缓存／旧资源函数访问后仍成功，修改原资料、释放 view 后结果保持。核心 91 项和构建检查通过，见验证 66。
+
+这两个函数可作为正则准备器必需的真实回调；宿主应把已有授权缓存传入，不能为凑齐接口而伪造缓存或组件结果。缓存下载授权／更新、公共头像解析、完整 HTML／iframe／RPC 和业务 effects 还需接入；本批不启用正式记录页面，也未证明 Android 大样本 OOM 已消除。

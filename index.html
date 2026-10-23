@@ -24528,6 +24528,91 @@ function rewriteRegexRemoteHtmlReplacement(replaceString) {
     return '```html\n' + String(html) + '\n```';
 }
 
+function displayResourceLimit(value, fallback, maximum) {
+    value = value == null ? fallback : value;
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid display resource budget');
+    return value;
+}
+
+function createExplicitRegexRemoteHtmlRewriter(cache, options) {
+    options = options || {};
+    if (!cache || typeof cache !== 'object' || Array.isArray(cache)) throw new TypeError('Explicit remote HTML cache required');
+    var limit = displayResourceLimit(options.maxOutputCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var preparedLimit = displayResourceLimit(options.maxPreparedCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var entryLimit = displayResourceLimit(options.maxEntries, 10000, 100000);
+    var captured = Object.create(null), total = 0, count = 0;
+    for (var key in cache) {
+        if (!Object.prototype.hasOwnProperty.call(cache, key)) continue;
+        if (++count > entryLimit) throw Object.assign(new Error('Remote HTML cache entry budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+        var descriptor = Object.getOwnPropertyDescriptor(cache, key);
+        if (!descriptor || !Object.prototype.hasOwnProperty.call(descriptor, 'value')) throw new TypeError('Remote HTML cache must contain plain values');
+        var html = descriptor.value;
+        if (html != null && typeof html !== 'string') throw new TypeError('Remote HTML cache must contain text');
+        total += key.length + (html == null ? 0 : html.length);
+        if (total > preparedLimit) throw Object.assign(new Error('Remote HTML cache preparation budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+        captured[key] = html;
+    }
+    return function(source) {
+        if (typeof source !== 'string') throw new TypeError('Regex replacement must be text');
+        if (source.length > limit) throw Object.assign(new Error('Remote HTML replacement exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        var url = extractRegexRemoteHtmlLoadUrl(source), html = url && captured[url];
+        if (html == null || html === '') return source;
+        if (html.length + 12 > limit) throw Object.assign(new Error('Remote HTML replacement exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        return '```html\n' + html + '\n```';
+    };
+}
+
+function applyMessageTagWidgetHtmlWithBudget(html, inner, maximum, maxSegments) {
+    var marker = /var\s+PLAYER_NAMES\s*=\s*null\s*;/;
+    if (!marker.test(html)) return html;
+    var parts = [], length = 0, count = 0, names = 0, cursor = 0, separator = /[,，;；]/g, match;
+    function append(text) {
+        if (text.length > maximum - length) throw Object.assign(new Error('Message tag HTML exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        length += text.length; if (text) parts.push(text);
+    }
+    function name(text) {
+        if (++count > maxSegments) throw Object.assign(new Error('Message tag name count exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        text = text.trim(); if (!text) return;
+        append(names++ ? ',"' : '"');
+        for (var start = 0; start < text.length;) {
+            var end = Math.min(start + 4096, text.length);
+            if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+            append(JSON.stringify(text.slice(start, end)).slice(1, -1)); start = end;
+        }
+        append('"');
+    }
+    append('var PLAYER_NAMES = [');
+    while ((match = separator.exec(inner))) { name(inner.slice(cursor, match.index)); cursor = match.index + match[0].length; }
+    name(inner.slice(cursor)); append('];');
+    // Preserve legacy String.replace dollar substitutions even inside JSON names.
+    return replaceTextWithDisplayBudget(html, marker, parts.join(''), maximum);
+}
+
+function createExplicitMessageTagWidgetRenderer(widgets, options) {
+    options = options || {};
+    var limit = displayResourceLimit(options.maxOutputCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var preparedLimit = displayResourceLimit(options.maxPreparedCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var maxSegments = displayResourceLimit(options.maxNameSegments, 10000, 100000);
+    if (!Array.isArray(widgets) || widgets.length > 10000) throw new TypeError('Explicit bounded message tag widgets required');
+    var captured = new Map(), total = 0;
+    widgets.forEach(function(widget) {
+        if (!widget || typeof widget.tag !== 'string' || typeof widget.html !== 'string') throw new TypeError('Message tag widget must contain text');
+        total += widget.tag.length + widget.html.length;
+        if (total > preparedLimit) throw Object.assign(new Error('Message tag preparation exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        var tag = widget.tag.toLowerCase(); if (!captured.has(tag)) captured.set(tag, widget.html);
+    });
+    return function(raw) {
+        if (typeof raw !== 'string') throw new TypeError('Message tag match must be text');
+        if (raw.length > limit) throw Object.assign(new Error('Message tag input exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        var match = raw.match(/^<([A-Za-z][\w-]*)\b[^>]*>([\s\S]*)<\/\1\s*>$/);
+        if (!match) return '';
+        var html = captured.get(match[1].toLowerCase());
+        if (html == null) return '';
+        if (html.length > limit) throw Object.assign(new Error('Message tag HTML exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        return applyMessageTagWidgetHtmlWithBudget(html, match[2], limit, maxSegments);
+    };
+}
+
 function getEnabledRegexScripts(character, context) {
     context = context || {};
     var processingPhase = context.processingPhase || (context.forPrompt === true ? 'prompt' : 'display');

@@ -200,3 +200,11 @@ regexEnvironment 可提供 maxOutputCodeUnits 与 maxReplacementSteps；默认�
 view.readMessageTagScripts(context,{maxBytes,maxFingerprintBytes,maxScripts,signal}) 要求本视图 displayContext，使用其私有消息角色句柄；不接受外部构造的角色投影。返回启用且去重后的必要脚本字段，以及 scanned／bytesRead／fingerprintBytes。去重保留旧 JS ID 转换与正文签名规则，禁用条目同样占据去重键。
 
 无 ID 大正文通过 scalarTextFingerprint 的 edgeCodeUnits:80 流式扫描，长度／首尾不包括哈希 prefix，且故意保留 UTF-16 slice 可能拆开代理对的语义。已知 ID 的禁用／重复正文跳过读取。非标非字符串正文仍受字段读取预算约束后按旧 String 语义转换。共用实际组件解析器消费脚本数组；解析器不代表最终 HTML 注入、宿主脚本执行或 iframe RPC 已完成迁移。
+
+## 资源回调的实际实现（计划 80）
+
+对显示 context 调用 readMessageTagScripts 后，将 scripts 交给 collectMessageTagWidgetsFromScripts，再用 createExplicitMessageTagWidgetRenderer 捕获解析结果。返回函数可直接作为 prepareRecordMessageRegexContext 的 renderEmptyMatch。它不依赖后续快照读取；名字分隔、首组件优先、PLAYER_NAMES 首处替换、美元语义保持旧行为，输出和名字段数超限明确失败。
+
+createExplicitRegexRemoteHtmlRewriter 要求宿主提供真实 cache 对象，仅捕获自有文本值，返回 rewriteReplacement。未命中保持原文本，命中时内联 HTML 并计入 12 单位围栏开销。两者捕获字符串而不保留可变对象引用，准备后不会随缓存或投影修改而改变。默认准备／输出预算各 8 Mi UTF-16 单位；这些预算与记录读取的字节预算分别计量。
+
+接口只完成资源替换文本，不进行下载、iframe 创建、脚本授权或 RPC 注册；后续格式化消费者须保留现有前端安全／授权语义。尤其不能把实际格式化函数输出正确等同于组件在真实 iframe 内可交互，或证明 HTML 处理峰值已受控。

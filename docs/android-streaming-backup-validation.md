@@ -619,3 +619,13 @@ record-message-tag-scripts-browser 对 14 组角色来源做实际旧 getCharact
 大正文包含 emoji、孤立代理项、转义和跨窗口文本。禁止大于 64 Ki 字符的 JSON.parse 后，仍可取得去重签名；一次正常读取累计扫描 6 个大 payload 块，未请求消息／描述／禁用 ID／重复 ID／未知字段大块读取为 0。正文只对最后启用唯一脚本物化，字段读取小于 4 KiB；启用唯一大正文超字段预算明确拒绝。读取预算、签名预算、扫描数量、非法选项、调用前与 payload 中途取消、busy release、跨 view、旧新 head 与关闭保护通过；全部租约释放。
 
 快照专项新增 prefix 与首尾分离、1／2／80 单位、emoji／孤立代理项／多块边界验证。核心 90 项、世界书 15×19 及 community-sqk 30 张本地卡片兼容通过（夹具读取跳过 1 张图片）；build:check 与 CRLF 感知 diff 检查通过。首次新专项错误地使用非空 initial snapshot，被启动器正确拒绝；改为空库初始化再 install 夹具后通过。本批仍未验收最终组件渲染、正式页面记录模式或 Android 大样本。
+
+## 66. 真实资源适配及准备链路（2026-10-24，计划 80）
+
+record-display-resources 新增 52 组组件差分，使用实际旧 getMessageTagWidgetHtml／applyMessageTagWidgetHtml 为对照。覆盖中英文分隔符、空名字、属性／大小写标签、未知／自闭合标签、重复组件／占位符、控制字符、美元符号、跨 4096 单位的 emoji 和孤立代理项。缓存覆盖 jQuery／$、引号、前后文、命中／空值／未命中／非 HTTP URL。资料捕获后修改原对象不影响输出。
+
+预算测试覆盖缓存条目／准备大小／围栏、非文本与 accessor 拒绝、widget 准备／输入／初始 HTML、控制字符 JSON 膨胀、美元前缀展开和空名字段数。首次输出上限夹具设为 30，但实际结果未超过该值，改为 25 后正确触发拒绝；这是边界夹具修正，不是扩大实现上限。
+
+record-message-tag-scripts-browser 增加真实端到端准备链路：固定 view 读脚本，实际组件解析器提取 PLAYER_NAMES HTML，显式缓存提供包含 char 宏的远程 HTML，再交给实际 prepareRecordMessageRegexContext 与 formatMessage。预期名字 JSON 和角色宏结果一致；旧全局资源路径设为抛错，修改缓存与组件对象、释放 view 后复用 prepared context 仍正确。测试首次尝试重定义不可配置的全局 var，被浏览器拒绝；改为对缓存对象设置抛错 Proxy 后通过。
+
+核心 91 项全部通过；上述浏览器专项同时保留 14 组来源差分、大正文流式签名 6 块、未请求大字段读取 0 与生命周期验证。build:check、CRLF 感知 diff 检查通过。本批没有远程网络请求、真实 iframe 交互或 Android 大样本验收；证据范围截至真实格式化文本输出。
