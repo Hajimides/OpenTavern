@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inlineRecordModules } from './inline-record-modules.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const htmlPath = join(root, 'index.html');
@@ -68,6 +69,13 @@ const streamGenerated = [streamStart, '<script id="ot-backup-stream">', '(functi
     'window.OpenTavernBackupStream = Object.freeze({ createFullBackupByteStream, writeFullBackupStream, readNativeBackupStreamCapabilities, createNativeBackupTask, createFullBackupReadView, acquireRevisionCheckedBackupSource });',
     '})();', '</script>', streamEnd].join(newline);
 next = next.replace(new RegExp(`${streamStart}[\\s\\S]*?${streamEnd}`), () => streamGenerated);
+const recordStart = '<!-- OT_RECORD_APPLICATION_START -->', recordEnd = '<!-- OT_RECORD_APPLICATION_END -->';
+if (!next.includes(recordStart) || !next.includes(recordEnd) || next.indexOf(recordStart) >= next.indexOf(recordEnd)) {
+    throw new Error('Missing or reversed record application markers in index.html');
+}
+const recordGenerated = [recordStart, '<script id="ot-record-application">',
+    inlineRecordModules(join(root, 'src')).replace(/\r?\n/g, newline), '</script>', recordEnd].join(newline);
+next = next.replace(new RegExp(`${recordStart}[\\s\\S]*?${recordEnd}`), () => recordGenerated);
 if (process.argv.includes('--check') && next !== html) {
     throw new Error('index.html generated modules are stale; run npm run build');
 }

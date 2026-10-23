@@ -1,0 +1,143 @@
+import { openOwnedRecordStore } from './record-store-owner.mjs';
+import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
+import { openRecordEditSession } from './record-edit-session.mjs';
+import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };
+const startupSettings = ['lang', 'uiTheme', 'lowPowerMode', 'startupView', 'showReplyAvatar',
+    'showMsgTokenUsage', 'submitWithCmdEnter', 'streamEnabled'];
+const dictionary = value => value && typeof value === 'object' && !Array.isArray(value);
+
+// Explicit application boundary. No import-time DB access and no hydrated state
+// object. Before confirming empty, the host must inspect its legacy fallback
+// sources; an empty IDB alone cannot authorize overwriting recoverable data.
+export async function openRecordApplication({ databaseName, confirmedEmpty = false,
+    createInitialSnapshot, writerId = '', signal } = {}) {
+    check(signal);
+    const store = await openOwnedRecordStore({ databaseName });
+    let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
+    try {
+        check(signal);
+        // Recovery failure need not turn readable published data into an empty
+        // startup. Surface it for maintenance retry; migration/read errors fail.
+        try { recovery = await store.recoverAbandonedOwners({ signal }); }
+        catch (error) { check(signal); maintenanceError = error; }
+        migration = await store.migrateLegacySnapshot({ writerId, signal }); check(signal);
+        if (!migration.head) {
+            if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
+                throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
+            }
+            const seed = captureRecordSnapshotValue(await createInitialSnapshot()); check(signal);
+            // Only an empty application shell may use this path. Existing user
+            // data belongs to migration/import with their own validation rules.
+            if (!dictionary(seed) || ['conversations', 'characters', 'worldBooks'].some(name =>
+                !dictionary(seed[name]) || Object.keys(seed[name]).length) ||
+                !Array.isArray(seed.conversationOrder) || seed.conversationOrder.length ||
+                !Array.isArray(seed.worldBookOrder) || seed.worldBookOrder.length || seed.activeConvId !== null ||
+                !dictionary(seed.settings)) throw fail('RECORD_INITIAL_INVALID', 'Initial snapshot must contain empty application collections');
+            initialStage = await store.createStaging({ expectedHead: null, writerId });
+            const writer = createJsonRecordTreeWriter(initialStage, { signal });
+            await writer.finish(await writer.value(seed)); check(signal);
+            const head = await initialStage.publish(); initialPublished = true;
+            migration = { status: 'initialized', head, legacyRetained: false };
+        }
+        session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
+    } catch (error) {
+        if (initialStage && !initialPublished) {
+            try { await initialStage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; }
+        }
+        if (session) session.close();
+        await store.close(); throw error;
+    }
+    const leases = new Set(), failedReleases = new Set();
+    let closed = false, closing, acquiring = 0, maintaining = false;
+    const ensureOpen = () => { if (closed || closing) throw fail('RECORD_CLOSED', 'Record application is closed'); };
+    const ensureWritable = () => { ensureOpen(); if (maintaining) throw fail('RECORD_BUSY', 'Storage maintenance is in progress'); };
+    function ownLease(lease) {
+        let released = false, releasing;
+        const owned = Object.freeze({ ...lease,
+            release() {
+                if (released) return Promise.resolve();
+                if (releasing) return releasing;
+                releasing = Promise.resolve().then(() => lease.release()).then(() => {
+                    released = true; leases.delete(owned); failedReleases.delete(owned);
+                }).finally(() => { releasing = null; });
+                return releasing;
+            }
+        });
+        leases.add(owned); return owned;
+    }
+    async function acquire(run) {
+        ensureWritable(); acquiring++;
+        try { return ownLease(await run()); } finally { acquiring--; }
+    }
+    const acquireRead = options => acquire(() => session.acquireRead(options));
+    const acquireBackup = options => acquire(() => session.acquireBackup(options));
+    async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
+        const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
+        try {
+            const metadata = await snapshot.readFields(snapshot.root,
+                ['stateSchemaVersion', 'messageHistoryVersion', 'activeConvId', 'charactersMigrated', '_charactersMigrated'], { maxBytes: 8192 });
+            const settingsHandle = await snapshot.field(snapshot.root, 'settings');
+            if (settingsHandle && settingsHandle.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Settings must be an object');
+            const settings = settingsHandle ? await snapshot.readFields(settingsHandle, settingsFields, { maxBytes: maxSettingsBytes })
+                : { data: {}, present: Object.freeze([]), bytesRead: 0 };
+            // Pages contain only opaque entity handles. Callers explicitly read
+            // the requested headers, then messages/versions when needed.
+            const conversations = await snapshot.collection('conversations', { orderField: 'conversationOrder' });
+            const characters = await snapshot.collection('characters');
+            const worldBooks = await snapshot.collection('worldBooks', { orderField: 'worldBookOrder' });
+            check(signal);
+            return Object.freeze({ ...lease, metadata, settings, settingsHandle, conversations, characters, worldBooks });
+        } catch (error) {
+            try { await lease.release(); }
+            catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
+            throw error;
+        }
+    }
+    async function retryCleanup() {
+        ensureWritable(); acquiring++;
+        try {
+            const cleaned = await session.retryCleanup();
+            for (const lease of failedReleases) await lease.release();
+            return cleaned && !failedReleases.size;
+        } finally { acquiring--; }
+    }
+    async function maintain({ retireLegacy = false, signal } = {}) {
+        ensureWritable();
+        const status = session.status();
+        if (acquiring || status.saving || status.pendingOperations || status.pendingReleases) {
+            throw fail('RECORD_BUSY', 'Finish pending application work before maintenance');
+        }
+        maintaining = true;
+        try {
+            const abandoned = await store.recoverAbandonedOwners({ signal });
+            const obsolete = await store.collectObsoleteGenerations({ expectedHead: status.head, signal });
+            const legacy = retireLegacy === true ? await store.retireLegacySnapshot({ expectedHead: status.head, signal }) : null;
+            if (legacy) migration = { ...migration, legacyRetained: false };
+            maintenanceError = null; recovery = abandoned;
+            return { abandoned, obsolete, legacy };
+        } catch (error) { maintenanceError = error; throw error; }
+        finally { maintaining = false; }
+    }
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, retryCleanup, maintain,
+        status() {
+            return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
+                ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
+                activeLeases: leases.size, acquiring, maintaining, pendingLeaseReleases: failedReleases.size, closed, closing: !!closing && !closed });
+        },
+        enqueue(operations, options) { ensureWritable(); return session.enqueue(operations, options); },
+        flush(options) { ensureWritable(); return session.flush(options); },
+        reload(options) { ensureWritable(); return session.reload(options); },
+        discardPending(options) { ensureWritable(); return session.discardPending(options); },
+        close() {
+            if (closing) return closing;
+            if (closed) return Promise.resolve();
+            if (acquiring || maintaining || leases.size) throw fail('RECORD_BUSY', 'Release application readers and finish operations before closing');
+            session.close(); // Rejects unsaved work rather than discarding it.
+            closing = store.close().then(() => { closed = true; });
+            return closing;
+        }
+    });
+}

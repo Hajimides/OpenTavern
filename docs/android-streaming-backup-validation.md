@@ -496,3 +496,14 @@ Node v26.8.1 单次诊断：
 - 独立并发维护测试覆盖活动代祖先保护、遍历期间并发发布导致 STORAGE_CONFLICT，以及删除 generation 时注入故障后从 deleting 标记继续并释放基准。
 - 拥有者生命周期、schema 3 迁移、底层继承浏览器回归及核心 88 项、build:check、CRLF diff 检查通过。
 - 未接正式应用维护调度、密钥开关事件、空间提示或 Android 验收。复读检查记录可读性／长度和根结构，不是全字段语义对照或静默位损坏校验；verifiedBytes 不是磁盘回收量。
+
+## 53. 页面内记录应用启动验证（2026-10-24）
+
+- `record-application-browser.test.mjs` 提取实际 index.html 的 ot-record-application 脚本运行；加载脚本时 IndexedDB.open 次数为 0。打开 API 必须显式指定数据库，尚未更改生产启动调用。
+- 未确认空来源时不调用默认快照工厂；非空默认目录拒绝；开始前取消不打开数据库。初始化容器在验证后被外部修改，已捕获快照不变。写 chunks 时 QuotaExceeded 后重试成功；两连接同时初始化只有一个发布，另一个报 STORAGE_CONFLICT。
+- 使用 120 会话、正文及回复版本、大预设、角色封面和世界书内容的旧库。首次迁移后重开禁止 get(main)，首屏返回 50 个目录句柄，翻页保持顺序；指定消息元数据读取不解码正文。五个大 payload 的读取守卫计数为 0。
+- 首屏 settings 默认只读八个必要字段，不读取预设／图片等内容。超预算的额外设置请求明确失败并释放租约；额外注入 reader 删除失败后，pendingLeaseReleases 可见，retryCleanup 成功后释放，不阻塞后续生命周期。
+- 脏设置保存后旧视图保持旧值，旧 revision token 修改拒绝，新视图与新页重开看到新值。存在租约／未保存修改时 close 拒绝，成功 close 幂等且之后拒绝读取。
+- 启动维护故障作为 maintenanceError 暴露，已发布数据仍正常读取。显式正文验证后 maintain({ retireLegacy:true }) 复读 8,086,896 字节并清除旧 main；新页 120 会话、修改后的 lang 与 legacyRetained:false 一致。
+- `record-application-bundle.test.mjs` 对照原生 ESM 的词法作用域、导入别名、异步生成器、类及 script 结束标签转义；循环／不支持声明／外部相对导入拒绝。核心 89 项通过。
+- 编辑队列、拥有者浏览器回归通过；现有完整页面空会话创建在 360／390／430／1280 宽度通过；build:check 与 CRLF diff 检查通过。正式记录化启动、所有业务事件和 APK 验收仍未完成。

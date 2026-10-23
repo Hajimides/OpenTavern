@@ -7124,6 +7124,2589 @@ window.OpenTavernBackupStream = Object.freeze({ createFullBackupByteStream, writ
 })();
 </script>
 <!-- OT_BACKUP_STREAM_END -->
+<!-- OT_RECORD_APPLICATION_START -->
+<script id="ot-record-application">
+(function() {
+'use strict';
+const modules = Object.create(null);
+modules["record-generation-store.mjs"] = (function() {
+
+// P5 storage primitive. Explicit database name: importing this module never
+// upgrades the application's legacy database. No whole-record read API exists.
+const RECORD_CHUNK_BYTES = 240 * 1024;
+const MAX_RECORD_BASE_DEPTH = 16;
+const BLOOM_WORDS = 64;
+function bloomBits(key) {
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+    return [hash >>> 0 & 2047, (Math.imul(hash ^ hash >>> 16, 0x85ebca6b) >>> 0) & 2047];
+}
+function addBloom(gen, key) {
+    if (!gen.keyBloom) return;
+    for (const bit of bloomBits(key)) gen.keyBloom[bit >>> 5] |= 1 << (bit & 31);
+}
+function mayOwn(gen, key) {
+    if (!gen.keyBloom) return true;
+    if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
+    return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
+}
+const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
+// Called only inside an explicitly owned versionchange transaction. The snapshot
+// migration adapter reuses these tables in schema 3 alongside legacy snapshots.
+function createRecordGenerationTables(db) {
+    for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
+}
+const ACTIVE = 'active';
+const FORMAT = 1;
+const id = () => crypto.randomUUID();
+const failure = (code, message) => Object.assign(new Error(message), { code });
+const sameHead = (a, b) => a === null && b === null || !!(a && b &&
+    a.generationId === b.generationId && a.revision === b.revision && a.commitId === b.commitId);
+const safeAdd = (a, b) => {
+    const sum = a + b;
+    if (!Number.isSafeInteger(sum) || sum < 0) throw failure('RECORD_SIZE', 'Record size exceeds safe integer range');
+    return sum;
+};
+function keyCheck(key) {
+    if (typeof key !== 'string' || !key.length || key.length > 4096) {
+        throw failure('RECORD_KEY', 'Record keys must be nonempty strings of at most 4096 code units');
+    }
+}
+function abortCheck(signal) {
+    if (signal?.aborted) throw new DOMException('Record operation cancelled', 'AbortError');
+}
+function request(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+// Only IDB requests are awaited inside work. All file IO, generators and user
+// decisions run outside this short transaction; success waits for oncomplete.
+function transaction(db, tables, mode, work) {
+    return new Promise((resolve, reject) => {
+        let tx, result, cause;
+        try {
+            tx = db.transaction(tables, mode);
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = tx.onerror = () => reject(cause || tx.error || failure('RECORD_TX', 'Record transaction aborted'));
+            const stores = Object.fromEntries(tables.map(name => [name, tx.objectStore(name)]));
+            Promise.resolve(work(stores)).then(value => { result = value; }, error => {
+                cause = error;
+                try { tx.abort(); } catch (_) { reject(error); }
+            });
+        } catch (error) {
+            if (tx) { try { tx.abort(); } catch (_) {} }
+            reject(error);
+        }
+    });
+}
+const range = prefix => IDBKeyRange.bound([prefix], [prefix, []]);
+async function getGeneration(stores, generationId, token, status) {
+    const generation = await request(stores.generations.get(generationId));
+    if (!generation || generation.format !== FORMAT || generation.token !== token || generation.status !== status) {
+        throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+    }
+    return generation;
+}
+async function generationChain(s, generationId) {
+    const chain = [], seen = new Set();
+    while (generationId) {
+        if (seen.has(generationId) || chain.length > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_CORRUPT', 'Invalid generation ancestry');
+        seen.add(generationId);
+        const gen = await request(s.generations.get(generationId));
+        if (!gen || gen.format !== FORMAT || (chain.length ? gen.status !== 'published' : !['published', 'ready'].includes(gen.status))) {
+            throw failure('RECORD_CORRUPT', 'Generation ancestor is unavailable');
+        }
+        chain.push(gen); generationId = gen.baseGenerationId;
+    }
+    return chain;
+}
+async function inheritedEntry(s, chain, key) {
+    for (const gen of chain) {
+        if (!mayOwn(gen, key)) continue;
+        const entry = await request(s.entries.get([gen.generationId, key]));
+        if (entry) return entry;
+    }
+    return undefined;
+}
+
+const recordOwnerLockName = (databaseName, ownerId) => 'opentavern-record-owner:' + JSON.stringify([databaseName, ownerId]);
+
+async function openRecordGenerationStore({ databaseName, version = 1, owner } = {}) {
+    if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
+    // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
+    if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
+    const db = await new Promise((resolve, reject) => {
+        let abandoned = false;
+        const req = indexedDB.open(databaseName, version);
+        req.onupgradeneeded = () => {
+            if (abandoned) { req.transaction.abort(); return; }
+            createRecordGenerationTables(req.result);
+        };
+        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
+    });
+    db.onversionchange = () => db.close();
+    return connectRecordGenerationStore(db, { owner });
+}
+
+// The caller owns schema/version selection. This never opens or upgrades a DB;
+// close() transfers through to this connection, so callers must not reuse it.
+function connectRecordGenerationStore(db, { owner } = {}) {
+    if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
+    const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
+    const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
+
+    async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
+        if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
+        const generationId = id(), token = id();
+        const expected = expectedHead === null ? null : structuredClone(expectedHead);
+        let baseGenerationId = null, inheritanceDepth = 0;
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            if (!sameHead(expected, (await request(s.control.get(ACTIVE))) || null)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+            if (baseReader) {
+                const pin = await request(s.readers.get(baseReader.readerId));
+                const base = pin && await request(s.generations.get(pin.generationId));
+                if (!base || pin.generationId !== baseReader.generationId || base.status !== 'published' || !sameHead(base.head, expected)) {
+                    throw failure('RECORD_READER', 'Inheritance requires the observed published generation and a live reader');
+                }
+                inheritanceDepth = (await generationChain(s, base.generationId)).length;
+                if (inheritanceDepth > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_BASE_DEPTH', 'Compact the snapshot before extending its ancestry');
+                baseGenerationId = base.generationId;
+                base.dependents = safeAdd(base.dependents || 0, 1);
+                await request(s.generations.put(base, baseGenerationId));
+            }
+            await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
+                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now(),
+                baseGenerationId, inheritanceDepth, dependents: 0, ownerId: owner?.id || null,
+                keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
+        });
+        const sourceChains = new Map();
+        async function pinnedChain(s, reader) {
+            const pin = await request(s.readers.get(reader.readerId));
+            if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
+            if (!sourceChains.has(pin.generationId)) sourceChains.set(pin.generationId, await generationChain(s, pin.generationId));
+            return sourceChains.get(pin.generationId);
+        }
+        async function failStage() {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (gen?.token === token && gen.status === 'staging') {
+                    gen.status = 'failed'; await request(s.generations.put(gen, generationId));
+                }
+            });
+        }
+        async function putRecord(key, source, { signal } = {}) {
+            let payloadId;
+            try {
+                keyCheck(key); abortCheck(signal);
+                payloadId = id();
+                await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    // add, not put: duplicate keys must never leak payload references.
+                    await request(s.entries.add({ payloadId }, [generationId, key]));
+                    await request(s.payloads.add({ sealed: false, refs: 1, chunks: 0, bytes: 0 }, payloadId));
+                    gen.records = safeAdd(gen.records, 1); gen.incomplete = safeAdd(gen.incomplete, 1);
+                    addBloom(gen, key);
+                    await request(s.generations.put(gen, generationId));
+                });
+                let sequence = 0, bytes = 0;
+                for await (const chunk of source) {
+                    abortCheck(signal);
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CHUNK', 'Expected a nonempty bounded Uint8Array chunk');
+                    }
+                    // Own the buffer before an awaited transaction lets the producer mutate it.
+                    const owned = chunk.slice();
+                    const nextBytes = safeAdd(bytes, owned.byteLength);
+                    await tx(['generations', 'payloads', 'chunks'], 'readwrite', async s => {
+                        const gen = await getGeneration(s, generationId, token, 'staging');
+                        const payload = await request(s.payloads.get(payloadId));
+                        if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                            throw failure('RECORD_STATE', 'Record append sequence mismatch');
+                        }
+                        await request(s.chunks.add(owned, [payloadId, sequence]));
+                        payload.chunks = safeAdd(sequence, 1); payload.bytes = nextBytes;
+                        gen.bytes = safeAdd(gen.bytes, owned.byteLength);
+                        await request(s.payloads.put(payload, payloadId));
+                        await request(s.generations.put(gen, generationId));
+                    });
+                    bytes = nextBytes; sequence++;
+                }
+                abortCheck(signal);
+                await tx(['generations', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                        throw failure('RECORD_STATE', 'Record completion mismatch');
+                    }
+                    payload.sealed = true; gen.incomplete--;
+                    await request(s.payloads.put(payload, payloadId));
+                    await request(s.generations.put(gen, generationId));
+                });
+                return { chunks: sequence, bytes };
+            } catch (error) {
+                // Preserve the original IO/abort error if marking fails (e.g. quota).
+                try { await failStage(); } catch (_) {}
+                throw error;
+            }
+        }
+        async function copyRecord(reader, sourceKey, destinationKey = sourceKey) {
+            keyCheck(sourceKey); keyCheck(destinationKey);
+            // Verify a durable pin in this database, rather than trusting an object
+            // claiming that a generation is still alive.
+            try {
+                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
+                    const payload = entry && await request(s.payloads.get(entry.payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
+                    await request(s.entries.add(entry, [generationId, destinationKey]));
+                    payload.refs = safeAdd(payload.refs, 1);
+                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    addBloom(gen, destinationKey);
+                    await request(s.payloads.put(payload, entry.payloadId));
+                    await request(s.generations.put(gen, generationId));
+                    return { bytes: payload.bytes, chunks: payload.chunks };
+                });
+            } catch (error) { try { await failStage(); } catch (_) {} throw error; }
+        }
+        async function inheritRecord(reader, key) {
+            keyCheck(key);
+            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
+                await getGeneration(s, generationId, token, 'staging');
+                if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
+                const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
+                return { bytes: payload.bytes, chunks: payload.chunks };
+            });
+        }
+        async function seal({ records, bytes } = {}) {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await getGeneration(s, generationId, token, 'staging');
+                if (gen.incomplete || gen.records !== records || gen.bytes !== bytes) {
+                    throw failure('RECORD_INCOMPLETE', 'Record count or size does not match completed input');
+                }
+                gen.status = 'ready'; await request(s.generations.put(gen, generationId));
+            });
+        }
+        async function publish() {
+            return tx(['control', 'generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                const current = (await request(s.control.get(ACTIVE))) || null;
+                // Idempotent retry only while this exact commit remains current.
+                if (gen?.token === token && gen.status === 'published' && sameHead(gen.head, current)) return gen.head;
+                if (gen?.token !== token || gen.status !== 'ready') throw failure('RECORD_STATE', 'Generation is not ready');
+                if (!sameHead(gen.expectedHead, current)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+                const head = { format: FORMAT, generationId, revision: safeAdd(current?.revision || 0, 1),
+                    commitId: id(), writerId: gen.writerId };
+                gen.status = 'published'; gen.head = head;
+                await request(s.generations.put(gen, generationId));
+                await request(s.control.put(head, ACTIVE));
+                return head;
+            });
+        }
+        async function discard() {
+            await tx(['generations', 'readers'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (!gen) return;
+                if (gen.token !== token || gen.status === 'published') throw failure('RECORD_STATE', 'Cannot discard published generation');
+                await requireNoReaders(s, generationId);
+                gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+            });
+            await sweepDeleting();
+        }
+        // The writer capability is required to inspect sealed staging. Ordinary
+        // openReader can never discover unpublished input or accidentally use it
+        // for startup. Pins protect inspection and merging from cancellation GC.
+        const openReader = () => pinReader(undefined, { generationId, token });
+        return Object.freeze({ generationId, baseGenerationId, inheritanceDepth, putRecord, copyRecord, inheritRecord, seal, publish, discard, openReader });
+    }
+
+    async function requireNoReaders(s, generationId) {
+        await new Promise((resolve, reject) => {
+            const req = s.readers.openCursor();
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const cursor = req.result;
+                if (!cursor) { resolve(); return; }
+                if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
+                cursor.continue();
+            };
+        });
+    }
+    async function pinReader(expectedHead, staging) {
+        const readerId = id();
+        let chain;
+        const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            const chosen = staging || (expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead);
+            if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
+            const gen = await request(s.generations.get(chosen.generationId));
+            if (staging) {
+                if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
+            } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
+            chain = await generationChain(s, chosen.generationId);
+            await request(s.readers.add({ generationId: chosen.generationId, ownerId: owner?.id || null }, readerId));
+            return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
+        });
+        let closed = false, operations = 0;
+        const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
+        async function lookup(key) {
+            keyCheck(key);
+            return tx(['entries', 'payloads'], 'readonly', async s => {
+                const entry = await inheritedEntry(s, chain, key);
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+                return { payloadId: entry.payloadId, ...payload };
+            });
+        }
+        async function* keys() {
+            begin();
+            try {
+                let previous;
+                for (;;) {
+                    const key = await tx(['entries'], 'readonly', async s => {
+                        let next = null;
+                        for (const gen of chain) {
+                            const bounds = previous === undefined ? range(gen.generationId)
+                                : IDBKeyRange.bound([gen.generationId, previous], [gen.generationId, []], true);
+                            const cursor = await request(s.entries.openKeyCursor(bounds));
+                            if (cursor && (next === null || cursor.key[1] < next)) next = cursor.key[1];
+                        }
+                        return next;
+                    });
+                    if (key === null) return;
+                    previous = key; yield key;
+                }
+            } finally { operations--; }
+        }
+        async function* readRecord(key, { signal } = {}) {
+            begin();
+            try {
+                const payload = await lookup(key); let bytes = 0;
+                for (let sequence = 0; sequence < payload.chunks; sequence++) {
+                    abortCheck(signal);
+                    const chunk = await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
+                    }
+                    bytes = safeAdd(bytes, chunk.byteLength);
+                    yield chunk;
+                }
+                abortCheck(signal);
+                if (bytes !== payload.bytes) throw failure('RECORD_CORRUPT', 'Record byte count mismatch');
+            } finally { operations--; }
+        }
+        async function recordInfo(key) {
+            begin();
+            try { const p = await lookup(key); return { bytes: p.bytes, chunks: p.chunks }; }
+            finally { operations--; }
+        }
+        async function close() {
+            if (closed) return;
+            if (operations) throw failure('RECORD_BUSY', 'Close or return all record iterators before releasing reader');
+            closed = true;
+            try { await tx(['readers'], 'readwrite', s => request(s.readers.delete(readerId))); }
+            catch (error) { closed = false; throw error; }
+        }
+        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), inheritanceDepth: chain.length - 1, keys, readRecord, recordInfo, close });
+    }
+
+    // Durable pins protect data until released or owner death is proven by
+    // recoverAbandonedOwners. Unowned legacy pins remain conservative.
+    async function collectGeneration(generationId) {
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            if ((await request(s.control.get(ACTIVE)))?.generationId === generationId) throw failure('RECORD_BUSY', 'Cannot collect active generation');
+            const gen = await request(s.generations.get(generationId));
+            if (!gen) return;
+            if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
+            if (gen.dependents) throw failure('RECORD_BUSY', 'Generation is inherited by another version');
+            await requireNoReaders(s, generationId);
+            gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+        });
+        await sweepDeleting();
+    }
+    async function sweepDeleting({ batchSize = 64, signal } = {}) {
+        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
+        // Only a bounded metadata page is held at once, including orphan payloads.
+        async function* metadataKeys(table) {
+            let after;
+            for (;;) {
+                abortCheck(signal);
+                const key = await tx([table], 'readonly', async s => {
+                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                    return cursor?.key ?? null;
+                });
+                if (key === null) return;
+                after = key; yield key;
+            }
+        }
+        for await (const generationId of metadataKeys('generations')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await request(s.generations.get(generationId));
+                    if (gen?.status !== 'deleting') return false;
+                    const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
+                    for (const key of keys) {
+                        const entry = await request(s.entries.get(key));
+                        const payload = await request(s.payloads.get(entry.payloadId));
+                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
+                        payload.refs--;
+                        await request(s.payloads.put(payload, entry.payloadId));
+                        await request(s.entries.delete(key));
+                    }
+                    if (keys.length < batchSize) {
+                        if (gen.baseGenerationId) {
+                            const base = await request(s.generations.get(gen.baseGenerationId));
+                            if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
+                            base.dependents--; await request(s.generations.put(base, base.generationId));
+                        }
+                        await request(s.generations.delete(generationId));
+                    }
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+        for await (const payloadId of metadataKeys('payloads')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.refs !== 0) return false;
+                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
+                    for (const key of keys) await request(s.chunks.delete(key));
+                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+    }
+    const openReader = expectedHead => pinReader(expectedHead);
+    async function* metadataRows(table, signal) {
+        let after;
+        for (;;) {
+            abortCheck(signal);
+            const row = await tx([table], 'readonly', async s => {
+                const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                return cursor ? { key: cursor.key, value: cursor.value } : null;
+            });
+            if (!row) return; after = row.key; yield row;
+        }
+    }
+    // An explicit maintenance operation, separate from abandoned-owner recovery.
+    // User-visible message versions are records in the active tree, not these
+    // obsolete storage commits. Pins and ancestry retain every in-use commit.
+    async function collectObsoleteGenerations({ expectedHead, signal } = {}) {
+        if (!expectedHead?.generationId || !expectedHead.commitId || !Number.isSafeInteger(expectedHead.revision)) {
+            throw new TypeError('Explicit published head required');
+        }
+        const expected = { ...expectedHead };
+        const assertHead = async s => {
+            if (!sameHead((await request(s.control.get(ACTIVE))) || null, expected)) throw failure('STORAGE_CONFLICT', 'Storage revision changed during maintenance');
+        };
+        let collected = 0, retainedReaders = 0, retainedDependencies = 0;
+        for (;;) {
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            await sweepDeleting({ signal });
+            let marked = 0; retainedReaders = 0; retainedDependencies = 0;
+            for await (const { key, value } of metadataRows('generations', signal)) {
+                if (value.status !== 'published' || key === expected.generationId) continue;
+                const outcome = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                    await assertHead(s);
+                    const gen = await request(s.generations.get(key));
+                    if (gen?.status !== 'published') return 'gone';
+                    if (gen.dependents) return 'dependency';
+                    try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return 'reader'; throw error; }
+                    gen.status = 'deleting'; await request(s.generations.put(gen, key)); return 'marked';
+                });
+                if (outcome === 'marked') { marked++; collected++; }
+                else if (outcome === 'reader') retainedReaders++;
+                else if (outcome === 'dependency') retainedDependencies++;
+            }
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            // The next pass first sweeps the leaves marked above, releasing
+            // their base dependencies. No new published commits can join this
+            // run without changing expectedHead and stopping maintenance.
+            if (!marked) return { collected, retainedReaders, retainedDependencies };
+        }
+    }
+    // Never infer owner death from a timestamp. Older unowned records remain
+    // conservative; only an exclusive lock held through deletion is proof.
+    async function recoverAbandonedOwners({ signal } = {}) {
+        const locks = globalThis.navigator?.locks;
+        if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
+        const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
+        for (const table of ['readers', 'generations']) for await (const { value } of metadataRows(table, signal)) {
+            if (typeof value.ownerId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.ownerId)) owners.add(value.ownerId);
+        }
+        for (const ownerId of owners) {
+            abortCheck(signal);
+            await locks.request(recordOwnerLockName(db.name, ownerId), { mode: 'exclusive', ifAvailable: true }, async lock => {
+                if (!lock) { result.busyOwners++; return; }
+                for await (const { key, value } of metadataRows('readers', signal)) {
+                    if (value.ownerId !== ownerId) continue;
+                    const removed = await tx(['readers'], 'readwrite', async s => {
+                        if ((await request(s.readers.get(key)))?.ownerId !== ownerId) return false;
+                        await request(s.readers.delete(key)); return true;
+                    });
+                    if (removed) result.readers++;
+                }
+                for await (const { key, value } of metadataRows('generations', signal)) {
+                    if (value.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(value.status)) continue;
+                    const removed = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                        const gen = await request(s.generations.get(key));
+                        if (!gen || gen.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(gen.status) || gen.dependents
+                            || (await request(s.control.get(ACTIVE)))?.generationId === key) return false;
+                        try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return false; throw error; }
+                        gen.status = 'deleting'; await request(s.generations.put(gen, key)); return true;
+                    });
+                    if (removed) result.stages++;
+                }
+            });
+        }
+        await sweepDeleting({ signal }); return result;
+    }
+    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
+}
+return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
+})();
+modules["full-backup-stream.mjs"] = (function() {
+
+// The caller must keep the input stable for the entire iteration. This module does
+// not lock application state and must not be connected to live state without that lock.
+const STRING_WINDOW = 4096;
+const MAX_CHUNK_BYTES = 240 * 1024;
+const SCALAR_END = Symbol('scalar-end');
+
+function checkAbort(signal) {
+    if (!signal || !signal.aborted) return;
+    const error = new Error('Backup cancelled');
+    error.name = 'AbortError';
+    throw error;
+}
+
+// Let JSON.stringify handle escaping, but never give it the whole large string.
+// Keep a surrogate pair together: stringify deliberately escapes lone surrogates.
+function* stringTokens(value, path) {
+    yield { scalarPath: path };
+    yield '"';
+    for (let start = 0; start < value.length;) {
+        let end = Math.min(start + STRING_WINDOW, value.length);
+        const last = value.charCodeAt(end - 1);
+        const next = value.charCodeAt(end);
+        if (end < value.length && last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+        yield JSON.stringify(value.slice(start, end)).slice(1, -1);
+        start = end;
+    }
+    yield '"';
+    yield SCALAR_END;
+}
+
+function prepare(holder, key, replacer) {
+    let value = holder[key];
+    if (value && typeof value === 'object' && typeof value.toJSON === 'function') value = value.toJSON(key);
+    if (replacer) value = replacer.call(holder, key, value);
+    // Persisted backup data contains JSON values. Match the boxed primitives that
+    // JSON.stringify accepts too; BigInt still fails rather than losing precision.
+    if (value instanceof Number || value instanceof String || value instanceof Boolean) value = value.valueOf();
+    if (typeof value === 'bigint' || Object.prototype.toString.call(value) === '[object BigInt]') {
+        throw new TypeError('BigInt is not supported in backups');
+    }
+    return value;
+}
+
+function omitted(value) {
+    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function* valueTokens(value, replacer, ancestors, depth, maxDepth, path) {
+    if (typeof value === 'string') { yield* stringTokens(value, path); return; }
+    if (value === null || typeof value !== 'object') {
+        yield { scalarPath: path };
+        yield JSON.stringify(value);
+        yield SCALAR_END;
+        return;
+    }
+    if (ancestors.has(value)) throw new TypeError('Circular reference in backup');
+    if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            yield '[';
+            const length = value.length;
+            for (let i = 0; i < length; i++) {
+                if (i) yield ',';
+                const item = prepare(value, String(i), replacer);
+                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth, path + '[' + i + ']');
+            }
+            yield ']';
+        } else {
+            yield '{';
+            let first = true;
+            for (const key of Object.keys(value)) {
+                const item = prepare(value, key, replacer);
+                // Empty tokens are scheduling checkpoints even for a large object
+                // whose properties are all removed by the backup replacer.
+                if (omitted(item)) { yield ''; continue; }
+                if (!first) yield ',';
+                first = false;
+                yield* stringTokens(key, path + '.<key>');
+                yield ':';
+                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth,
+                    (path ? path + '.' : '') + key.slice(0, 80));
+            }
+            yield '}';
+        }
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
+ * Produce independently owned UTF-8 chunks with pull-based backpressure.
+ * No whole-backup string, Blob, ArrayBuffer, or token list is constructed.
+ * The caller supplies the application's backupJsonReplacer and immutable view.
+ * Object key lists and the ancestor stack are additional, data-shaped overhead.
+ */
+async function* createFullBackupByteStream(value, options = {}) {
+    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256, maxScalarBytes = 256 * 1024 * 1024,
+        yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = options;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
+        throw new RangeError('Invalid backup chunk size');
+    }
+    if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid backup depth');
+    if (!Number.isSafeInteger(maxScalarBytes) || maxScalarBytes < 1) throw new RangeError('Invalid backup scalar budget');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid backup time budget');
+    if (replacer != null && typeof replacer !== 'function') throw new TypeError('Invalid backup replacer');
+    checkAbort(signal);
+    const root = prepare({ '': value }, '', replacer);
+    if (omitted(root)) throw new TypeError('Backup root must be serializable');
+    const encoder = new TextEncoder();
+    let buffer = new Uint8Array(chunkBytes);
+    let used = 0;
+    let deadline = performance.now() + yieldAfterMs;
+    let scalarPath = null, scalarBytes = 0;
+    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth, '')) {
+        checkAbort(signal);
+        if (token === SCALAR_END) { scalarPath = null; continue; }
+        if (typeof token === 'object') { scalarPath = token.scalarPath; scalarBytes = 0; continue; }
+        if (performance.now() >= deadline) {
+            await yieldToHost();
+            checkAbort(signal);
+            deadline = performance.now() + yieldAfterMs;
+        }
+        const bytes = encoder.encode(token);
+        if (scalarPath !== null) {
+            scalarBytes += bytes.length;
+            if (scalarBytes > maxScalarBytes) {
+                const error = new Error('Backup field exceeds the restore budget');
+                error.exportCode = 'EXPORT_ENTRY_TOO_LARGE';
+                error.exportDetails = { path: scalarPath, limitBytes: maxScalarBytes };
+                throw error;
+            }
+        }
+        for (let offset = 0; offset < bytes.length;) {
+            checkAbort(signal);
+            const count = Math.min(chunkBytes - used, bytes.length - offset);
+            buffer.set(bytes.subarray(offset, offset + count), used);
+            used += count;
+            offset += count;
+            if (used === chunkBytes) {
+                yield buffer;
+                checkAbort(signal);
+                buffer = new Uint8Array(chunkBytes);
+                used = 0;
+            }
+            if (performance.now() >= deadline) {
+                await yieldToHost();
+                checkAbort(signal);
+                deadline = performance.now() + yieldAfterMs;
+            }
+        }
+    }
+    checkAbort(signal);
+    if (used) yield buffer.slice(0, used);
+}
+
+/** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
+async function writeFullBackupStream(value, append, options = {}) {
+    return writeBackupByteStream(createFullBackupByteStream(value, options), append, options);
+}
+
+/** Consume an already serialized source with the same acknowledgement contract. */
+async function writeBackupByteStream(source, append, options = {}) {
+    let written = 0;
+    const chunkBytes = options.chunkBytes ?? MAX_CHUNK_BYTES;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) throw new RangeError('Invalid backup chunk size');
+    checkAbort(options.signal);
+    for await (const bytes of source) {
+        checkAbort(options.signal);
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > chunkBytes) throw new TypeError('Invalid serialized backup chunk');
+        const next = written + bytes.byteLength;
+        if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
+        const result = await append(bytes, written);
+        checkAbort(options.signal);
+        if (!result || result.success !== true || result.writtenBytes !== next) {
+            const error = new Error('Backup append acknowledgement mismatch');
+            error.exportCode = 'EXPORT_SIZE_MISMATCH';
+            throw error;
+        }
+        written = next;
+        if (options.onProgress) options.onProgress(written);
+    }
+    return written;
+}
+return Object.freeze({ createFullBackupByteStream, writeFullBackupStream, writeBackupByteStream });
+})();
+modules["json-record-reader.mjs"] = (function() {
+
+// Strict asynchronous JSON traversal for record sinks. Containers are sink handles,
+// never assembled here. Scalar streams are bounded and must be consumed by the sink.
+const DEFAULT_SCALAR_BYTES = 256 * 1024 * 1024;
+const CHUNK_BYTES = 240 * 1024;
+const WHITE = new Set([0x20, 0x09, 0x0a, 0x0d]);
+const STOP = new Set([0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d]);
+const HEX = c => c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102;
+const DIGIT = c => c >= 48 && c <= 57;
+function readError(code, offset, details = {}) {
+    return Object.assign(new Error(code), { backupReadCode: code, backupReadDetails: { offset, ...details } });
+}
+
+/**
+ * sink.beginContainer(kind) -> handle; append(handle, key, child) is ordered and
+ * may see duplicate object keys. A sink must implement JSON's last-value-wins
+ * semantics when reading that sequence. endContainer(handle, count) -> reference.
+ * sink.scalar(asyncBytes) -> reference, after consuming all validated JSON bytes.
+ * Keys are decoded strings; ancestor keys remain on the depth-bounded stack.
+ * Scalar values are never assembled here; only key tokens are buffered.
+ * Nothing may publish a staging generation until this function resolves.
+ */
+async function readJsonRecords(source, sink, {
+    maxScalarBytes = DEFAULT_SCALAR_BYTES, maxDepth = 256, maxInputBytes = 4 * 1024 * 1024,
+    signal, yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
+} = {}) {
+    for (const value of [maxScalarBytes, maxDepth, maxInputBytes]) {
+        if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid JSON reader budget');
+    }
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid yield budget');
+    const iterator = source[Symbol.asyncIterator]?.() || source[Symbol.iterator]?.();
+    if (!iterator) throw new TypeError('JSON byte source must be iterable');
+    let bytes = new Uint8Array(), at = 0, offset = 0, eof = false;
+    let deadline = performance.now() + yieldAfterMs;
+    const abort = () => { if (signal?.aborted) throw new DOMException('JSON read cancelled', 'AbortError'); };
+    async function available() {
+        abort();
+        if (performance.now() >= deadline) {
+            await yieldToHost(); abort(); deadline = performance.now() + yieldAfterMs;
+        }
+        while (at === bytes.length && !eof) {
+            offset += bytes.length; at = 0;
+            const next = await iterator.next(); abort();
+            if (next.done) { eof = true; bytes = new Uint8Array(); break; }
+            if (!(next.value instanceof Uint8Array) || next.value.length > maxInputBytes) throw readError('BACKUP_READ_FAILED', offset);
+            // Keep the producer's buffer until asking for the next one. No view is
+            // handed to the sink: yielded scalar bytes are independently owned.
+            bytes = next.value;
+            if (!bytes.length) throw readError('BACKUP_READ_FAILED', offset);
+        }
+        return !eof;
+    }
+    const syntax = () => readError('BACKUP_SYNTAX', offset + at);
+    async function whitespace() {
+        while (await available()) {
+            while (at < bytes.length && WHITE.has(bytes[at])) at++;
+            if (at < bytes.length) return true;
+        }
+        return false;
+    }
+    // Number validation is a finite state machine; even a huge numeric token
+    // never becomes a JS string in the traversal layer.
+    function numberStep(state, c) {
+        switch (state) {
+        case 'start': return c === 45 ? 'sign' : c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
+        case 'sign': return c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
+        case 'zero': return c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
+        case 'int': return DIGIT(c) ? 'int' : c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
+        case 'dot': return DIGIT(c) ? 'frac' : null;
+        case 'frac': return DIGIT(c) ? 'frac' : c === 101 || c === 69 ? 'exp' : null;
+        case 'exp': return c === 43 || c === 45 ? 'exp-sign' : DIGIT(c) ? 'exp-int' : null;
+        case 'exp-sign': case 'exp-int': return DIGIT(c) ? 'exp-int' : null;
+        }
+        return null;
+    }
+    function scalarStream() {
+        let consumed = false;
+        async function* chunks() {
+            const isString = bytes[at] === 34;
+            const literal = bytes[at] === 116 ? 'true' : bytes[at] === 102 ? 'false' : bytes[at] === 110 ? 'null' : null;
+            let first = true, escape = false, unicode = 0, ended = false, total = 0, encoded = 0, literalAt = 0, number = 'start';
+            // Match the existing file reader's UTF-8 replacement behavior. This
+            // also ensures stored raw fragments are valid UTF-8 for later export.
+            const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+            const encoder = new TextEncoder();
+            while (!ended && await available()) {
+                const start = at, limit = Math.min(bytes.length, at + CHUNK_BYTES);
+                while (at < limit) {
+                    const c = bytes[at];
+                    if (isString) {
+                        if (first) { first = false; at++; continue; }
+                        if (unicode) { if (!HEX(c)) throw syntax(); unicode--; }
+                        else if (escape) {
+                            escape = false;
+                            if (c === 117) unicode = 4;
+                            else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(c)) throw syntax();
+                        } else if (c === 92) escape = true;
+                        else if (c === 34) { at++; ended = true; break; }
+                        else if (c < 32) throw syntax();
+                    } else {
+                        if (STOP.has(c)) { ended = true; break; }
+                        if (literal) { if (c !== literal.charCodeAt(literalAt++)) throw syntax(); }
+                        else { number = numberStep(number, c); if (!number) throw syntax(); }
+                    }
+                    at++;
+                }
+                total += at - start;
+                if (total > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+                const normalized = encoder.encode(decoder.decode(bytes.subarray(start, at), { stream: true }));
+                encoded += normalized.length;
+                if (encoded > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+                for (let i = 0; i < normalized.length; i += CHUNK_BYTES) yield normalized.slice(i, i + CHUNK_BYTES);
+            }
+            if (isString ? !ended : literal ? literalAt !== literal.length : !['zero', 'int', 'frac', 'exp-int'].includes(number)) throw syntax();
+            const last = encoder.encode(decoder.decode());
+            if (encoded + last.length > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+            if (last.length) yield last;
+            consumed = true;
+        }
+        return { chunks: chunks(), complete: () => consumed };
+    }
+    async function scalar(key) {
+        const stream = scalarStream();
+        try {
+            let value;
+            if (key) {
+                const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+                const parts = [];
+                for await (const chunk of stream.chunks) parts.push(decoder.decode(chunk, { stream: true }));
+                parts.push(decoder.decode());
+                value = JSON.parse(parts.join(''));
+            } else value = await sink.scalar(stream.chunks);
+            if (!stream.complete()) throw readError('BACKUP_SINK_INCOMPLETE', offset + at);
+            return value;
+        } finally { await stream.chunks.return(); }
+    }
+    async function value(depth) {
+        if (!await whitespace()) throw syntax();
+        const c = bytes[at];
+        if (c !== 123 && c !== 91) return scalar(false);
+        if (depth >= maxDepth) throw readError('BACKUP_DEPTH_TOO_LARGE', offset + at, { limit: maxDepth });
+        at++;
+        const array = c === 91, close = array ? 93 : 125;
+        const handle = await sink.beginContainer(array ? 'array' : 'object');
+        let count = 0;
+        if (!await whitespace()) throw syntax();
+        if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
+        for (;;) {
+            let key = count;
+            if (!array) {
+                if (bytes[at] !== 34) throw syntax();
+                key = await scalar(true);
+                if (!await whitespace() || bytes[at] !== 58) throw syntax();
+                at++;
+            }
+            const child = await value(depth + 1);
+            await sink.append(handle, key, child);
+            count++;
+            if (!Number.isSafeInteger(count)) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+            if (!await whitespace()) throw syntax();
+            if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
+            if (bytes[at] !== 44) throw syntax();
+            at++;
+            if (!await whitespace()) throw syntax();
+            // A close here is deliberately sent to value/key and rejected.
+        }
+    }
+    try {
+        if (!await available()) throw syntax();
+        // Accept exactly one leading UTF-8 BOM, including across source windows.
+        if (bytes[at] === 0xef) {
+            for (const expected of [0xef, 0xbb, 0xbf]) {
+                if (!await available() || bytes[at] !== expected) throw syntax(); at++;
+            }
+        }
+        const root = await value(0);
+        if (await whitespace()) throw syntax();
+        abort(); return root;
+    } finally { if (iterator.return) await iterator.return(); }
+}
+return Object.freeze({ readJsonRecords });
+})();
+modules["json-record-tree.mjs"] = (function() {
+const { readJsonRecords } = modules["json-record-reader.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const ROOT = 'json:root';
+const OMITTED_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
+    'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const indexKey = n => String(n).padStart(16, '0');
+const nodeKey = n => `json:${indexKey(n)}`;
+const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
+const error = code => Object.assign(new Error(code), { code });
+function reference(ref) {
+    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
+    return ref;
+}
+
+// An intermediate JSON record tree: messages and their nested versions/large
+// scalar fields are independent nodes. It preserves duplicate-key event order;
+// the application migration layer will project these nodes into typed records.
+// Completion seals staging but deliberately does not publish unvalidated data.
+async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...options } = {}) {
+    const stage = await store.createStaging({ expectedHead, writerId });
+    let sequence = 0, records = 0, bytes = 0;
+    const nextNode = () => {
+        if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
+        return nodeKey(sequence);
+    };
+    async function write(key, chunks) {
+        const info = await stage.putRecord(key, chunks, { signal: options.signal });
+        records++; bytes += info.bytes;
+        if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+    }
+    const json = value => createFullBackupByteStream(value, { signal: options.signal });
+    try {
+        const root = await readJsonRecords(source, {
+            beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; },
+            async append(handle, key, child) {
+                await write(edgeKey(handle.node, handle.entries), json({ key, child }));
+                handle.entries++;
+            },
+            async endContainer(handle, count) {
+                if (count !== handle.entries) throw error('RECORD_CORRUPT');
+                await write(handle.node, json({ kind: handle.kind, count }));
+                return { node: handle.node, kind: handle.kind };
+            },
+            async scalar(chunks) {
+                const node = nextNode(); await write(node, chunks);
+                return { node, kind: 'scalar' };
+            }
+        }, options);
+        await write(ROOT, json({ format: 1, root }));
+        await stage.seal({ records, bytes });
+        return Object.freeze({ stage, root: Object.freeze(root), records, bytes });
+    } catch (failure) {
+        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+        throw failure;
+    }
+}
+
+// A caller chooses which node to load. All reconstruction has an explicit byte
+// budget (8 MiB by default), preventing accidental whole-archive materialization.
+function createJsonRecordTreeReader(reader) {
+    const metadataCache = new Map(), rangeCache = new Map();
+    async function decode(key, budget) {
+        const info = await reader.recordInfo(key);
+        if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
+        budget.remaining -= info.bytes;
+        const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+        const parts = [];
+        for await (const chunk of reader.readRecord(key)) parts.push(decoder.decode(chunk, { stream: true }));
+        parts.push(decoder.decode());
+        try { return JSON.parse(parts.join('')); } catch (_) { throw error('RECORD_CORRUPT'); }
+    }
+    function budget(maxBytes) {
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid record read budget');
+        return { remaining: maxBytes };
+    }
+    // Immutable readers can reuse small routing records across a page/full walk.
+    // Bound both caches; never cache scalar payloads or an entire array index.
+    async function smallRecord(key, cache, limit, remaining = budget(4096)) {
+        let cached = cache.get(key);
+        if (!cached) {
+            if (remaining.remaining < 1) throw error('RECORD_READ_BUDGET');
+            const allowance = Math.min(4096, remaining.remaining), local = budget(allowance);
+            const value = await decode(key, local);
+            cached = { value, bytes: allowance - local.remaining };
+            if (cache.size >= limit) cache.delete(cache.keys().next().value);
+            cache.set(key, cached);
+        }
+        if (cached.bytes > remaining.remaining) throw error('RECORD_READ_BUDGET');
+        remaining.remaining -= cached.bytes;
+        return cached.value;
+    }
+    function keyBudget(maxKeyBytes) {
+        // The scalar/key limit excludes the fixed edge envelope and reference.
+        budget(maxKeyBytes);
+        if (!Number.isSafeInteger(maxKeyBytes + 4096)) throw new RangeError('Invalid record key budget');
+        return budget(maxKeyBytes + 4096);
+    }
+    async function rootDescriptor() {
+        const value = await decode(ROOT, budget(4096));
+        if (value.format !== 1) throw error('RECORD_CORRUPT');
+        reference(value.root); return value;
+    }
+    async function root() { return (await rootDescriptor()).root; }
+    const isSanitized = async () => (await rootDescriptor()).sanitized === true;
+    async function metadata(ref) {
+        reference(ref);
+        if (ref.kind === 'scalar') return { kind: ref.kind };
+        const value = await smallRecord(ref.node, metadataCache, 128);
+        if (value.kind !== ref.kind || !Number.isSafeInteger(value.count) || value.count < 0) throw error('RECORD_CORRUPT');
+        if (value.layout !== undefined && (value.kind !== 'array' || value.layout !== 'ranges' || !Number.isSafeInteger(value.ranges)
+            || value.ranges < 0 || value.ranges > value.count || (value.count === 0) !== (value.ranges === 0))) throw error('RECORD_CORRUPT');
+        return Object.freeze(value);
+    }
+    async function edge(ref, n, remaining) {
+        const value = await decode(edgeKey(ref.node, n), remaining);
+        if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
+        reference(value.child); return value;
+    }
+    async function arrayEdge(ref, key, remaining, depth = 0, meta) {
+        if (depth > 256) throw error('RECORD_READ_DEPTH');
+        meta ||= await metadata(ref);
+        if (!meta.layout) return edge(ref, key, remaining || budget(4096));
+        let low = 0, high = meta.ranges - 1;
+        while (low <= high) {
+            const mid = Math.floor((low + high) / 2), part = await smallRecord(edgeKey(ref.node, mid), rangeCache, 256, remaining);
+            reference(part.source);
+            if (part.source.kind !== 'array' || !Number.isSafeInteger(part.start) || part.start < 0
+                || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.start + part.count)
+                || part.start + part.count > meta.count || !Number.isSafeInteger(part.offset) || part.offset < 0
+                || !Number.isSafeInteger(part.offset + part.count)) throw error('RECORD_CORRUPT');
+            if (key < part.start) high = mid - 1;
+            else if (key >= part.start + part.count) low = mid + 1;
+            else {
+                const sourceMeta = await metadata(part.source);
+                if (part.offset + part.count > sourceMeta.count) throw error('RECORD_CORRUPT');
+                const entry = await arrayEdge(part.source, part.offset + key - part.start, remaining, depth + 1, sourceMeta);
+                return { key, child: entry.child };
+            }
+        }
+        throw error('RECORD_CORRUPT');
+    }
+    async function* members(ref, { maxKeyBytes = 256 * 1024 * 1024 } = {}) {
+        const meta = await metadata(ref);
+        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
+        for (let n = 0; n < meta.count; n++) yield meta.kind === 'array' ? await arrayEdge(ref, n, undefined, 0, meta)
+            : await edge(ref, n, keyBudget(maxKeyBytes));
+    }
+    async function* properties(ref, options) {
+        if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
+        // Match Object.keys: last duplicate value, first insertion position;
+        // canonical integer-index properties precede other string properties.
+        const values = new Map();
+        for await (const entry of members(ref, options)) values.set(entry.key, entry.child);
+        const indexes = [], names = [];
+        for (const key of values.keys()) {
+            const n = Number(key);
+            if (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key) indexes.push(key);
+            else names.push(key);
+        }
+        indexes.sort((a, b) => Number(a) - Number(b));
+        for (const key of indexes.concat(names)) yield { key, child: values.get(key) };
+    }
+    async function get(ref, key, options) {
+        const meta = await metadata(ref);
+        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
+        if (meta.kind === 'array') {
+            if (!Number.isSafeInteger(key) || key < 0 || key >= meta.count) return undefined;
+            return (await arrayEdge(ref, key, undefined, 0, meta)).child;
+        }
+        // Objects use last-value-wins even for nested duplicate collections. Only
+        // edge metadata is read; overwritten messages/body text are never loaded.
+        for (let n = meta.count - 1; n >= 0; n--) {
+            const entry = await edge(ref, n, keyBudget(options?.maxKeyBytes ?? 256 * 1024 * 1024));
+            if (entry.key === key) return entry.child;
+        }
+        return undefined;
+    }
+    async function materializeWithStats(ref, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) {
+        const remaining = budget(maxBytes);
+        if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new RangeError('Invalid tree read depth');
+        async function visit(current, depth) {
+            reference(current);
+            if (current.kind === 'scalar') return decode(current.node, remaining);
+            if (depth >= maxDepth) throw error('RECORD_READ_DEPTH');
+            const meta = await metadata(current);
+            const result = meta.kind === 'array' ? [] : {};
+            for (let n = 0; n < meta.count; n++) {
+                const entry = meta.kind === 'array' ? await arrayEdge(current, n, remaining, 0, meta) : await edge(current, n, remaining);
+                const value = await visit(entry.child, depth + 1);
+                Object.defineProperty(result, entry.key, { value, enumerable: true, writable: true, configurable: true });
+            }
+            return result;
+        }
+        const value = await visit(ref, 0);
+        return { value, bytesRead: maxBytes - remaining.remaining };
+    }
+    async function materialize(ref, options) { return (await materializeWithStats(ref, options)).value; }
+    function scalarChunks(ref, options) {
+        reference(ref);
+        if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
+        return reader.readRecord(ref.node, options);
+    }
+    return Object.freeze({ root, isSanitized, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
+}
+
+
+// Creates a projected/merged tree from selected references. Scalar payloads are
+// shared, never decoded. All destination nodes receive a generation namespace,
+// so two imports whose local node counters coincide cannot alias each other.
+function createJsonRecordTreeWriter(stage, { signal } = {}) {
+    let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
+    const copies = new Map(), owned = new Map(), sanitizedSources = new Set(), arrayCounts = new Map();
+    let operations = 0;
+    const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
+    const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
+    const check = () => {
+        if (signal?.aborted) throw new DOMException('Tree write cancelled', 'AbortError');
+        if (finished || poisoned) throw error('RECORD_STATE');
+    };
+    const nextNode = () => {
+        check(); if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
+        return `json:${stage.generationId}:${indexKey(sequence)}`;
+    };
+    async function account(operation) {
+        check();
+        try {
+            const result = await operation(); records++; bytes += result.bytes;
+            if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const write = (key, value) => account(() => stage.putRecord(key,
+        createFullBackupByteStream(value, { signal }), { signal }));
+    function beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; }
+    async function append(handle, key, child) {
+        requireOwned(child);
+        await write(edgeKey(handle.node, handle.entries), { key, child }); handle.entries++;
+    }
+    async function endContainer(handle) {
+        await write(handle.node, { kind: handle.kind, count: handle.entries });
+        if (handle.kind === 'array') arrayCounts.set(handle.node, handle.entries);
+        return own({ node: handle.node, kind: handle.kind });
+    }
+    async function value(input) {
+        check();
+        try {
+            return await readJsonRecords(createFullBackupByteStream(input, { signal,
+                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
+                beginContainer,
+                append,
+                endContainer,
+                async scalar(chunks) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function scalar(chunks) {
+        check();
+        try {
+            return await readJsonRecords(chunks, {
+                beginContainer() { throw new TypeError('Expected scalar JSON'); },
+                async scalar(bytes) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, bytes, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function object(entries) {
+        check();
+        try {
+            const handle = beginContainer('object');
+            for await (const { key, child } of entries) {
+                if (typeof key !== 'string') throw new TypeError('Object key must be a string');
+                if (OMITTED_KEYS.has(key)) continue;
+                await append(handle, key, child);
+            }
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function array(children) {
+        check();
+        try {
+            const handle = beginContainer('array');
+            for await (const child of children) await append(handle, handle.entries, child);
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function arrayRanges(parts) {
+        check();
+        try {
+            const node = nextNode(); let count = 0, ranges = 0;
+            for await (const part of parts) {
+                requireOwned(part.source);
+                if (part.source.kind !== 'array' || !Number.isSafeInteger(part.offset) || part.offset < 0
+                    || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.offset + part.count)
+                    || part.offset + part.count > arrayCounts.get(part.source.node)) throw error('RECORD_ARRAY_RANGE');
+                if (!Number.isSafeInteger(count + part.count)) throw error('RECORD_SIZE');
+                await write(edgeKey(node, ranges++), { start: count, count: part.count, source: part.source, offset: part.offset });
+                count += part.count;
+            }
+            await write(node, { kind: 'array', count, layout: 'ranges', ranges });
+            arrayCounts.set(node, count); return own({ node, kind: 'array' });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function copy(reader, ref) {
+        check(); reference(ref);
+        const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
+        if (copies.has(key)) return copies.get(key);
+        const tree = createJsonRecordTreeReader(reader);
+        // Publish memo entries only on completion. Recursion is depth guarded by
+        // source metadata; cycles/corruption cannot silently produce dangling refs.
+        async function visit(current, depth) {
+            check(); reference(current);
+            if (depth > 256) throw error('RECORD_READ_DEPTH');
+            const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
+            if (copies.has(memoKey)) return copies.get(memoKey);
+            let result;
+            if (current.kind === 'scalar') {
+                const node = nextNode();
+                await account(() => stage.copyRecord(reader, current.node, node));
+                result = own({ node, kind: 'scalar' });
+            } else {
+                const handle = beginContainer(current.kind);
+                const entries = current.kind === 'object' ? tree.properties(current) : tree.members(current);
+                for await (const entry of entries) {
+                    if (current.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
+                    await append(handle, entry.key, await visit(entry.child, depth + 1));
+                }
+                result = await endContainer(handle);
+            }
+            copies.set(memoKey, result); return result;
+        }
+        try { return await visit(ref, 0); }
+        catch (e) { poisoned = true; throw e; }
+    }
+    // Explicitly inherit a subtree from a sanitized, pinned snapshot. Unlike
+    // copy(), this does not visit its descendants or duplicate their indexes.
+    async function inherit(reader, ref) {
+        check(); reference(ref);
+        try {
+            if (!stage.baseGenerationId || stage.baseGenerationId !== reader.generationId) throw error('RECORD_FOREIGN_REFERENCE');
+            const tree = createJsonRecordTreeReader(reader);
+            if (!sanitizedSources.has(reader.generationId)) {
+                if (!await tree.isSanitized()) throw error('RECORD_UNSANITIZED');
+                sanitizedSources.add(reader.generationId);
+            }
+            await stage.inheritRecord(reader, ref.node);
+            const meta = await tree.metadata(ref);
+            if (ref.kind === 'array') arrayCounts.set(ref.node, meta.count);
+            return own({ ...ref });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function finish(root) {
+        check(); requireOwned(root);
+        if (operations) throw error('RECORD_BUSY');
+        try {
+            await write(ROOT, { format: 1, root, sanitized: true });
+            await stage.seal({ records, bytes }); finished = true;
+            return Object.freeze({ root, records, bytes });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
+}
+return Object.freeze({ stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
+})();
+modules["snapshot-record-migration.mjs"] = (function() {
+const { createRecordGenerationTables, connectRecordGenerationStore } = modules["record-generation-store.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const { stageJsonRecordTree, createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const SNAPSHOT_RECORD_SCHEMA_VERSION = 3;
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const error = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot migration cancelled', 'AbortError'); };
+
+// Explicit same-database migration entry point. Importing this module does not
+// touch storage. The page must close its schema-2 connection before calling it.
+async function openSnapshotRecordStore({ databaseName, owner } = {}) {
+    if (typeof databaseName !== 'string' || !databaseName) throw new TypeError('Explicit snapshot database name required');
+    const db = await new Promise((resolve, reject) => {
+        let abandoned = false;
+        const req = indexedDB.open(databaseName, SNAPSHOT_RECORD_SCHEMA_VERSION);
+        req.onupgradeneeded = () => {
+            if (abandoned) { req.transaction.abort(); return; }
+            const database = req.result;
+            if (!database.objectStoreNames.contains('snapshots')) database.createObjectStore('snapshots');
+            createRecordGenerationTables(database);
+        };
+        req.onblocked = () => { abandoned = true; reject(error('RECORD_BLOCKED', 'Close other snapshot connections before migration')); };
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
+    });
+    db.onversionchange = () => db.close();
+    let store;
+    try { store = connectRecordGenerationStore(db, { owner }); }
+    catch (failure) { db.close(); throw failure; }
+    // One readonly transaction selects either a record head or the old snapshot.
+    // Once head exists, main is not even requested, regardless of its contents.
+    function migrationSource() {
+        return new Promise((resolve, reject) => {
+            let result;
+            const tx = db.transaction(['control', 'snapshots'], 'readonly');
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = tx.onerror = () => reject(tx.error || error('RECORD_TX', 'Legacy snapshot read failed'));
+            const head = tx.objectStore('control').get('active');
+            head.onsuccess = () => {
+                if (head.result) {
+                    result = { head: head.result };
+                    const present = tx.objectStore('snapshots').count('main');
+                    present.onsuccess = () => { result.legacyPresent = present.result > 0; }; return;
+                }
+                const main = tx.objectStore('snapshots').get('main');
+                main.onsuccess = () => { result = { legacy: main.result }; };
+            };
+        });
+    }
+    let migrating = false;
+    async function migrateLegacySnapshot({ signal, writerId = '', onProgress } = {}) {
+        if (migrating) throw error('RECORD_STATE', 'Snapshot migration is already running');
+        check(signal); migrating = true;
+        let prepared, reader;
+        try {
+            const source = await (owner ? owner.run(migrationSource) : migrationSource()); check(signal);
+            if (source.head) return { status: 'current', head: source.head, legacyRetained: source.legacyPresent };
+            if (source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
+            const legacy = source.legacy;
+            const data = legacy?.data || legacy;
+            if (!data || typeof data !== 'object' || Array.isArray(data) || !data.conversations ||
+                typeof data.conversations !== 'object' || Array.isArray(data.conversations)) throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot requires a conversation dictionary');
+            // This is the unavoidable one-time structured clone of legacy main.
+            // The shallow root copy shares its text; streaming never serializes
+            // another whole snapshot string. All legacy business fields remain.
+            const snapshot = { ...data };
+            if (legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
+            if (onProgress) await onProgress({ phase: 'read-legacy' });
+            check(signal);
+            prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
+                signal, replacer: (key, value) => omitted.has(key) ? undefined : value
+            }), { expectedHead: null, writerId, signal });
+            // Validate the sealed root through the same reader used after restart.
+            // Parsing and seal already checked every record's bytes/counts; do not
+            // reconstruct the snapshot for this structural check.
+            reader = await prepared.stage.openReader();
+            const tree = createJsonRecordTreeReader(reader), root = await tree.root();
+            if (root.kind !== 'object' || (await tree.get(root, 'conversations'))?.kind !== 'object') {
+                throw error('RECORD_LEGACY_INVALID', 'Migrated snapshot structure is invalid');
+            }
+            await reader.close(); reader = null;
+            if (onProgress) await onProgress({ phase: 'ready', records: prepared.records, bytes: prepared.bytes });
+            check(signal);
+            const head = await prepared.stage.publish();
+            // No fallible callback after publication: callers must never receive
+            // a failure that implies the already committed snapshot was rolled back.
+            return { status: 'migrated', head, legacyRetained: true, records: prepared.records, bytes: prepared.bytes };
+        } catch (failure) {
+            if (reader) { try { await reader.close(); } catch (cleanupError) { failure.readerCleanupError = cleanupError; } }
+            if (prepared) { try { await prepared.stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; } }
+            throw failure;
+        } finally { migrating = false; }
+    }
+    // Opt-in after migration/application verification. Check the selected stored
+    // version again without loading old main or any whole scalar into memory.
+    // This verifies readable record lengths and root shape, not a checksum of
+    // every field's original meaning. It is not an automatic startup action.
+    async function retireLegacySnapshot({ expectedHead, signal } = {}) {
+        if (!expectedHead?.generationId || !expectedHead.commitId || !Number.isSafeInteger(expectedHead.revision)) {
+            throw new TypeError('Explicit verified head required');
+        }
+        const expected = { ...expectedHead }; check(signal);
+        const accessLegacy = remove => {
+            const work = () => new Promise((resolve, reject) => {
+                let present = false, cause;
+                const tx = db.transaction(['control', 'generations', 'snapshots'], remove ? 'readwrite' : 'readonly');
+                tx.oncomplete = () => resolve(present);
+                tx.onabort = tx.onerror = () => reject(cause || tx.error || error('RECORD_TX', 'Legacy snapshot access failed'));
+                const head = tx.objectStore('control').get('active');
+                head.onsuccess = () => {
+                    const current = head.result;
+                    if (!current || current.generationId !== expected.generationId || current.commitId !== expected.commitId || current.revision !== expected.revision) {
+                        cause = error('STORAGE_CONFLICT', 'Storage revision changed before legacy removal'); tx.abort(); return;
+                    }
+                    const gen = tx.objectStore('generations').get(expected.generationId);
+                    gen.onsuccess = () => {
+                        if (gen.result?.status !== 'published') { cause = error('RECORD_STATE', 'Current generation unavailable'); tx.abort(); return; }
+                        const count = tx.objectStore('snapshots').count('main');
+                        count.onsuccess = () => {
+                            try {
+                                check(signal); present = count.result > 0;
+                                if (remove && present) tx.objectStore('snapshots').delete('main');
+                            } catch (failure) { cause = failure; tx.abort(); }
+                        };
+                    };
+                };
+            });
+            return owner ? owner.run(work) : work();
+        };
+        // An already retired main costs only metadata reads, even on a huge DB.
+        if (!await accessLegacy(false)) return { removed: false, verifiedRecords: 0, verifiedBytes: 0 };
+        const reader = await store.openReader(expected);
+        let records = 0, bytes = 0, verificationError;
+        try {
+            const tree = createJsonRecordTreeReader(reader), root = await tree.root();
+            if (root.kind !== 'object' || (await tree.get(root, 'conversations'))?.kind !== 'object') {
+                throw error('RECORD_LEGACY_INVALID', 'Current snapshot structure is invalid');
+            }
+            for await (const key of reader.keys()) {
+                check(signal); records++;
+                for await (const chunk of reader.readRecord(key, { signal })) {
+                    bytes += chunk.byteLength;
+                    if (!Number.isSafeInteger(bytes)) throw error('RECORD_SIZE', 'Verified size exceeds safe integer range');
+                }
+            }
+        } catch (failure) { verificationError = failure; throw failure; }
+        finally {
+            try { await reader.close(); }
+            catch (cleanupError) { if (verificationError) verificationError.readerCleanupError = cleanupError; else throw cleanupError; }
+        }
+        check(signal);
+        return { removed: await accessLegacy(true), verifiedRecords: records, verifiedBytes: bytes };
+    }
+
+    return Object.freeze({ ...store, migrateLegacySnapshot, retireLegacySnapshot, schemaVersion: db.version });
+}
+return Object.freeze({ SNAPSHOT_RECORD_SCHEMA_VERSION, openSnapshotRecordStore });
+})();
+modules["record-store-owner.mjs"] = (function() {
+const { recordOwnerLockName } = modules["record-generation-store.mjs"];
+const { openSnapshotRecordStore } = modules["snapshot-record-migration.mjs"];
+// Own a unique, never-reused lifetime lock before recording any durable pins or
+// staging. Unsupported browsers still work, but leave records unowned and never
+// automatically reclaim them as abandoned.
+async function openOwnedRecordStore({ databaseName, openStore = openSnapshotRecordStore } = {}) {
+    if (typeof databaseName !== 'string' || !databaseName) throw new TypeError('Explicit database name required');
+    const locks = globalThis.navigator?.locks, supported = !!locks?.request;
+    const ownerId = supported ? crypto.randomUUID() : null, inFlight = new Set();
+    let live = true, closing, releaseLock, lockTask;
+    const unavailable = () => Object.assign(new Error('Record store owner has closed'), { code: 'RECORD_CLOSED' });
+    if (supported) {
+        let granted, failed;
+        const ready = new Promise((resolve, reject) => { granted = resolve; failed = reject; });
+        const held = new Promise(resolve => { releaseLock = resolve; });
+        lockTask = locks.request(recordOwnerLockName(databaseName, ownerId), { mode: 'exclusive' }, async () => {
+            granted(); await held;
+        });
+        lockTask.catch(error => { live = false; failed(error); });
+        await ready;
+    }
+    const owner = Object.freeze({ id: ownerId, run(work) {
+        if (!live) return Promise.reject(unavailable());
+        let operation;
+        try { operation = Promise.resolve(work()); } catch (error) { return Promise.reject(error); }
+        inFlight.add(operation);
+        operation.then(() => inFlight.delete(operation), () => inFlight.delete(operation));
+        return operation;
+    } });
+    let store;
+    try { store = await openStore({ databaseName, owner }); }
+    catch (error) { live = false; releaseLock?.(); if (lockTask) await lockTask; throw error; }
+    return Object.freeze({ ...store, ownerId, ownerRecoverySupported: supported,
+        close() {
+            if (closing) return closing;
+            live = false;
+            closing = (async () => {
+                // Transactions accepted before close finish before another page
+                // can prove owner death. Later generator continuations fail.
+                await Promise.allSettled(Array.from(inFlight));
+                store.close(); releaseLock?.(); if (lockTask) await lockTask;
+            })();
+            return closing;
+        }
+    });
+}
+return Object.freeze({ openOwnedRecordStore });
+})();
+modules["record-array-draft.mjs"] = (function() {
+
+// A mutable edit list over immutable array ranges. Only touched items become
+// nodes in memory; insertion/deletion splits ranges instead of loading the tail.
+class RecordArrayDraft {
+    constructor(parts = []) { this.parts = parts; this.length = parts.reduce((total, part) => total + this.size(part), 0); }
+    size(part) { return part.items ? part.items.length : part.count; }
+    check(index, count = 1) {
+        if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(count) || count < 0 || index > this.length || count > this.length - index) throw new RangeError('Array range does not exist');
+    }
+    slice(start, end) {
+        const result = []; let cursor = 0;
+        for (const part of this.parts) {
+            const size = this.size(part), left = Math.max(start - cursor, 0), right = Math.min(end - cursor, size);
+            if (left < right) result.push(part.items ? { items: part.items.slice(left, right) }
+                : { source: part.source, offset: part.offset + left, count: right - left });
+            cursor += size; if (cursor >= end) break;
+        }
+        return result;
+    }
+    splice(index, count, items) {
+        this.check(index, count);
+        const length = this.length - count + items.length;
+        if (!Number.isSafeInteger(length)) throw new RangeError('Array is too large');
+        const parts = this.slice(0, index).concat(items.length ? [{ items: items.slice() }] : [], this.slice(index + count, this.length));
+        this.parts = [];
+        for (const part of parts) {
+            const previous = this.parts.at(-1);
+            if (previous && !previous.items && !part.items && previous.source === part.source && previous.offset + previous.count === part.offset) previous.count += part.count;
+            else this.parts.push(part);
+        }
+        this.length = length;
+    }
+    async get(index, load) {
+        this.check(index); let cursor = 0;
+        for (const part of this.parts) {
+            const size = this.size(part);
+            if (index < cursor + size) {
+                if (part.items) return part.items[index - cursor];
+                const node = await load(part.source, part.offset + index - cursor);
+                this.splice(index, 1, [node]); return node;
+            }
+            cursor += size;
+        }
+    }
+    clone(cloneItem) { return new RecordArrayDraft(this.parts.map(part => part.items ? { items: part.items.map(cloneItem) } : { ...part })); }
+    async *values(load) {
+        for (const part of this.parts) {
+            if (part.items) yield* part.items;
+            else for (let i = 0; i < part.count; i++) yield await load(part.source, part.offset + i);
+        }
+    }
+}
+return Object.freeze({ RecordArrayDraft });
+})();
+modules["record-snapshot-patch.mjs"] = (function() {
+const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { RecordArrayDraft } = modules["record-array-draft.mjs"];
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const fail = message => Object.assign(new Error(message), { code: 'RECORD_PATCH_INVALID' });
+const kind = value => value === null || typeof value !== 'object' ? 'scalar' : Array.isArray(value) ? 'array' : 'object';
+
+// Capture JSON containers before any asynchronous IO. Text is immutable and is
+// shared; structuredClone would duplicate large changed fields needlessly.
+function capture(value, ancestors = new Set(), depth = 0, arrayItem = false) {
+    if (value === undefined) { if (arrayItem) return null; throw fail('Use remove to delete a field'); }
+    if (value === null || ['string', 'boolean'].includes(typeof value)) return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value !== 'object' || depth >= 256 || ancestors.has(value)) throw fail('Patch values must be acyclic JSON data');
+    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw fail('Patch values must be plain JSON containers');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const result = [];
+            for (let i = 0; i < value.length; i++) {
+                const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+                if (descriptor && !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+                result.push(capture(descriptor?.value, ancestors, depth + 1, true));
+            }
+            return result;
+        }
+        const result = {};
+        for (const key of Object.keys(value)) {
+            if (omitted.has(key)) continue;
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (!descriptor || !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+            if (descriptor.value === undefined) continue;
+            Object.defineProperty(result, key, { value: capture(descriptor.value, ancestors, depth + 1), enumerable: true });
+        }
+        return result;
+    } finally { ancestors.delete(value); }
+}
+function path(value) {
+    if (!Array.isArray(value) || !value.length || value.length > 256 || value.some(key =>
+        typeof key !== 'string' && !(Number.isSafeInteger(key) && key >= 0) || typeof key === 'string' && omitted.has(key))) {
+        throw fail('Expected a nonempty safe field/index path');
+    }
+    return value.slice();
+}
+
+function captureRecordSnapshotValue(value) { return capture(value); }
+
+function captureRecordSnapshotEdits(operations) {
+    if (!Array.isArray(operations)) throw fail('Expected patch operations');
+    return operations.map(edit => {
+        if (!edit || !['set', 'remove', 'splice', 'copy'].includes(edit.op)) throw fail('Unknown patch operation');
+        const result = { op: edit.op, path: path(edit.path) };
+        if (edit.op === 'set') result.value = capture(edit.value);
+        if (edit.op === 'copy') result.from = path(edit.from);
+        if (edit.op === 'splice') {
+            if (!Number.isSafeInteger(edit.index) || edit.index < 0 || !Number.isSafeInteger(edit.deleteCount) || edit.deleteCount < 0 || !Array.isArray(edit.items)) throw fail('Invalid array splice');
+            result.index = edit.index; result.deleteCount = edit.deleteCount; result.items = capture(edit.items);
+        }
+        return result;
+    });
+}
+
+// Sequential explicit operations, like editing a JSON document. They never infer
+// deletion from fields omitted by readFields or from a page not currently loaded.
+// The result is sealed only; caller publishes and then replaces its pinned view.
+async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+    check();
+    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    const edits = captureRecordSnapshotEdits(operations);
+    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
+    const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
+    const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
+    const loadItem = async (source, index) => { check(); return sourced(await snapshot.field(source, index)); };
+    const root = sourced(snapshot.root);
+    async function expand(node) {
+        check();
+        if (node.kind === 'scalar') throw fail('Cannot traverse a scalar');
+        if (node.children) return;
+        if (node.kind === 'object') {
+            const children = new Map();
+            if (node.handle) {
+                for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
+            } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
+            node.children = children;
+        } else if (node.handle) {
+            const count = await snapshot.arrayLength(node.handle);
+            node.children = new RecordArrayDraft(count ? [{ source: node.handle, offset: 0, count }] : []);
+        } else node.children = new RecordArrayDraft([{ items: node.value.map(literal) }]);
+    }
+    async function child(node, key) {
+        if (node.kind === 'array') {
+            if (!Number.isSafeInteger(key) || key < 0 || key >= node.children.length) throw fail('Array index does not exist; use splice to append');
+            return node.children.get(key, loadItem);
+        }
+        if (typeof key !== 'string') throw fail('Object paths require string keys');
+        return node.children.get(key);
+    }
+    async function locate(parts, dirty) {
+        let node = root;
+        for (const key of parts) {
+            await expand(node); if (dirty) node.dirty = true;
+            node = await child(node, key);
+            if (!node) throw fail('Patch parent does not exist');
+        }
+        return node;
+    }
+    function clone(node) {
+        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
+            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) };
+    }
+    for (const edit of edits) {
+        check();
+        // Capture the source at this operation's point in time. Later edits must
+        // not mutate a response-history snapshot copied from the current message.
+        const copied = edit.op === 'copy' ? clone(await locate(edit.from, false)) : null;
+        if (edit.op === 'splice') {
+            const node = await locate(edit.path, true); await expand(node);
+            if (node.kind !== 'array' || edit.index > node.children.length || edit.deleteCount > node.children.length - edit.index) throw fail('Splice range does not exist');
+            node.children.splice(edit.index, edit.deleteCount, edit.items.map(literal));
+            node.dirty = true; continue;
+        }
+        const parent = await locate(edit.path.slice(0, -1), true); await expand(parent); parent.dirty = true;
+        const key = edit.path.at(-1);
+        await child(parent, key); // Validate object key / existing array index.
+        if (edit.op === 'remove') {
+            if (parent.kind !== 'object') throw fail('Use splice to remove array items');
+            parent.children.delete(key);
+        } else if (parent.kind === 'array') parent.children.splice(key, 1, [copied || literal(edit.value)]);
+        else parent.children.set(key, copied || literal(edit.value));
+    }
+    await expand(root);
+    if (root.children.get('conversations')?.kind !== 'object') throw fail('Snapshot requires a conversation dictionary');
+    root.dirty = true;
+    root.children.set('lastSaved', literal(now));
+    // The control head is authoritative; do not perpetuate a legacy main's tuple.
+    root.children.delete('storageCommit');
+    check();
+    const stage = await snapshot.fork(store, { inherit, writerId });
+    const writer = createJsonRecordTreeWriter(stage, { signal });
+    async function emit(node) {
+        check();
+        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle, { inherit: !!stage.baseGenerationId });
+        if (node.kind === 'scalar') return writer.value(node.value);
+        await expand(node);
+        if (node.kind === 'array') {
+            if (!stage.baseGenerationId) return writer.array((async function* () {
+                for await (const item of node.children.values(loadItem)) yield await emit(item);
+            })());
+            return writer.arrayRanges((async function* () {
+                for (const part of node.children.parts) {
+                    if (part.items) {
+                        if (!part.items.length) continue;
+                        const source = await writer.array((async function* () { for (const item of part.items) yield await emit(item); })());
+                        yield { source, offset: 0, count: part.items.length };
+                    } else yield { source: await snapshot.project(writer, part.source, { inherit: true }), offset: part.offset, count: part.count };
+                }
+            })());
+        }
+        return writer.object((async function* () {
+            for (const [key, value] of node.children) { if (!omitted.has(key)) yield { key, child: await emit(value) }; }
+        })());
+    }
+    try {
+        const ref = await emit(root), result = await writer.finish(ref); check();
+        return { stage, ...result, unchanged: false };
+    } catch (failure) {
+        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+        throw failure;
+    }
+}
+return Object.freeze({ captureRecordSnapshotValue, captureRecordSnapshotEdits, stageRecordSnapshotPatch });
+})();
+modules["record-snapshot-reader.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { MAX_RECORD_BASE_DEPTH } = modules["record-generation-store.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
+function pageBounds(offset, limit) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new RangeError('Invalid snapshot page');
+}
+function byteBudget(maxBytes) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid snapshot read budget');
+}
+
+// A pinned generation with explicit handles, never a partially hydrated state
+// object. Missing/unloaded fields cannot be confused with empty message arrays.
+// Handles stay immutable and remain valid after another writer publishes a head.
+async function openRecordSnapshot(store, { head, signal } = {}) {
+    check(signal);
+    const reader = await store.openReader(head);
+    const tree = createJsonRecordTreeReader({ ...reader, readRecord: (key, options) => reader.readRecord(key, { signal, ...options }) });
+    const references = new WeakMap(), collectionIndexes = new Map();
+    let closed = false, closing, operations = 0;
+    const ensureOpen = () => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Snapshot is closed'); };
+    function handle(ref) {
+        if (!ref) return undefined;
+        const result = Object.freeze({ kind: ref.kind });
+        references.set(result, Object.freeze({ ...ref }));
+        return result;
+    }
+    function reference(value) {
+        const ref = references.get(value);
+        if (!ref) throw fail('RECORD_FOREIGN_HANDLE', 'Handle does not belong to this snapshot');
+        return ref;
+    }
+    async function operation(run) {
+        ensureOpen(); operations++;
+        try { const result = await run(); ensureOpen(); return result; }
+        finally { operations--; }
+    }
+    let root, sanitized;
+    try {
+        root = await tree.root(); check(signal);
+        if (root.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot root must be an object');
+        sanitized = await tree.isSanitized();
+    } catch (error) { await reader.close(); throw error; }
+    const rootHandle = handle(root);
+    async function field(value, key) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind === 'scalar') throw new TypeError('Scalar has no fields');
+            return handle(await tree.get(ref, key));
+        });
+    }
+    async function fields(value) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            const result = [];
+            for await (const { key } of tree.properties(ref)) { ensureOpen(); result.push(key); }
+            return Object.freeze(result);
+        });
+    }
+    async function read(value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) {
+        byteBudget(maxBytes);
+        return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
+    }
+    async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
+        byteBudget(maxBytes);
+        if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            let remaining = maxBytes;
+            const data = {}, present = [];
+            for (const name of new Set(names)) {
+                ensureOpen();
+                const child = await tree.get(ref, name);
+                if (!child) continue;
+                if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Field selection exceeds read budget');
+                const item = await tree.materializeWithStats(child, { maxBytes: remaining, maxDepth });
+                remaining -= item.bytesRead; present.push(name);
+                Object.defineProperty(data, name, { value: item.value, enumerable: true, writable: true, configurable: true });
+            }
+            // This envelope explicitly describes the projection. It has no save
+            // method and cannot accidentally be passed off as a full conversation.
+            return { data, present: Object.freeze(present), bytesRead: maxBytes - remaining };
+        });
+    }
+    async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+            const { count } = await tree.metadata(ref), items = [];
+            for (let i = offset; i < count && items.length < limit; i++) { ensureOpen(); items.push(handle(await tree.get(ref, i))); }
+            return { offset, total: count, items: Object.freeze(items) };
+        });
+    }
+    const arrayLength = value => operation(async () => {
+        const ref = reference(value);
+        if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+        return (await tree.metadata(ref)).count;
+    });
+    async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
+        return operation(async () => {
+            const cacheKey = JSON.stringify([name, orderField]);
+            if (!collectionIndexes.has(cacheKey)) {
+                const ref = await tree.get(root, name), entries = new Map();
+                if (ref && ref.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot collection must be a dictionary');
+                if (ref) for await (const { key, child } of tree.properties(ref)) { ensureOpen(); entries.set(key, child); }
+                const ordered = [], listed = new Set(), order = orderField ? await tree.get(root, orderField) : null;
+                if (order?.kind === 'array') for await (const { child } of tree.members(order)) {
+                    ensureOpen();
+                    if (child.kind !== 'scalar') continue;
+                    // Storage IDs are metadata (maximum supported safe ID is 81
+                    // characters). A pathological order token cannot load a body.
+                    const key = await tree.materialize(child, { maxBytes: 1024 });
+                    if (typeof key !== 'string' || listed.has(key) || !entries.has(key)) continue;
+                    listed.add(key); ordered.push(key);
+                }
+                for (const key of entries.keys()) if (!listed.has(key)) ordered.push(key);
+                collectionIndexes.set(cacheKey, { entries, ordered });
+            }
+            const { entries, ordered } = collectionIndexes.get(cacheKey);
+            return { offset, total: ordered.length, items: Object.freeze(ordered.slice(offset, offset + limit)
+                .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
+        });
+    }
+    async function* scalarChunks(value, options = {}) {
+        ensureOpen(); const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try { for await (const chunk of tree.scalarChunks(ref, options)) { ensureOpen(); yield chunk; } }
+        finally { operations--; }
+    }
+    const project = (writer, value, { inherit = false } = {}) => operation(() => inherit
+        ? writer.inherit(reader, reference(value)) : writer.copy(reader, reference(value)));
+    async function fork(destination, { inherit = true, writerId = '' } = {}) {
+        ensureOpen(); operations++;
+        let stage;
+        try {
+            stage = await destination.createStaging({ expectedHead: reader.head, writerId,
+                baseReader: inherit && sanitized && reader.inheritanceDepth < MAX_RECORD_BASE_DEPTH ? reader : undefined });
+            ensureOpen(); return stage;
+        } catch (failure) {
+            if (stage) try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+            throw failure;
+        } finally { operations--; }
+    }
+    async function close() {
+        if (closed) return;
+        if (closing) return closing;
+        if (operations) throw fail('RECORD_BUSY', 'Finish snapshot reads before closing');
+        closing = (async () => {
+            try { await reader.close(); closed = true; collectionIndexes.clear(); }
+            finally { closing = null; }
+        })();
+        return closing;
+    }
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
+        arrayPage, arrayLength, collection, scalarChunks, project, fork, close });
+}
+return Object.freeze({ openRecordSnapshot });
+})();
+modules["record-value.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const SCALAR_BYTES = 256 * 1024 * 1024;
+const emittedStrings = new WeakMap();
+const omittedKeys = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+
+// Mutable normalization views contain record references, not whole message text.
+// Reading fields loads only container edges. Snapshots clone these small views;
+// unchanged text remains immutable and is shared by the destination writer.
+class RecordValue {
+    constructor({ reader, tree, ref, value, kind }) {
+        this.reader = reader; this.tree = tree; this.ref = ref;
+        this.kind = ref?.kind || kind;
+        this.literal = value;
+        this.loaded = !ref;
+        this.children = null;
+        this.scalarType = undefined;
+    }
+    static from(reader, ref, { sanitize = false } = {}) {
+        const value = new RecordValue({ reader, tree: createJsonRecordTreeReader(reader), ref });
+        value.sanitize = sanitize; return value;
+    }
+    static value(value) {
+        if (value instanceof RecordValue) return value;
+        const kind = value !== null && typeof value === 'object' ? Array.isArray(value) ? 'array' : 'object' : 'scalar';
+        const result = new RecordValue({ value, kind });
+        if (kind !== 'scalar') {
+            result.children = new Map(Object.entries(value).map(([key, item]) => [key, RecordValue.value(item)]));
+            result.literal = undefined;
+        }
+        return result;
+    }
+    static stringParts(parts) {
+        const value = new RecordValue({ kind: 'scalar' });
+        value.loaded = false; value.parts = parts; value.scalarType = 'string'; return value;
+    }
+    child(ref) {
+        const value = new RecordValue({ reader: this.reader, tree: this.tree, ref });
+        value.sanitize = this.sanitize; return value;
+    }
+    async fields() {
+        if (this.children) return this.children;
+        if (this.kind === 'scalar') return new Map();
+        this.children = new Map();
+        if (this.kind === 'object') {
+            for await (const { key, child } of this.tree.properties(this.ref)) {
+                if (this.sanitize && omittedKeys.has(key)) continue;
+                this.children.set(key, this.child(child));
+            }
+        } else if (this.kind === 'array') {
+            for await (const { key, child } of this.tree.members(this.ref)) this.children.set(String(key), this.child(child));
+        }
+        return this.children;
+    }
+    async get(key) { return (await this.fields()).get(String(key)); }
+    async has(key) { return (await this.fields()).has(String(key)); }
+    async set(key, value) {
+        if (this.kind === 'scalar') return;
+        (await this.fields()).set(String(key), value instanceof RecordValue ? value : RecordValue.value(value));
+    }
+    async delete(key) { (await this.fields()).delete(String(key)); }
+    async items() { return this.kind === 'array' ? Array.from(await this.fields()).filter(([key]) => /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < 4294967295).map(([, value]) => value) : []; }
+    async native() {
+        if (this.kind === 'scalar') {
+            if (!this.loaded) {
+                if (this.parts) {
+                    const pieces = []; let length = 0;
+                    for await (const piece of recordStringWindows(this)) {
+                        length += piece.length;
+                        if (length > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
+                        pieces.push(piece);
+                    }
+                    this.literal = pieces.join('');
+                } else this.literal = await this.tree.materialize(this.ref, { maxBytes: SCALAR_BYTES });
+                this.loaded = true;
+            }
+            return this.literal;
+        }
+        const result = this.kind === 'array' ? [] : {};
+        for (const [key, value] of await this.fields()) Object.defineProperty(result, key,
+            { value: await value.native(), enumerable: true, writable: true, configurable: true });
+        return result;
+    }
+    async type() {
+        if (this.kind !== 'scalar') return 'object';
+        if (this.loaded) return this.literal === null ? 'null' : typeof this.literal;
+        if (this.scalarType) return this.scalarType;
+        const stream = this.tree.scalarChunks(this.ref)[Symbol.asyncIterator]();
+        try {
+            const first = await stream.next();
+            if (first.done) throw new Error('Missing scalar token');
+            const byte = first.value[0];
+            this.scalarType = byte === 34 ? 'string' : byte === 110 ? 'null' : byte === 116 || byte === 102 ? 'boolean' : 'number';
+            return this.scalarType;
+        } finally { await stream.return(); }
+    }
+    async truthy() {
+        if (this.kind !== 'scalar') return true;
+        if (await this.type() === 'string' && !this.loaded) {
+            if (this.parts) { for await (const piece of recordStringWindows(this)) if (piece.length) return true; return false; }
+            return (await this.reader.recordInfo(this.ref.node)).bytes > 2;
+        }
+        return !!await this.native();
+    }
+    clone() {
+        const result = new RecordValue({ reader: this.reader, tree: this.tree, ref: this.ref, value: this.literal, kind: this.kind });
+        result.loaded = this.loaded; result.scalarType = this.scalarType; result.parts = this.parts;
+        result.sanitize = this.sanitize;
+        if (this.children) result.children = new Map(Array.from(this.children, ([key, value]) => [key, value.clone()]));
+        return result;
+    }
+    async emit(writer) {
+        if (this.ref && !this.children) return writer.copy(this.reader, this.ref);
+        if (this.kind === 'scalar') {
+            if (!this.parts) return writer.value(this.literal);
+            if (!emittedStrings.has(writer)) emittedStrings.set(writer, new WeakMap());
+            const strings = emittedStrings.get(writer);
+            if (!strings.has(this.parts)) strings.set(this.parts, writer.scalar(this.bytes()));
+            return strings.get(this.parts);
+        }
+        if (this.kind === 'array') {
+            const self = this;
+            return writer.array((async function* () { for (const child of await self.items()) yield await child.emit(writer); })());
+        }
+        const self = this;
+        return writer.object((async function* () {
+            for (const [key, child] of await self.fields()) {
+                if (omittedKeys.has(key)) continue;
+                yield { key, child: await child.emit(writer) };
+            }
+        })());
+    }
+    bytes() {
+        if (this.kind !== 'scalar') throw new TypeError('Expected scalar');
+        if (!this.parts) return this.ref ? this.tree.scalarChunks(this.ref) : createFullBackupByteStream(this.literal);
+        const self = this;
+        return (async function* () {
+            const encoder = new TextEncoder(); let bytes = 2;
+            yield encoder.encode('"');
+            for await (const piece of recordStringWindows(self)) {
+                const chunk = encoder.encode(JSON.stringify(piece).slice(1, -1)); bytes += chunk.length;
+                if (bytes > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
+                if (chunk.length) yield chunk;
+            }
+            yield encoder.encode('"');
+        })();
+    }
+}
+
+// Decode a validated JSON string into small UTF-16 windows. Equality compares
+// decoded text, so alternate escapes and lone surrogates retain JSON semantics.
+async function* recordStringWindows(value, width = 4096) {
+    if (!Number.isInteger(width) || width < 1 || width > 4096) throw new RangeError('Invalid string window');
+    if (await value.type() !== 'string') throw new TypeError('Expected string record');
+    if (value.loaded) {
+        for (let n = 0; n < value.literal.length; n += width) yield value.literal.slice(n, n + width);
+        return;
+    }
+    if (value.parts) {
+        let output = '';
+        for await (const piece of value.parts()) {
+            output += piece;
+            while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
+        }
+        if (output) yield output;
+        return;
+    }
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const escapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+    let started = false, ended = false, escaped = false, unicode = '', remaining = 0, output = '';
+    function consume(text) {
+        let added = '';
+        for (const char of text) {
+            if (!started) { if (char !== '"') throw new Error('Invalid string token'); started = true; continue; }
+            if (ended) throw new Error('Trailing string token');
+            if (remaining) {
+                if (!/[0-9a-f]/i.test(char)) throw new Error('Invalid unicode escape');
+                unicode += char; remaining--;
+                if (!remaining) added += String.fromCharCode(parseInt(unicode, 16));
+            } else if (escaped) {
+                escaped = false;
+                if (char === 'u') { remaining = 4; unicode = ''; }
+                else if (Object.hasOwn(escapes, char)) added += escapes[char];
+                else throw new Error('Invalid string escape');
+            } else if (char === '\\') escaped = true;
+            else if (char === '"') ended = true;
+            else { if (char.charCodeAt(0) < 32) throw new Error('Invalid string character'); added += char; }
+        }
+        return added;
+    }
+    for await (const chunk of value.bytes()) {
+        output += consume(decoder.decode(chunk, { stream: true }));
+        while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
+    }
+    output += consume(decoder.decode());
+    if (!ended || escaped || remaining) throw new Error('Truncated string token');
+    if (output) yield output;
+}
+
+async function recordStringsEqual(left, right, { signal, checkpoint } = {}) {
+    const a = recordStringWindows(left)[Symbol.asyncIterator](), b = recordStringWindows(right)[Symbol.asyncIterator]();
+    try {
+        for (;;) {
+            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
+            if (checkpoint) await checkpoint();
+            const av = await a.next(), bv = await b.next();
+            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
+            if (av.done || bv.done) return av.done === bv.done;
+            if (av.value !== bv.value) return false;
+        }
+    } finally { await a.return(); await b.return(); }
+}
+async function recordString(value) {
+    if (!value) return RecordValue.value('undefined');
+    if (await value.type() === 'string') return value;
+    if (value.kind === 'object') {
+        if (await value.has('toString')) throw Object.assign(new TypeError('Cannot convert object to primitive value'), { code: 'RECORD_INVALID_CONVERSATION' });
+        return RecordValue.value('[object Object]');
+    }
+    if (value.kind === 'array') {
+        const snapshot = value.clone();
+        return RecordValue.stringParts(async function* () {
+            let first = true;
+            for (const item of await snapshot.items()) {
+                if (!first) yield ','; first = false;
+                if (await item.type() === 'null' || await item.type() === 'undefined') continue;
+                yield* recordStringWindows(await recordString(item));
+            }
+        });
+    }
+    return RecordValue.value(String(await value.native()));
+}
+async function firstTruthy(...values) {
+    for (const value of values) if (value && await value.truthy()) return value;
+    return RecordValue.value('');
+}
+return Object.freeze({ RecordValue, recordStringWindows, recordStringsEqual, recordString, firstTruthy });
+})();
+modules["record-backup-source.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const { RecordValue, recordString, recordStringWindows } = modules["record-value.mjs"];
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const fail = (code, details) => Object.assign(new Error(code), { exportCode: code, exportDetails: details });
+const checkAbort = signal => { if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError'); };
+const literal = value => ({ literal: value });
+const record = ref => ref ? { ref } : literal(null);
+const object = entries => ({ object: entries });
+const array = items => ({ array: items });
+
+// The application must first flush explicit edits and finish business migrations.
+// head identifies that prepared publication, not a live or partially loaded state.
+// The read-only preset policy must come from that same prepared application view.
+async function acquireRecordBackupSource(store, { head, stateSchemaVersion, messageHistoryVersion,
+    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), signal,
+    yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
+    if (!head || !Number.isSafeInteger(stateSchemaVersion) || stateSchemaVersion < 1 || !Number.isSafeInteger(messageHistoryVersion)
+        || messageHistoryVersion < 1 || typeof presetLibraryReadOnly !== 'boolean' || typeof includeApiKeys !== 'boolean'
+        || typeof exportedAt !== 'string') throw new TypeError('A prepared head and explicit backup policies are required');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0 || typeof yieldToHost !== 'function') throw new RangeError('Invalid export scheduling budget');
+    checkAbort(signal);
+    const reader = await store.openReader(head);
+    const checkedReader = { ...reader, async *readRecord(key, options) {
+        checkAbort(signal);
+        for await (const chunk of reader.readRecord(key, { signal, ...options })) { checkAbort(signal); yield chunk; }
+    } };
+    const tree = createJsonRecordTreeReader(checkedReader);
+    const value = ref => ref ? RecordValue.from(checkedReader, ref) : RecordValue.value(undefined);
+    const truthy = async ref => !!ref && await value(ref).truthy();
+    let released = false, active = false, started = false, completed = false;
+    const ensureOpen = extraSignal => { checkAbort(signal); checkAbort(extraSignal); if (released) throw fail('EXPORT_SOURCE_UNAVAILABLE'); };
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint(extraSignal) {
+        ensureOpen(extraSignal);
+        if (performance.now() >= deadline) { await yieldToHost(); ensureOpen(extraSignal); deadline = performance.now() + yieldAfterMs; }
+    }
+    async function scalarId(ref) {
+        if (ref?.kind !== 'scalar' || (await reader.recordInfo(ref.node)).bytes > 1024) return undefined;
+        const id = await tree.materialize(ref, { maxBytes: 1024 });
+        return typeof id === 'string' ? id : undefined;
+    }
+    async function placeholder(ref) {
+        if (ref?.kind !== 'object') return true;
+        const messages = await tree.get(ref, 'messages');
+        if (messages?.kind === 'array' && (await tree.metadata(messages)).count) return false;
+        if (await truthy(await tree.get(ref, 'character'))) return false;
+        const group = await tree.get(ref, 'group'), members = group?.kind === 'object' && await tree.get(group, 'members');
+        if (members?.kind === 'array' && (await tree.metadata(members)).count) return false;
+        const title = await tree.get(ref, 'title');
+        if (!await truthy(title)) return true;
+        const titles = ['new chat', '新对话', '新對話']; let prefix = '', space = '';
+        for await (const part of recordStringWindows(await recordString(value(title)))) {
+            await checkpoint();
+            for (const char of part.toLowerCase()) {
+                if (!char.trim()) { if (prefix && space.length < 10) space += char; continue; }
+                prefix += space + char; space = '';
+                if (!titles.some(item => item.startsWith(prefix))) return false;
+            }
+        }
+        return !prefix || titles.includes(prefix);
+    }
+    try {
+        const root = await tree.root();
+        if (root.kind !== 'object') throw fail('EXPORT_SOURCE_UNAVAILABLE');
+        const settings = await tree.get(root, 'settings'), conversations = await tree.get(root, 'conversations');
+        const order = await tree.get(root, 'conversationOrder');
+        if (settings?.kind !== 'object' || conversations?.kind !== 'object' || order?.kind !== 'array') throw fail('EXPORT_SOURCE_UNAVAILABLE');
+        const selected = [], conversationMap = new Map();
+        for await (const { key, child } of tree.properties(conversations)) { ensureOpen(); conversationMap.set(key, child); }
+        // Preserve the prepared order's entries (including duplicates), matching
+        // the existing v4 view rather than adding unlisted conversations.
+        for await (const { child } of tree.members(order)) {
+            ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
+            if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+        }
+        const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
+        if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
+        const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
+        if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
+            ensureOpen(); const id = await scalarId(child);
+            if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
+            seen.add(id); globalIds.push(literal(id));
+        }
+        const settingEntries = new Map();
+        for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
+        settingEntries.set('globalWorldBookIds', array(globalIds));
+        if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
+        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
+            settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
+        }
+        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
+        const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
+        const descriptor = object(new Map([
+            ['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
+            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)],
+            ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
+            ['conversationOrder', array(selected.map(item => record(item.id)))],
+            ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
+            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, '_charactersMigrated')))]]));
+        ensureOpen();
+        async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
+            maxDepth = 256, signal: streamSignal } = {}) {
+            ensureOpen(streamSignal);
+            if (started) throw fail('EXPORT_SOURCE_UNAVAILABLE');
+            if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > 240 * 1024 || !Number.isSafeInteger(maxScalarBytes)
+                || maxScalarBytes < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid record export budget');
+            started = true; active = true;
+            const encoder = new TextEncoder(), encode = text => encoder.encode(text);
+            const options = { chunkBytes, maxScalarBytes, maxDepth, signal: streamSignal || signal, yieldAfterMs, yieldToHost };
+            async function* walk(node, depth, path) {
+                ensureOpen(streamSignal);
+                if (node.ref?.kind === 'scalar') {
+                    if ((await reader.recordInfo(node.ref.node)).bytes > maxScalarBytes) throw fail('EXPORT_ENTRY_TOO_LARGE', { path, limitBytes: maxScalarBytes });
+                    // Stored scalar tokens are validated JSON. Copy their bytes;
+                    // no body, attachment or full conversation is materialized.
+                    for await (const bytes of tree.scalarChunks(node.ref, { signal: streamSignal || signal })) { await checkpoint(streamSignal); yield bytes; }
+                    return;
+                }
+                if (Object.hasOwn(node, 'literal')) { yield* createFullBackupByteStream(node.literal, options); return; }
+                if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
+                const isArray = !!node.array || node.ref?.kind === 'array';
+                yield encode(isArray ? '[' : '{'); let first = true, index = 0;
+                async function* entries() {
+                    if (node.array) { for (const item of node.array) yield [index++, item]; }
+                    else if (node.object) yield* node.object;
+                    else if (isArray) { for await (const item of tree.members(node.ref)) yield [item.key, record(item.child)]; }
+                    else { for await (const item of tree.properties(node.ref)) yield [item.key, record(item.child)]; }
+                }
+                for await (const [key, item] of entries()) {
+                    ensureOpen(streamSignal); if (!isArray && omitted.has(key)) continue;
+                    if (!first) yield encode(','); first = false;
+                    if (!isArray) { yield* createFullBackupByteStream(key, options); yield encode(':'); }
+                    yield* walk(item, depth + 1, isArray ? path + '[' + key + ']' : path + '.' + key.slice(0, 80));
+                }
+                yield encode(isArray ? ']' : '}');
+            }
+            try {
+                let buffer = new Uint8Array(chunkBytes), used = 0;
+                for await (const bytes of walk(descriptor, 0, '')) {
+                    for (let offset = 0; offset < bytes.length;) {
+                        ensureOpen(streamSignal);
+                        const count = Math.min(bytes.length - offset, chunkBytes - used);
+                        buffer.set(bytes.subarray(offset, offset + count), used); used += count; offset += count;
+                        if (used === chunkBytes) { yield buffer; buffer = new Uint8Array(chunkBytes); used = 0; }
+                    }
+                }
+                ensureOpen(streamSignal); if (used) yield buffer.slice(0, used);
+                ensureOpen(streamSignal); completed = true;
+            } finally { active = false; }
+        }
+        return Object.freeze({ head: reader.head, conversationCount: selected.length, createByteStream,
+            async validate() { ensureOpen(); if (!completed) return false; await reader.recordInfo('json:root'); ensureOpen(); return true; },
+            async release() { if (released) return; if (active) throw fail('EXPORT_SOURCE_BUSY'); await reader.close(); released = true; }
+        });
+    } catch (error) { await reader.close(); throw error; }
+}
+return Object.freeze({ acquireRecordBackupSource });
+})();
+modules["record-edit-session.mjs"] = (function() {
+const { captureRecordSnapshotEdits, stageRecordSnapshotPatch } = modules["record-snapshot-patch.mjs"];
+const { openRecordSnapshot } = modules["record-snapshot-reader.mjs"];
+const { acquireRecordBackupSource } = modules["record-backup-source.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Session wait cancelled', 'AbortError'); };
+const sameHead = (left, right) => !!left && !!right && left.generationId === right.generationId
+    && left.revision === right.revision && left.commitId === right.commitId;
+function waitFor(promise, signal) {
+    check(signal);
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const abort = () => reject(new DOMException('Session wait cancelled', 'AbortError'));
+        signal.addEventListener('abort', abort, { once: true });
+        Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+        if (signal.aborted) abort();
+    });
+}
+
+// Only explicit operations enter this queue. Partial read projections are never
+// persisted as complete entities. A UI keeps the returned revision token with
+// its loaded/optimistic view; stale views cannot silently edit shifted indexes.
+async function openRecordEditSession(store, { head: expectedHead, writerId = '' } = {}) {
+    if (typeof writerId !== 'string') throw new TypeError('Expected writer identity');
+    let head = await store.readHead();
+    if (!head) throw fail('RECORD_MISSING', 'Initialize a snapshot before opening an edit session');
+    if (expectedHead !== undefined && !sameHead(head, expectedHead)) throw fail('STORAGE_CONFLICT', 'Storage revision changed');
+    const probe = await openRecordSnapshot(store, { head }); await probe.close();
+    head = Object.freeze({ ...head });
+    const tokens = new WeakMap(), pending = [], retired = new Set();
+    let revision = 0, committed = 0, pendingOperations = 0, pump = null, closed = false, reloading = false;
+    let lastError = null, cleanupError = null;
+    const token = number => { const result = Object.freeze({ revision: number }); tokens.set(result, number); return result; };
+    const ensureOpen = () => { if (closed) throw fail('RECORD_CLOSED', 'Edit session is closed'); };
+    const ensureWritable = () => { ensureOpen(); if (reloading) throw fail('RECORD_BUSY', 'Session reload is in progress'); };
+    function validateToken(expectedRevision) {
+        if (!expectedRevision || tokens.get(expectedRevision) !== revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
+    }
+    function status() {
+        return Object.freeze({ head, revision: token(revision), committedRevision: committed, pendingBatches: pending.length,
+            pendingOperations, saving: !!pump, closed, lastError, cleanupError, pendingReleases: retired.size });
+    }
+    function enqueue(operations, { expectedRevision, inherit = true } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (typeof inherit !== 'boolean') throw new TypeError('Expected inheritance policy');
+        const captured = captureRecordSnapshotEdits(operations);
+        if (captured.length) {
+            if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
+            pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+        }
+        return token(revision);
+    }
+    async function saveBatch() {
+        // This finite batch excludes edits arriving while disk IO is in flight.
+        // Later flush callers wait for their own watermark, then start a new batch.
+        const batch = pending.slice(), edits = batch.flatMap(item => item.operations);
+        let snapshot, staged, published = false;
+        try {
+            snapshot = await openRecordSnapshot(store, { head });
+            staged = await stageRecordSnapshotPatch(store, snapshot, edits, { writerId, inherit: batch.every(item => item.inherit) });
+            const next = await staged.stage.publish(); published = true;
+            // Acknowledge the commit before fallible cleanup. A released-reader
+            // failure must never put already-applied splices back in the queue.
+            head = Object.freeze({ ...next }); committed = batch.at(-1).revision;
+            pending.splice(0, batch.length); pendingOperations -= edits.length; lastError = null;
+        } catch (error) {
+            lastError = error;
+            if (staged && !published) try { await staged.stage.discard(); } catch (cleanup) { error.cleanupError = cleanup; }
+            throw error;
+        } finally {
+            if (snapshot) try { await snapshot.close(); } catch (error) { cleanupError = error; retired.add(snapshot); }
+        }
+    }
+    async function flush({ signal } = {}) {
+        ensureWritable(); check(signal); const target = revision;
+        while (committed < target) {
+            ensureWritable(); check(signal);
+            if (!pump) {
+                pump = saveBatch().finally(() => { pump = null; });
+                // Cancelling every waiter does not cancel an accepted save or
+                // leave an unhandled rejection if that save subsequently fails.
+                pump.catch(() => {});
+            }
+            await waitFor(pump, signal);
+        }
+        check(signal); return Object.freeze({ head, revision: token(committed) });
+    }
+    async function acquireRead({ signal } = {}) {
+        const saved = await flush({ signal });
+        const snapshot = await openRecordSnapshot(store, { head: saved.head, signal });
+        try { check(signal); return Object.freeze({ snapshot, revision: saved.revision, release: () => snapshot.close() }); }
+        catch (error) { await snapshot.close(); throw error; }
+    }
+    async function acquireBackup(options = {}) {
+        const saved = await flush({ signal: options.signal });
+        const source = await acquireRecordBackupSource(store, { ...options, head: saved.head });
+        try { check(options.signal); return source; }
+        catch (error) { await source.release(); throw error; }
+    }
+    function discardPending({ expectedRevision } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (pump) throw fail('RECORD_BUSY', 'Finish the current save before discarding edits');
+        pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+        return token(revision);
+    }
+    async function reload({ expectedRevision, discardPending: discard = false } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (typeof discard !== 'boolean') throw new TypeError('Expected explicit discard policy');
+        if (pump || pending.length && !discard) throw fail('RECORD_BUSY', 'Resolve pending edits before reloading');
+        reloading = true;
+        let snapshot;
+        try {
+            const next = await store.readHead();
+            if (!next) throw fail('RECORD_MISSING', 'Published snapshot is unavailable');
+            snapshot = await openRecordSnapshot(store, { head: next }); await snapshot.close(); snapshot = null;
+            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+            return token(revision);
+        } catch (error) {
+            if (snapshot) { retired.add(snapshot); cleanupError = error; }
+            throw error;
+        } finally { reloading = false; }
+    }
+    async function retryCleanup() {
+        ensureOpen();
+        for (const snapshot of Array.from(retired)) {
+            try { await snapshot.close(); retired.delete(snapshot); }
+            catch (error) { cleanupError = error; }
+        }
+        if (!retired.size) cleanupError = null;
+        return retired.size === 0;
+    }
+    function close() {
+        if (closed) return;
+        if (pump || pending.length || reloading || retired.size) throw fail('RECORD_BUSY', 'Save or discard pending edits and release owned readers before closing');
+        closed = true;
+    }
+    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
+}
+return Object.freeze({ openRecordEditSession });
+})();
+modules["record-application.mjs"] = (function() {
+const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
+const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { openRecordEditSession } = modules["record-edit-session.mjs"];
+const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };
+const startupSettings = ['lang', 'uiTheme', 'lowPowerMode', 'startupView', 'showReplyAvatar',
+    'showMsgTokenUsage', 'submitWithCmdEnter', 'streamEnabled'];
+const dictionary = value => value && typeof value === 'object' && !Array.isArray(value);
+
+// Explicit application boundary. No import-time DB access and no hydrated state
+// object. Before confirming empty, the host must inspect its legacy fallback
+// sources; an empty IDB alone cannot authorize overwriting recoverable data.
+async function openRecordApplication({ databaseName, confirmedEmpty = false,
+    createInitialSnapshot, writerId = '', signal } = {}) {
+    check(signal);
+    const store = await openOwnedRecordStore({ databaseName });
+    let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
+    try {
+        check(signal);
+        // Recovery failure need not turn readable published data into an empty
+        // startup. Surface it for maintenance retry; migration/read errors fail.
+        try { recovery = await store.recoverAbandonedOwners({ signal }); }
+        catch (error) { check(signal); maintenanceError = error; }
+        migration = await store.migrateLegacySnapshot({ writerId, signal }); check(signal);
+        if (!migration.head) {
+            if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
+                throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
+            }
+            const seed = captureRecordSnapshotValue(await createInitialSnapshot()); check(signal);
+            // Only an empty application shell may use this path. Existing user
+            // data belongs to migration/import with their own validation rules.
+            if (!dictionary(seed) || ['conversations', 'characters', 'worldBooks'].some(name =>
+                !dictionary(seed[name]) || Object.keys(seed[name]).length) ||
+                !Array.isArray(seed.conversationOrder) || seed.conversationOrder.length ||
+                !Array.isArray(seed.worldBookOrder) || seed.worldBookOrder.length || seed.activeConvId !== null ||
+                !dictionary(seed.settings)) throw fail('RECORD_INITIAL_INVALID', 'Initial snapshot must contain empty application collections');
+            initialStage = await store.createStaging({ expectedHead: null, writerId });
+            const writer = createJsonRecordTreeWriter(initialStage, { signal });
+            await writer.finish(await writer.value(seed)); check(signal);
+            const head = await initialStage.publish(); initialPublished = true;
+            migration = { status: 'initialized', head, legacyRetained: false };
+        }
+        session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
+    } catch (error) {
+        if (initialStage && !initialPublished) {
+            try { await initialStage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; }
+        }
+        if (session) session.close();
+        await store.close(); throw error;
+    }
+    const leases = new Set(), failedReleases = new Set();
+    let closed = false, closing, acquiring = 0, maintaining = false;
+    const ensureOpen = () => { if (closed || closing) throw fail('RECORD_CLOSED', 'Record application is closed'); };
+    const ensureWritable = () => { ensureOpen(); if (maintaining) throw fail('RECORD_BUSY', 'Storage maintenance is in progress'); };
+    function ownLease(lease) {
+        let released = false, releasing;
+        const owned = Object.freeze({ ...lease,
+            release() {
+                if (released) return Promise.resolve();
+                if (releasing) return releasing;
+                releasing = Promise.resolve().then(() => lease.release()).then(() => {
+                    released = true; leases.delete(owned); failedReleases.delete(owned);
+                }).finally(() => { releasing = null; });
+                return releasing;
+            }
+        });
+        leases.add(owned); return owned;
+    }
+    async function acquire(run) {
+        ensureWritable(); acquiring++;
+        try { return ownLease(await run()); } finally { acquiring--; }
+    }
+    const acquireRead = options => acquire(() => session.acquireRead(options));
+    const acquireBackup = options => acquire(() => session.acquireBackup(options));
+    async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
+        const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
+        try {
+            const metadata = await snapshot.readFields(snapshot.root,
+                ['stateSchemaVersion', 'messageHistoryVersion', 'activeConvId', 'charactersMigrated', '_charactersMigrated'], { maxBytes: 8192 });
+            const settingsHandle = await snapshot.field(snapshot.root, 'settings');
+            if (settingsHandle && settingsHandle.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Settings must be an object');
+            const settings = settingsHandle ? await snapshot.readFields(settingsHandle, settingsFields, { maxBytes: maxSettingsBytes })
+                : { data: {}, present: Object.freeze([]), bytesRead: 0 };
+            // Pages contain only opaque entity handles. Callers explicitly read
+            // the requested headers, then messages/versions when needed.
+            const conversations = await snapshot.collection('conversations', { orderField: 'conversationOrder' });
+            const characters = await snapshot.collection('characters');
+            const worldBooks = await snapshot.collection('worldBooks', { orderField: 'worldBookOrder' });
+            check(signal);
+            return Object.freeze({ ...lease, metadata, settings, settingsHandle, conversations, characters, worldBooks });
+        } catch (error) {
+            try { await lease.release(); }
+            catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
+            throw error;
+        }
+    }
+    async function retryCleanup() {
+        ensureWritable(); acquiring++;
+        try {
+            const cleaned = await session.retryCleanup();
+            for (const lease of failedReleases) await lease.release();
+            return cleaned && !failedReleases.size;
+        } finally { acquiring--; }
+    }
+    async function maintain({ retireLegacy = false, signal } = {}) {
+        ensureWritable();
+        const status = session.status();
+        if (acquiring || status.saving || status.pendingOperations || status.pendingReleases) {
+            throw fail('RECORD_BUSY', 'Finish pending application work before maintenance');
+        }
+        maintaining = true;
+        try {
+            const abandoned = await store.recoverAbandonedOwners({ signal });
+            const obsolete = await store.collectObsoleteGenerations({ expectedHead: status.head, signal });
+            const legacy = retireLegacy === true ? await store.retireLegacySnapshot({ expectedHead: status.head, signal }) : null;
+            if (legacy) migration = { ...migration, legacyRetained: false };
+            maintenanceError = null; recovery = abandoned;
+            return { abandoned, obsolete, legacy };
+        } catch (error) { maintenanceError = error; throw error; }
+        finally { maintaining = false; }
+    }
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, retryCleanup, maintain,
+        status() {
+            return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
+                ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
+                activeLeases: leases.size, acquiring, maintaining, pendingLeaseReleases: failedReleases.size, closed, closing: !!closing && !closed });
+        },
+        enqueue(operations, options) { ensureWritable(); return session.enqueue(operations, options); },
+        flush(options) { ensureWritable(); return session.flush(options); },
+        reload(options) { ensureWritable(); return session.reload(options); },
+        discardPending(options) { ensureWritable(); return session.discardPending(options); },
+        close() {
+            if (closing) return closing;
+            if (closed) return Promise.resolve();
+            if (acquiring || maintaining || leases.size) throw fail('RECORD_BUSY', 'Release application readers and finish operations before closing');
+            session.close(); // Rejects unsaved work rather than discarding it.
+            closing = store.close().then(() => { closed = true; });
+            return closing;
+        }
+    });
+}
+return Object.freeze({ openRecordApplication });
+})();
+window.OpenTavernRecords = modules["record-application.mjs"];
+})();
+</script>
+<!-- OT_RECORD_APPLICATION_END -->
 <script>
 (function() {
 'use strict';

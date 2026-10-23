@@ -43,6 +43,8 @@ function path(value) {
     return value.slice();
 }
 
+export function captureRecordSnapshotValue(value) { return capture(value); }
+
 export function captureRecordSnapshotEdits(operations) {
     if (!Array.isArray(operations)) throw fail('Expected patch operations');
     return operations.map(edit => {

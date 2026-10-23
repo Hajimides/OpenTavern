@@ -213,3 +213,13 @@ schema 3 适配器新增 retireLegacySnapshot({ expectedHead, signal })，只在
 维护专项覆盖真实缺块、读／删失败、取消、并发发布、活动／固定旧代保护、继承链释放、重复调用和重开。完整投影删除合成 key 后，旧 main 与过时代回收完成，当前正文／回复版本保留。核心 88 项及拥有者／迁移／继承回归通过，见计划 66／验证 52。
 
 接下来应进入正式 schema 3 应用启动、实体业务版本适配和全部按需交互；密钥开关须接显式删除＋完整投影＋受租约保护的回收，存储空间提示另做。应用尚未切换记录化路径；仍须完成原 576 MiB 旧 APK 迁移和 1.125 GiB 恢复／重启／编辑／再导出。保持全目标 active，按批本地提交，不推送或发布。
+
+### 应用启动接口与页面打包续作
+
+空间回收提交 `820e5b5`。新增 src/record-application.mjs：openRecordApplication({ databaseName, confirmedEmpty, createInitialSnapshot, writerId, signal }) 组合拥有者、迁移、显式保存和维护。已有 head／main 不调用默认工厂；空库只有在调用方已核对所有旧来源后才能确认初始化。createInitialSnapshot 返回空集合及默认设置，容器在写盘前捕获。
+
+acquireStartup 返回 snapshot／revision／release、metadata、settings 投影与 settingsHandle，以及 conversations／characters／worldBooks 首批目录句柄。继续用 snapshot.collection 分页、readFields 读头字段、arrayPage 读消息或版本；不可向旧 state 填空历史。acquireRead／acquireBackup、enqueue／flush／reload／discardPending、retryCleanup／maintain 同属应用对象；close 必须先保存并释放所有读者。retireLegacy 仍需显式业务复核后调用。
+
+scripts/inline-record-modules.mjs 将实际依赖按模块隔离打包，index.html 的 OpenTavernRecords 现可调用但不会自动打开 DB。新增应用专项直接执行这一打包内容；120 会话目录／设置／消息元数据的大字段读取为 0，初始化失败／竞争、脏保存、租约清理、旧 main 维护与重开通过。核心 89 项及现有空会话创建四宽度回归通过，见计划 67／验证 53。
+
+下一步应改造真实目录和消息窗口消费者，再逐个落实版本切换、搜索、上下文、摘要、编辑及其余业务写入，并完成设置／角色库业务迁移与 OPFS／LS 旧来源选择。正式 initState 尚未切换，不能声称 P5 或原 APK OOM 已解决。后续每批验证后先本地提交，目标保持 active。
