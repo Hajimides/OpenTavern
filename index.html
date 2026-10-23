@@ -9634,18 +9634,21 @@ function createRecordConversationView(lease) {
         // error preserves malformed data instead of coercing a huge container.
         return { handle, ...await snapshot.textPreview(handle, { maxCodeUnits: 256, signal }) };
     }
+    async function directoryRow(key, handle, signal) {
+        const header = await snapshot.readFields(handle, ['id', 'created', 'updated', 'autoPlaceholder', 'titleCustom'], { maxBytes: 8192 });
+        const character = await snapshot.field(handle, 'character'), group = await snapshot.field(handle, 'group');
+        const history = await snapshot.field(handle, 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
+        return Object.freeze({ key, handle, revision, header, title: await label(handle, 'title', signal),
+            characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
+            characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) });
+    }
+    const conversationInfo = (key, { signal } = {}) => run(signal, async () => directoryRow(key, await conversation(key), signal));
     const directoryPage = ({ offset = 0, limit = 50, signal } = {}) => run(signal, async () => {
         const page = await snapshot.collection('conversations', { orderField: 'conversationOrder', offset, limit }), items = [];
         for (const item of page.items) {
             ensure(signal);
-            const header = await snapshot.readFields(item.handle, ['id', 'created', 'updated', 'autoPlaceholder', 'titleCustom'], { maxBytes: 8192 });
-            const character = await snapshot.field(item.handle, 'character'), group = await snapshot.field(item.handle, 'group');
-            const history = await snapshot.field(item.handle, 'messages');
-            if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
-            items.push(Object.freeze({ key: item.key, handle: item.handle, revision, header,
-                title: await label(item.handle, 'title', signal),
-                characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
-                characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) }));
+            items.push(await directoryRow(item.key, item.handle, signal));
         }
         return Object.freeze({ offset: page.offset, total: page.total, items: Object.freeze(items), revision });
     });
@@ -9731,13 +9734,14 @@ function createRecordConversationView(lease) {
         }
         return Object.freeze({ offset, total: page.total, items: Object.freeze(items), revision });
     });
-    const readBody = (item, { maxBytes = 8 * 1024 * 1024, signal } = {}) => run(signal, async () => {
+    const readBody = (item, { maxBytes = 8 * 1024 * 1024, fields = ['content', 'cot'], signal } = {}) => run(signal, async () => {
         positive(maxBytes, 256 * 1024 * 1024, 'body budget');
+        if (!Array.isArray(fields) || !fields.length || fields.some(field => !['content', 'cot'].includes(field))) throw new TypeError('Invalid body fields');
         const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Row belongs to another view');
         // Explicit full selection fails on overflow; it must not silently give
         // an editor a preview that can overwrite the original full content.
-        return snapshot.readFields(entry.handle, ['content', 'cot'], { maxBytes });
+        return snapshot.readFields(entry.handle, fields, { maxBytes });
     });
     const previewBody = (item, { field = 'content', maxCodeUnits = 4096, signal } = {}) => run(signal, async () => {
         if (!['content', 'cot'].includes(field)) throw new TypeError('Invalid body field');
@@ -9746,7 +9750,7 @@ function createRecordConversationView(lease) {
         const handle = await snapshot.field(entry.handle, field);
         return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
     });
-    return Object.freeze({ revision, directoryPage, messagePage, versionPage, readBody, previewBody,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -9804,6 +9808,362 @@ function renderConversationMessageRow({ index, id, isUser, headerHtml = '', cotH
         '<div class="msg-actions">' + actionsHtml + '</div>' + metaHtml + '</div></div>';
 }
 return Object.freeze({ renderConversationMessageRow });
+})();
+modules["record-conversation-controller.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const aborted = () => new DOMException('Conversation navigation superseded', 'AbortError');
+const check = signal => { if (signal.aborted) throw aborted(); };
+
+// Owns a bounded display window and one full editor draft, never an imitation
+// conversation with a partial messages array. The host must supply its mutation
+// coordinator, generation/export guard and an idempotent post-commit consumer.
+function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate,
+    pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
+    editorMaxBytes = 8 * 1024 * 1024 } = {}) {
+    if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
+        [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
+    for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
+    }
+    const options = { limit: Math.min(50, maxRows), ...pageOptions };
+    if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > Math.min(maxRows, 200)) throw new RangeError('Invalid controller page limit');
+    options.maxBodyBytes = Math.min(options.maxBodyBytes ?? 4 * 1024 * 1024, maxBodyBytes);
+    options.maxMetadataBytes = Math.min(options.maxMetadataBytes ?? 256 * 1024, maxMetadataBytes);
+    // Cursor, identity and cancellation belong to the controller, not overrides.
+    for (const name of ['before', 'conversationKey', 'signal']) delete options[name];
+    let view, info, window, rows = [], draft = null, history = null, pendingCommit = null;
+    let epoch = 0, jobs = 0, writing = false, closed = false, closing = false, activeAbort, chain = Promise.resolve();
+    const failedViews = new Set();
+    const ensureOpen = () => { if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation controller is closed'); };
+    const ensureView = () => { if (!view) throw fail('RECORD_MISSING', 'Open a conversation first'); };
+    const ensureSettled = () => { if (draft || pendingCommit || writing) throw fail('RECORD_DRAFT_ACTIVE', 'Finish or cancel the editor and pending save first'); };
+    const guard = () => { if (canMutate() !== true) throw fail('RECORD_MUTATION_BLOCKED', 'Editing is unavailable during the current application operation'); };
+    const knownRow = row => { if (!rows.includes(row)) throw fail('RECORD_STALE_VIEW', 'Message is no longer in this display window'); return row; };
+    function current() {
+        return Object.freeze({ conversation: info, window, rows: Object.freeze(rows.slice()), history,
+            draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
+            pending: pendingCommit && Object.freeze({ phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            busy: jobs > 0, cleanupPending: failedViews.size, closed });
+    }
+    function perform(work, { navigate = false, write = false } = {}) {
+        try {
+            ensureOpen();
+            if (!navigate && jobs) throw fail('RECORD_BUSY', 'Finish the active conversation operation first');
+            if (navigate) { ensureSettled(); epoch++; activeAbort?.abort(); }
+        } catch (error) { return Promise.reject(error); }
+        const requestedEpoch = epoch; jobs++; if (write) writing = true;
+        const result = chain.then(async () => {
+            if (requestedEpoch !== epoch) throw aborted();
+            const controller = new AbortController(); activeAbort = controller;
+            try { return await work(controller.signal); }
+            finally { if (activeAbort === controller) activeAbort = null; }
+        }).finally(() => { jobs--; if (write) writing = false; });
+        chain = result.catch(() => {}); return result;
+    }
+    async function release(target) {
+        try { await target.release(); failedViews.delete(target); }
+        catch (error) { failedViews.add(target); throw error; }
+    }
+    function retained(items) {
+        let body = 0, metadata = 0; const result = [];
+        for (const row of items) {
+            if (result.length >= maxRows || body + row.body.bytesRead > maxBodyBytes || metadata + row.metadata.bytesRead > maxMetadataBytes) break;
+            result.push(row); body += row.body.bytesRead; metadata += row.metadata.bytesRead;
+        }
+        return result;
+    }
+    async function replaceView(key, signal, focusIndex) {
+        let next;
+        try {
+            // The lease is not tied to this short navigation signal: after a
+            // successful open it must remain usable for later editor/history IO.
+            next = await app.acquireConversationView(); check(signal);
+            const nextInfo = await next.conversationInfo(key, { signal });
+            const page = await next.messagePage({ ...options, conversationKey: key,
+                before: focusIndex === undefined ? undefined : Math.min(nextInfo.messageCount, focusIndex + 1), signal });
+            check(signal);
+            const previous = view;
+            view = next; next = null; info = nextInfo; rows = retained(page.items); history = null;
+            window = Object.freeze({ ...page, items: undefined, hasNewer: page.before < page.total });
+            // Once the new window is installed, a failed old-reader cleanup
+            // must not roll it back to a closed view. Keep cleanup retryable.
+            if (previous) try { await release(previous); } catch { /* tracked by release */ }
+            check(signal);
+            return current();
+        } catch (error) {
+            if (next) try { await release(next); } catch (cleanupError) { error.cleanupError = cleanupError; }
+            throw error;
+        }
+    }
+    const open = key => perform(signal => replaceView(key, signal), { navigate: true });
+    const loadEarlier = () => perform(async signal => {
+        ensureView(); ensureSettled();
+        if (!window.hasEarlier) return current();
+        const page = await view.messagePage({ ...options, conversationKey: info.key, before: window.nextBefore, signal });
+        check(signal);
+        const combined = [...page.items, ...rows], kept = retained(combined);
+        window = Object.freeze({ ...page, items: undefined, before: window.before,
+            hasNewer: window.hasNewer || kept.length < combined.length });
+        rows = kept; history = null; return current();
+    });
+    const preview = (row, options) => perform(signal => { ensureView(); knownRow(row); return view.previewBody(row, { ...options, signal }); });
+    const readBody = (row, options) => perform(signal => {
+        ensureView(); if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Body belongs to an older window');
+        return view.readBody(row, { ...options, signal });
+    });
+    const beginEdit = row => perform(async signal => {
+        ensureView(); ensureSettled(); guard(); knownRow(row);
+        if (!['user', 'assistant'].includes(row.metadata.data.role)) throw fail('RECORD_MUTATION_BLOCKED', 'Message role cannot be edited');
+        const body = await view.readBody(row, { fields: ['content'], maxBytes: editorMaxBytes, signal });
+        const content = body.present.includes('content') ? body.data.content : '';
+        if (typeof content !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Editor requires normalized text');
+        check(signal); guard(); draft = { row, original: content, content }; history = null; return current();
+    });
+    function updateDraft(content) {
+        ensureOpen();
+        if (jobs || pendingCommit) throw fail('RECORD_BUSY', 'Accepted or active edits cannot change the draft');
+        if (!draft || typeof content !== 'string') throw new TypeError('Open editor and text required');
+        draft.content = content; return current();
+    }
+    function cancelEdit() {
+        ensureOpen(); if (jobs || pendingCommit) throw fail('RECORD_BUSY', 'Finish the accepted edit before closing it');
+        draft = null; return current();
+    }
+    async function finishCommit(signal, retryEffects = false) {
+        const pending = pendingCommit;
+        if (!pending) return current();
+        try {
+            if (pending.phase === 'save') {
+                const saved = await app.flush();
+                pending.receipt = Object.freeze({ id: saved.head.commitId + ':' + pending.change.revision.revision,
+                    head: saved.head, revision: pending.change.revision, effects: pending.change.effects });
+                pending.phase = 'effects';
+            }
+            if (pending.phase === 'effects-failed' && !retryEffects) throw fail('RECORD_EFFECTS_PENDING', 'Saved changes require explicit post-commit recovery');
+            if (pending.phase === 'effects' || pending.phase === 'effects-failed') {
+                // A failed effect is never automatically replayed by retrySave.
+                // Explicit retryEffects uses this same receipt ID; the host must
+                // deduplicate non-idempotent events or generation starts.
+                pending.phase = 'effects-failed';
+                await onCommitted(pending.receipt);
+                pending.phase = 'refresh';
+            }
+            if (pending.phase === 'refresh') {
+                await replaceView(pending.key, signal, pending.change.effects.messageIndex);
+                if (pending.change.effects.openReplyHistory) {
+                    const row = rows.find(item => item.index === pending.change.effects.messageIndex);
+                    if (row) history = Object.freeze({ row, ...await view.versionPage(row, { signal }) });
+                }
+                pendingCommit = null; draft = null;
+            }
+            return current();
+        } catch (error) { pending.error = error; throw error; }
+    }
+    async function accept(change, signal) {
+        if (!change.changed) { draft = null; return current(); }
+        pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null };
+        return finishCommit(signal);
+    }
+    const saveEdit = ({ mode } = {}) => perform(signal => runMutation(async () => {
+        ensureView(); guard();
+        if (!draft || pendingCommit) throw fail('RECORD_BUSY', 'No editable draft or an accepted save is pending');
+        const selectedMode = mode ?? (draft.row.metadata.data.role === 'user' ? 'regenerate' : 'save-only');
+        const options = { expectedRevision: view.revision, conversationKey: info.key, messageIndex: draft.row.index,
+            content: draft.content, mode: selectedMode, signal };
+        let change;
+        try { change = await app.enqueueMessageEdit(options); }
+        catch (error) {
+            if (error.code !== 'RECORD_CONFIRM_REQUIRED' || typeof confirmTruncate !== 'function') throw error;
+            if (await confirmTruncate({ count: error.removedMessages, conversationKey: info.key, messageIndex: draft.row.index }) !== true) return current();
+            check(signal); guard(); change = await app.enqueueMessageEdit({ ...options, confirmTruncate: true });
+        }
+        return accept(change, signal);
+    }), { write: true });
+    const openVersions = (row, { offset = 0, limit = 50 } = {}) => perform(async signal => {
+        ensureView(); ensureSettled(); knownRow(row);
+        if (row.metadata.data.role !== 'assistant') throw new TypeError('Reply history requires an assistant message');
+        history = Object.freeze({ row, ...await view.versionPage(row, { offset, limit, signal }) }); return current();
+    });
+    const switchVersion = version => perform(signal => runMutation(async () => {
+        ensureView(); ensureSettledForWrite(); guard();
+        if (!history?.items.includes(version)) throw fail('RECORD_STALE_VIEW', 'Version belongs to an older history page');
+        const change = await app.enqueueResponseSwitch({ expectedRevision: view.revision, conversationKey: info.key,
+            messageIndex: history.row.index, versionIndex: version.index, signal });
+        return accept(change, signal);
+    }), { write: true });
+    function ensureSettledForWrite() { if (draft || pendingCommit) throw fail('RECORD_DRAFT_ACTIVE', 'Finish the editor or pending save first'); }
+    const retrySave = () => perform(signal => runMutation(async () => { guard(); return finishCommit(signal); }), { write: true });
+    const retryEffects = () => perform(signal => runMutation(async () => {
+        guard(); if (pendingCommit?.phase !== 'effects-failed') throw fail('RECORD_EFFECTS_PENDING', 'No failed effects to retry');
+        return finishCommit(signal, true);
+    }), { write: true });
+    const retryCleanup = () => perform(async () => { for (const target of [...failedViews]) await release(target); return failedViews.size === 0; });
+    async function close() {
+        if (closed) return;
+        ensureSettled(); closing = true; epoch++; activeAbort?.abort(); await chain;
+        if (view) { await release(view); view = null; }
+        for (const target of [...failedViews]) await release(target);
+        rows = []; info = null; window = null; history = null; closed = true;
+    }
+    return Object.freeze({ current, open, loadEarlier, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit,
+        openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
+}
+return Object.freeze({ createRecordConversationController });
+})();
+modules["record-conversation-pane.mjs"] = (function() {
+const { renderConversationMessageRow } = modules["conversation-message-row.mjs"];
+const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
+    regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
+    preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
+    retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
+    failed: 'The operation could not be completed.', editorLabel: 'Message text', empty: 'No messages.', noVisible: 'No visible messages in this page.' };
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+// A real DOM consumer of the explicit controller. Rich formatting and other
+// actions are host adapters; they receive row/body projections, never a pretend
+// full conversation. Activation remains the responsibility of record startup.
+function mountRecordConversationPane({ controller, container, historyContainer, bodyContainer, labels = {},
+    renderFragments, renderBody, onAction, onError = () => {} } = {}) {
+    if (!controller?.open || !container?.ownerDocument || typeof renderFragments !== 'function' || typeof renderBody !== 'function') {
+        throw new TypeError('Controller, container and explicit display formatters required');
+    }
+    const doc = container.ownerDocument, text = { ...defaults, ...labels };
+    const toolbar = doc.createElement('div'), status = doc.createElement('p'), thread = doc.createElement('div');
+    toolbar.className = 'record-history-controls'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    thread.className = 'record-message-window'; container.replaceChildren(toolbar, status, thread);
+    const historyHost = historyContainer || doc.createElement('section'), bodyHost = bodyContainer || doc.createElement('section');
+    if (!historyContainer) container.appendChild(historyHost);
+    if (!bodyContainer) container.appendChild(bodyHost);
+    historyHost.hidden = true; bodyHost.hidden = true;
+    let disposed = false, historyVisible = false, actionBusy = false, navigationEpoch = 0;
+    const bindings = new WeakMap();
+    function button(label, action, className = '') {
+        const node = doc.createElement('button'); node.type = 'button'; node.textContent = label; node.className = className;
+        node.addEventListener('click', action); return node;
+    }
+    function report(error) {
+        if (error?.name === 'AbortError') return;
+        status.textContent = controller.current().pending?.phase === 'effects-failed' ? text.savedEffectsFailed : text.failed;
+        onError(error);
+    }
+    function busy(value) {
+        if (value) container.setAttribute('aria-busy', 'true'); else container.removeAttribute('aria-busy');
+        container.inert = value; historyHost.inert = value; bodyHost.inert = value;
+    }
+    async function act(work, { paint = true } = {}) {
+        if (disposed || actionBusy) return;
+        actionBusy = true; busy(true); status.textContent = '';
+        try { await work(); }
+        catch (error) { report(error); }
+        finally {
+            actionBusy = false; busy(controller.current().busy);
+            if (!disposed && paint && !controller.current().busy) try { draw(); } catch (error) { report(error); }
+        }
+    }
+    function showBody(body, row) {
+        bodyHost.replaceChildren(button(text.close, () => { bodyHost.hidden = true; bodyHost.replaceChildren(); }));
+        const article = doc.createElement('article'); article.innerHTML = renderBody({ row, body });
+        bodyHost.appendChild(article); bodyHost.hidden = false;
+    }
+    function drawHistory(state) {
+        historyHost.hidden = !historyVisible || !state.history;
+        if (historyHost.hidden) { historyHost.replaceChildren(); return; }
+        const page = state.history;
+        historyHost.replaceChildren(button(text.close, () => { historyVisible = false; drawHistory(controller.current()); }));
+        const heading = doc.createElement('h3'); heading.textContent = text.history; historyHost.appendChild(heading);
+        const controls = doc.createElement('div'), size = 50;
+        const previous = button(text.previous, () => act(() => controller.openVersions(page.row, { offset: Math.max(0, page.offset - size), limit: size })));
+        const next = button(text.next, () => act(() => controller.openVersions(page.row, { offset: page.offset + page.items.length, limit: size })));
+        previous.disabled = page.offset === 0; next.disabled = page.offset + page.items.length >= page.total;
+        controls.append(previous, next); historyHost.appendChild(controls);
+        for (const version of page.items) {
+            const entry = doc.createElement('article'); entry.dataset.versionIndex = String(version.index);
+            const title = doc.createElement('span'); title.textContent = String(version.index + 1) + ' / ' + page.total; entry.appendChild(title);
+            entry.appendChild(button(text.preview, () => act(async () => showBody(await controller.readBody(version), version), { paint: false })));
+            const use = button(text.useVersion, () => act(() => controller.switchVersion(version)));
+            use.disabled = !!state.pending || version.index === page.row.metadata.data.activeResponseVersion;
+            entry.appendChild(use); historyHost.appendChild(entry);
+        }
+    }
+    function drawEditor(state, node) {
+        const draft = state.draft, form = doc.createElement('div'), textarea = doc.createElement('textarea'), actions = doc.createElement('div');
+        form.className = 'msg-edit-form'; textarea.className = 'msg-edit-textarea'; actions.className = 'msg-edit-actions';
+        textarea.value = draft.content; textarea.setAttribute('aria-label', text.editorLabel); textarea.readOnly = !!state.pending;
+        const user = draft.row.metadata.data.role === 'user';
+        const save = button(user ? text.regenerate : text.save, () => submit(user ? 'regenerate' : 'save-only'), 'msg-edit-btn primary');
+        const only = user ? button(text.saveOnly, () => submit('save-only'), 'msg-edit-btn') : null;
+        const cancel = button(text.cancel, () => { controller.cancelEdit(); draw(); }, 'msg-edit-btn');
+        function enabled() { save.disabled = !!state.pending || !textarea.value.trim(); if (only) only.disabled = save.disabled; }
+        function submit(mode) { if (actionBusy || save.disabled) return; act(() => controller.saveEdit({ mode })); }
+        textarea.addEventListener('input', () => { controller.updateDraft(textarea.value); enabled(); });
+        textarea.addEventListener('keydown', event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(user ? 'regenerate' : 'save-only'); }
+            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); controller.cancelEdit(); draw(); }
+        });
+        cancel.disabled = !!state.pending; actions.appendChild(cancel); if (only) actions.appendChild(only); actions.appendChild(save);
+        form.append(textarea, actions); node.querySelector('.msg-bubble').replaceChildren(form); enabled();
+        if (!state.pending) { textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length); }
+    }
+    function draw() {
+        if (disposed) return;
+        const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
+        const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
+        const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
+        earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
+        latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
+        toolbar.append(earlier, latest);
+        if (state.pending) {
+            const effects = state.pending.phase === 'effects-failed';
+            toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
+        }
+        if (!state.rows.length) {
+            const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
+        }
+        for (const row of state.rows) {
+            const parts = renderFragments({ row, body: row.body }), template = doc.createElement('template');
+            if (!parts || typeof parts.bubbleHtml !== 'string') throw new TypeError('Display formatter must provide a message bubble');
+            template.innerHTML = renderConversationMessageRow({ ...parts, index: row.index, id: row.metadata.data.id, isUser: row.metadata.data.role === 'user' }, { escapeHtml });
+            const node = template.content.firstElementChild, actions = node.querySelector('.msg-actions'); bindings.set(node, row);
+            if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
+            if (row.body.deferred.length) {
+                const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
+                notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
+                node.querySelector('.msg-bubble').appendChild(notice);
+            }
+            const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
+            edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
+            if (row.metadata.data.role === 'assistant') {
+                const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
+                history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
+            }
+            thread.appendChild(node);
+            if (state.draft?.row === row) drawEditor(state, node);
+        }
+        drawHistory(state);
+    }
+    function delegate(event) {
+        const button = event.target.closest('button[data-action]'), node = button?.closest('.ot-message'), row = node && bindings.get(node);
+        if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
+        if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
+    }
+    thread.addEventListener('click', delegate);
+    return Object.freeze({
+        async open(key) {
+            if (disposed) throw new Error('Conversation pane is closed');
+            const request = ++navigationEpoch; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; draw(); } }
+            catch (error) { if (request === navigationEpoch) report(error); throw error; }
+            finally { busy(actionBusy || controller.current().busy); }
+        },
+        refresh: draw,
+        async close() {
+            await controller.close(); disposed = true; navigationEpoch++;
+            thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
+        }
+    });
+}
+return Object.freeze({ mountRecordConversationPane });
 })();
 modules["record-message-edit.mjs"] = (function() {
 
@@ -10249,10 +10609,14 @@ const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
 const { createRecordConversationView } = modules["record-conversation-view.mjs"];
 const { renderConversationDirectoryRows: renderDirectoryRows } = modules["conversation-directory.mjs"];
 const { renderConversationMessageRow: renderMessageRow } = modules["conversation-message-row.mjs"];
+const { createRecordConversationController: createConversationController } = modules["record-conversation-controller.mjs"];
+const { mountRecordConversationPane: mountConversationPane } = modules["record-conversation-pane.mjs"];
 const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
+function createRecordConversationController(options) { return createConversationController(options); }
+function mountRecordConversationPane(options) { return mountConversationPane(options); }
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };
@@ -10412,7 +10776,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         }
     });
 }
-return Object.freeze({ renderConversationDirectoryRows, renderConversationMessageRow, openRecordApplication });
+return Object.freeze({ renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
 })();
 window.OpenTavernRecords = modules["record-application.mjs"];
 })();

@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 70 节）、[验证记录](android-streaming-backup-validation.md)（最新第 56 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 72 节）、[验证记录](android-streaming-backup-validation.md)（最新第 58 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -253,3 +253,11 @@ versionPage(row,{kind:'response'|'user'}) 只取历史版本目录；readBody(ro
 ## 消息显示消费者续作（2026-10-24，计划 71／验证 57）
 
 正式页面四份消息行模板已合并为纯显示函数 `conversation-message-row.mjs`，通过现有页面格式化适配器消费。共享函数不会读取或修改历史；消息 ID 属性统一转义。核心 89 项、真实页面编辑／生成重试和记录窗口 DOM 回归通过。正式数据源仍是旧模式，继续实现记录窗口控制器，再逐项接 MVU、宏上下文、前端事件与生成流程。
+
+## 记录窗口交互续作（2026-10-24，计划 72／验证 58）
+
+共享布局提交 `5f880ad`。新增控制器 `record-conversation-controller.mjs` 和 DOM 消费者 `record-conversation-pane.mjs`，已打包为 createRecordConversationController／mountRecordConversationPane。支持有界分页、明确未读正文、完整正文编辑、快捷键、用户截断确认、回复历史查看／切换及失败重试。conversationInfo 可直接读指定会话头；readBody 支持字段选择，编辑只读 content。
+
+运行期接口必须由宿主实现：runMutation 负责实际协调器，canMutate 负责生成／导出守卫，onCommitted 消费缓存／MVU／通知／生成等 effects 并按 receipt ID 幂等；renderFragments／renderBody 提供完整业务格式化。普通保存重试不会重放失败 effects，显式效果重试才会复用同一 receipt。禁止把专项中的简单格式化器和模拟效果接入正式页面后当作功能齐全。
+
+实际 DOM／IDB 专项覆盖窗口裁剪、配额草稿保留、effects 与 refresh 失败阶段、取消、确认后守卫、旧 token、快捷键、版本选择、快速导航、清理重试及新页复读；大正文／cot／附件未请求读取为 0。核心 89 项和构建检查通过。正式 initState 尚未切换，接下来实现真实格式化上下文及业务效果消费者，继续搜索／生成上下文／摘要／角色世界书等按需改造与 APK 验收。P5 仍未完成。

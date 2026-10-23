@@ -29,18 +29,21 @@ export function createRecordConversationView(lease) {
         // error preserves malformed data instead of coercing a huge container.
         return { handle, ...await snapshot.textPreview(handle, { maxCodeUnits: 256, signal }) };
     }
+    async function directoryRow(key, handle, signal) {
+        const header = await snapshot.readFields(handle, ['id', 'created', 'updated', 'autoPlaceholder', 'titleCustom'], { maxBytes: 8192 });
+        const character = await snapshot.field(handle, 'character'), group = await snapshot.field(handle, 'group');
+        const history = await snapshot.field(handle, 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
+        return Object.freeze({ key, handle, revision, header, title: await label(handle, 'title', signal),
+            characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
+            characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) });
+    }
+    const conversationInfo = (key, { signal } = {}) => run(signal, async () => directoryRow(key, await conversation(key), signal));
     const directoryPage = ({ offset = 0, limit = 50, signal } = {}) => run(signal, async () => {
         const page = await snapshot.collection('conversations', { orderField: 'conversationOrder', offset, limit }), items = [];
         for (const item of page.items) {
             ensure(signal);
-            const header = await snapshot.readFields(item.handle, ['id', 'created', 'updated', 'autoPlaceholder', 'titleCustom'], { maxBytes: 8192 });
-            const character = await snapshot.field(item.handle, 'character'), group = await snapshot.field(item.handle, 'group');
-            const history = await snapshot.field(item.handle, 'messages');
-            if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
-            items.push(Object.freeze({ key: item.key, handle: item.handle, revision, header,
-                title: await label(item.handle, 'title', signal),
-                characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
-                characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) }));
+            items.push(await directoryRow(item.key, item.handle, signal));
         }
         return Object.freeze({ offset: page.offset, total: page.total, items: Object.freeze(items), revision });
     });
@@ -126,13 +129,14 @@ export function createRecordConversationView(lease) {
         }
         return Object.freeze({ offset, total: page.total, items: Object.freeze(items), revision });
     });
-    const readBody = (item, { maxBytes = 8 * 1024 * 1024, signal } = {}) => run(signal, async () => {
+    const readBody = (item, { maxBytes = 8 * 1024 * 1024, fields = ['content', 'cot'], signal } = {}) => run(signal, async () => {
         positive(maxBytes, 256 * 1024 * 1024, 'body budget');
+        if (!Array.isArray(fields) || !fields.length || fields.some(field => !['content', 'cot'].includes(field))) throw new TypeError('Invalid body fields');
         const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Row belongs to another view');
         // Explicit full selection fails on overflow; it must not silently give
         // an editor a preview that can overwrite the original full content.
-        return snapshot.readFields(entry.handle, ['content', 'cot'], { maxBytes });
+        return snapshot.readFields(entry.handle, fields, { maxBytes });
     });
     const previewBody = (item, { field = 'content', maxCodeUnits = 4096, signal } = {}) => run(signal, async () => {
         if (!['content', 'cot'].includes(field)) throw new TypeError('Invalid body field');
@@ -141,7 +145,7 @@ export function createRecordConversationView(lease) {
         const handle = await snapshot.field(entry.handle, field);
         return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
     });
-    return Object.freeze({ revision, directoryPage, messagePage, versionPage, readBody, previewBody,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

@@ -1,0 +1,152 @@
+import { renderConversationMessageRow } from './conversation-message-row.mjs';
+
+const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
+    regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
+    preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
+    retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
+    failed: 'The operation could not be completed.', editorLabel: 'Message text', empty: 'No messages.', noVisible: 'No visible messages in this page.' };
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+// A real DOM consumer of the explicit controller. Rich formatting and other
+// actions are host adapters; they receive row/body projections, never a pretend
+// full conversation. Activation remains the responsibility of record startup.
+export function mountRecordConversationPane({ controller, container, historyContainer, bodyContainer, labels = {},
+    renderFragments, renderBody, onAction, onError = () => {} } = {}) {
+    if (!controller?.open || !container?.ownerDocument || typeof renderFragments !== 'function' || typeof renderBody !== 'function') {
+        throw new TypeError('Controller, container and explicit display formatters required');
+    }
+    const doc = container.ownerDocument, text = { ...defaults, ...labels };
+    const toolbar = doc.createElement('div'), status = doc.createElement('p'), thread = doc.createElement('div');
+    toolbar.className = 'record-history-controls'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    thread.className = 'record-message-window'; container.replaceChildren(toolbar, status, thread);
+    const historyHost = historyContainer || doc.createElement('section'), bodyHost = bodyContainer || doc.createElement('section');
+    if (!historyContainer) container.appendChild(historyHost);
+    if (!bodyContainer) container.appendChild(bodyHost);
+    historyHost.hidden = true; bodyHost.hidden = true;
+    let disposed = false, historyVisible = false, actionBusy = false, navigationEpoch = 0;
+    const bindings = new WeakMap();
+    function button(label, action, className = '') {
+        const node = doc.createElement('button'); node.type = 'button'; node.textContent = label; node.className = className;
+        node.addEventListener('click', action); return node;
+    }
+    function report(error) {
+        if (error?.name === 'AbortError') return;
+        status.textContent = controller.current().pending?.phase === 'effects-failed' ? text.savedEffectsFailed : text.failed;
+        onError(error);
+    }
+    function busy(value) {
+        if (value) container.setAttribute('aria-busy', 'true'); else container.removeAttribute('aria-busy');
+        container.inert = value; historyHost.inert = value; bodyHost.inert = value;
+    }
+    async function act(work, { paint = true } = {}) {
+        if (disposed || actionBusy) return;
+        actionBusy = true; busy(true); status.textContent = '';
+        try { await work(); }
+        catch (error) { report(error); }
+        finally {
+            actionBusy = false; busy(controller.current().busy);
+            if (!disposed && paint && !controller.current().busy) try { draw(); } catch (error) { report(error); }
+        }
+    }
+    function showBody(body, row) {
+        bodyHost.replaceChildren(button(text.close, () => { bodyHost.hidden = true; bodyHost.replaceChildren(); }));
+        const article = doc.createElement('article'); article.innerHTML = renderBody({ row, body });
+        bodyHost.appendChild(article); bodyHost.hidden = false;
+    }
+    function drawHistory(state) {
+        historyHost.hidden = !historyVisible || !state.history;
+        if (historyHost.hidden) { historyHost.replaceChildren(); return; }
+        const page = state.history;
+        historyHost.replaceChildren(button(text.close, () => { historyVisible = false; drawHistory(controller.current()); }));
+        const heading = doc.createElement('h3'); heading.textContent = text.history; historyHost.appendChild(heading);
+        const controls = doc.createElement('div'), size = 50;
+        const previous = button(text.previous, () => act(() => controller.openVersions(page.row, { offset: Math.max(0, page.offset - size), limit: size })));
+        const next = button(text.next, () => act(() => controller.openVersions(page.row, { offset: page.offset + page.items.length, limit: size })));
+        previous.disabled = page.offset === 0; next.disabled = page.offset + page.items.length >= page.total;
+        controls.append(previous, next); historyHost.appendChild(controls);
+        for (const version of page.items) {
+            const entry = doc.createElement('article'); entry.dataset.versionIndex = String(version.index);
+            const title = doc.createElement('span'); title.textContent = String(version.index + 1) + ' / ' + page.total; entry.appendChild(title);
+            entry.appendChild(button(text.preview, () => act(async () => showBody(await controller.readBody(version), version), { paint: false })));
+            const use = button(text.useVersion, () => act(() => controller.switchVersion(version)));
+            use.disabled = !!state.pending || version.index === page.row.metadata.data.activeResponseVersion;
+            entry.appendChild(use); historyHost.appendChild(entry);
+        }
+    }
+    function drawEditor(state, node) {
+        const draft = state.draft, form = doc.createElement('div'), textarea = doc.createElement('textarea'), actions = doc.createElement('div');
+        form.className = 'msg-edit-form'; textarea.className = 'msg-edit-textarea'; actions.className = 'msg-edit-actions';
+        textarea.value = draft.content; textarea.setAttribute('aria-label', text.editorLabel); textarea.readOnly = !!state.pending;
+        const user = draft.row.metadata.data.role === 'user';
+        const save = button(user ? text.regenerate : text.save, () => submit(user ? 'regenerate' : 'save-only'), 'msg-edit-btn primary');
+        const only = user ? button(text.saveOnly, () => submit('save-only'), 'msg-edit-btn') : null;
+        const cancel = button(text.cancel, () => { controller.cancelEdit(); draw(); }, 'msg-edit-btn');
+        function enabled() { save.disabled = !!state.pending || !textarea.value.trim(); if (only) only.disabled = save.disabled; }
+        function submit(mode) { if (actionBusy || save.disabled) return; act(() => controller.saveEdit({ mode })); }
+        textarea.addEventListener('input', () => { controller.updateDraft(textarea.value); enabled(); });
+        textarea.addEventListener('keydown', event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(user ? 'regenerate' : 'save-only'); }
+            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); controller.cancelEdit(); draw(); }
+        });
+        cancel.disabled = !!state.pending; actions.appendChild(cancel); if (only) actions.appendChild(only); actions.appendChild(save);
+        form.append(textarea, actions); node.querySelector('.msg-bubble').replaceChildren(form); enabled();
+        if (!state.pending) { textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length); }
+    }
+    function draw() {
+        if (disposed) return;
+        const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
+        const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
+        const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
+        earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
+        latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
+        toolbar.append(earlier, latest);
+        if (state.pending) {
+            const effects = state.pending.phase === 'effects-failed';
+            toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
+        }
+        if (!state.rows.length) {
+            const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
+        }
+        for (const row of state.rows) {
+            const parts = renderFragments({ row, body: row.body }), template = doc.createElement('template');
+            if (!parts || typeof parts.bubbleHtml !== 'string') throw new TypeError('Display formatter must provide a message bubble');
+            template.innerHTML = renderConversationMessageRow({ ...parts, index: row.index, id: row.metadata.data.id, isUser: row.metadata.data.role === 'user' }, { escapeHtml });
+            const node = template.content.firstElementChild, actions = node.querySelector('.msg-actions'); bindings.set(node, row);
+            if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
+            if (row.body.deferred.length) {
+                const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
+                notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
+                node.querySelector('.msg-bubble').appendChild(notice);
+            }
+            const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
+            edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
+            if (row.metadata.data.role === 'assistant') {
+                const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
+                history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
+            }
+            thread.appendChild(node);
+            if (state.draft?.row === row) drawEditor(state, node);
+        }
+        drawHistory(state);
+    }
+    function delegate(event) {
+        const button = event.target.closest('button[data-action]'), node = button?.closest('.ot-message'), row = node && bindings.get(node);
+        if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
+        if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
+    }
+    thread.addEventListener('click', delegate);
+    return Object.freeze({
+        async open(key) {
+            if (disposed) throw new Error('Conversation pane is closed');
+            const request = ++navigationEpoch; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; draw(); } }
+            catch (error) { if (request === navigationEpoch) report(error); throw error; }
+            finally { busy(actionBusy || controller.current().busy); }
+        },
+        refresh: draw,
+        async close() {
+            await controller.close(); disposed = true; navigationEpoch++;
+            thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
+        }
+    });
+}

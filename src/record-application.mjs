@@ -5,11 +5,15 @@ import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
 import { createRecordConversationView } from './record-conversation-view.mjs';
 import { renderConversationDirectoryRows as renderDirectoryRows } from './conversation-directory.mjs';
 import { renderConversationMessageRow as renderMessageRow } from './conversation-message-row.mjs';
+import { createRecordConversationController as createConversationController } from './record-conversation-controller.mjs';
+import { mountRecordConversationPane as mountConversationPane } from './record-conversation-pane.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 export function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
+export function createRecordConversationController(options) { return createConversationController(options); }
+export function mountRecordConversationPane(options) { return mountConversationPane(options); }
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };

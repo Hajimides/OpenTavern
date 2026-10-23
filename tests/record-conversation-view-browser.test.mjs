@@ -103,6 +103,9 @@ try {
             } while (before);
             check(combined.length === history.filter(m => m.role !== 'system').length && new Set(combined).size === combined.length, 'Metadata budget skipped a row');
             check(largeReads === 0, 'Metadata operation read a large payload');
+            check((await view.readBody(userRow, { fields: ['content'], maxBytes: 64 })).data.content === history[83].content, 'Content-only read loaded the unrelated large cot');
+            await rejects(() => view.readBody(userRow, { fields: ['attachments'] }), 'TypeError');
+            check(largeReads === 0, 'Selective editor read loaded large cot/history');
             allowLarge = true;
             const preview = await view.previewBody(bodyRow, { maxCodeUnits: 4 });
             check(preview.text === '正文😀' && preview.truncated, 'Body preview failed');
