@@ -1,4 +1,5 @@
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
+import { RecordArrayDraft } from './record-array-draft.mjs';
 
 const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const fail = message => Object.assign(new Error(message), { code: 'RECORD_PATCH_INVALID' });
@@ -64,6 +65,7 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
     if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
     const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
     const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
+    const loadItem = async (source, index) => { check(); return sourced(await snapshot.field(source, index)); };
     const root = sourced(snapshot.root);
     async function expand(node) {
         check();
@@ -76,20 +78,14 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
             } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
             node.children = children;
         } else if (node.handle) {
-            const children = []; let offset = 0, total;
-            do {
-                const page = await snapshot.arrayPage(node.handle, { offset, limit: 200 });
-                total = page.total;
-                for (const handle of page.items) children.push(sourced(handle));
-                offset += page.items.length; check();
-            } while (offset < total);
-            node.children = children;
-        } else node.children = node.value.map(literal);
+            const count = await snapshot.arrayLength(node.handle);
+            node.children = new RecordArrayDraft(count ? [{ source: node.handle, offset: 0, count }] : []);
+        } else node.children = new RecordArrayDraft([{ items: node.value.map(literal) }]);
     }
-    function child(node, key) {
+    async function child(node, key) {
         if (node.kind === 'array') {
             if (!Number.isSafeInteger(key) || key < 0 || key >= node.children.length) throw fail('Array index does not exist; use splice to append');
-            return node.children[key];
+            return node.children.get(key, loadItem);
         }
         if (typeof key !== 'string') throw fail('Object paths require string keys');
         return node.children.get(key);
@@ -98,13 +94,13 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         let node = root;
         for (const key of parts) {
             await expand(node); if (dirty) node.dirty = true;
-            node = child(node, key);
+            node = await child(node, key);
             if (!node) throw fail('Patch parent does not exist');
         }
         return node;
     }
     function clone(node) {
-        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.map(clone)
+        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
             : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) };
     }
     for (const edit of edits) {
@@ -115,16 +111,16 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         if (edit.op === 'splice') {
             const node = await locate(edit.path, true); await expand(node);
             if (node.kind !== 'array' || edit.index > node.children.length || edit.deleteCount > node.children.length - edit.index) throw fail('Splice range does not exist');
-            node.children = node.children.slice(0, edit.index).concat(edit.items.map(literal), node.children.slice(edit.index + edit.deleteCount));
+            node.children.splice(edit.index, edit.deleteCount, edit.items.map(literal));
             node.dirty = true; continue;
         }
         const parent = await locate(edit.path.slice(0, -1), true); await expand(parent); parent.dirty = true;
         const key = edit.path.at(-1);
-        child(parent, key); // Validate object key / existing array index.
+        await child(parent, key); // Validate object key / existing array index.
         if (edit.op === 'remove') {
             if (parent.kind !== 'object') throw fail('Use splice to remove array items');
             parent.children.delete(key);
-        } else if (parent.kind === 'array') parent.children[key] = copied || literal(edit.value);
+        } else if (parent.kind === 'array') parent.children.splice(key, 1, [copied || literal(edit.value)]);
         else parent.children.set(key, copied || literal(edit.value));
     }
     await expand(root);
@@ -141,7 +137,20 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         if (!node.dirty && node.handle) return snapshot.project(writer, node.handle, { inherit: !!stage.baseGenerationId });
         if (node.kind === 'scalar') return writer.value(node.value);
         await expand(node);
-        if (node.kind === 'array') return writer.array((async function* () { for (const item of node.children) yield await emit(item); })());
+        if (node.kind === 'array') {
+            if (!stage.baseGenerationId) return writer.array((async function* () {
+                for await (const item of node.children.values(loadItem)) yield await emit(item);
+            })());
+            return writer.arrayRanges((async function* () {
+                for (const part of node.children.parts) {
+                    if (part.items) {
+                        if (!part.items.length) continue;
+                        const source = await writer.array((async function* () { for (const item of part.items) yield await emit(item); })());
+                        yield { source, offset: 0, count: part.items.length };
+                    } else yield { source: await snapshot.project(writer, part.source, { inherit: true }), offset: part.offset, count: part.count };
+                }
+            })());
+        }
         return writer.object((async function* () {
             for (const [key, value] of node.children) { if (!omitted.has(key)) yield { key, child: await emit(value) }; }
         })());

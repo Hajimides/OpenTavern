@@ -95,6 +95,11 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
             return { offset, total: count, items: Object.freeze(items) };
         });
     }
+    const arrayLength = value => operation(async () => {
+        const ref = reference(value);
+        if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+        return (await tree.metadata(ref)).count;
+    });
     async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
         pageBounds(offset, limit);
         if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
@@ -154,5 +159,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
-        arrayPage, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, collection, scalarChunks, project, fork, close });
 }

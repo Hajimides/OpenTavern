@@ -76,6 +76,35 @@ try {
         check(!Object.hasOwn(actual, '__proto__') && JSON.stringify(actual.new) === '{"keep":2,"nested":{}}', 'new values bypassed sanitization');
         const head = await store.readHead(); await reader.close();
 
+        const rangesStage = await store.createStaging({ expectedHead: head }), rangesWriter = writerFor(rangesStage);
+        const array = await rangesWriter.value([0, 1, 2, 3]);
+        const reordered = await rangesWriter.arrayRanges([{ source: array, offset: 2, count: 2 }, { source: array, offset: 0, count: 2 }]);
+        await rangesWriter.finish(reordered);
+        const rangesReader = await rangesStage.openReader(), rangesTree = readerFor(rangesReader);
+        const cold = await rangesTree.materializeWithStats(await rangesTree.root());
+        const warm = await rangesTree.materializeWithStats(await rangesTree.root());
+        check(JSON.stringify(cold.value) === '[2,3,0,1]' && warm.bytesRead === cold.bytesRead, 'range routing or cached read budget differs');
+        await rejects(() => rangesTree.materialize(reordered, { maxBytes: cold.bytesRead - 1 }), 'RECORD_READ_BUDGET');
+        await rangesReader.close(); await rangesStage.discard();
+        const boundsStage = await store.createStaging({ expectedHead: head }), boundsWriter = writerFor(boundsStage);
+        const short = await boundsWriter.value([1]);
+        await rejects(() => boundsWriter.arrayRanges([{ source: short, offset: 1, count: 1 }]), 'RECORD_ARRAY_RANGE');
+        await rejects(() => boundsWriter.finish(short), 'RECORD_STATE'); await boundsStage.discard();
+        const aliasStage = await store.createStaging({ expectedHead: head }), aliasWriter = writerFor(aliasStage);
+        await rejects(() => aliasWriter.arrayRanges([{ source: array, offset: 0, count: 1 }]), 'RECORD_FOREIGN_REFERENCE');
+        await aliasStage.discard();
+        // A corrupt route must terminate, not recurse forever or return a wrong
+        // element. The raw storage fixture bypasses the validated tree writer.
+        const cyclicStage = await store.createStaging({ expectedHead: head });
+        const cyclic = { node: 'json:0000000000000001', kind: 'array' }; let cyclicBytes = 0;
+        for (const [key, value] of [[cyclic.node, { kind: 'array', count: 1, layout: 'ranges', ranges: 1 }],
+            [cyclic.node + '/edge:0000000000000000', { start: 0, count: 1, source: cyclic, offset: 0 }]]) {
+            cyclicBytes += (await cyclicStage.putRecord(key, [enc.encode(JSON.stringify(value))])).bytes;
+        }
+        await cyclicStage.seal({ records: 2, bytes: cyclicBytes }); const cyclicReader = await cyclicStage.openReader();
+        await rejects(() => readerFor(cyclicReader).get(cyclic, 0), 'RECORD_READ_DEPTH');
+        await cyclicReader.close(); await cyclicStage.discard();
+
         const foreignStage = await store.createStaging({ expectedHead: head }); const foreignWriter = writerFor(foreignStage);
         await rejects(() => foreignWriter.object([{ key: 'dangling', child: a }]), 'RECORD_FOREIGN_REFERENCE');
         await rejects(() => foreignWriter.value('cannot continue after failure'), 'RECORD_STATE');

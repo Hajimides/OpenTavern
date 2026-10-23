@@ -58,6 +58,7 @@ export async function stageJsonRecordTree(store, source, { expectedHead, writerI
 // A caller chooses which node to load. All reconstruction has an explicit byte
 // budget (8 MiB by default), preventing accidental whole-archive materialization.
 export function createJsonRecordTreeReader(reader) {
+    const metadataCache = new Map(), rangeCache = new Map();
     async function decode(key, budget) {
         const info = await reader.recordInfo(key);
         if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
@@ -71,6 +72,22 @@ export function createJsonRecordTreeReader(reader) {
     function budget(maxBytes) {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid record read budget');
         return { remaining: maxBytes };
+    }
+    // Immutable readers can reuse small routing records across a page/full walk.
+    // Bound both caches; never cache scalar payloads or an entire array index.
+    async function smallRecord(key, cache, limit, remaining = budget(4096)) {
+        let cached = cache.get(key);
+        if (!cached) {
+            if (remaining.remaining < 1) throw error('RECORD_READ_BUDGET');
+            const allowance = Math.min(4096, remaining.remaining), local = budget(allowance);
+            const value = await decode(key, local);
+            cached = { value, bytes: allowance - local.remaining };
+            if (cache.size >= limit) cache.delete(cache.keys().next().value);
+            cache.set(key, cached);
+        }
+        if (cached.bytes > remaining.remaining) throw error('RECORD_READ_BUDGET');
+        remaining.remaining -= cached.bytes;
+        return cached.value;
     }
     function keyBudget(maxKeyBytes) {
         // The scalar/key limit excludes the fixed edge envelope and reference.
@@ -88,19 +105,45 @@ export function createJsonRecordTreeReader(reader) {
     async function metadata(ref) {
         reference(ref);
         if (ref.kind === 'scalar') return { kind: ref.kind };
-        const value = await decode(ref.node, budget(4096));
+        const value = await smallRecord(ref.node, metadataCache, 128);
         if (value.kind !== ref.kind || !Number.isSafeInteger(value.count) || value.count < 0) throw error('RECORD_CORRUPT');
-        return value;
+        if (value.layout !== undefined && (value.kind !== 'array' || value.layout !== 'ranges' || !Number.isSafeInteger(value.ranges)
+            || value.ranges < 0 || value.ranges > value.count || (value.count === 0) !== (value.ranges === 0))) throw error('RECORD_CORRUPT');
+        return Object.freeze(value);
     }
     async function edge(ref, n, remaining) {
         const value = await decode(edgeKey(ref.node, n), remaining);
         if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
         reference(value.child); return value;
     }
+    async function arrayEdge(ref, key, remaining, depth = 0, meta) {
+        if (depth > 256) throw error('RECORD_READ_DEPTH');
+        meta ||= await metadata(ref);
+        if (!meta.layout) return edge(ref, key, remaining || budget(4096));
+        let low = 0, high = meta.ranges - 1;
+        while (low <= high) {
+            const mid = Math.floor((low + high) / 2), part = await smallRecord(edgeKey(ref.node, mid), rangeCache, 256, remaining);
+            reference(part.source);
+            if (part.source.kind !== 'array' || !Number.isSafeInteger(part.start) || part.start < 0
+                || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.start + part.count)
+                || part.start + part.count > meta.count || !Number.isSafeInteger(part.offset) || part.offset < 0
+                || !Number.isSafeInteger(part.offset + part.count)) throw error('RECORD_CORRUPT');
+            if (key < part.start) high = mid - 1;
+            else if (key >= part.start + part.count) low = mid + 1;
+            else {
+                const sourceMeta = await metadata(part.source);
+                if (part.offset + part.count > sourceMeta.count) throw error('RECORD_CORRUPT');
+                const entry = await arrayEdge(part.source, part.offset + key - part.start, remaining, depth + 1, sourceMeta);
+                return { key, child: entry.child };
+            }
+        }
+        throw error('RECORD_CORRUPT');
+    }
     async function* members(ref, { maxKeyBytes = 256 * 1024 * 1024 } = {}) {
         const meta = await metadata(ref);
         if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
-        for (let n = 0; n < meta.count; n++) yield await edge(ref, n, keyBudget(maxKeyBytes));
+        for (let n = 0; n < meta.count; n++) yield meta.kind === 'array' ? await arrayEdge(ref, n, undefined, 0, meta)
+            : await edge(ref, n, keyBudget(maxKeyBytes));
     }
     async function* properties(ref, options) {
         if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
@@ -122,7 +165,7 @@ export function createJsonRecordTreeReader(reader) {
         if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
         if (meta.kind === 'array') {
             if (!Number.isSafeInteger(key) || key < 0 || key >= meta.count) return undefined;
-            return (await edge(ref, key, budget(4096))).child;
+            return (await arrayEdge(ref, key, undefined, 0, meta)).child;
         }
         // Objects use last-value-wins even for nested duplicate collections. Only
         // edge metadata is read; overwritten messages/body text are never loaded.
@@ -142,7 +185,7 @@ export function createJsonRecordTreeReader(reader) {
             const meta = await metadata(current);
             const result = meta.kind === 'array' ? [] : {};
             for (let n = 0; n < meta.count; n++) {
-                const entry = await edge(current, n, remaining);
+                const entry = meta.kind === 'array' ? await arrayEdge(current, n, remaining, 0, meta) : await edge(current, n, remaining);
                 const value = await visit(entry.child, depth + 1);
                 Object.defineProperty(result, entry.key, { value, enumerable: true, writable: true, configurable: true });
             }
@@ -166,7 +209,7 @@ export function createJsonRecordTreeReader(reader) {
 // so two imports whose local node counters coincide cannot alias each other.
 export function createJsonRecordTreeWriter(stage, { signal } = {}) {
     let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
-    const copies = new Map(), owned = new Map(), sanitizedSources = new Set();
+    const copies = new Map(), owned = new Map(), sanitizedSources = new Set(), arrayCounts = new Map();
     let operations = 0;
     const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
     const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
@@ -194,6 +237,7 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
     }
     async function endContainer(handle) {
         await write(handle.node, { kind: handle.kind, count: handle.entries });
+        if (handle.kind === 'array') arrayCounts.set(handle.node, handle.entries);
         return own({ node: handle.node, kind: handle.kind });
     }
     async function value(input) {
@@ -243,6 +287,23 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
             return await endContainer(handle);
         } catch (e) { poisoned = true; throw e; }
     }
+    async function arrayRanges(parts) {
+        check();
+        try {
+            const node = nextNode(); let count = 0, ranges = 0;
+            for await (const part of parts) {
+                requireOwned(part.source);
+                if (part.source.kind !== 'array' || !Number.isSafeInteger(part.offset) || part.offset < 0
+                    || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.offset + part.count)
+                    || part.offset + part.count > arrayCounts.get(part.source.node)) throw error('RECORD_ARRAY_RANGE');
+                if (!Number.isSafeInteger(count + part.count)) throw error('RECORD_SIZE');
+                await write(edgeKey(node, ranges++), { start: count, count: part.count, source: part.source, offset: part.offset });
+                count += part.count;
+            }
+            await write(node, { kind: 'array', count, layout: 'ranges', ranges });
+            arrayCounts.set(node, count); return own({ node, kind: 'array' });
+        } catch (e) { poisoned = true; throw e; }
+    }
     async function copy(reader, ref) {
         check(); reference(ref);
         const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
@@ -286,7 +347,8 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
                 sanitizedSources.add(reader.generationId);
             }
             await stage.inheritRecord(reader, ref.node);
-            await tree.metadata(ref);
+            const meta = await tree.metadata(ref);
+            if (ref.kind === 'array') arrayCounts.set(ref.node, meta.count);
             return own({ ...ref });
         } catch (e) { poisoned = true; throw e; }
     }
@@ -300,5 +362,5 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
         } catch (e) { poisoned = true; throw e; }
     }
     const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), copy: tracked(copy), inherit: tracked(inherit), finish });
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
 }
