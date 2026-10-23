@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 50 节）、[验证记录](android-streaming-backup-validation.md)（最新第 36 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 51 节）、[验证记录](android-streaming-backup-validation.md)（最新第 37 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -97,3 +97,5 @@ P5-A 已提交为 `7ba05b3`。P5-B 新增增量 sink 解析和独立 JSON 记录
 下一步不是直接把中间树替换 state：必须先补 v4／旧格式业务验证与安全净化、有效实体投影、本机优先合并和 settings／preset 确认，再实现旧 main 迁移、脏实体保存、按需加载及稳定 generation 导出。P5-B 首批只封存中间 staging，尚无正式 UI 调用；不要将独立桌面测试写成 Android 问题已修复。根 `index.html` 本批未修改，现有 APK 仍是触发 OOM 的那一版。
 
 P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输入，不必先 publish；私有读租约保护 discard，共享引用可跨输入清理存活。业务投影／合并应使用这个入口，不能为了获取读者先把未经验证的导入设为活动 head。证据见计划 50／验证 36。
+
+投影工具补充：`createJsonRecordTreeWriter(stage)` 可 `copy(reader, ref)`、新建 value／object／array、最后 finish(root)；copy 不读标量，源重复节点号按 generation 隔离。目标只接受自身拥有的引用，完成异步写入后才可 finish。`tree.properties()` 用于最后值＋Object.keys 顺序语义；普通 members 仍表示原始边序列。证据见计划 51／验证 37。

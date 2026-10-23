@@ -1,12 +1,14 @@
 import { readJsonRecords } from './json-record-reader.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const ROOT = 'json:root';
+const OMITTED_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
+    'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const indexKey = n => String(n).padStart(16, '0');
 const nodeKey = n => `json:${indexKey(n)}`;
 const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
 const error = code => Object.assign(new Error(code), { code });
 function reference(ref) {
-    if (!ref || !/^json:\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
+    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
     return ref;
 }
 
@@ -92,6 +94,21 @@ export function createJsonRecordTreeReader(reader) {
         if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
         for (let n = 0; n < meta.count; n++) yield await edge(ref, n, budget(maxKeyBytes));
     }
+    async function* properties(ref, options) {
+        if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
+        // Match Object.keys: last duplicate value, first insertion position;
+        // canonical integer-index properties precede other string properties.
+        const values = new Map();
+        for await (const entry of members(ref, options)) values.set(entry.key, entry.child);
+        const indexes = [], names = [];
+        for (const key of values.keys()) {
+            const n = Number(key);
+            if (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key) indexes.push(key);
+            else names.push(key);
+        }
+        indexes.sort((a, b) => Number(a) - Number(b));
+        for (const key of indexes.concat(names)) yield { key, child: values.get(key) };
+    }
     async function get(ref, key, options) {
         const meta = await metadata(ref);
         if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
@@ -130,5 +147,120 @@ export function createJsonRecordTreeReader(reader) {
         if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
         return reader.readRecord(ref.node, options);
     }
-    return Object.freeze({ root, metadata, members, get, materialize, scalarChunks });
+    return Object.freeze({ root, metadata, members, properties, get, materialize, scalarChunks });
+}
+
+
+// Creates a projected/merged tree from selected references. Scalar payloads are
+// shared, never decoded. All destination nodes receive a generation namespace,
+// so two imports whose local node counters coincide cannot alias each other.
+export function createJsonRecordTreeWriter(stage, { signal } = {}) {
+    let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
+    const copies = new Map(), owned = new Map();
+    let operations = 0;
+    const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
+    const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
+    const check = () => {
+        if (signal?.aborted) throw new DOMException('Tree write cancelled', 'AbortError');
+        if (finished || poisoned) throw error('RECORD_STATE');
+    };
+    const nextNode = () => {
+        check(); if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
+        return `json:${stage.generationId}:${indexKey(sequence)}`;
+    };
+    async function account(operation) {
+        check();
+        try {
+            const result = await operation(); records++; bytes += result.bytes;
+            if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const write = (key, value) => account(() => stage.putRecord(key,
+        createFullBackupByteStream(value, { signal }), { signal }));
+    function beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; }
+    async function append(handle, key, child) {
+        requireOwned(child);
+        await write(edgeKey(handle.node, handle.entries), { key, child }); handle.entries++;
+    }
+    async function endContainer(handle) {
+        await write(handle.node, { kind: handle.kind, count: handle.entries });
+        return own({ node: handle.node, kind: handle.kind });
+    }
+    async function value(input) {
+        check();
+        try {
+            return await readJsonRecords(createFullBackupByteStream(input, { signal,
+                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
+                beginContainer,
+                append,
+                endContainer,
+                async scalar(chunks) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function object(entries) {
+        check();
+        try {
+            const handle = beginContainer('object');
+            for await (const { key, child } of entries) {
+                if (typeof key !== 'string') throw new TypeError('Object key must be a string');
+                if (OMITTED_KEYS.has(key)) continue;
+                await append(handle, key, child);
+            }
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function array(children) {
+        check();
+        try {
+            const handle = beginContainer('array');
+            for await (const child of children) await append(handle, handle.entries, child);
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function copy(reader, ref) {
+        check(); reference(ref);
+        const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
+        if (copies.has(key)) return copies.get(key);
+        const tree = createJsonRecordTreeReader(reader);
+        // Publish memo entries only on completion. Recursion is depth guarded by
+        // source metadata; cycles/corruption cannot silently produce dangling refs.
+        async function visit(current, depth) {
+            check(); reference(current);
+            if (depth > 256) throw error('RECORD_READ_DEPTH');
+            const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
+            if (copies.has(memoKey)) return copies.get(memoKey);
+            let result;
+            if (current.kind === 'scalar') {
+                const node = nextNode();
+                await account(() => stage.copyRecord(reader, current.node, node));
+                result = own({ node, kind: 'scalar' });
+            } else {
+                const handle = beginContainer(current.kind);
+                const entries = current.kind === 'object' ? tree.properties(current) : tree.members(current);
+                for await (const entry of entries) {
+                    if (current.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
+                    await append(handle, entry.key, await visit(entry.child, depth + 1));
+                }
+                result = await endContainer(handle);
+            }
+            copies.set(memoKey, result); return result;
+        }
+        try { return await visit(ref, 0); }
+        catch (e) { poisoned = true; throw e; }
+    }
+    async function finish(root) {
+        check(); requireOwned(root);
+        if (operations) throw error('RECORD_BUSY');
+        try {
+            await write(ROOT, { format: 1, root });
+            await stage.seal({ records, bytes }); finished = true;
+            return Object.freeze({ root, records, bytes });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
+    return Object.freeze({ value: tracked(value), object: tracked(object), array: tracked(array), copy: tracked(copy), finish });
 }

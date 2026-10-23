@@ -151,7 +151,7 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
             // Verify a durable pin in this database, rather than trusting an object
             // claiming that a generation is still alive.
             try {
-                await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
                     const gen = await getGeneration(s, generationId, token, 'staging');
                     const pin = await request(s.readers.get(reader.readerId));
                     if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
@@ -163,6 +163,7 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
                     gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
                     await request(s.payloads.put(payload, entry.payloadId));
                     await request(s.generations.put(gen, generationId));
+                    return { bytes: payload.bytes, chunks: payload.chunks };
                 });
             } catch (error) { try { await failStage(); } catch (_) {} throw error; }
         }

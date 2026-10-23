@@ -342,3 +342,9 @@ Node v26.8.1 单次诊断：
 ## 36. 私有 staging 读者（2026-10-23）
 
 `node tests/record-generation-store-browser.test.mjs` 通过新增场景：仅封存后的创建句柄能打开私有读者，普通读者不能发现输入，当前活动 head 不变；有私有读租约时 discard 返回 RECORD_BUSY；目标 staging 共享引用后，释放／删除原输入仍能读到同一正文。原 CAS、96 MiB 分块、重建页面、异常及回收用例同时通过。只验证独立存储接口，未接入 APK。
+
+## 37. 多来源树投影（2026-10-23）
+
+`node tests/json-record-projection-browser.test.mjs` 通过。两个输入的根节点刻意同号；监测层禁止读取所有输入标量的 chunks，仍可投影到不同目标节点，说明复制不重读正文。投影发布后删除两个私有输入，再读回目标确认值、嵌套字段、重复键和顺序正确；危险键／派生字段在复制和新建路径均过滤。未复制的外来引用拒绝，失败写入器不能继续，异步数组尚在写入时 finish 拒绝，等待完成后封存成功。原 `record-generation-store-browser` 和 `json-record-tree-browser` 专项同时通过。
+
+一次新专项启动的自动审批超时；依照工具返回仅重试一次后成功，无遗留审批阻塞。
