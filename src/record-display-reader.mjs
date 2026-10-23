@@ -1,3 +1,5 @@
+import { readRecordMessageTagScripts } from './record-message-tag-scripts.mjs';
+
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Display context read cancelled', 'AbortError'); };
 const switches = ['lang', 'userName', 'showReplyAvatar', 'showCotEnabled', 'showMsgTokenUsage', 'regexScriptsEnabled'];
@@ -155,5 +157,6 @@ export function createRecordDisplayReader(snapshot) {
         check(signal);
         return Object.freeze({ scripts: Object.freeze(scripts), sources: Object.freeze(sources), presetStatus: preset.status, scanned, bytesRead: read.bytesRead });
     }
-    return Object.freeze({ context, avatar, regex });
+    const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
+    return Object.freeze({ context, avatar, regex, messageTagScripts });
 }

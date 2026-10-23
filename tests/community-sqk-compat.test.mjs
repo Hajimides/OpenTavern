@@ -189,6 +189,7 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'collectMvuUpdateBlocks',
     'analyzeCharacterCardCompatibility',
     'collectCharacterMessageTagWidgets',
+    'collectMessageTagWidgetsFromScripts',
     'decodeBase64Utf8'
 ].forEach(name => vm.runInContext(extractFunction(name), context));
 

@@ -309,3 +309,9 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 22 组差分与边界、核心 90 项、自动准备及显示读取回归通过，正式编辑及九种语言／视口布局回归通过，见验证 64。超限明确失败，不返回半成品。不能中断单次 RegExp.exec 的灾难性回溯，HTML／iframe 及宿主回调内部资源仍需约束。
 
 下一步是实际远程 HTML 缓存重写、消息标签组件脚本的记录读取／去重及有界渲染。脚本去重发生在 enabled 过滤之前，禁用的同 id／同正文签名仍可屏蔽后续条目；无 id 的大正文签名需流式长度与首尾读取，不能只跳过禁用脚本。继续完成真实格式化器、业务 effects、正式启动、其他消费者和 APK 大样本往返。全计划尚未完成，保持按批本地提交，不推送／发布／升版。
+
+## 消息标签脚本来源续作（2026-10-24，计划 79／验证 65）
+
+正则预算提交 `dc86805`。新增 view.readMessageTagScripts(context)，只读取消息角色的必要 TavernHelper 脚本字段，精确保留来源与禁用先去重规则；缺 ID 的正文以流式长度＋首尾 80 UTF-16 单位签名去重。scalarTextFingerprint 新增可选 edgeCodeUnits，不改变默认返回和旧世界书哈希。记录脚本数组可直接交给共用 collectMessageTagWidgetsFromScripts，旧页面也委托这个实际解析器。
+
+14 组差分、群聊消息角色、大正文流式签名（6 块）、未请求大字段零读取、取消／预算／跨 view／固定版本通过。核心 90 项、快照／世界书及 30 张社区卡片兼容通过。下一步补真实有界 PLAYER_NAMES 注入与远程 HTML 缓存快照适配，再与正则自动准备器衔接。最终 HTML／iframe、MVU effects、正式入口和 APK 往返仍未完成，保持逐批本地提交。

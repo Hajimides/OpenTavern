@@ -194,3 +194,9 @@ prepareRecordMessageRegexContext(view,row,{rewriteReplacement,renderEmptyMatch,p
 regexEnvironment 可提供 maxOutputCodeUnits 与 maxReplacementSteps；默认分别为 8 Mi UTF-16 单位和 200000。异步准备器接受同名参数，并将宏中间结果上限收紧到对应输出上限。同步执行在追加片段前计量捕获展开、match 替换和整体结果；trim 命中也使用同一次调用的步骤预算。每次调用独立计数，不修改已准备 context。
 
 输出超限／步骤耗尽明确失败，不省略规则、不回退旧全库格式化。组件返回值加 Markdown 围栏前检查，但宿主组件回调自身仍须有界；检查返回值不能防止回调内部的巨量分配。命名捕获和 Unicode 零长度匹配保持原行为。单次 RegExp.exec 耗时、HTML 转换和 iframe 运行尚不受这些限制，不能把本接口视为完整内存或执行时间隔离。
+
+## 消息标签脚本读取边界（计划 79）
+
+view.readMessageTagScripts(context,{maxBytes,maxFingerprintBytes,maxScripts,signal}) 要求本视图 displayContext，使用其私有消息角色句柄；不接受外部构造的角色投影。返回启用且去重后的必要脚本字段，以及 scanned／bytesRead／fingerprintBytes。去重保留旧 JS ID 转换与正文签名规则，禁用条目同样占据去重键。
+
+无 ID 大正文通过 scalarTextFingerprint 的 edgeCodeUnits:80 流式扫描，长度／首尾不包括哈希 prefix，且故意保留 UTF-16 slice 可能拆开代理对的语义。已知 ID 的禁用／重复正文跳过读取。非标非字符串正文仍受字段读取预算约束后按旧 String 语义转换。共用实际组件解析器消费脚本数组；解析器不代表最终 HTML 注入、宿主脚本执行或 iframe RPC 已完成迁移。

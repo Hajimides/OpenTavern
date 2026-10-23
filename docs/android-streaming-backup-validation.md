@@ -611,3 +611,11 @@ record-regex-formatting 增至 22 组旧路径差分，新增 u／v 零长度 em
 核心 90 项通过；record-regex-preparation-browser 的 9 组实际准备链路、record-display-reader-browser 的 21 组旧路径差分通过。正式 message-edit-browser 的保存、版本往返、事件、生成守卫、持久化与九种语言／视口布局全部通过。build:check 和 CRLF 感知 diff 检查通过。上次进程句柄已失效且结果输出截断，因此本批重新运行这些测试，未将未知退出状态当作通过。
 
 以上证明显式路径的输出与替换次数拒绝边界，不证明单次正则执行超时防护或 HTML／iframe 内存有界。本批没有 Android 大样本验收，正式记录模式仍未启用。
+
+## 65. 消息标签组件脚本读取（2026-10-24，计划 79）
+
+record-message-tag-scripts-browser 对 14 组角色来源做实际旧 getCharacterTavernHelperScriptRecords 与组件解析器差分，覆盖双来源、raw root／data、大小写 helper 优先、禁用 ID／正文去重、0／false ID 转换、中段不同但签名相同、非字符串正文、数组／无效记录及无角色。另验证群聊使用消息署名角色。
+
+大正文包含 emoji、孤立代理项、转义和跨窗口文本。禁止大于 64 Ki 字符的 JSON.parse 后，仍可取得去重签名；一次正常读取累计扫描 6 个大 payload 块，未请求消息／描述／禁用 ID／重复 ID／未知字段大块读取为 0。正文只对最后启用唯一脚本物化，字段读取小于 4 KiB；启用唯一大正文超字段预算明确拒绝。读取预算、签名预算、扫描数量、非法选项、调用前与 payload 中途取消、busy release、跨 view、旧新 head 与关闭保护通过；全部租约释放。
+
+快照专项新增 prefix 与首尾分离、1／2／80 单位、emoji／孤立代理项／多块边界验证。核心 90 项、世界书 15×19 及 community-sqk 30 张本地卡片兼容通过（夹具读取跳过 1 张图片）；build:check 与 CRLF 感知 diff 检查通过。首次新专项错误地使用非空 initial snapshot，被启动器正确拒绝；改为空库初始化再 install 夹具后通过。本批仍未验收最终组件渲染、正式页面记录模式或 Android 大样本。

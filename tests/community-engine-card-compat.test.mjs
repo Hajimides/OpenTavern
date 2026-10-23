@@ -127,6 +127,7 @@ vm.runInContext('var frontendRegexRemoteHtmlCache = Object.create(null);', conte
     'rewriteRegexRemoteHtmlReplacement',
     'rememberRegexRemoteHtml',
     'collectCharacterMessageTagWidgets',
+    'collectMessageTagWidgetsFromScripts',
     'applyMessageTagWidgetHtml',
     'getMessageTagWidgetHtml',
     'getCharacterRegexScripts',

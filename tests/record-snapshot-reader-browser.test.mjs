@@ -83,6 +83,11 @@ try {
         const prefix = 'prefix😀\ud800\n';
         for (const [index, value] of ['', 'ab', '😀x', '\ud800x', '\n"\\', '中文'].entries()) {
             check((await snapshot.scalarTextFingerprint(previews[index], { prefix })).hash === hash(prefix + value), 'Fingerprint changed decoded UTF-16');
+            for (const edgeCodeUnits of [1, 2, 80]) {
+                const edge = await snapshot.scalarTextFingerprint(previews[index], { prefix, edgeCodeUnits });
+                check(edge.codeUnits === value.length && edge.head === value.slice(0, edgeCodeUnits) && edge.tail === value.slice(-edgeCodeUnits), 'Fingerprint edges changed UTF-16 slicing');
+                check(edge.hash === hash(prefix + value), 'Edges changed fingerprint hash');
+            }
         }
         check((await snapshot.scalarTextFingerprint(number, { prefix })).hash === hash(prefix + '42'), 'Scalar coercion fingerprint changed');
         await rejects(() => snapshot.scalarTextFingerprint(content, { maxBytes: 64 }), 'RECORD_READ_BUDGET');
@@ -101,6 +106,9 @@ try {
         check(await snapshot.textEquals(content, body + 'v4'), 'Multi-chunk text equality changed Unicode');
         check(!await snapshot.textEquals(content, body + 'v5'), 'Final-chunk mismatch ignored');
         check((await snapshot.scalarTextFingerprint(content, { prefix })).hash === hash(prefix + body + 'v4'), 'Multi-chunk fingerprint changed');
+        const edge = await snapshot.scalarTextFingerprint(content, { prefix, edgeCodeUnits: 80 });
+        check(edge.codeUnits === (body + 'v4').length && edge.head === body.slice(0, 80) && edge.tail === (body + 'v4').slice(-80), 'Multi-chunk edges changed');
+        await rejects(() => snapshot.scalarTextFingerprint(content, { edgeCodeUnits: 4097 }), 'RangeError');
         allowBody = false;
         await rejects(() => snapshot.readFields(msg, ['id', 'role'], { maxBytes: 10 }), 'RECORD_READ_BUDGET');
         await rejects(() => snapshot.arrayPage(messages, { limit: 201 }), 'RangeError');

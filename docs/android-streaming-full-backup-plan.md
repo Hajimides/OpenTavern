@@ -975,3 +975,11 @@ replacePlaceholders 的显式环境不读取全局 state、当前会话、旧提
 同一次格式化的所有规则共用步骤计数，计入正则命中、捕获替换标记、match 标记及 trim 命中；下一次格式化重新计数。trimStrings 改为逐段删除，避免 split 创建大量空片段。有界替换保留原美元符号和捕获规则，命名组回调参数与原函数一致；Unicode u／v 模式的零长度匹配按代理对前进，避免停在低代理项反复匹配。
 
 22 组原路径对照、边界与预算专项通过；核心 90 项、自动准备、显示读取和正式编辑回归见验证 64。旧页面未启用显式预算，继续保留原调用行为。正则步骤预算只在 exec 返回后检查，不能中断单次灾难性回溯；最终 HTML／iframe 分配也尚未覆盖。下一步提供真实资源／消息标签组件适配，再接记录消息消费者；正式启动及 Android 大样本验收仍未完成。
+
+## 79. 消息标签组件的记录脚本来源（2026-10-24）
+
+正则输出预算已提交 `dc86805`。新增 view.readMessageTagScripts(displayContext,options)，从同一视图选定的消息署名角色读取 extensions 与 rawCard.data／rawCard 的 TavernHelper 脚本。只返回 id／name／enabled／content 投影，不把部分角色伪装为完整对象。小写 tavern_helper 为对象时优先，保留 rawCard.data 的旧选择规则；去重先于 enabled 过滤，ID 经 String 转换，缺 ID 时按名字、正文 UTF-16 长度和首尾 80 单位去重。
+
+scalarTextFingerprint 可选 edgeCodeUnits，同时流式取得不含 prefix 的正文长度和首尾，保持 JS slice 的代理项边界。禁用但无 ID 的脚本仍须扫描签名；禁用有 ID 或重复 ID 的正文不读。仅选中且启用的唯一脚本完整读取正文。扫描数默认 10000，字段总读取默认 8 MiB，签名扫描默认 256 MiB；任何一项不足拒绝整个结果，不返回部分组件。
+
+实际 collectCharacterMessageTagWidgets 委托共用 collectMessageTagWidgetsFromScripts，记录读取结果直接进入同一解析器。14 组新旧脚本／组件差分、消息署名选择、流式大签名、未请求字段零读取、预算／取消／固定视图通过；核心 90 项、快照、世界书及 30 张社区卡片回归通过，见验证 65。尚未提供有界 PLAYER_NAMES 替换、远程缓存快照适配或 iframe RPC；正式记录窗口仍未启用。

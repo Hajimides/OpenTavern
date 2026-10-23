@@ -133,9 +133,10 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
     });
     // Legacy front-end fingerprints use UTF-16 FNV-1a over String(value || '').
     // Strings are decoded in windows, never assembled into a whole body.
-    const scalarTextFingerprint = (value, { prefix = '', maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) => {
+    const scalarTextFingerprint = (value, { prefix = '', edgeCodeUnits = 0, maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) => {
         byteBudget(maxBytes);
         if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
+        if (!Number.isInteger(edgeCodeUnits) || edgeCodeUnits < 0 || edgeCodeUnits > 4096) throw new RangeError('Invalid fingerprint edge size');
         return operation(async () => {
             check(requestedSignal);
             const ref = reference(value);
@@ -145,15 +146,25 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
             const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
             const record = RecordValue.from(source, ref); let hash = 2166136261, deadline = performance.now() + 8;
             const add = text => { for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619); };
+            let codeUnits = 0, head = '', tail = '';
+            const content = text => {
+                add(text);
+                if (edgeCodeUnits) {
+                    codeUnits += text.length;
+                    if (head.length < edgeCodeUnits) head += text.slice(0, edgeCodeUnits - head.length);
+                    tail = (tail + text.slice(-edgeCodeUnits)).slice(-edgeCodeUnits);
+                }
+            };
             add(prefix);
             if (await record.type() === 'string') {
                 for await (const part of recordStringWindows(record)) {
-                    ensureOpen(); check(requestedSignal); add(part);
+                    ensureOpen(); check(requestedSignal); content(part);
                     if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
                 }
-            } else add(String(await record.native() || ''));
+            } else content(String(await record.native() || ''));
             ensureOpen(); check(requestedSignal);
-            return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead });
+            return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead,
+                ...(edgeCodeUnits ? { codeUnits, head, tail } : {}) });
         });
     };
     async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
