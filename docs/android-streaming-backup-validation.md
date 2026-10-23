@@ -327,3 +327,14 @@ Node v26.8.1 单次诊断：
 额外检查：未封存及失败 generation 不能发布；封存后不能修改；重复 key 不泄漏引用；共享 payload 不读取正文且回收旧 generation 后继续有效；活动／有读租约 generation 不可回收；renderer 退出模拟（关闭页面）后持久租约仍阻止删除；回收第 70 块时注入异常，重连后按 7 个键一批继续删除；损坏文件的缺失块明确拒绝。这里的 quota 是事务故障注入，并非真实磁盘耗尽设备验收。
 
 `npm run build:check` 与 CRLF 差异检查通过。基础模块未打包入页面，无产品入口切换；本批不重复声称已跑 APK、新版迁移或全部核心测试。
+
+## 35. P5-B 增量解析、按需读取与 1.125 GiB 独立落盘（2026-10-23）
+
+- `node tests/json-record-reader.test.mjs`：JSON.parse 差分、500 次确定性语法扰动、1／2／3／7 等字节窗口、转义／数字／尾随字符／重复键、无效 UTF-8 替换与 BOM、深度／标量／输入块预算、取消关闭源、sink 必须完整消费、背压及复用输入 buffer 均通过。差分基准是 UTF-8 编码再解码的文件文本，不能直接用含孤立 UTF-16 代理的源 JS 字符串替代文件语义。
+- `node tests/json-record-tree-browser.test.mjs`：真实 IndexedDB 保存容器关系、独立消息版本和大标量；重复 conversations 按最后值读取；危险键不污染原型；无效尾部／取消后无 staging 残留。两份各 12,288,002 字节的正文／版本，读取小设置仅访问 5 个数据块，没有读取大正文；整树默认重建预算明确拒绝，单字段块读取完整。
+- `node scripts/measure-json-record-parser.mjs /tmp/ot-apk-huge-input.json`：原 1,208,088,293 字节、SHA-256 `8e0d8730e45e62aa5005be109cc1e8d410562fbb2357f44a4332a2cba9c8f5ee`。4,658 个标量／1,558 个容器，最大标量输出块 245,760 字节，4.206 秒。50 ms 采样 Node JS 堆峰值 24,821,368 字节、RSS 144,539,648 字节；报告 `/tmp/ot-json-record-parser-huge.json`。此工具只解析计数，不保存。
+- `node scripts/measure-json-record-tree.mjs /tmp/ot-apk-huge-input.json`：隔离桌面 Chromium `151.0.7922.34`，通过 HTTP 流逐记录写入专用临时 IndexedDB，未访问应用库。12,432 记录／1,208,521,160 记录字节；封存前活动 head 为 null，之后发布并关闭页面。新页面按需读取全部 385 条正文与 385 个用户／助手版本，逐字段 SHA-256 与独立生成基准相等，顺序和 userName 相等。落盘 37.823 秒，验证 6.863 秒。
+- CDP 2 秒采样：写入期 JS 堆峰值 8.75 MiB、backing storage 272.67 MiB；验证期 32.65／40.01 MiB。结束后 9.31／6.34 MiB。不是连续精确峰值，未测 renderer／浏览器总 PSS，不能用 JS 堆代表总内存。报告 `/tmp/ot-json-record-tree-huge.json`。
+- `npm run test:core`：80 passed，0 skipped，0 failed。`npm run build:check` 和 CRLF 差异检查通过。
+
+这是新独立存储基础上的完整文件落盘与重建页面读回，并非原 APK 正式恢复、应用强制重启、合并、迁移或断电证明。页面仍使用旧 main 快照。祖先键的内存、遗留读租约回收、应用净化／归一化及实体投影仍须处理，保留设计文档中的边界。

@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 48 节）、[验证记录](android-streaming-backup-validation.md)（最新第 34 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 49 节）、[验证记录](android-streaming-backup-validation.md)（最新第 35 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -89,3 +89,9 @@ Android 构建／单元：`npm run cap:sync` 已实际执行；JDK 21，`-Pbacku
 `bcb3e7e` 已提交 1.125 GiB 正式恢复 OOM 的复现脚本与证据。新增 P5 设计 `docs/android-record-storage-design.md`；P5-A 的独立事务模块为 `src/record-generation-store.mjs`，专项 `tests/record-generation-store-browser.test.mjs` 通过（见计划 48／验证 34）。基础支持不可变分块 payload、共享引用、CAS 发布、稳定读租约与可恢复回收；尚未接入页面，不能宣称 OOM 已修复。
 
 下一步按设计 B 实现增量解析与记录格式，然后 C／D 迁移、保存与按需加载，最后 E 回到原失败 APK 文件往返。持久读租约异常退出后的回收需要拥有者存活证明，当前采取保留而非按时间误删。不得直接把用户库传给独立模块：它暂时显式拒绝 `OpenTavernSnapshotDB`，正式接入必须先实现迁移适配层。
+
+### P5-B 首批续作补充
+
+P5-A 已提交为 `7ba05b3`。P5-B 新增增量 sink 解析和独立 JSON 记录树，原 1.125 GiB 文件已在隔离桌面 Chromium IndexedDB 完成落盘、新页面按需读取及 385 正文＋385 版本哈希比对，核心 80 项通过，证据见计划 49／验证 35。复现工具 `scripts/measure-json-record-parser.mjs`、`scripts/measure-json-record-tree.mjs`；原始报告 `/tmp/ot-json-record-{parser,tree}-huge.json`。
+
+下一步不是直接把中间树替换 state：必须先补 v4／旧格式业务验证与安全净化、有效实体投影、本机优先合并和 settings／preset 确认，再实现旧 main 迁移、脏实体保存、按需加载及稳定 generation 导出。P5-B 首批只封存中间 staging，尚无正式 UI 调用；不要将独立桌面测试写成 Android 问题已修复。根 `index.html` 本批未修改，现有 APK 仍是触发 OOM 的那一版。
