@@ -98,7 +98,9 @@ async function inheritedEntry(s, chain, key) {
     return undefined;
 }
 
-export async function openRecordGenerationStore({ databaseName, version = 1 } = {}) {
+export const recordOwnerLockName = (databaseName, ownerId) => 'opentavern-record-owner:' + JSON.stringify([databaseName, ownerId]);
+
+export async function openRecordGenerationStore({ databaseName, version = 1, owner } = {}) {
     if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
     // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
     if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
@@ -114,14 +116,14 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
         req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
     });
     db.onversionchange = () => db.close();
-    return connectRecordGenerationStore(db);
+    return connectRecordGenerationStore(db, { owner });
 }
 
 // The caller owns schema/version selection. This never opens or upgrades a DB;
 // close() transfers through to this connection, so callers must not reuse it.
-export function connectRecordGenerationStore(db) {
+export function connectRecordGenerationStore(db, { owner } = {}) {
     if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
-    const tx = (tables, mode, work) => transaction(db, tables, mode, work);
+    const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
 
     async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
@@ -145,7 +147,8 @@ export function connectRecordGenerationStore(db) {
             }
             await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
                 expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now(),
-                baseGenerationId, inheritanceDepth, dependents: 0, keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
+                baseGenerationId, inheritanceDepth, dependents: 0, ownerId: owner?.id || null,
+                keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
         });
         const sourceChains = new Map();
         async function pinnedChain(s, reader) {
@@ -313,7 +316,7 @@ export function connectRecordGenerationStore(db) {
                 if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
             } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
             chain = await generationChain(s, chosen.generationId);
-            await request(s.readers.add({ generationId: chosen.generationId }, readerId));
+            await request(s.readers.add({ generationId: chosen.generationId, ownerId: owner?.id || null }, readerId));
             return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
         });
         let closed = false, operations = 0;
@@ -379,8 +382,8 @@ export function connectRecordGenerationStore(db) {
         return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), inheritanceDepth: chain.length - 1, keys, readRecord, recordInfo, close });
     }
 
-    // Durable pins are conservative: a crashed page leaks a pin, never data.
-    // A later Web Locks recovery adapter must prove owner death before removing it.
+    // Durable pins protect data until released or owner death is proven by
+    // recoverAbandonedOwners. Unowned legacy pins remain conservative.
     async function collectGeneration(generationId) {
         await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
             if ((await request(s.control.get(ACTIVE)))?.generationId === generationId) throw failure('RECORD_BUSY', 'Cannot collect active generation');
@@ -452,5 +455,52 @@ export function connectRecordGenerationStore(db) {
         }
     }
     const openReader = expectedHead => pinReader(expectedHead);
-    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, sweepDeleting, close: () => db.close() });
+    // Never infer owner death from a timestamp. Older unowned records remain
+    // conservative; only an exclusive lock held through deletion is proof.
+    async function recoverAbandonedOwners({ signal } = {}) {
+        const locks = globalThis.navigator?.locks;
+        if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
+        const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
+        async function* rows(table) {
+            let after;
+            for (;;) {
+                abortCheck(signal);
+                const row = await tx([table], 'readonly', async s => {
+                    const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                    return cursor ? { key: cursor.key, value: cursor.value } : null;
+                });
+                if (!row) return; after = row.key; yield row;
+            }
+        }
+        for (const table of ['readers', 'generations']) for await (const { value } of rows(table)) {
+            if (typeof value.ownerId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.ownerId)) owners.add(value.ownerId);
+        }
+        for (const ownerId of owners) {
+            abortCheck(signal);
+            await locks.request(recordOwnerLockName(db.name, ownerId), { mode: 'exclusive', ifAvailable: true }, async lock => {
+                if (!lock) { result.busyOwners++; return; }
+                for await (const { key, value } of rows('readers')) {
+                    if (value.ownerId !== ownerId) continue;
+                    const removed = await tx(['readers'], 'readwrite', async s => {
+                        if ((await request(s.readers.get(key)))?.ownerId !== ownerId) return false;
+                        await request(s.readers.delete(key)); return true;
+                    });
+                    if (removed) result.readers++;
+                }
+                for await (const { key, value } of rows('generations')) {
+                    if (value.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(value.status)) continue;
+                    const removed = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                        const gen = await request(s.generations.get(key));
+                        if (!gen || gen.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(gen.status) || gen.dependents
+                            || (await request(s.control.get(ACTIVE)))?.generationId === key) return false;
+                        try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return false; throw error; }
+                        gen.status = 'deleting'; await request(s.generations.put(gen, key)); return true;
+                    });
+                    if (removed) result.stages++;
+                }
+            });
+        }
+        await sweepDeleting({ signal }); return result;
+    }
+    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
 }

@@ -474,3 +474,14 @@ Node v26.8.1 单次诊断：
 - 检查本次所有读者已释放、generation 无失败 staging；重开存储连接及编辑会话后，确认已保存用户名存在、主动丢弃字段不存在。
 - 上轮启动该专项时自动审批因用量限制失败，未执行；本轮经正常审批重试，首次及清理边界补充后均通过。patch 浏览器回归、核心 88 passed／0 skipped／0 failed、build:check 与 CRLF diff 检查通过。
 - 未接正式 UI／自动保存计时，未执行 Android 验收。尚未 flush 的内存操作不具备崩溃后持久恢复保证。
+
+## 51. 拥有者生命周期与异常退出清理验证（2026-10-24）
+
+- `record-store-owner-browser.test.mjs` 使用同源真实 Chromium 多页面和 IndexedDB／Web Locks。将存活拥有者的 createdAt 改为 1 后，清理仍跳过；封存私有内容可读。
+- 实际关闭拥有者页面后，两页并发恢复共删除 2 条死读租约、标记 2 个遗留 generation；其中包含只写完首块的未完成输入和带基准依赖的封存 staging。只剩活动 published 代，依赖计数归零、活动正文及另一页面的读租约保留，零引用 payload／chunks 已删除。
+- close 幂等并立即拒绝新事务、迁移与发布。关闭前接受的操作未结束时仍无法取得拥有者锁，结束后才释放。暂停在外部输入上的生成器继续后报 RECORD_CLOSED，没有迟到数据块；随后可以恢复其 staging。
+- 独立存活拥有者的读租约保护私有 staging，显式移除该读者后才能回收。没有 ownerId 的旧 staging 与读租约保持不动。
+- 在删除 entries 时注入 QuotaExceededError，deleting 标记保留；下一次恢复继续清理且不重复计为新标记。重复恢复幂等，已取消恢复拒绝执行。
+- 无 Web Locks 时 ownerId 为 null，恢复返回 supported:false，不删除数据；打开存储失败后锁正确释放。新页面重开活动 head 和 Unicode 正文均一致。
+- 底层 generation、继承、schema 3 迁移、显式队列浏览器回归通过；核心 88 passed／0 skipped／0 failed，build:check 与 CRLF diff 检查通过。
+- 本批未接正式页面，也没有 APK／设备验收；不自动回收 published 历史、旧 main 或无归属记录，不保证恢复未提交的内存队列。
