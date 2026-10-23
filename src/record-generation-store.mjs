@@ -455,31 +455,70 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
         }
     }
     const openReader = expectedHead => pinReader(expectedHead);
+    async function* metadataRows(table, signal) {
+        let after;
+        for (;;) {
+            abortCheck(signal);
+            const row = await tx([table], 'readonly', async s => {
+                const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                return cursor ? { key: cursor.key, value: cursor.value } : null;
+            });
+            if (!row) return; after = row.key; yield row;
+        }
+    }
+    // An explicit maintenance operation, separate from abandoned-owner recovery.
+    // User-visible message versions are records in the active tree, not these
+    // obsolete storage commits. Pins and ancestry retain every in-use commit.
+    async function collectObsoleteGenerations({ expectedHead, signal } = {}) {
+        if (!expectedHead?.generationId || !expectedHead.commitId || !Number.isSafeInteger(expectedHead.revision)) {
+            throw new TypeError('Explicit published head required');
+        }
+        const expected = { ...expectedHead };
+        const assertHead = async s => {
+            if (!sameHead((await request(s.control.get(ACTIVE))) || null, expected)) throw failure('STORAGE_CONFLICT', 'Storage revision changed during maintenance');
+        };
+        let collected = 0, retainedReaders = 0, retainedDependencies = 0;
+        for (;;) {
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            await sweepDeleting({ signal });
+            let marked = 0; retainedReaders = 0; retainedDependencies = 0;
+            for await (const { key, value } of metadataRows('generations', signal)) {
+                if (value.status !== 'published' || key === expected.generationId) continue;
+                const outcome = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                    await assertHead(s);
+                    const gen = await request(s.generations.get(key));
+                    if (gen?.status !== 'published') return 'gone';
+                    if (gen.dependents) return 'dependency';
+                    try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return 'reader'; throw error; }
+                    gen.status = 'deleting'; await request(s.generations.put(gen, key)); return 'marked';
+                });
+                if (outcome === 'marked') { marked++; collected++; }
+                else if (outcome === 'reader') retainedReaders++;
+                else if (outcome === 'dependency') retainedDependencies++;
+            }
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            // The next pass first sweeps the leaves marked above, releasing
+            // their base dependencies. No new published commits can join this
+            // run without changing expectedHead and stopping maintenance.
+            if (!marked) return { collected, retainedReaders, retainedDependencies };
+        }
+    }
     // Never infer owner death from a timestamp. Older unowned records remain
     // conservative; only an exclusive lock held through deletion is proof.
     async function recoverAbandonedOwners({ signal } = {}) {
         const locks = globalThis.navigator?.locks;
         if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
         const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
-        async function* rows(table) {
-            let after;
-            for (;;) {
-                abortCheck(signal);
-                const row = await tx([table], 'readonly', async s => {
-                    const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
-                    return cursor ? { key: cursor.key, value: cursor.value } : null;
-                });
-                if (!row) return; after = row.key; yield row;
-            }
-        }
-        for (const table of ['readers', 'generations']) for await (const { value } of rows(table)) {
+        for (const table of ['readers', 'generations']) for await (const { value } of metadataRows(table, signal)) {
             if (typeof value.ownerId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.ownerId)) owners.add(value.ownerId);
         }
         for (const ownerId of owners) {
             abortCheck(signal);
             await locks.request(recordOwnerLockName(db.name, ownerId), { mode: 'exclusive', ifAvailable: true }, async lock => {
                 if (!lock) { result.busyOwners++; return; }
-                for await (const { key, value } of rows('readers')) {
+                for await (const { key, value } of metadataRows('readers', signal)) {
                     if (value.ownerId !== ownerId) continue;
                     const removed = await tx(['readers'], 'readwrite', async s => {
                         if ((await request(s.readers.get(key)))?.ownerId !== ownerId) return false;
@@ -487,7 +526,7 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
                     });
                     if (removed) result.readers++;
                 }
-                for await (const { key, value } of rows('generations')) {
+                for await (const { key, value } of metadataRows('generations', signal)) {
                     if (value.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(value.status)) continue;
                     const removed = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
                         const gen = await request(s.generations.get(key));
@@ -502,5 +541,5 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
         }
         await sweepDeleting({ signal }); return result;
     }
-    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
+    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
 }

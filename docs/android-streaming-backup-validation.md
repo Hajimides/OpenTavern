@@ -485,3 +485,14 @@ Node v26.8.1 单次诊断：
 - 无 Web Locks 时 ownerId 为 null，恢复返回 supported:false，不删除数据；打开存储失败后锁正确释放。新页面重开活动 head 和 Unicode 正文均一致。
 - 底层 generation、继承、schema 3 迁移、显式队列浏览器回归通过；核心 88 passed／0 skipped／0 failed，build:check 与 CRLF diff 检查通过。
 - 本批未接正式页面，也没有 APK／设备验收；不自动回收 published 历史、旧 main 或无归属记录，不保证恢复未提交的内存队列。
+
+## 52. 旧 main 与历史代保留边界验证（2026-10-24）
+
+- `record-retention-browser.test.mjs`：从 schema 2 main 迁移，生成独立首代、两层继承及完整投影版本。持有旧叶代读者时只回收无依赖的初始代，另有 1 个读者保护和 2 个基准依赖保护；私有 ready staging 不受 published 清理影响。
+- 显式删除合成 apiKey 并设置 saveApiKey:false 后，仍保留当前正文与 responseVersions。释放旧读者、清理全部过时代后，chunks 中无该合成 key；这验证实际数据表记录移除，不宣称底层存储介质安全擦除。
+- retireLegacySnapshot 复读 1,522,546 字节记录。真实删除当前 root 的一个持久数据块后报 RECORD_CORRUPT 并保留 main，恢复块后可继续。另覆盖读取异常、开始前／读取中取消、删除 main 时 QuotaExceededError，旧 main 不变且无额外遗留读租约。
+- 复读开始后并发发布新 generation，最终 CAS 拒绝删除 main；再次明确选择新 head 后成功。只删除 main，snapshots/other 保留。重复调用返回 removed:false、verifiedRecords:0、verifiedBytes:0，避免对已清理库重复扫描。
+- 守卫禁止维护 get(main)、getAll 整表和 >64 Ki 字符的 stringify；新页面重开后 current／legacyRetained:false、活动 commitId、正文和回复版本保持一致。
+- 独立并发维护测试覆盖活动代祖先保护、遍历期间并发发布导致 STORAGE_CONFLICT，以及删除 generation 时注入故障后从 deleting 标记继续并释放基准。
+- 拥有者生命周期、schema 3 迁移、底层继承浏览器回归及核心 88 项、build:check、CRLF diff 检查通过。
+- 未接正式应用维护调度、密钥开关事件、空间提示或 Android 验收。复读检查记录可读性／长度和根结构，不是全字段语义对照或静默位损坏校验；verifiedBytes 不是磁盘回收量。
