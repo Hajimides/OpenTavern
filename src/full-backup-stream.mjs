@@ -156,9 +156,18 @@ export async function* createFullBackupByteStream(value, options = {}) {
 
 /** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
 export async function writeFullBackupStream(value, append, options = {}) {
+    return writeBackupByteStream(createFullBackupByteStream(value, options), append, options);
+}
+
+/** Consume an already serialized source with the same acknowledgement contract. */
+export async function writeBackupByteStream(source, append, options = {}) {
     let written = 0;
-    for await (const bytes of createFullBackupByteStream(value, options)) {
+    const chunkBytes = options.chunkBytes ?? MAX_CHUNK_BYTES;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) throw new RangeError('Invalid backup chunk size');
+    checkAbort(options.signal);
+    for await (const bytes of source) {
         checkAbort(options.signal);
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > chunkBytes) throw new TypeError('Invalid serialized backup chunk');
         const next = written + bytes.byteLength;
         if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
         const result = await append(bytes, written);

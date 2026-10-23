@@ -126,3 +126,34 @@ for (const fail of ['finish-timeout', 'status-unknown', 'status-throws', 'finish
     assert.ok(s.log.includes('forget'));
 }
 console.log('native backup task: capability, transfer, lease, cancellation and uncertain-save tests passed');
+
+{
+    const s = setup(); let pulled = 0, acknowledged = 0, ended = false;
+    s.callbacks.acquireSource = async () => ({
+        async *createByteStream(options) {
+            assert.equal(options.chunkBytes, 16);
+            try {
+                for (const text of ['{"ok":', 'true}']) {
+                    assert.equal(pulled, acknowledged, 'read ahead of native acknowledgement');
+                    pulled++; yield new TextEncoder().encode(text);
+                }
+            } finally { ended = true; }
+        }, validate: async () => ended, release: async () => s.log.push('release')
+    });
+    const append = s.native.appendExportChunk;
+    s.native.appendExportChunk = async (...args) => { const result = await append(...args); acknowledged++; return result; };
+    await createNativeBackupTask(s.callbacks).run('record.json', { chunkBytes: 16 });
+    assert.equal(Buffer.concat(s.chunks).toString(), '{"ok":true}'); assert.equal(pulled, 2);
+    assert.equal(s.log.filter(x => x === 'release').length, 1);
+}
+{
+    const s = setup(); let closed = false;
+    s.callbacks.acquireSource = async () => ({
+        async *createByteStream() { try { yield new Uint8Array(17); } finally { closed = true; } },
+        validate: async () => true, release: async () => s.log.push('release')
+    });
+    await assert.rejects(createNativeBackupTask(s.callbacks).run('bad.json', { chunkBytes: 16 }), /Invalid serialized backup chunk/);
+    assert.equal(closed, true); assert.ok(!s.log.includes('append')); assert.ok(!s.log.includes('finish'));
+    assert.equal(s.log.filter(x => x === 'release').length, 1); assert.equal(s.log.filter(x => x === 'cancel').length, 1);
+}
+console.log('native backup record streams: backpressure, byte acknowledgements, invalid chunks and cleanup passed');

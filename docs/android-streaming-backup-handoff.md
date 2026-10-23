@@ -179,3 +179,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 1000 条消息组合编辑写 61 条／读原数组 2 条边，后续追加最多写 22 条且不再读原数组边；正文读取 0。压实、源回收、新页面及历史副本一致，500 次原生数组差分通过，核心增至 87 项。树缓存有固定条数上限，命中仍计预算。详见计划 62／验证 48。
 
 下一步可接实体脏操作队列与稳定 generation 导出，再完成 schema 3 启动及所有需要历史的页面操作、业务版本适配、Web Locks 拥有者证明清理和旧 main／密钥清除。正式 UI 仍旧整库模式，原 576 MiB 迁移及 1.125 GiB APK 全流程仍必须实际验收；保持目标 active，按批本地提交，不推送或发布。
+
+### 固定版本导出续作
+
+数组批次提交 `e8fd5b1`。record-backup-source 的 acquireRecordBackupSource(store, options) 返回 createByteStream／validate／release，可直接交给 native task；options 必须含已准备并持久化的 head、schema／history 版本和 presetLibraryReadOnly。应用层必须先 flush 脏操作及业务迁移。导出固定已发布版本，不随其他保存变动；lease 必须覆盖整个流，传输完成后验证、释放，再执行原生封存。
+
+16 组 v4 规则差分和 29,400,637 字节真实 IDB 导出哈希通过；并发发布、原代回收保护、背压、取消／读取失败清理、新页正文验证通过，核心 88 项。native task 已支持直接字节流，index.html 仅同步该兼容扩展；正式按钮还没有接记录来源。详见计划 63／验证 49。
+
+下一步实施显式修改队列，将 flush／读者／导出来源固定到明确提交版本；之后接应用 schema 3 启动、实体版本适配、所有按需 UI 操作、拥有者证明清理和旧 main／密钥清除，最后回到原 APK 样本验收。不得跳过 prepared head 前提或临时重建整个 state。

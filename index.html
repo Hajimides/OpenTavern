@@ -6826,9 +6826,18 @@ async function* createFullBackupByteStream(value, options = {}) {
 
 /** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
 async function writeFullBackupStream(value, append, options = {}) {
+    return writeBackupByteStream(createFullBackupByteStream(value, options), append, options);
+}
+
+/** Consume an already serialized source with the same acknowledgement contract. */
+async function writeBackupByteStream(source, append, options = {}) {
     let written = 0;
-    for await (const bytes of createFullBackupByteStream(value, options)) {
+    const chunkBytes = options.chunkBytes ?? MAX_CHUNK_BYTES;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) throw new RangeError('Invalid backup chunk size');
+    checkAbort(options.signal);
+    for await (const bytes of source) {
         checkAbort(options.signal);
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > chunkBytes) throw new TypeError('Invalid serialized backup chunk');
         const next = written + bytes.byteLength;
         if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
         const result = await append(bytes, written);
@@ -6944,11 +6953,15 @@ function createNativeBackupTask({ native, acquireSource, rememberPending, forget
                 id = begun.exportId;
                 checkCancelled();
                 progress('transfer', 0);
-                const total = await writeFullBackupStream(source.data, async (bytes, offset) => {
+                const streamOptions = { chunkBytes: caps.chunkBytes, signal: controller.signal, replacer,
+                    onProgress: bytes => progress('transfer', bytes) };
+                const append = async (bytes, offset) => {
                     checkCancelled();
                     return checked(await native.appendExportChunk(id, base64(bytes), offset), 'transfer');
-                }, { chunkBytes: caps.chunkBytes, signal: controller.signal, replacer,
-                    onProgress: bytes => progress('transfer', bytes) });
+                };
+                const total = typeof source.createByteStream === 'function'
+                    ? await writeBackupByteStream(source.createByteStream(streamOptions), append, streamOptions)
+                    : await writeFullBackupStream(source.data, append, streamOptions);
                 // Revision validation happens while the source is still protected.
                 if (await source.validate() !== true) throw failure('EXPORT_SOURCE_CHANGED');
                 checkCancelled();

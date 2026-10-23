@@ -1,4 +1,4 @@
-import { writeFullBackupStream } from './full-backup-stream.mjs';
+import { writeFullBackupStream, writeBackupByteStream } from './full-backup-stream.mjs';
 
 /** Capability absence/failure is a legacy path, never an unlimited stream. */
 export async function readNativeBackupStreamCapabilities(native) {
@@ -99,11 +99,15 @@ export function createNativeBackupTask({ native, acquireSource, rememberPending,
                 id = begun.exportId;
                 checkCancelled();
                 progress('transfer', 0);
-                const total = await writeFullBackupStream(source.data, async (bytes, offset) => {
+                const streamOptions = { chunkBytes: caps.chunkBytes, signal: controller.signal, replacer,
+                    onProgress: bytes => progress('transfer', bytes) };
+                const append = async (bytes, offset) => {
                     checkCancelled();
                     return checked(await native.appendExportChunk(id, base64(bytes), offset), 'transfer');
-                }, { chunkBytes: caps.chunkBytes, signal: controller.signal, replacer,
-                    onProgress: bytes => progress('transfer', bytes) });
+                };
+                const total = typeof source.createByteStream === 'function'
+                    ? await writeBackupByteStream(source.createByteStream(streamOptions), append, streamOptions)
+                    : await writeFullBackupStream(source.data, append, streamOptions);
                 // Revision validation happens while the source is still protected.
                 if (await source.validate() !== true) throw failure('EXPORT_SOURCE_CHANGED');
                 checkCancelled();
