@@ -1,6 +1,22 @@
 // P5 storage primitive. Explicit database name: importing this module never
 // upgrades the application's legacy database. No whole-record read API exists.
 export const RECORD_CHUNK_BYTES = 240 * 1024;
+export const MAX_RECORD_BASE_DEPTH = 16;
+const BLOOM_WORDS = 64;
+function bloomBits(key) {
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+    return [hash >>> 0 & 2047, (Math.imul(hash ^ hash >>> 16, 0x85ebca6b) >>> 0) & 2047];
+}
+function addBloom(gen, key) {
+    if (!gen.keyBloom) return;
+    for (const bit of bloomBits(key)) gen.keyBloom[bit >>> 5] |= 1 << (bit & 31);
+}
+function mayOwn(gen, key) {
+    if (!gen.keyBloom) return true;
+    if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
+    return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
+}
 const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
 // Called only inside an explicitly owned versionchange transaction. The snapshot
 // migration adapter reuses these tables in schema 3 alongside legacy snapshots.
@@ -60,6 +76,27 @@ async function getGeneration(stores, generationId, token, status) {
     }
     return generation;
 }
+async function generationChain(s, generationId) {
+    const chain = [], seen = new Set();
+    while (generationId) {
+        if (seen.has(generationId) || chain.length > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_CORRUPT', 'Invalid generation ancestry');
+        seen.add(generationId);
+        const gen = await request(s.generations.get(generationId));
+        if (!gen || gen.format !== FORMAT || (chain.length ? gen.status !== 'published' : !['published', 'ready'].includes(gen.status))) {
+            throw failure('RECORD_CORRUPT', 'Generation ancestor is unavailable');
+        }
+        chain.push(gen); generationId = gen.baseGenerationId;
+    }
+    return chain;
+}
+async function inheritedEntry(s, chain, key) {
+    for (const gen of chain) {
+        if (!mayOwn(gen, key)) continue;
+        const entry = await request(s.entries.get([gen.generationId, key]));
+        if (entry) return entry;
+    }
+    return undefined;
+}
 
 export async function openRecordGenerationStore({ databaseName, version = 1 } = {}) {
     if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
@@ -87,15 +124,36 @@ export function connectRecordGenerationStore(db) {
     const tx = (tables, mode, work) => transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
 
-    async function createStaging({ expectedHead, writerId = '' } = {}) {
+    async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
         if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
         const generationId = id(), token = id();
         const expected = expectedHead === null ? null : structuredClone(expectedHead);
-        await tx(['control', 'generations'], 'readwrite', async s => {
+        let baseGenerationId = null, inheritanceDepth = 0;
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
             if (!sameHead(expected, (await request(s.control.get(ACTIVE))) || null)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+            if (baseReader) {
+                const pin = await request(s.readers.get(baseReader.readerId));
+                const base = pin && await request(s.generations.get(pin.generationId));
+                if (!base || pin.generationId !== baseReader.generationId || base.status !== 'published' || !sameHead(base.head, expected)) {
+                    throw failure('RECORD_READER', 'Inheritance requires the observed published generation and a live reader');
+                }
+                inheritanceDepth = (await generationChain(s, base.generationId)).length;
+                if (inheritanceDepth > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_BASE_DEPTH', 'Compact the snapshot before extending its ancestry');
+                baseGenerationId = base.generationId;
+                base.dependents = safeAdd(base.dependents || 0, 1);
+                await request(s.generations.put(base, baseGenerationId));
+            }
             await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
-                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now() }, generationId));
+                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now(),
+                baseGenerationId, inheritanceDepth, dependents: 0, keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
         });
+        const sourceChains = new Map();
+        async function pinnedChain(s, reader) {
+            const pin = await request(s.readers.get(reader.readerId));
+            if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
+            if (!sourceChains.has(pin.generationId)) sourceChains.set(pin.generationId, await generationChain(s, pin.generationId));
+            return sourceChains.get(pin.generationId);
+        }
         async function failStage() {
             await tx(['generations'], 'readwrite', async s => {
                 const gen = await request(s.generations.get(generationId));
@@ -115,6 +173,7 @@ export function connectRecordGenerationStore(db) {
                     await request(s.entries.add({ payloadId }, [generationId, key]));
                     await request(s.payloads.add({ sealed: false, refs: 1, chunks: 0, bytes: 0 }, payloadId));
                     gen.records = safeAdd(gen.records, 1); gen.incomplete = safeAdd(gen.incomplete, 1);
+                    addBloom(gen, key);
                     await request(s.generations.put(gen, generationId));
                 });
                 let sequence = 0, bytes = 0;
@@ -165,19 +224,29 @@ export function connectRecordGenerationStore(db) {
             try {
                 return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
                     const gen = await getGeneration(s, generationId, token, 'staging');
-                    const pin = await request(s.readers.get(reader.readerId));
-                    if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
-                    const entry = await request(s.entries.get([reader.generationId, sourceKey]));
+                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
                     const payload = entry && await request(s.payloads.get(entry.payloadId));
                     if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
                     await request(s.entries.add(entry, [generationId, destinationKey]));
                     payload.refs = safeAdd(payload.refs, 1);
                     gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    addBloom(gen, destinationKey);
                     await request(s.payloads.put(payload, entry.payloadId));
                     await request(s.generations.put(gen, generationId));
                     return { bytes: payload.bytes, chunks: payload.chunks };
                 });
             } catch (error) { try { await failStage(); } catch (_) {} throw error; }
+        }
+        async function inheritRecord(reader, key) {
+            keyCheck(key);
+            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
+                await getGeneration(s, generationId, token, 'staging');
+                if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
+                const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
+                return { bytes: payload.bytes, chunks: payload.chunks };
+            });
         }
         async function seal({ records, bytes } = {}) {
             await tx(['generations'], 'readwrite', async s => {
@@ -218,7 +287,7 @@ export function connectRecordGenerationStore(db) {
         // openReader can never discover unpublished input or accidentally use it
         // for startup. Pins protect inspection and merging from cancellation GC.
         const openReader = () => pinReader(undefined, { generationId, token });
-        return Object.freeze({ generationId, putRecord, copyRecord, seal, publish, discard, openReader });
+        return Object.freeze({ generationId, baseGenerationId, inheritanceDepth, putRecord, copyRecord, inheritRecord, seal, publish, discard, openReader });
     }
 
     async function requireNoReaders(s, generationId) {
@@ -235,6 +304,7 @@ export function connectRecordGenerationStore(db) {
     }
     async function pinReader(expectedHead, staging) {
         const readerId = id();
+        let chain;
         const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
             const chosen = staging || (expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead);
             if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
@@ -242,6 +312,7 @@ export function connectRecordGenerationStore(db) {
             if (staging) {
                 if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
             } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
+            chain = await generationChain(s, chosen.generationId);
             await request(s.readers.add({ generationId: chosen.generationId }, readerId));
             return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
         });
@@ -250,7 +321,7 @@ export function connectRecordGenerationStore(db) {
         async function lookup(key) {
             keyCheck(key);
             return tx(['entries', 'payloads'], 'readonly', async s => {
-                const entry = await request(s.entries.get([head.generationId, key]));
+                const entry = await inheritedEntry(s, chain, key);
                 const payload = entry && await request(s.payloads.get(entry.payloadId));
                 if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
                 return { payloadId: entry.payloadId, ...payload };
@@ -262,10 +333,14 @@ export function connectRecordGenerationStore(db) {
                 let previous;
                 for (;;) {
                     const key = await tx(['entries'], 'readonly', async s => {
-                        const bounds = previous === undefined ? range(head.generationId)
-                            : IDBKeyRange.bound([head.generationId, previous], [head.generationId, []], true);
-                        const cursor = await request(s.entries.openKeyCursor(bounds));
-                        return cursor ? cursor.key[1] : null;
+                        let next = null;
+                        for (const gen of chain) {
+                            const bounds = previous === undefined ? range(gen.generationId)
+                                : IDBKeyRange.bound([gen.generationId, previous], [gen.generationId, []], true);
+                            const cursor = await request(s.entries.openKeyCursor(bounds));
+                            if (cursor && (next === null || cursor.key[1] < next)) next = cursor.key[1];
+                        }
+                        return next;
                     });
                     if (key === null) return;
                     previous = key; yield key;
@@ -301,7 +376,7 @@ export function connectRecordGenerationStore(db) {
             try { await tx(['readers'], 'readwrite', s => request(s.readers.delete(readerId))); }
             catch (error) { closed = false; throw error; }
         }
-        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), keys, readRecord, recordInfo, close });
+        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), inheritanceDepth: chain.length - 1, keys, readRecord, recordInfo, close });
     }
 
     // Durable pins are conservative: a crashed page leaks a pin, never data.
@@ -312,6 +387,7 @@ export function connectRecordGenerationStore(db) {
             const gen = await request(s.generations.get(generationId));
             if (!gen) return;
             if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
+            if (gen.dependents) throw failure('RECORD_BUSY', 'Generation is inherited by another version');
             await requireNoReaders(s, generationId);
             gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
         });
@@ -347,7 +423,14 @@ export function connectRecordGenerationStore(db) {
                         await request(s.payloads.put(payload, entry.payloadId));
                         await request(s.entries.delete(key));
                     }
-                    if (keys.length < batchSize) await request(s.generations.delete(generationId));
+                    if (keys.length < batchSize) {
+                        if (gen.baseGenerationId) {
+                            const base = await request(s.generations.get(gen.baseGenerationId));
+                            if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
+                            base.dependents--; await request(s.generations.put(base, base.generationId));
+                        }
+                        await request(s.generations.delete(generationId));
+                    }
                     return keys.length === batchSize;
                 });
                 if (!more) break;

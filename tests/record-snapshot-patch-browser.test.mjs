@@ -50,7 +50,7 @@ try {
             { op: 'set', path: ['settings', 'profile'], value: update },
             { op: 'splice', path: ['conversationOrder'], index: 0, deleteCount: 2, items: ['b', 'a'] }
         ];
-        const pending = patch(store, view, operations, { now: 123 }); update.extra.value = 2; operations.length = 0;
+        const pending = patch(store, view, operations, { now: 123, inherit: false }); update.extra.value = 2; operations.length = 0;
         const staged = await pending;
         check(largeReads === 0 && (await store.readHead()).generationId === oldHead.generationId, 'patch read body or published prematurely');
         const newHead = await staged.stage.publish();

@@ -1,4 +1,5 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
+import { MAX_RECORD_BASE_DEPTH } from './record-generation-store.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
@@ -35,10 +36,11 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         try { const result = await run(); ensureOpen(); return result; }
         finally { operations--; }
     }
-    let root;
+    let root, sanitized;
     try {
         root = await tree.root(); check(signal);
         if (root.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot root must be an object');
+        sanitized = await tree.isSanitized();
     } catch (error) { await reader.close(); throw error; }
     const rootHandle = handle(root);
     async function field(value, key) {
@@ -127,7 +129,20 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         try { for await (const chunk of tree.scalarChunks(ref, options)) { ensureOpen(); yield chunk; } }
         finally { operations--; }
     }
-    const project = (writer, value) => operation(() => writer.copy(reader, reference(value)));
+    const project = (writer, value, { inherit = false } = {}) => operation(() => inherit
+        ? writer.inherit(reader, reference(value)) : writer.copy(reader, reference(value)));
+    async function fork(destination, { inherit = true, writerId = '' } = {}) {
+        ensureOpen(); operations++;
+        let stage;
+        try {
+            stage = await destination.createStaging({ expectedHead: reader.head, writerId,
+                baseReader: inherit && sanitized && reader.inheritanceDepth < MAX_RECORD_BASE_DEPTH ? reader : undefined });
+            ensureOpen(); return stage;
+        } catch (failure) {
+            if (stage) try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+            throw failure;
+        } finally { operations--; }
+    }
     async function close() {
         if (closed) return;
         if (closing) return closing;
@@ -139,5 +154,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
-        arrayPage, collection, scalarChunks, project, close });
+        arrayPage, collection, scalarChunks, project, fork, close });
 }

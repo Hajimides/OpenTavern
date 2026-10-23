@@ -45,7 +45,7 @@ function path(value) {
 // Sequential explicit operations, like editing a JSON document. They never infer
 // deletion from fields omitted by readFields or from a page not currently loaded.
 // The result is sealed only; caller publishes and then replaces its pinned view.
-export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now() } = {}) {
+export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true } = {}) {
     const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
     check();
     if (!Array.isArray(operations)) throw fail('Expected patch operations');
@@ -134,11 +134,11 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
     // The control head is authoritative; do not perpetuate a legacy main's tuple.
     root.children.delete('storageCommit');
     check();
-    const stage = await store.createStaging({ expectedHead: snapshot.head });
+    const stage = await snapshot.fork(store, { inherit });
     const writer = createJsonRecordTreeWriter(stage, { signal });
     async function emit(node) {
         check();
-        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle);
+        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle, { inherit: !!stage.baseGenerationId });
         if (node.kind === 'scalar') return writer.value(node.value);
         await expand(node);
         if (node.kind === 'array') return writer.array((async function* () { for (const item of node.children) yield await emit(item); })());

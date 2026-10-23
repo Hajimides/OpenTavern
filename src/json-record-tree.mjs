@@ -78,11 +78,13 @@ export function createJsonRecordTreeReader(reader) {
         if (!Number.isSafeInteger(maxKeyBytes + 4096)) throw new RangeError('Invalid record key budget');
         return budget(maxKeyBytes + 4096);
     }
-    async function root() {
+    async function rootDescriptor() {
         const value = await decode(ROOT, budget(4096));
         if (value.format !== 1) throw error('RECORD_CORRUPT');
-        return reference(value.root);
+        reference(value.root); return value;
     }
+    async function root() { return (await rootDescriptor()).root; }
+    const isSanitized = async () => (await rootDescriptor()).sanitized === true;
     async function metadata(ref) {
         reference(ref);
         if (ref.kind === 'scalar') return { kind: ref.kind };
@@ -155,7 +157,7 @@ export function createJsonRecordTreeReader(reader) {
         if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
         return reader.readRecord(ref.node, options);
     }
-    return Object.freeze({ root, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
+    return Object.freeze({ root, isSanitized, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
 }
 
 
@@ -164,7 +166,7 @@ export function createJsonRecordTreeReader(reader) {
 // so two imports whose local node counters coincide cannot alias each other.
 export function createJsonRecordTreeWriter(stage, { signal } = {}) {
     let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
-    const copies = new Map(), owned = new Map();
+    const copies = new Map(), owned = new Map(), sanitizedSources = new Set();
     let operations = 0;
     const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
     const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
@@ -272,15 +274,31 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
         try { return await visit(ref, 0); }
         catch (e) { poisoned = true; throw e; }
     }
+    // Explicitly inherit a subtree from a sanitized, pinned snapshot. Unlike
+    // copy(), this does not visit its descendants or duplicate their indexes.
+    async function inherit(reader, ref) {
+        check(); reference(ref);
+        try {
+            if (!stage.baseGenerationId || stage.baseGenerationId !== reader.generationId) throw error('RECORD_FOREIGN_REFERENCE');
+            const tree = createJsonRecordTreeReader(reader);
+            if (!sanitizedSources.has(reader.generationId)) {
+                if (!await tree.isSanitized()) throw error('RECORD_UNSANITIZED');
+                sanitizedSources.add(reader.generationId);
+            }
+            await stage.inheritRecord(reader, ref.node);
+            await tree.metadata(ref);
+            return own({ ...ref });
+        } catch (e) { poisoned = true; throw e; }
+    }
     async function finish(root) {
         check(); requireOwned(root);
         if (operations) throw error('RECORD_BUSY');
         try {
-            await write(ROOT, { format: 1, root });
+            await write(ROOT, { format: 1, root, sanitized: true });
             await stage.seal({ records, bytes }); finished = true;
             return Object.freeze({ root, records, bytes });
         } catch (e) { poisoned = true; throw e; }
     }
     const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), copy: tracked(copy), finish });
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), copy: tracked(copy), inherit: tracked(inherit), finish });
 }

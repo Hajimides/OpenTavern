@@ -435,3 +435,12 @@ Node v26.8.1 单次诊断：
 - 旧快照创建新写入报 STORAGE_CONFLICT；同一基准准备两份结果，只有一份可发布，另一份冲突后可清理。
 - 核心 86 passed／0 skipped／0 failed（`/tmp/ot-p5-patch-core.log`），build:check 和 diff 检查通过。写入中取消／清理用例追加后专项再次通过。
 - 未测 APK 或大存档日常保存性能。当前未变索引复制与数组引用展开仍需优化，不能把“大正文未解码”扩大解释为全部 IO 仅覆盖变化字段。
+
+## 47. generation 继承与自动压实验证（2026-10-24）
+
+- `record-generation-inheritance-browser.test.mjs`：覆盖本代覆盖／祖先回退、封存私有读取、旧读者稳定、父代依赖保护、排序去重的 keys、跨祖先 copyRecord、取消清理、失效／异库读者拒绝、16 层上限、压实及逆依赖回收；新页面重开结果一致，18 个保留 payload 引用均为 1。
+- `record-snapshot-inheritance-browser.test.mjs`：500 条消息，连续 16 次设置修改最多写 9 条记录／读取 19 条记录，消息数组索引读取 0，大字段读取 0。每代旧快照仍见旧设置，删除字段不复活。
+- 第 17 次保存自动完整投影，未读取大正文；源租约释放前回收被拒，逆序清理后只剩压实代、payload 引用均为 1，被删字段的旧节点已不存在。新页面验证 500 条消息、末尾正文和 counter=17。
+- 无净化标记的原始树不得继承，第一次 patch 完整投影去掉 constructor／mvuSnapshot，之后可继承。异基准引用拒绝。staging 创建刚完成即取消时，阶段和基准依赖均被清理。
+- 底层原事务专项（约 96 MiB）、显式保存、快照读取、树投影、schema 1／2 到 3 迁移及 48 MiB 迁移字段回归通过。核心 86 passed／0 skipped／0 failed、build:check 和 CRLF diff 检查通过。
+- 本批统计是桌面 Chromium 记录读写次数，不是 APK 耗时／峰值内存验收。修改数组仍需全成员展开与边重写；当前正式 APK 路径未变。
