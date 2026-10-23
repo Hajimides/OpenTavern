@@ -11,7 +11,7 @@ function extract(name) {
 }
 const predicates = ['normalizeRegexSourcePlacement', 'getRegexScriptPlacements', 'regexScriptHasPlacement',
     'regexScriptMatchesProcessingPhase', 'regexScriptNumericBound', 'regexScriptMatchesDepth'].map(extract).join('\n');
-const formatting = ['getRegexScriptFindSource', 'getRegexScriptReplacement', 'buildRegexScriptPattern', 'expandRegexReplacement',
+const formatting = ['getRegexScriptFindSource', 'getRegexScriptReplacement', 'buildRegexScriptPattern', 'expandRegexReplacement', 'replaceTextWithDisplayBudget', 'removeDisplayTextOccurrences',
     'canonicalizeCommunityCardNewlines', 'canonicalizeStatusPlaceholders', 'unwrapCommunityCardMarkup', 'stripMvuControlBlocks',
     'applyRegexScripts', 'formatMessage'].map(extract).join('\n');
 const placements = 'var REGEX_SOURCE_PLACEMENTS = Object.freeze({ MD_DISPLAY: 0, USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3, WORLD_INFO: 5, REASONING: 6 });';

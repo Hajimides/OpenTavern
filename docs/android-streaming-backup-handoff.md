@@ -301,3 +301,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 9 组旧函数差分、随机调用次数、未进入分支零查询、世界书 ST 不重复执行、准备期间提交不混用版本通过。显式宏输出、简单占位符和末尾 MVU 插值设有追加前预算，准备阶段另统计中间＋最终 UTF-8 文本。核心 90 项、宏／世界书专项、正式编辑与九种布局通过，构建／CRLF 正常。
 
 下一步继续真实公共资源、rewriteRegexRemoteHtmlReplacement 所需缓存、getMessageTagWidgetHtml／TavernHelper／iframe 等显示依赖，并为最终正则扩张和 HTML 输出制定与实现预算。当前 rewriteReplacement／renderEmptyMatch 仍由宿主提供，测试使用可控函数；不能以空替身直接启用正式记录 UI。宏与 getwi 的实际准备已接通，但完整富文本消费者、MVU 业务效果、其他业务、正式 initState 和 APK 大样本往返仍未完成。按批本地提交，目标保持 active。
+
+## 正则最终输出预算续作（2026-10-24，计划 78／验证 64）
+
+上一批自动准备已提交 `fbde25b`。显式正则增加 maxOutputCodeUnits／maxReplacementSteps，默认 8 Mi UTF-16 单位／200000 次；异步准备器验证并传入。捕获展开、match、整段替换、trim 和组件围栏均计量后执行；同次多规则共用步骤，重用 context 的下一次格式化重新计数。保持美元替换、命名捕获、Unicode 零长度前进等旧语义。旧页面未启用这些限制。
+
+22 组差分与边界、核心 90 项、自动准备及显示读取回归通过，正式编辑及九种语言／视口布局回归通过，见验证 64。超限明确失败，不返回半成品。不能中断单次 RegExp.exec 的灾难性回溯，HTML／iframe 及宿主回调内部资源仍需约束。
+
+下一步是实际远程 HTML 缓存重写、消息标签组件脚本的记录读取／去重及有界渲染。脚本去重发生在 enabled 过滤之前，禁用的同 id／同正文签名仍可屏蔽后续条目；无 id 的大正文签名需流式长度与首尾读取，不能只跳过禁用脚本。继续完成真实格式化器、业务 effects、正式启动、其他消费者和 APK 大样本往返。全计划尚未完成，保持按批本地提交，不推送／发布／升版。

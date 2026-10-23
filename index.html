@@ -23621,8 +23621,12 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     var signal = options.signal, budgets = options.budgets || {};
     var phase = options.processingPhase || 'display';
     var maximum = options.maxPreparedBytes == null ? 8 * 1024 * 1024 : options.maxPreparedBytes;
+    var outputLimit = options.maxOutputCodeUnits == null ? 8 * 1024 * 1024 : options.maxOutputCodeUnits;
+    var stepLimit = options.maxReplacementSteps == null ? 200000 : options.maxReplacementSteps;
     if ((phase !== 'display' && phase !== 'prompt') || typeof options.rewriteReplacement !== 'function' ||
-        typeof options.renderEmptyMatch !== 'function' || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024) {
+        typeof options.renderEmptyMatch !== 'function' || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024 ||
+        !Number.isSafeInteger(outputLimit) || outputLimit < 1 || outputLimit > 64 * 1024 * 1024 ||
+        !Number.isSafeInteger(stepLimit) || stepLimit < 1 || stepLimit > 1000000) {
         throw new TypeError('Explicit record regex preparation options required');
     }
     function check() { if (signal && signal.aborted) throw new DOMException('Record regex preparation cancelled', 'AbortError'); }
@@ -23657,7 +23661,7 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     if (valid.length) {
         sources = await view.readMacroContext(row, Object.assign({}, budgets.macros, { signal: signal }));
         var expandSt = createExplicitDisplayPlaceholderReplacer(sources, { lookupWorldInfo: collect, promptSeed: options.promptSeed,
-            deferMvu: true, maxOutputCodeUnits: Math.min(maximum, 16 * 1024 * 1024) });
+            deferMvu: true, maxOutputCodeUnits: Math.min(maximum, outputLimit, 16 * 1024 * 1024) });
         for (var i = 0; i < valid.length; i++) {
             check(); var rewritten = options.rewriteReplacement(getRegexScriptReplacement(valid[i]));
             if (typeof rewritten !== 'string') throw new TypeError('Regex replacement adapter must return text synchronously');
@@ -23672,6 +23676,7 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     }
     check();
     context.regexEnvironment = Object.freeze({ scripts: Object.freeze(prepared), characterName: charName, userName: userName,
+        maxOutputCodeUnits: outputLimit, maxReplacementSteps: stepLimit,
         // These stages have already run once during asynchronous preparation.
         rewriteReplacement: function(text) { return text; }, replacePlaceholders: function(text) { return text; }, renderEmptyMatch: options.renderEmptyMatch });
     context.preparation = Object.freeze({ bytes: bytes, sourceScripts: rules.scripts.length, preparedScripts: prepared.length,
@@ -23679,17 +23684,20 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     return Object.freeze(context);
 }
 
-function replaceTextWithDisplayBudget(text, pattern, replacement, maximum) {
+function replaceTextWithDisplayBudget(text, pattern, replacement, maximum, stepBudget) {
     var pieces = [], length = 0, cursor = 0, match;
     function append(value) {
         value = String(value);
         if (value.length > maximum - length) throw Object.assign(new Error('Display macro output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
-        length += value.length; pieces.push(value);
+        length += value.length; if (value) pieces.push(value);
     }
     pattern.lastIndex = 0;
     while ((match = pattern.exec(text))) {
+        if (stepBudget && --stepBudget.remaining < 0) throw Object.assign(new Error('Display replacement step budget exceeded'), { code: 'RECORD_READ_BUDGET' });
         append(text.slice(cursor, match.index));
-        if (typeof replacement === 'function') append(replacement.apply(null, Array.from(match).concat(match.index, text)));
+        var args = Array.from(match).concat(match.index, text);
+        if (match.groups !== undefined) args.push(match.groups);
+        if (typeof replacement === 'function') append(replacement.apply(null, args));
         else {
             // String.replace substitution for patterns with no capture groups.
             var token = /\$[$&`']/g, found, start = 0;
@@ -23702,9 +23710,27 @@ function replaceTextWithDisplayBudget(text, pattern, replacement, maximum) {
         }
         cursor = match.index + match[0].length;
         if (!pattern.global) break;
-        if (!match[0].length) pattern.lastIndex++;
+        if (!match[0].length) {
+            var position = pattern.lastIndex;
+            var pair = (pattern.unicode || pattern.unicodeSets) && position + 1 < text.length &&
+                /[\uD800-\uDBFF]/.test(text[position]) && /[\uDC00-\uDFFF]/.test(text[position + 1]);
+            pattern.lastIndex = position + (pair ? 2 : 1);
+        }
     }
     append(text.slice(cursor)); return pieces.join('');
+}
+
+function removeDisplayTextOccurrences(text, trim, stepBudget) {
+    if (!trim) return text;
+    var pieces = [], cursor = 0, found;
+    while ((found = text.indexOf(trim, cursor)) !== -1) {
+        if (--stepBudget.remaining < 0) throw Object.assign(new Error('Display replacement step budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+        if (found > cursor) pieces.push(text.slice(cursor, found));
+        cursor = found + trim.length;
+    }
+    if (!cursor) return text;
+    if (cursor < text.length) pieces.push(text.slice(cursor));
+    return pieces.join('');
 }
 
 function replaceExplicitDisplaySimpleMacros(text, charName, userName, env) {
@@ -24449,6 +24475,10 @@ function applyRegexScripts(text, character, context) {
     // but incomplete environment is an error, never a fallback to global state.
     var explicitEnvironment = Object.prototype.hasOwnProperty.call(context, 'regexEnvironment');
     var environment = explicitEnvironment ? context.regexEnvironment : null;
+    var maxOutput, stepBudget;
+    function checkOutput(value, extra) {
+        if (value.length + (extra || 0) > maxOutput) throw Object.assign(new Error('Regex display output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+    }
     if (explicitEnvironment) {
         if (!environment || !Array.isArray(environment.scripts) ||
             !environment.scripts.every(function(script) { return script && typeof script === 'object' && !Array.isArray(script); }) ||
@@ -24458,6 +24488,12 @@ function applyRegexScripts(text, character, context) {
             throw new TypeError('Complete explicit regex environment required');
         }
         if (!Number.isSafeInteger(context.depth) || context.depth < 0) throw new TypeError('Explicit message regex depth required');
+        maxOutput = environment.maxOutputCodeUnits == null ? 8 * 1024 * 1024 : environment.maxOutputCodeUnits;
+        var maxSteps = environment.maxReplacementSteps == null ? 200000 : environment.maxReplacementSteps;
+        if (!Number.isSafeInteger(maxOutput) || maxOutput < 1 || maxOutput > 64 * 1024 * 1024 ||
+            !Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 1000000) throw new TypeError('Invalid explicit regex output budget');
+        stepBudget = { remaining: maxSteps };
+        text = String(text || ''); checkOutput(text);
     }
     var scripts = explicitEnvironment ? environment.scripts : getEnabledRegexScripts(character, context);
     var sourceText = typeof canonicalizeCommunityCardNewlines === 'function'
@@ -24466,6 +24502,7 @@ function applyRegexScripts(text, character, context) {
     sourceText = typeof canonicalizeStatusPlaceholders === 'function'
         ? canonicalizeStatusPlaceholders(sourceText)
         : sourceText;
+    if (explicitEnvironment) checkOutput(sourceText);
     if (!scripts.length) return sourceText;
 
     var charName = explicitEnvironment ? (environment.characterName || 'Assistant') : (character && character.name ? character.name : 'Assistant');
@@ -24482,31 +24519,42 @@ function applyRegexScripts(text, character, context) {
         if (!pattern) return result;
         var replacement = getRegexScriptReplacement(script);
         if (explicitEnvironment) {
+            checkOutput(replacement);
             replacement = environment.rewriteReplacement(replacement);
             if (typeof replacement !== 'string') throw new TypeError('Regex replacement adapter must return text synchronously');
+            checkOutput(replacement);
             replacement = environment.replacePlaceholders(replacement, charName, userName);
             if (typeof replacement !== 'string') throw new TypeError('Regex macro adapter must return text synchronously');
+            checkOutput(replacement);
         } else {
             if (typeof rewriteRegexRemoteHtmlReplacement === 'function') replacement = rewriteRegexRemoteHtmlReplacement(replacement);
             replacement = replacePlaceholders(replacement, charName, userName);
         }
         try {
-            return result.replace(pattern, function() {
+            var renderMatch = function() {
                 var args = arguments;
                 var match = args[0];
-                var rendered = expandRegexReplacement(replacement, args).replace(/\{\{match\}\}/gi, match);
+                var rendered = explicitEnvironment
+                    ? replaceTextWithDisplayBudget(replacement, /\$(\$|&|\d{1,2})/g, function(token) { return expandRegexReplacement(token, args); }, maxOutput, stepBudget)
+                    : expandRegexReplacement(replacement, args);
+                rendered = explicitEnvironment ? replaceTextWithDisplayBudget(rendered, /\{\{match\}\}/gi, match, maxOutput, stepBudget)
+                    : rendered.replace(/\{\{match\}\}/gi, match);
                 if (Array.isArray(script.trimStrings)) {
                     script.trimStrings.forEach(function(trim) {
-                        if (trim) rendered = rendered.split(String(trim)).join('');
+                        if (trim) rendered = explicitEnvironment ? removeDisplayTextOccurrences(rendered, String(trim), stepBudget) : rendered.split(String(trim)).join('');
                     });
                 }
                 if (displayPhase && !String(rendered || '').trim() && (explicitEnvironment || typeof getMessageTagWidgetHtml === 'function')) {
                     var widgetHtml = explicitEnvironment ? environment.renderEmptyMatch(match) : getMessageTagWidgetHtml(character, match);
                     if (explicitEnvironment && typeof widgetHtml !== 'string') throw new TypeError('Regex widget adapter must return text synchronously');
-                    if (widgetHtml) rendered = '```html\n' + widgetHtml + '\n```';
+                    if (widgetHtml) {
+                        if (explicitEnvironment) checkOutput(widgetHtml, 12);
+                        rendered = '```html\n' + widgetHtml + '\n```';
+                    }
                 }
                 return rendered;
-            });
+            };
+            return explicitEnvironment ? replaceTextWithDisplayBudget(result, pattern, renderMatch, maxOutput, stepBudget) : result.replace(pattern, renderMatch);
         } catch (e) {
             if (explicitEnvironment) throw e;
             console.warn('[Regex] Card regex failed:', e && e.message);
@@ -24725,7 +24773,7 @@ function formatMessage(message, context) {
     if (!explicitRegexEnvironment && context.depth == null && context.conv && context.msg && typeof getMessageRegexDepth === 'function') {
         context.depth = getMessageRegexDepth(context.conv, context.msg);
     }
-    var sourceMessage = typeof canonicalizeCommunityCardNewlines === 'function'
+    var sourceMessage = !explicitRegexEnvironment && typeof canonicalizeCommunityCardNewlines === 'function'
         ? canonicalizeCommunityCardNewlines(message == null ? '' : message)
         : String(message == null ? '' : message);
     var formatted = applyRegexScripts(sourceMessage, character, context);

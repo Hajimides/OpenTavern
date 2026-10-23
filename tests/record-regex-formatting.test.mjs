@@ -9,7 +9,7 @@ function extract(name) {
 }
 const helpers = ['normalizeRegexSourcePlacement', 'getRegexScriptPlacements', 'regexScriptHasPlacement',
     'regexScriptMatchesProcessingPhase', 'getRegexScriptFindSource', 'getRegexScriptReplacement', 'buildRegexScriptPattern',
-    'regexScriptNumericBound', 'regexScriptMatchesDepth', 'expandRegexReplacement', 'canonicalizeCommunityCardNewlines',
+    'regexScriptNumericBound', 'regexScriptMatchesDepth', 'expandRegexReplacement', 'replaceTextWithDisplayBudget', 'removeDisplayTextOccurrences', 'canonicalizeCommunityCardNewlines',
     'canonicalizeStatusPlaceholders', 'unwrapCommunityCardMarkup', 'stripMvuControlBlocks', 'applyRegexScripts', 'formatMessage'];
 const placementStart = source.indexOf('var REGEX_SOURCE_PLACEMENTS =');
 const placementEnd = source.indexOf('function normalizeRegexSourcePlacement', placementStart);
@@ -45,7 +45,15 @@ const scenarios = [
     { text: 'hello', scripts: [rule('[', 'bad'), rule('hello', 'valid')] },
     { text: '<content>A\r\nB</content><UpdateVariable>secret</UpdateVariable>', scripts: [] },
     { text: '<StatusPlaceHolder/>', scripts: [] },
-    { text: '<style>x{color:red}</style>hello', scripts: [], context: { forPrompt: true } }
+    { text: '<style>x{color:red}</style>hello', scripts: [], context: { forPrompt: true } },
+    { text: '😀x', scripts: [rule('/()/gu', '$1-')] },
+    { text: '😀x', scripts: [rule('/(?:)/g', '-')] },
+    { text: '😀x', scripts: [rule('/(?:)/gv', '-')] },
+    { text: 'bbab', scripts: [rule('/(?<x>a)?b/g', '$0:$1:$2:$3:$99:$<x>:{{match}}')] },
+    { text: 'pre$&post', scripts: [rule('/.+/g', '{{match}}')] },
+    { text: 'hello', scripts: [rule('hello', 'abxxaby', { trimStrings: ['ab', 'x', []] })] },
+    { text: 'aa ba', scripts: [rule('/a/gy', 'x')] },
+    { text: 'aa', scripts: [rule('/(?<=a)/g', 'x')] }
 ];
 for (const item of scenarios) {
     const callbacks = { replacePlaceholders: macro, rewriteRegexRemoteHtmlReplacement: rewrite, getMessageTagWidgetHtml: (_, match) => widget(match) };
@@ -77,4 +85,26 @@ assert.throws(() => context.formatMessage('<widget/>', { depth: 0,
 assert.throws(() => context.formatMessage('<widget/>', { depth: 0,
     regexEnvironment: { ...base, scripts: [rule('<widget/>', '')], renderEmptyMatch: () => { throw Error('widget failed'); } } }), /widget failed/);
 assert.throws(() => context.formatMessage('x', { depth: 0, regexEnvironment: { ...base, scripts: [null] } }), /Complete explicit regex environment/);
-console.log('Explicit regex formatting: 14 legacy comparisons, forbidden global/whole-conversation access, complete dependency validation and adapter failure propagation passed');
+function limited(text, scripts, overrides = {}) {
+    return context.formatMessage(text, { depth: 0, regexEnvironment: { ...base, scripts,
+        replacePlaceholders: text => text, rewriteReplacement: text => text, maxOutputCodeUnits: 256, maxReplacementSteps: 10000, ...overrides } });
+}
+const budgetError = error => error.code === 'RECORD_READ_BUDGET';
+assert.throws(() => limited('x'.repeat(100), [rule('x', 'y'.repeat(100))]), budgetError, 'Many matches expanded without a whole-result budget');
+assert.throws(() => limited('x'.repeat(100), [rule('x+', '$&'.repeat(50))]), budgetError, 'Capture expansion assembled an oversized string');
+assert.throws(() => limited('x'.repeat(100), [rule('x+', '{{match}}'.repeat(20))]), budgetError, 'Match expansion assembled an oversized string');
+assert.throws(() => limited('xxx', [rule('x', 'x'), rule('x', 'x')], { maxReplacementSteps: 5 }), budgetError, 'Step count reset between scripts');
+assert.throws(() => limited('hello', [rule('hello', 'a'.repeat(60), { trimStrings: ['a'] })], { maxReplacementSteps: 20 }), budgetError, 'Trim work ignored the step budget');
+assert.throws(() => limited('<widget/>', [rule('<widget/>', '')], { maxOutputCodeUnits: 100, renderEmptyMatch: () => 'w'.repeat(100) }), budgetError, 'Widget fence bypassed output budget');
+assert.throws(() => limited('x'.repeat(257), []), budgetError, 'No-rule input bypassed output budget');
+const placeholder = '<StatusPlaceHolder/>';
+assert.throws(() => limited(placeholder, [], { maxOutputCodeUnits: placeholder.length }), budgetError, 'Canonicalized status exceeded budget');
+assert.throws(() => limited('hello', [rule('hello', 'x')], { rewriteReplacement: () => 'x'.repeat(257) }), budgetError);
+for (const invalid of [0, -1, 1.5, Infinity, '10', 64 * 1024 * 1024 + 1]) {
+    assert.throws(() => limited('hello', [], { maxOutputCodeUnits: invalid }), /Invalid explicit regex output budget/);
+}
+for (const invalid of [0, 1.5, 1000001]) assert.throws(() => limited('hello', [], { maxReplacementSteps: invalid }), /Invalid explicit regex output budget/);
+assert.equal(context.replaceTextWithDisplayBudget('ab', /(?<part>a)b/g, (...args) => args.at(-1).part, 16), 'a', 'Named groups were omitted from callback arguments');
+assert.equal(limited('xxx', [rule('x', 'x')], { maxReplacementSteps: 3 }), 'xxx');
+assert.equal(limited('xxx', [rule('x', 'x')], { maxReplacementSteps: 3 }), 'xxx', 'Independent render reused exhausted budget');
+console.log(`Explicit regex formatting: ${scenarios.length} legacy comparisons, bounded expansion/trim/widgets, Unicode empty matches and dependency guards passed`);

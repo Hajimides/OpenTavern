@@ -188,3 +188,9 @@ prepareRecordMessageRegexContext(view,row,{rewriteReplacement,renderEmptyMatch,p
 宏与资源步骤在 prepare 中已经实际完成，交给同步格式化器的透传回调用于避免执行第二遍。空匹配组件仍由宿主真实回调提供。无有效规则不加载宏资料。maxPreparedBytes 默认 8 MiB，计入中间与最终替换文本；显式宏自身及 MVU 末尾插值也有追加前预算。超限失败不返回半成品。
 
 这些限制尚未覆盖正则对完整正文的所有扩张或 HTML／组件渲染，正式记录窗口启用前仍须处理对应边界和真实资源／组件来源。既有正式旧页面继续用原调用路径。
+
+## 显式正则输出边界（计划 78）
+
+regexEnvironment 可提供 maxOutputCodeUnits 与 maxReplacementSteps；默认分别为 8 Mi UTF-16 单位和 200000。异步准备器接受同名参数，并将宏中间结果上限收紧到对应输出上限。同步执行在追加片段前计量捕获展开、match 替换和整体结果；trim 命中也使用同一次调用的步骤预算。每次调用独立计数，不修改已准备 context。
+
+输出超限／步骤耗尽明确失败，不省略规则、不回退旧全库格式化。组件返回值加 Markdown 围栏前检查，但宿主组件回调自身仍须有界；检查返回值不能防止回调内部的巨量分配。命名捕获和 Unicode 零长度匹配保持原行为。单次 RegExp.exec 耗时、HTML 转换和 iframe 运行尚不受这些限制，不能把本接口视为完整内存或执行时间隔离。

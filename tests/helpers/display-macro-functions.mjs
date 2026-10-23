@@ -25,7 +25,7 @@ export function displayMacroFunctions({ legacy = false, regex = false } = {}) {
         'ensureMvuConversation', 'getMvuDataForMessage', 'replaceMvuPromptMacros');
     if (regex) names.push('normalizeRegexSourcePlacement', 'getRegexScriptPlacements', 'regexScriptHasPlacement',
         'regexScriptMatchesProcessingPhase', 'getRegexScriptFindSource', 'getRegexScriptReplacement', 'buildRegexScriptPattern',
-        'regexScriptNumericBound', 'regexScriptMatchesDepth', 'expandRegexReplacement', 'canonicalizeCommunityCardNewlines',
+        'regexScriptNumericBound', 'regexScriptMatchesDepth', 'expandRegexReplacement', 'removeDisplayTextOccurrences', 'canonicalizeCommunityCardNewlines',
         'canonicalizeStatusPlaceholders', 'unwrapCommunityCardMarkup', 'stripMvuControlBlocks', 'applyRegexScripts', 'formatMessage', 'prepareRecordMessageRegexContext');
     return 'var ST_MACRO_MAX_TEXT = 500000, ST_MACRO_MAX_DEPTH = 8, ST_MACRO_MAX_STEPS = 20000, MVU_STATE_VERSION = 1;\n' +
         (regex ? 'var REGEX_SOURCE_PLACEMENTS = { MD_DISPLAY: 0, USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3, WORLD_INFO: 5, REASONING: 6 };\n' : '') + names.map(extract).join('\n');
