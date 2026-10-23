@@ -1,3 +1,5 @@
+import { createRecordDisplayReader } from './record-display-reader.mjs';
+
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
 const metadataFields = ['id', 'role', 'stage', 'speaker', 'created', 'createdAt', 'timestamp', 'edited', 'editedAt',
@@ -11,6 +13,7 @@ function positive(value, maximum, name) {
 export function createRecordConversationView(lease) {
     if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
     const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
+    const display = createRecordDisplayReader(snapshot);
     let closed = false, closing, busy = 0;
     const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
     async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
@@ -145,7 +148,14 @@ export function createRecordConversationView(lease) {
         const handle = await snapshot.field(entry.handle, field);
         return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
     });
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody,
+    const displayContext = (item, options = {}) => run(options.signal, async () => {
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        return display.context(await conversation(entry.conversationKey), entry.handle, options);
+    });
+    const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
+    const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readAvatar, readRegex,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

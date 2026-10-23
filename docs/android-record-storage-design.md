@@ -150,3 +150,11 @@ effects 只表达 MVU 重建、缓存失效、历史面板刷新及用户输入�
 保存采用 save→effects→refresh 状态。配额失败重试 flush，刷新失败重试视图读取；effects-failed 已经持久化，普通重试保存不重放效果。显式重试效果传递相同 receipt ID，宿主必须幂等去重事件／生成；刷新前的效果可通过宿主协调器更新派生状态。关闭拒绝草稿或未处理提交，不隐式丢弃。
 
 正式启用必须提供真实 runMutation、canMutate、onCommitted 和显示格式化器。控制器的编辑／版本动作已验证，但 MVU、宏上下文、角色／群聊、附件、其余动作、前端事件与生成／恢复没有因为 DOM 消费者存在而自动完成。禁止把测试中的空效果或简化纯文本格式化器接为正式功能。
+
+## 显示依赖读取现状（计划 73）
+
+view.displayContext(row)／readAvatar(context)／readRegex(context,{ includeScript }) 共用 view 固定快照；context 仅在所属 view 有效。显示投影不是可保存实体，内部开关按读取时值保存，不能通过修改投影改变私有来源选择。头像独立预算，关闭时零图片读取；静态 PUBLIC_CARDS 与 URL 解析由宿主承担。
+
+正则来源按旧优先级从 settings、活动 preset 和消息 speaker 对应的 card.extensions.regex_scripts 读取。扫描先检查头字段，宿主必须提供原 placement／phase／edit／depth 谓词；只有适用规则才解码执行所需字段。禁用及非活动规则正文保持句柄。规则扫描数量和总字节预算分别有上限，不截断规则正文，不超限后回退为部分规则集。已规范化的 preset ID 与角色名是读取前提；不支持的预设库只读回退，不在显示时迁移或写盘。
+
+此接口尚未构成完整显示环境。宏、MVU、TavernHelper／远程 HTML、小组件 RPC 及实际消息控制器的格式化器仍须显式适配；严禁把上下文投影伪装成完整 conv／state 以绕过这些依赖。

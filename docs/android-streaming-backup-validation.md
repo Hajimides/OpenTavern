@@ -553,3 +553,13 @@ Node v26.8.1 单次诊断：
 - 拒绝后续轮截断后草稿与 10 条消息保留；确认回调期间守卫变为禁止时再次拒绝。外部本地设置修改后保存草稿以 RECORD_STALE_VIEW 失败，草稿保留，未自动覆盖／重放。历史切换后 9 条消息及关联用户输入正确，新页面独立复读一致。
 - 运行期禁止读取原大正文、cot、附件 payload，整个上述流程读取为 0。异步导航的第一个实际读租约在等待门后被取消，第二个会话成为唯一活动视图；旧视图释放故障不回滚已安装的新视图，retryCleanup 后关闭无读者泄漏。
 - 核心 89 项、记录窗口回归、构建一致性及 CRLF diff 检查通过。正式页面仍未切到记录启动；当前 DOM 测试不等价于真实富文本／宏、角色、生成或 APK 验收。
+
+## 59. 角色显示与正则有界读取（2026-10-24，计划 73）
+
+`node tests/record-display-reader-browser.test.mjs` 执行实际 index.html 的打包 API，以原页面 getMessageSenderName／getMessageSpeakerCharacter／getLatestCharacterPreviewImage／getEnabledRegexScripts 及预设、正则谓词函数作为差分参考。21 组单聊／群聊／移除成员、头像优先级、开关、placement／phase／edit／depth、活动／默认／旧／未知预设通过。公共卡片资源由宿主负责，本测试只验证 stored image 为空时明确返回 fallback 请求，没有声称静态资源 URL 已接入。
+
+大字段夹具含大正文、角色描述、头像、非活动预设 prompt、禁用 replacement、不适用 pattern 和未知扩展字段。IDB chunks.get 守卫在显式头像读取前发现的大 payload 读取为 0；关闭头像时仍保留大头像在库中，确认不会读取。允许显式头像读取后读取 3 块，值与原文相同；预算不足预先拒绝。校验返回规则顺序 global→preset→character，未知字段没有被物化。
+
+另验证 display／avatar／regex 取消、规则筛选中取消、总读取预算、扫描上限、必需谓词、跨 view 句柄拒绝、读取中 release 拒绝、已释放后读取拒绝、外部修改投影不改变内部开关。发布设置和头像修改后旧 view 保留原版本，新 view 采用新开关，全部视图释放后 activeLeases 为 0。
+
+核心 89 项、record-conversation-view-browser 与 record-conversation-controller-browser 通过；build:check 与 CRLF 感知 diff 检查通过。首次 Chromium 在沙箱内因 MachPort 权限无法启动，改为授权的沙箱外本地测试后完成。结果属于桌面真实 IndexedDB 的读取层验证，未验证实际宏／MVU／前端组件渲染或 Android 大样本；正式应用仍走旧数据源。

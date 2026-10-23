@@ -261,3 +261,11 @@ versionPage(row,{kind:'response'|'user'}) 只取历史版本目录；readBody(ro
 运行期接口必须由宿主实现：runMutation 负责实际协调器，canMutate 负责生成／导出守卫，onCommitted 消费缓存／MVU／通知／生成等 effects 并按 receipt ID 幂等；renderFragments／renderBody 提供完整业务格式化。普通保存重试不会重放失败 effects，显式效果重试才会复用同一 receipt。禁止把专项中的简单格式化器和模拟效果接入正式页面后当作功能齐全。
 
 实际 DOM／IDB 专项覆盖窗口裁剪、配额草稿保留、effects 与 refresh 失败阶段、取消、确认后守卫、旧 token、快捷键、版本选择、快速导航、清理重试及新页复读；大正文／cot／附件未请求读取为 0。核心 89 项和构建检查通过。正式 initState 尚未切换，接下来实现真实格式化上下文及业务效果消费者，继续搜索／生成上下文／摘要／角色世界书等按需改造与 APK 验收。P5 仍未完成。
+
+## 角色显示与正则来源续作（2026-10-24，计划 73／验证 59）
+
+控制器批次已提交 `1264d4d`。本批新增 record-display-reader，并由 view 暴露 displayContext(row)、readAvatar(context)、readRegex(context,{ includeScript })。同一 view 固定 settings／角色库／群聊／活动预设；只读选定字段，规则先筛头字段再读执行字段，头像关闭不读图片。外部修改投影不改变内部开关。公共卡片 fallback 和资源 URL 仍由宿主提供。
+
+21 组与实际旧函数的差分通过；大字段守卫未请求读取 0，显式头像 3 块；预算、取消、跨视图、释放保护、旧新版本及租约清理通过。核心 89 项、会话窗口和控制器 DOM 回归通过，构建同步且 CRLF 保持。
+
+下一步继续真实格式化函数的显式依赖边界，并提供替换宏／MVU 环境。旧 applyRegexScripts 仍通过 state 和 replacePlaceholders 获取全库上下文；不能把本批投影直接塞入旧 conv 参数。TavernHelper、远程 HTML／小组件、附件、其余动作和 effects 亦未接全。正式 initState／记录化导入导出入口及原 1.125 GiB APK 往返仍未完成，不得宣称 OOM 已修复。按批验证后本地提交，不推送、不发布、不升版。
