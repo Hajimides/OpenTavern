@@ -1,4 +1,5 @@
 import { createRecordDisplayReader } from './record-display-reader.mjs';
+import { readRecordDisplayMacros } from './record-display-macros.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
@@ -153,6 +154,11 @@ export function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return display.context(await conversation(entry.conversationKey), entry.handle, options);
     });
+    const readMacroContext = (item, options = {}) => run(options.signal, async () => {
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        return readRecordDisplayMacros(snapshot, await conversation(entry.conversationKey), options);
+    });
     const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
         const entry = messages.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
@@ -180,7 +186,7 @@ export function createRecordConversationView(lease) {
     });
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readRegexDepth, readAvatar, readRegex,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readRegexDepth, readAvatar, readRegex,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

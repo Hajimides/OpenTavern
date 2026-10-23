@@ -164,3 +164,11 @@ view.displayContext(row)／readAvatar(context)／readRegex(context,{ includeScri
 实际 formatMessage／applyRegexScripts 接受 context.regexEnvironment。环境的 scripts、characterName、userName 与 rewriteReplacement／replacePlaceholders／renderEmptyMatch 都必需；context.depth 也必需。显式路径不读取全局设置、活动预设或完整会话，不回退旧宏／组件函数。三个回调必须同步返回字符串，宿主应提前按需取得异步资料；依赖缺失、Promise 和适配失败都报错。
 
 readRegexDepth(row) 只扫描固定快照上目标及其后 role，返回精确 depth 与读量；最大扫描数和总字节预算是拒绝边界，不是截断后采用部分计数。它不缓存整个历史，宿主后续可在单个固定 view 内合并同窗口深度计算。该入口与显示来源已有实际函数衔接测试，真实宏／MVU／远程资源／组件适配和正式记录页面启用仍待完成。
+
+## 显示宏读取与执行边界（计划 75）
+
+view.readMacroContext(row) 返回固定版本的原始显示宏资料，默认总读取 2 MiB 和 10000 条头记录扫描上限。当前发言者与消息发言者分别解析；系统／历史后提示覆盖有效时不读角色对应大字段。作者注释、局部变量、MVU current 是完整的有界字段读取，不截断为假值。存在 MVU 时必须是版本 1 且 initial／current 为对象，生命周期准备由业务层完成，显示端不调用旧初始化或恢复扫描。
+
+createExplicitDisplayPlaceholderReplacer(sources,{lookupWorldInfo,promptSeed}) 返回可直接作为 regexEnvironment.replacePlaceholders 的函数。它保留旧显示宏的只读局部变量、空 history、角色名与用户名参数、每次独立 pick 计数；真实 MVU 模板通过同一个解释器执行。来源中的局部变量和 MVU 数据在创建环境时捕获，不依赖调用方以后修改投影。显式模式拒绝 allowStVarMutations:true。
+
+lookupWorldInfo 必须是已准备、同步的真实查询函数；声明式模板不再为此强制读取完整 conv，但世界书记录来源、全局角色筛选、重复条目和 exact／partial 选择尚待接入。当前接口也不负责 MVU 初始化／重建／事件或持久化。调用方不能用空查询或测试替身启用正式产品。

@@ -277,3 +277,11 @@ versionPage(row,{kind:'response'|'user'}) 只取历史版本目录；readBody(ro
 view.readRegexDepth(row,{maxScan,maxBytes,signal}) 从所属固定快照只读后续 role，计算 user／assistant 深度；预算不足失败，不使用窗口索引或默认 0。返回 depth／scanned／bytesRead，可与 readRegex 的适用性谓词使用同一深度。目前逐次扫描尾部，正式窗口可在固定版本内批量准备，避免多行重复扫描。
 
 14 组新旧格式化对照、90 项核心、21 组显示读取差分及真实读取→格式化衔接、固定版本深度、原页面编辑与九种语言／宽度布局均通过。真实宏、MVU、远程 HTML／公共资源和组件仍未接入，测试回调不能用作产品实现。下一步应提供这些资料的按需适配，再接控制器格式化器；正式启动、其他业务、导入导出入口与 APK 大样本往返仍未完成。保持全计划 active，逐批本地提交，不推送／发布／升版。
+
+## ST／MVU 显示宏续作（2026-10-24，计划 75／验证 61）
+
+上批已提交 `c258f9a`。新增 readMacroContext 与实际 createExplicitDisplayPlaceholderReplacer：固定 view 读取有效提示词、注释、局部变量和已准备 MVU current，再由原宏解释器执行；替换器直接适配 regexEnvironment.replacePlaceholders，每条规则重置只读变量副本和 pick 计数。群聊提示词使用会话当前角色，消息署名仍使用显示角色，不能混用。未准备 MVU 会拒绝，不能在显示时调用旧初始化器读取所有消息。
+
+15 场景 × 11 模板与旧函数一致，实际正则→宏／MVU 执行通过；大字段未请求读取 0，预算、扫描、entries 中途取消、租约保护、跨视图、旧新提交及源变量隔离通过。核心 90 项、显示读取专项、正式编辑及九种布局通过；构建与 CRLF 保持。
+
+下一步是 getwi 的记录世界书查询，须复现 collectMvuWorldBookEntries 的局部／全局顺序、角色过滤、内嵌／raw 卡片世界书、指纹去重和 lookupWorldInfoEntryContent 的最后 exact／首个 partial 规则。renderDeclarativeTemplateSubset 已接受显式 lookupWorldInfo，但现有测试使用可控查询函数，不能直接作为生产实现。之后继续公共资源／远程 HTML、组件 RPC、MVU 重建／效果、控制器格式化器以及其他业务迁移。正式启动和原 APK 大样本往返仍未完成；保持目标 active，逐批验证后本地提交。

@@ -573,3 +573,13 @@ Node v26.8.1 单次诊断：
 会话窗口专项验证原索引 80 的准确后续 user／assistant 数量，排除 system；读取目标加后续共 7 条 role，未加载大正文／版本／附件。扫描预算、字节预算、取消和跨 view 拒绝通过。之后插入首条消息并改变尾部 role，旧 view 的 depth 不变，新 view 采用新结果，证明没有使用窗口位置或新 head 的角色计数。
 
 核心 90 项通过；正式 message-edit-browser 的保存、版本往返、事件、生成守卫、持久化及九种语言／视口布局通过。会话视图、显示读取、打包作用域检查、build:check、CRLF 感知 diff 检查通过。本批未进行 Android 大样本或正式记录模式启动验收。
+
+## 61. 显示宏资料与实际 ST／MVU 执行（2026-10-24，计划 75）
+
+`tests/record-display-macros-browser.test.mjs` 运行实际单 HTML 的记录 API 与宏函数。15 种资料场景 × 11 条模板同旧页面函数对照通过：普通与覆盖提示词、默认／禁用／空数组作者注释、扩展深度提示、无角色／无 MVU、群聊当前角色不同于署名、临时角色、历史回退、静音／二阶段跳过、全员静音回退。模板覆盖局部变量优先级、MVU、对象值、嵌套宏、只读变量操作、last-message 显示语义、固定 pick、种子 random、声明式条件与世界书回调。
+
+显式路径将 state、getActiveConv、旧提示词／注释／MVU 数据获取、世界书查询和全局 prompt seed 访问设为抛错，依然输出相同。createExplicitDisplayPlaceholderReplacer 捕获变量副本、每次重置 pick 状态；由真实 formatMessage／applyRegexScripts 调用后得到预期角色、用户名、局部变量及 MVU 值。getwi 使用测试查询函数，本项只验证模板回调契约，不证明记录世界书查询已实现。
+
+大字段守卫涵盖消息正文、附件、角色描述／头像、被设置覆盖的角色提示词、MVU initial 与 checkpoints，未请求 payload 读取为 0。预算、群成员／历史扫描上限、调用前及 entries 读取中取消、busy release、跨视图与未准备 MVU 拒绝通过。新提交改变提示词、局部变量及 MVU current 后，旧 view 保持原值，新 view 读取新值；全部读者释放后 activeLeases 为 0。初次中途取消钩子误用不存在的 nodes 表，修正为实际 entries 表后验证通过。
+
+核心 90 项、现有显示读取 21 组差分、正式消息编辑及九种语言／视口布局通过；最后的替换器封装另复核 st-local-macros、phase4-mvu-adapter、record-regex-formatting 和宏浏览器专项。build:check、CRLF 感知 diff 检查通过。尚未验证正式记录窗口启用、MVU 生命周期、世界书记录查询或 Android 大样本，不能据此声称 P5 或原 OOM 已解决。

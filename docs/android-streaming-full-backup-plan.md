@@ -927,3 +927,17 @@ view.readRegexDepth(row,{ maxScan, maxBytes, signal }) 在相同快照读取目�
 14 组新旧调用对照通过，覆盖捕获组、串联规则、trim、远程替换回调、空匹配组件、阶段／位置／深度／编辑、无效正则和正文清理。全局 state、旧规则／宏／组件函数及 conv 访问被设置为抛错后，显式入口仍通过。真实浏览器将固定版本的规则、名字、用户名和读取出的深度交给实际 formatMessage 执行；只使用测试回调验证衔接，不代表宏／MVU 已实现。核心 90 项、21 组显示来源差分、会话窗口深度与固定版本、正式编辑及九种语言／宽度布局回归通过。
 
 下一步提供真实替换宏／MVU 环境、公共资源与组件适配，并接到记录窗口格式化器；之后继续正式启动与其余业务迁移、原 APK 大存档往返。P5 仍未完成。
+
+## 75. 固定版本的 ST／MVU 显示宏适配（2026-10-24）
+
+显式格式化批次已提交 `c258f9a`。新增 record-display-macros 与 view.readMacroContext(row,{ maxBytes,maxScan,signal })，在所属 view 读取用户名／persona、有效角色提示词、聊天／默认作者注释、角色深度提示、局部变量及已准备的 MVU current。默认总预算 2 MiB、群成员与历史头扫描上限 10000；不加载完整会话，不初始化 MVU，不读 MVU initial 正文或 checkpoints。
+
+角色提示词依原规则采用当前会话发言者，与消息署名角色区分：临时 _nextGroupSpeaker 优先，其次 activeSpeakerName，未设置时回查最近有效的主助手 speaker，再按群成员顺序取未静音角色；必要时回退 conv.character。只扫描历史 role／stage／speaker。设置的 systemPrompt／postHistoryInstructions 非空时不读取被覆盖的角色字段。charAuthorsNote／charDepthPrompt 保持原有 conv.character 来源，不擅自改成消息角色。作者注释别名、禁用、空聊天注释覆盖默认值等行为保持。
+
+实际宏引擎新增 createExplicitDisplayMacroEnv 与 createExplicitDisplayPlaceholderReplacer。后者可直接提供给 regexEnvironment.replacePlaceholders：捕获有界来源，每次替换新建局部变量和 pick 计数，保留原显示模式不变更持久变量、last-message 宏为空／ID 为 0 的行为。普通 getvar 优先局部变量，再查 MVU 路径；声明式模板依旧直接查询 MVU。prompt seed 显式传入，默认显示环境不读取全局生成状态。原调用方式继续使用旧路径。
+
+replacePlaceholders 的显式环境不读取全局 state、当前会话、旧提示词／作者注释解析器或 MVU 初始化入口。声明式模板支持显式 lookupWorldInfo 回调，要求同步返回字符串，缺失／Promise／失败明确报错；禁止以空函数作为真实世界书查询适配。当前完成了 ST 和已准备 MVU 数据的真实执行，getwi 的记录世界书查询、MVU 初始化／重建／保存生命周期仍待实现。
+
+真实 IDB 浏览器测试将 15 种来源场景的 11 条模板逐项与现有页面函数对照，包含群聊、注释、变量、嵌套宏、随机／固定选择、MVU 条件及 getwi 回调契约。源码中的完整正则格式化函数已执行读取结果构成的真实宏替换器。预算／扫描上限、读取中取消、释放保护、跨 view、旧新提交、未准备 MVU 拒绝及变量快照隔离通过；大正文／附件、被覆盖提示词、MVU initial／checkpoints 的未请求 payload 读取为 0。核心 90 项、显示来源专项、正式编辑及九种语言／宽度回归通过。
+
+正式记录窗口尚未启用完整富文本／组件适配；下一步接 getwi 所需的记录世界书来源与筛选／匹配规则，再继续公共资源、远程 HTML、组件 RPC 及 MVU 业务效果。正式启动与原 APK 往返仍未完成，P5 保持未完成。
