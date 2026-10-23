@@ -192,26 +192,45 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
             });
         }
         async function discard() {
-            await tx(['generations'], 'readwrite', async s => {
+            await tx(['generations', 'readers'], 'readwrite', async s => {
                 const gen = await request(s.generations.get(generationId));
                 if (!gen) return;
                 if (gen.token !== token || gen.status === 'published') throw failure('RECORD_STATE', 'Cannot discard published generation');
+                await requireNoReaders(s, generationId);
                 gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
             });
             await sweepDeleting();
         }
-        return Object.freeze({ generationId, putRecord, copyRecord, seal, publish, discard });
+        // The writer capability is required to inspect sealed staging. Ordinary
+        // openReader can never discover unpublished input or accidentally use it
+        // for startup. Pins protect inspection and merging from cancellation GC.
+        const openReader = () => pinReader(undefined, { generationId, token });
+        return Object.freeze({ generationId, putRecord, copyRecord, seal, publish, discard, openReader });
     }
 
-    async function openReader(expectedHead) {
+    async function requireNoReaders(s, generationId) {
+        await new Promise((resolve, reject) => {
+            const req = s.readers.openCursor();
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const cursor = req.result;
+                if (!cursor) { resolve(); return; }
+                if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
+                cursor.continue();
+            };
+        });
+    }
+    async function pinReader(expectedHead, staging) {
         const readerId = id();
         const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-            const chosen = expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead;
+            const chosen = staging || (expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead);
             if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
             const gen = await request(s.generations.get(chosen.generationId));
-            if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
+            if (staging) {
+                if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
+            } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
             await request(s.readers.add({ generationId: chosen.generationId }, readerId));
-            return gen.head;
+            return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
         });
         let closed = false, operations = 0;
         const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
@@ -280,17 +299,7 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
             const gen = await request(s.generations.get(generationId));
             if (!gen) return;
             if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
-            // Keys alone would omit the generation pointer, so walk small pin records.
-            await new Promise((resolve, reject) => {
-                const req = s.readers.openCursor();
-                req.onerror = () => reject(req.error);
-                req.onsuccess = () => {
-                    const cursor = req.result;
-                    if (!cursor) { resolve(); return; }
-                    if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
-                    cursor.continue();
-                };
-            });
+            await requireNoReaders(s, generationId);
             gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
         });
         await sweepDeleting();
@@ -346,5 +355,6 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
             }
         }
     }
+    const openReader = expectedHead => pinReader(expectedHead);
     return Object.freeze({ readHead, createStaging, openReader, collectGeneration, sweepDeleting, close: () => db.close() });
 }

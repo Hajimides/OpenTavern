@@ -72,6 +72,25 @@ try {
         await rejects(() => stage.discard(), 'RECORD_STATE');
         await rejects(() => store.collectGeneration(head1.generationId), 'RECORD_BUSY');
 
+        // Sealed input can be inspected and shared without publishing it. Only
+        // its writer handle can open this reader; cancellation must respect pins.
+        const input = await store.createStaging({ expectedHead: head1 });
+        await input.putRecord('incoming', single('private staging'));
+        await rejects(() => input.openReader(), 'RECORD_STATE');
+        await input.seal({ records: 1, bytes: 15 });
+        await rejects(() => store.openReader({ generationId: input.generationId }), 'RECORD_MISSING');
+        const inputReader = await input.openReader();
+        check(await contents(inputReader, 'incoming') === 'private staging', 'sealed input unreadable');
+        check((await store.readHead()).commitId === head1.commitId, 'inspection published staging');
+        await rejects(() => input.discard(), 'RECORD_BUSY');
+        const projected = await store.createStaging({ expectedHead: head1 });
+        await projected.copyRecord(inputReader, 'incoming', 'projected');
+        await projected.seal({ records: 1, bytes: 15 });
+        await inputReader.close(); await input.discard();
+        const projectedReader = await projected.openReader();
+        check(await contents(projectedReader, 'projected') === 'private staging', 'discarding input removed shared payload');
+        await projectedReader.close(); await projected.discard();
+
         // Two different connections race for the same observed revision.
         const [a, b] = await Promise.all([ready(store, head1, '甲😀'), ready(other, head1, '乙😀')]);
         const race = await Promise.allSettled([a.publish(), b.publish()]);

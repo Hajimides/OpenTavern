@@ -338,3 +338,7 @@ Node v26.8.1 单次诊断：
 - `npm run test:core`：80 passed，0 skipped，0 failed。`npm run build:check` 和 CRLF 差异检查通过。
 
 这是新独立存储基础上的完整文件落盘与重建页面读回，并非原 APK 正式恢复、应用强制重启、合并、迁移或断电证明。页面仍使用旧 main 快照。祖先键的内存、遗留读租约回收、应用净化／归一化及实体投影仍须处理，保留设计文档中的边界。
+
+## 36. 私有 staging 读者（2026-10-23）
+
+`node tests/record-generation-store-browser.test.mjs` 通过新增场景：仅封存后的创建句柄能打开私有读者，普通读者不能发现输入，当前活动 head 不变；有私有读租约时 discard 返回 RECORD_BUSY；目标 staging 共享引用后，释放／删除原输入仍能读到同一正文。原 CAS、96 MiB 分块、重建页面、异常及回收用例同时通过。只验证独立存储接口，未接入 APK。
