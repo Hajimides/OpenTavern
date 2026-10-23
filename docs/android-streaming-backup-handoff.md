@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 52 节）、[验证记录](android-streaming-backup-validation.md)（最新第 38 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 53 节）、[验证记录](android-streaming-backup-validation.md)（最新第 39 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -105,3 +105,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 私有读取提交 `8c7e6d1`；安全投影提交 `6a84889`。`src/record-backup-merge.mjs` 已提供 planRecordBackupRestore／stageRecordBackupMerge，覆盖目录选择、碰撞、本机优先、顺序和封存快照；完整要求与证据见计划 52／验证 38。引用必须由调用者保持读租约直到投影结束。
 
 下一步落实强制策略接口：prepareConversation 必须执行真实逐记录历史归一化（用户版本、助手版本、第二阶段关联、pending regeneration、群聊／收藏／摘要等），不能传测试用的直接返回原引用替身；compareRegex 和 resolveSettings 必须保持既有正则、密钥、预设和全局世界书确认规则。随后接旧 main 迁移、脏实体保存、按需页面加载与稳定 generation 导出，再回原失败 APK 样本验收。当前这些新模块仍未打包到页面，应用仍是整库 main 路径。
+
+### 消息历史适配续作
+
+恢复策略已提交为 `5be3699`。新增 `src/record-value.mjs` 与 `src/record-message-history.mjs` 实现正文引用视图和逐记录历史处理，113 组差分、真实 IDB 多 MiB 样本、14 万条 pending 及核心 83 项通过，详见计划 53／验证 39。历史模块接收 RecordValue 会话并就地修改引用视图，最后由 view.emit(writer) 写到目标 staging；不是完整 prepareConversation，必须先处理头部／群聊，再执行历史，最后恢复摘要。
+
+新 `measure-json-record-tree.mjs --normalize-history` 原 1.125 GiB 文件验证尚未运行：自动审批服务用量限制导致启动被拒绝，不能绕过或将旧记录树测试当成此次历史测试。审批恢复后运行该命令并重新执行 history／projection 浏览器专项。原失败文件 SHA-256 已复核不变。
+
+归一化新生成 ID／时间的顺序很重要：差分助手从当前页面提取既有函数，不能换成测试替身。正式适配可以按候选对话生成各自的私有封存 staging，并在归一化完成后返回 reader/ref；保留读租约直到投影完成，失败后释放并清理。不要让未完成的群聊或摘要步骤悄悄通过恢复策略的强制接口。

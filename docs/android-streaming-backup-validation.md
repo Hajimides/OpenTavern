@@ -358,3 +358,16 @@ Node v26.8.1 单次诊断：
 边界：prepareConversation 是刻意标注的测试替身，正则比较与设置解析是脚本策略；没有执行正式页面的 normalizeConversation、设置／预设确认或真实 APK 恢复。不得将本专项当作这些尚未完成接口的验收。
 
 核心 80 项通过，build:check 与 CRLF 差异检查通过。树 key 预算为固定边封装预留空间，避免允许的键仅因内部 reference 开销超出默认边预算。
+
+## 39. 消息历史差分与按记录实现（2026-10-23）
+
+- `node tests/record-value.test.mjs`：分段 JSON 字符串解码与语义比较；原始／转义 Unicode、孤立代理、各种窗口、truthy、懒数组字符串转换、快照元数据隔离、非法输入和窗口预算通过。大字符串比较及数组转换未将源字段完整 materialize。
+- `node tests/record-message-history.test.mjs`：113 个固定／确定性生成样本，以 `tests/helpers/legacy-message-history.mjs` 提取当前 index.html 的真实版本、关联、恢复和收藏函数作基准。用户版本筛选／活动选择、助手旧版本／快照、第二阶段前后锚点、重复 ID、swipe、非法时间、pending 插入、收藏与生成 ID 次序一致；对象不可 String 转换的异常也保持。
+- `node tests/record-message-history-browser.test.mjs`：真实 IndexedDB 两组多 MiB 正文／版本，归一化期间禁止源大标量及生成字符串完整 native。比较相同版本、创建回复快照／用户关联、pending 恢复及大数组内容转换后，完整 JSON 输出哈希与旧函数基准相等，生成 ID 次数相等。验证阶段为了计算有限样本的整份哈希才显式重建，不代表生产启动允许整库读取。
+- `node tests/record-history-large-pending.test.mjs`：140,000 条 pending 消息恢复顺序、尾部位置及清理标记通过，心跳实际运行；避免 splice.apply／spread 参数上限，归一化让出事件循环。
+- 最新 `npm run test:core`：83 passed，0 skipped，0 failed；日志 `/tmp/ot-p5-history-core-final.log`。build:check、CRLF 差异检查、扩展测量脚本语法检查通过。
+- 上述浏览器专项在之后的 pending 拼接／显式让出及 malformed linked string 流式快照小修之前通过；这些小修之后执行了差分与完整核心回归，未再执行浏览器，不扩张验收范围。
+
+待执行：`node scripts/measure-json-record-tree.mjs /tmp/ot-apk-huge-input.json --normalize-history > /tmp/ot-json-record-history-huge.json`。该模式保持原输入私有，按记录归一化完整文件、共享正文保存，再重建页面核对 385 条正文及 385 个版本。启动自动审批返回用量限制／review failure，明确未执行，并非测试失败或安全判定；不得绕过。文件当前 SHA-256 已重新核对为 `8e0d8730e45e62aa5005be109cc1e8d410562fbb2357f44a4332a2cba9c8f5ee`。
+
+仍未完成：群聊／对话头部、摘要归一化与正式 prepareConversation 组合；正则／设置策略；旧库迁移、页面接线、低内存／物理真机及 APK 原失败样本验收。本节不证明这些内容。

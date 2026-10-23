@@ -207,6 +207,18 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
             }, { signal });
         } catch (e) { poisoned = true; throw e; }
     }
+    async function scalar(chunks) {
+        check();
+        try {
+            return await readJsonRecords(chunks, {
+                beginContainer() { throw new TypeError('Expected scalar JSON'); },
+                async scalar(bytes) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, bytes, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
     async function object(entries) {
         check();
         try {
@@ -268,5 +280,5 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
         } catch (e) { poisoned = true; throw e; }
     }
     const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), object: tracked(object), array: tracked(array), copy: tracked(copy), finish });
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), copy: tracked(copy), finish });
 }
