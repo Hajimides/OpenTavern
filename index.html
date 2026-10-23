@@ -9919,9 +9919,34 @@ function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return display.context(await conversation(entry.conversationKey), entry.handle, options);
     });
+    const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        positive(maxScan, 1000000, 'depth scan limit'); positive(maxBytes, 64 * 1024 * 1024, 'depth read budget');
+        const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
+        const total = await snapshot.arrayLength(history);
+        if (total - entry.index > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
+        let bytesRead = 0, depth = 0, scanned = 0;
+        async function role(handle) {
+            ensure(signal);
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+            const result = await snapshot.readFields(handle, ['role'], { maxBytes: maxBytes - bytesRead });
+            bytesRead += result.bytesRead; scanned++; ensure(signal);
+            if (typeof result.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
+            return result.data.role.toLowerCase();
+        }
+        if (!['user', 'assistant'].includes(await role(entry.handle))) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
+        for (let offset = entry.index + 1; offset < total; offset += 200) {
+            ensure(signal);
+            const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, total - offset) });
+            for (const handle of block.items) if (['user', 'assistant'].includes(await role(handle))) depth++;
+        }
+        return Object.freeze({ depth, scanned, bytesRead });
+    });
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readAvatar, readRegex,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readRegexDepth, readAvatar, readRegex,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -23900,7 +23925,21 @@ function applyRegexScripts(text, character, context) {
         var messageRole = String(context.messageRole || context.msg && context.msg.role || '').toLowerCase();
         sourcePlacement = messageRole === 'user' ? REGEX_SOURCE_PLACEMENTS.USER_INPUT : REGEX_SOURCE_PLACEMENTS.AI_OUTPUT;
     }
-    var scripts = getEnabledRegexScripts(character, context);
+    // Record-backed callers must supply every stateful dependency. An explicit
+    // but incomplete environment is an error, never a fallback to global state.
+    var explicitEnvironment = Object.prototype.hasOwnProperty.call(context, 'regexEnvironment');
+    var environment = explicitEnvironment ? context.regexEnvironment : null;
+    if (explicitEnvironment) {
+        if (!environment || !Array.isArray(environment.scripts) ||
+            !environment.scripts.every(function(script) { return script && typeof script === 'object' && !Array.isArray(script); }) ||
+            typeof environment.characterName !== 'string' || typeof environment.userName !== 'string' ||
+            typeof environment.rewriteReplacement !== 'function' || typeof environment.replacePlaceholders !== 'function' ||
+            typeof environment.renderEmptyMatch !== 'function') {
+            throw new TypeError('Complete explicit regex environment required');
+        }
+        if (!Number.isSafeInteger(context.depth) || context.depth < 0) throw new TypeError('Explicit message regex depth required');
+    }
+    var scripts = explicitEnvironment ? environment.scripts : getEnabledRegexScripts(character, context);
     var sourceText = typeof canonicalizeCommunityCardNewlines === 'function'
         ? canonicalizeCommunityCardNewlines(text || '')
         : String(text || '');
@@ -23909,8 +23948,8 @@ function applyRegexScripts(text, character, context) {
         : sourceText;
     if (!scripts.length) return sourceText;
 
-    var charName = character && character.name ? character.name : 'Assistant';
-    var userName = state && state.settings ? (state.settings.userName || 'User') : 'User';
+    var charName = explicitEnvironment ? (environment.characterName || 'Assistant') : (character && character.name ? character.name : 'Assistant');
+    var userName = explicitEnvironment ? (environment.userName || 'User') : (state && state.settings ? (state.settings.userName || 'User') : 'User');
     var displayPhase = processingPhase === 'display';
     return scripts.reduce(function(result, script) {
         if (script.disabled === true || script.enabled === false) return result;
@@ -23922,10 +23961,15 @@ function applyRegexScripts(text, character, context) {
         var pattern = buildRegexScriptPattern(getRegexScriptFindSource(script), script.flags);
         if (!pattern) return result;
         var replacement = getRegexScriptReplacement(script);
-        if (typeof rewriteRegexRemoteHtmlReplacement === 'function') {
-            replacement = rewriteRegexRemoteHtmlReplacement(replacement);
+        if (explicitEnvironment) {
+            replacement = environment.rewriteReplacement(replacement);
+            if (typeof replacement !== 'string') throw new TypeError('Regex replacement adapter must return text synchronously');
+            replacement = environment.replacePlaceholders(replacement, charName, userName);
+            if (typeof replacement !== 'string') throw new TypeError('Regex macro adapter must return text synchronously');
+        } else {
+            if (typeof rewriteRegexRemoteHtmlReplacement === 'function') replacement = rewriteRegexRemoteHtmlReplacement(replacement);
+            replacement = replacePlaceholders(replacement, charName, userName);
         }
-        replacement = replacePlaceholders(replacement, charName, userName);
         try {
             return result.replace(pattern, function() {
                 var args = arguments;
@@ -23936,13 +23980,15 @@ function applyRegexScripts(text, character, context) {
                         if (trim) rendered = rendered.split(String(trim)).join('');
                     });
                 }
-                if (displayPhase && !String(rendered || '').trim() && typeof getMessageTagWidgetHtml === 'function') {
-                    var widgetHtml = getMessageTagWidgetHtml(character, match);
+                if (displayPhase && !String(rendered || '').trim() && (explicitEnvironment || typeof getMessageTagWidgetHtml === 'function')) {
+                    var widgetHtml = explicitEnvironment ? environment.renderEmptyMatch(match) : getMessageTagWidgetHtml(character, match);
+                    if (explicitEnvironment && typeof widgetHtml !== 'string') throw new TypeError('Regex widget adapter must return text synchronously');
                     if (widgetHtml) rendered = '```html\n' + widgetHtml + '\n```';
                 }
                 return rendered;
             });
         } catch (e) {
+            if (explicitEnvironment) throw e;
             console.warn('[Regex] Card regex failed:', e && e.message);
             return result;
         }
@@ -24154,8 +24200,9 @@ function formatMessage(message, context) {
         var role = String(context.messageRole || context.msg && context.msg.role || '').toLowerCase();
         context.sourcePlacement = role === 'user' ? 'USER_INPUT' : 'AI_OUTPUT';
     }
-    var character = context.character || (context.conv && (isGroupChat(context.conv) ? getCurrentSpeakerCharacter(context.conv) : context.conv.character));
-    if (context.depth == null && context.conv && context.msg && typeof getMessageRegexDepth === 'function') {
+    var explicitRegexEnvironment = Object.prototype.hasOwnProperty.call(context, 'regexEnvironment');
+    var character = explicitRegexEnvironment ? null : (context.character || (context.conv && (isGroupChat(context.conv) ? getCurrentSpeakerCharacter(context.conv) : context.conv.character)));
+    if (!explicitRegexEnvironment && context.depth == null && context.conv && context.msg && typeof getMessageRegexDepth === 'function') {
         context.depth = getMessageRegexDepth(context.conv, context.msg);
     }
     var sourceMessage = typeof canonicalizeCommunityCardNewlines === 'function'

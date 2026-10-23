@@ -85,7 +85,15 @@ try {
             await rejects(() => view.versionPage(bodyRow, { offset: -1 }), 'RangeError');
             await rejects(() => view.messagePage({ conversationKey: 'chat', before: 88 }), 'RangeError');
             const other = await app.acquireConversationView();
-            await rejects(() => other.readBody(bodyRow), 'RECORD_FOREIGN_HANDLE'); await other.release();
+            await rejects(() => other.readBody(bodyRow), 'RECORD_FOREIGN_HANDLE');
+            await rejects(() => other.readRegexDepth(bodyRow), 'RECORD_FOREIGN_HANDLE'); await other.release();
+            const depth = await view.readRegexDepth(bodyRow);
+            check(depth.depth === history.slice(81).filter(m => m.role === 'user' || m.role === 'assistant').length && depth.scanned === 7,
+                'Regex depth counted system messages or used window-relative position');
+            await rejects(() => view.readRegexDepth(bodyRow, { maxScan: 6 }), 'RECORD_READ_BUDGET');
+            await rejects(() => view.readRegexDepth(bodyRow, { maxBytes: 8 }), 'RECORD_READ_BUDGET');
+            const depthAbort = new AbortController(); depthAbort.abort();
+            await rejects(() => view.readRegexDepth(bodyRow, { signal: depthAbort.signal }), 'AbortError');
             // Tiny raw scan windows, including all-system windows, always advance.
             let before, combined = [], rounds = 0;
             do {
@@ -114,10 +122,14 @@ try {
             const abort = new AbortController(); abort.abort();
             await rejects(() => view.previewBody(bodyRow, { signal: abort.signal }), 'AbortError');
             token = app.enqueue([{ op: 'splice', path: ['conversations', 'chat', 'messages'], index: 0, deleteCount: 0,
-                items: [{ id: 'new-first', role: 'user', content: 'new' }] }], { expectedRevision: token }); await app.flush();
+                items: [{ id: 'new-first', role: 'user', content: 'new' }] },
+                { op: 'set', path: ['conversations', 'chat', 'messages', 87, 'role'], value: 'system' }], { expectedRevision: token }); await app.flush();
             check((await view.messagePage({ conversationKey: 'chat', limit: 1, maxBodyBytes: 1 })).total === 87, 'Pinned view moved after save');
             const fresh = await app.acquireConversationView();
             check((await fresh.messagePage({ conversationKey: 'chat', limit: 1, maxBodyBytes: 1 })).total === 88, 'New view did not see append');
+            const freshBodyRow = (await fresh.messagePage({ conversationKey: 'chat', before: 82, limit: 1, maxBodyBytes: 1 })).items[0];
+            check((await view.readRegexDepth(bodyRow)).depth === depth.depth && (await fresh.readRegexDepth(freshBodyRow)).depth === depth.depth - 1,
+                'Depth did not use its pinned message roles');
             await rejects(() => app.enqueue([], { expectedRevision: view.revision }), 'RECORD_STALE_VIEW');
             await fresh.release();
         } finally { IDBObjectStore.prototype.get = get; }

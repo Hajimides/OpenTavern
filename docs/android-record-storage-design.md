@@ -158,3 +158,9 @@ view.displayContext(row)／readAvatar(context)／readRegex(context,{ includeScri
 正则来源按旧优先级从 settings、活动 preset 和消息 speaker 对应的 card.extensions.regex_scripts 读取。扫描先检查头字段，宿主必须提供原 placement／phase／edit／depth 谓词；只有适用规则才解码执行所需字段。禁用及非活动规则正文保持句柄。规则扫描数量和总字节预算分别有上限，不截断规则正文，不超限后回退为部分规则集。已规范化的 preset ID 与角色名是读取前提；不支持的预设库只读回退，不在显示时迁移或写盘。
 
 此接口尚未构成完整显示环境。宏、MVU、TavernHelper／远程 HTML、小组件 RPC 及实际消息控制器的格式化器仍须显式适配；严禁把上下文投影伪装成完整 conv／state 以绕过这些依赖。
+
+## 正则执行的显式依赖边界（计划 74）
+
+实际 formatMessage／applyRegexScripts 接受 context.regexEnvironment。环境的 scripts、characterName、userName 与 rewriteReplacement／replacePlaceholders／renderEmptyMatch 都必需；context.depth 也必需。显式路径不读取全局设置、活动预设或完整会话，不回退旧宏／组件函数。三个回调必须同步返回字符串，宿主应提前按需取得异步资料；依赖缺失、Promise 和适配失败都报错。
+
+readRegexDepth(row) 只扫描固定快照上目标及其后 role，返回精确 depth 与读量；最大扫描数和总字节预算是拒绝边界，不是截断后采用部分计数。它不缓存整个历史，宿主后续可在单个固定 view 内合并同窗口深度计算。该入口与显示来源已有实际函数衔接测试，真实宏／MVU／远程资源／组件适配和正式记录页面启用仍待完成。

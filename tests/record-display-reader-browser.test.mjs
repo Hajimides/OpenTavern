@@ -11,6 +11,9 @@ function extract(name) {
 }
 const predicates = ['normalizeRegexSourcePlacement', 'getRegexScriptPlacements', 'regexScriptHasPlacement',
     'regexScriptMatchesProcessingPhase', 'regexScriptNumericBound', 'regexScriptMatchesDepth'].map(extract).join('\n');
+const formatting = ['getRegexScriptFindSource', 'getRegexScriptReplacement', 'buildRegexScriptPattern', 'expandRegexReplacement',
+    'canonicalizeCommunityCardNewlines', 'canonicalizeStatusPlaceholders', 'unwrapCommunityCardMarkup', 'stripMvuControlBlocks',
+    'applyRegexScripts', 'formatMessage'].map(extract).join('\n');
 const placements = 'var REGEX_SOURCE_PLACEMENTS = Object.freeze({ MD_DISPLAY: 0, USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3, WORLD_INFO: 5, REASONING: 6 });';
 const legacy = ['isGroupChat', 'getGroupMembers', 'getCharacterRegistryKey', 'getMessageSenderName', 'getMessageSpeakerCharacter',
     'getLatestCharacterPreviewImage', 'getCharacterRegexScripts', 'characterHasRegexScripts', 'getEnabledRegexScripts',
@@ -82,7 +85,7 @@ add('malformed-inactive-item', s => { s.settings.sillyTavernPresetLibrary.items[
 add('legacy-preset', s => { s.settings.sillyTavernPreset = s.settings.sillyTavernPresetLibrary.items[2].preset; delete s.settings.sillyTavernPresetLibrary; });
 add('null-library-legacy', s => { s.settings.sillyTavernPreset = s.settings.sillyTavernPresetLibrary.items[2].preset; s.settings.sillyTavernPresetLibrary = null; });
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<!doctype html><script>' + bundle + '\n' + placements + predicates + applicableSource + '</script>'); });
+    res.end('<!doctype html><script>' + bundle + '\n' + placements + predicates + applicableSource + formatting + '</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
 try {
@@ -94,6 +97,10 @@ try {
         const request = req => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
         const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'record-display', confirmedEmpty: true,
             createInitialSnapshot: () => ({ conversations: {}, conversationOrder: [], characters: {}, worldBooks: {}, worldBookOrder: [], activeConvId: null, settings: {} }) });
+        for (const key of ['state', 'getEnabledRegexScripts', 'replacePlaceholders', 'getMessageRegexDepth',
+            'rewriteRegexRemoteHtmlReplacement', 'getMessageTagWidgetHtml']) {
+            Object.defineProperty(window, key, { get() { throw Error('Implicit display global: ' + key); } });
+        }
         async function install(input) {
             app.enqueue(Object.entries(input).map(([key, value]) => ({ op: 'set', path: [key], value })), { expectedRevision: app.status().revision });
             await app.flush();
@@ -109,6 +116,11 @@ try {
             const actual = { speakerName: context.speakerName, characterName: context.character.header.data.name ?? null,
                 avatar: avatar.enabled ? avatar.value : null, scripts: regex.scripts.map(s => s.id) };
             check(JSON.stringify(actual) === JSON.stringify(item.expected), item.name + ': ' + JSON.stringify({ actual, expected: item.expected }));
+            const formatted = formatMessage('hello', { ...item.processing, regexEnvironment: {
+                scripts: regex.scripts, characterName: context.character.header.data.name || '', userName: context.settings.data.userName || '',
+                rewriteReplacement: text => text, replacePlaceholders: text => text, renderEmptyMatch: () => ''
+            } });
+            check(formatted === (item.expected.scripts[0] || 'hello'), item.name + ': record rules did not reach actual formatter');
             compare.push(item.name); await view.release();
         }
         const input = cases[0].input, large = '大字段😀'.repeat(50000);
@@ -139,6 +151,11 @@ try {
             const context = await pending;
             const options = { includeScript: header => applicable(header, cases[0].processing) };
             const regex = await view.readRegex(context, options);
+            const depth = await view.readRegexDepth(row);
+            check(formatMessage('hello', { depth: depth.depth, regexEnvironment: {
+                scripts: regex.scripts, characterName: context.character.header.data.name, userName: context.settings.data.userName,
+                rewriteReplacement: text => text, replacePlaceholders: text => text, renderEmptyMatch: () => ''
+            } }) === 'global', 'Pinned display projection/depth did not format through the page function');
             check(JSON.stringify(regex.sources) === JSON.stringify(['global', 'global', 'global', 'preset', 'character']), 'Regex source order changed');
             check(!('unknown' in regex.scripts[0]), 'Unknown rule payload materialized');
             await rejects(() => view.readAvatar(context, { maxBytes: 1024 }), 'RECORD_READ_BUDGET');

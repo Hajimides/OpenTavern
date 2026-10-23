@@ -153,9 +153,34 @@ export function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return display.context(await conversation(entry.conversationKey), entry.handle, options);
     });
+    const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        positive(maxScan, 1000000, 'depth scan limit'); positive(maxBytes, 64 * 1024 * 1024, 'depth read budget');
+        const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
+        const total = await snapshot.arrayLength(history);
+        if (total - entry.index > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
+        let bytesRead = 0, depth = 0, scanned = 0;
+        async function role(handle) {
+            ensure(signal);
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+            const result = await snapshot.readFields(handle, ['role'], { maxBytes: maxBytes - bytesRead });
+            bytesRead += result.bytesRead; scanned++; ensure(signal);
+            if (typeof result.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
+            return result.data.role.toLowerCase();
+        }
+        if (!['user', 'assistant'].includes(await role(entry.handle))) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
+        for (let offset = entry.index + 1; offset < total; offset += 200) {
+            ensure(signal);
+            const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, total - offset) });
+            for (const handle of block.items) if (['user', 'assistant'].includes(await role(handle))) depth++;
+        }
+        return Object.freeze({ depth, scanned, bytesRead });
+    });
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readAvatar, readRegex,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readRegexDepth, readAvatar, readRegex,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

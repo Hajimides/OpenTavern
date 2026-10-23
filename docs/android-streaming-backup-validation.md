@@ -563,3 +563,13 @@ Node v26.8.1 单次诊断：
 另验证 display／avatar／regex 取消、规则筛选中取消、总读取预算、扫描上限、必需谓词、跨 view 句柄拒绝、读取中 release 拒绝、已释放后读取拒绝、外部修改投影不改变内部开关。发布设置和头像修改后旧 view 保留原版本，新 view 采用新开关，全部视图释放后 activeLeases 为 0。
 
 核心 89 项、record-conversation-view-browser 与 record-conversation-controller-browser 通过；build:check 与 CRLF 感知 diff 检查通过。首次 Chromium 在沙箱内因 MachPort 权限无法启动，改为授权的沙箱外本地测试后完成。结果属于桌面真实 IndexedDB 的读取层验证，未验证实际宏／MVU／前端组件渲染或 Android 大样本；正式应用仍走旧数据源。
+
+## 60. 显式正则格式化及消息深度（2026-10-24，计划 74）
+
+`tests/record-regex-formatting.test.mjs` 对同一正式格式化函数的旧入口与显式入口做 14 组对照，覆盖普通／命名捕获及前后缀替换、规则顺序、禁用、trim、资源替换、空匹配组件、提示词阶段、位置／深度／编辑过滤、无效 pattern、换行／状态占位符、content 与 MVU 控制块及 style 清理。显式路径将 state、getEnabledRegexScripts、旧宏／资源／组件入口、conv／character 读取改为抛错仍通过。缺字段、空环境、错误深度、非法规则、Promise 回调和回调异常都明确失败。
+
+显示读取浏览器专项继续通过 21 组差分，且将 readRegex、displayContext 和 readRegexDepth 的结果直接交给实际页面 formatMessage。测试替换回调为可控函数，仅证明依赖传递及没有隐式整库回退，未验证完整 ST 宏、MVU、远程缓存或组件 RPC。
+
+会话窗口专项验证原索引 80 的准确后续 user／assistant 数量，排除 system；读取目标加后续共 7 条 role，未加载大正文／版本／附件。扫描预算、字节预算、取消和跨 view 拒绝通过。之后插入首条消息并改变尾部 role，旧 view 的 depth 不变，新 view 采用新结果，证明没有使用窗口位置或新 head 的角色计数。
+
+核心 90 项通过；正式 message-edit-browser 的保存、版本往返、事件、生成守卫、持久化及九种语言／视口布局通过。会话视图、显示读取、打包作用域检查、build:check、CRLF 感知 diff 检查通过。本批未进行 Android 大样本或正式记录模式启动验收。

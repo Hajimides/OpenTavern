@@ -269,3 +269,11 @@ versionPage(row,{kind:'response'|'user'}) 只取历史版本目录；readBody(ro
 21 组与实际旧函数的差分通过；大字段守卫未请求读取 0，显式头像 3 块；预算、取消、跨视图、释放保护、旧新版本及租约清理通过。核心 89 项、会话窗口和控制器 DOM 回归通过，构建同步且 CRLF 保持。
 
 下一步继续真实格式化函数的显式依赖边界，并提供替换宏／MVU 环境。旧 applyRegexScripts 仍通过 state 和 replacePlaceholders 获取全库上下文；不能把本批投影直接塞入旧 conv 参数。TavernHelper、远程 HTML／小组件、附件、其余动作和 effects 亦未接全。正式 initState／记录化导入导出入口及原 1.125 GiB APK 往返仍未完成，不得宣称 OOM 已修复。按批验证后本地提交，不推送、不发布、不升版。
+
+## 正则格式化显式依赖续作（2026-10-24，计划 74／验证 60）
+
+上一批 `465fbc4` 已提交。实际 formatMessage／applyRegexScripts 新增 context.regexEnvironment，必需提供 scripts、characterName、userName、rewriteReplacement、replacePlaceholders、renderEmptyMatch 和 context.depth。显式路径不读取旧全局规则／宏／组件及完整 conv；缺失或异步回调直接报错，适配失败不静默回退。旧页面不传该参数，继续走原逻辑。
+
+view.readRegexDepth(row,{maxScan,maxBytes,signal}) 从所属固定快照只读后续 role，计算 user／assistant 深度；预算不足失败，不使用窗口索引或默认 0。返回 depth／scanned／bytesRead，可与 readRegex 的适用性谓词使用同一深度。目前逐次扫描尾部，正式窗口可在固定版本内批量准备，避免多行重复扫描。
+
+14 组新旧格式化对照、90 项核心、21 组显示读取差分及真实读取→格式化衔接、固定版本深度、原页面编辑与九种语言／宽度布局均通过。真实宏、MVU、远程 HTML／公共资源和组件仍未接入，测试回调不能用作产品实现。下一步应提供这些资料的按需适配，再接控制器格式化器；正式启动、其他业务、导入导出入口与 APK 大样本往返仍未完成。保持全计划 active，逐批本地提交，不推送／发布／升版。
