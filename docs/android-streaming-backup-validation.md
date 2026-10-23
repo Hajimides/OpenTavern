@@ -310,3 +310,12 @@ Node v26.8.1 单次诊断：
 - 小样本约 104 KiB，相同已持久化历史在旧 APK 三次完成时间 149.5 / 129.3 / 130.1 ms；升级后的新 APK 为 137.1 / 128.3 / 128.0 ms。中位数分别 130.1 / 128.3 ms，未观察到明显回退；没有据此声称普遍加速比例。
 - 本机原始数据：`/tmp/ot-apk-large-export-measured-{1,2,3,4}.json`（1 为预热，2–4 对应表格）、`/tmp/ot-apk-small-export-legacy-baseline-{1,2,3}.json` 和 `/tmp/ot-apk-small-export-new-{1,2,3}.json`。
 - 低内存、≥1 GiB、物理设备及更多故障矩阵仍待测。条件性目标直写／压缩尚未启用，当前数据不足以证明其必要性。
+
+## 33. ≥1 GiB 正式恢复边界（2026-10-23，失败）
+
+- 新增 `scripts/make-android-backup-fixture.mjs`：独立逐消息生成 small／large／huge，保留正文和用户／助手版本，不构建整份字符串；`wx` 防止覆盖已有证据。
+- huge：1,208,088,293 字节，SHA-256 `8e0d8730e45e62aa5005be109cc1e8d410562fbb2357f44a4332a2cba9c8f5ee`；本机 `jq --stream empty` 通过。生成元数据在 `/tmp/ot-apk-huge-input-metadata.json`，文件 `/tmp/ot-apk-huge-input.json`。
+- 驱动扩展 huge 与系统选择器搜索：按实时 XML 获取搜索框和结果，解决文件不在可见列表的问题；仍使用真实 URI 授权与正式导入入口。
+- `.backuptest` 空库恢复，4 GiB Android 15 / WebView 124，原 APK SHA-256 `0865aa1779320c8408fb0353e0dbf5f5368c04d2db7fd4d330aa9289bee25dd5`。采样 12.041 秒出现设置覆盖确认，接受后崩溃。03:26:15.908 PID 17227 的 V8 OOM，最后 GC 979.8 MiB，03:26:17.282 renderer crash code 5。不能报告恢复、保存或重启成功。
+- `/tmp/ot-apk-huge-restore.{json,log}`、`/tmp/ot-apk-huge-restore-native.log` 保留原始报告。之前直接整库 seed 的失败记录为 `/tmp/ot-apk-huge-seed*`，两次失败不可混为一次。
+- P5 已触发；下一批实现须保留该失败样本并用同样正式入口重新验收。

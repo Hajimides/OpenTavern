@@ -6,11 +6,11 @@
 
 用户要求完成计划中全部必要阶段，每批修改验证后先在本地提交。用户曾要求交接后暂停，后已明确“继续实现”，当前目标仍在进行中。尚无推送、PR、正式发布或版本升级授权。
 
-**P1–P3 已接通，576 MiB 的真实 APK 完整导出 → 空库恢复 → 保存 → 重启已通过。** 同文件的本机优先合并、当前 APK 覆盖安装、旧 main APK 的 schema v1 → v2 升级也通过。P4 仍缺低内存配置、≥1 GiB 和真机等剩余矩阵，不得将全目标标记完成。恢复仍返回完整对象，持久化仍使用整库 main 记录；后续若因内存／保存／启动失败，按计划推进 P5。
+**P1–P3 已接通，576 MiB 的真实 APK 完整导出 → 空库恢复 → 保存 → 重启已通过。** 同文件的本机优先合并、当前 APK 覆盖安装、旧 main APK 的 schema v1 → v2 升级也通过。1.125 GiB 正式恢复已在设置确认后的提交阶段触发 V8 OOM，P5 记录化存储成为必要阶段。P4 仍缺该样本修复后的完整往返、低内存配置和真机等剩余矩阵，不得将全目标标记完成。
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 46 节）、[验证记录](android-streaming-backup-validation.md)（最新第 32 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 47 节）、[验证记录](android-streaming-backup-validation.md)（最新第 33 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -57,13 +57,13 @@ Android 构建／单元：`npm run cap:sync` 已实际执行；JDK 21，`-Pbacku
 
 原生旧有 instrumentation 证据仍保留：545,341,527 字节写盘读回、取消／错误最终大小、未封存会话跨进程恢复。它们只证明对应原生路径，不可代替本轮 UI 往返或更多故障矩阵。
 
-原生保存阶段约 0.493–0.833 秒，当前样本不支持把第二次复制认定为主要瓶颈。高重复中文样本不能作为默认压缩收益的依据；P6 尚未触发。P5 的记录化条件尚未在当前 4 GiB 模拟器样本触发，后续失败时必须重新判断。
+原生保存阶段约 0.493–0.833 秒，当前样本不支持把第二次复制认定为主要瓶颈。高重复中文样本不能作为默认压缩收益的依据；P6 尚未触发。1.125 GiB 样本已触发 P5：解析完成后，接受设置确认，renderer 在约 980 MiB 堆时 OOM；精确的失败语句尚未定位。
 
 ## 5. 可复用测试驱动与当前环境
 
 `scripts/android-streaming-roundtrip.mjs` 是显式运行的设备测试，限制单个 emulator 和 `.backuptest`。不替换产品函数／原生桥接；只创建合成 IndexedDB 源，实际导出按钮、系统文件选择器和正式保存均走产品路径。
 
-动作：`seed / export / inspect / restore / verify`；合并为 `seed-merge / merge / verify-merge`；旧版为 `seed-legacy / export-legacy`。尺寸参数目前 `small / large`，第三参数是 Android Downloads 文件路径。`OT_APK_REPORT_TAG` 可区分重复记录。恢复前由操作者明确清空独立包，merge 则要求已有本地样本。驱动支持记录旧／新数据库版本、精确 CDP 堆、归属进程 PSS、心跳和长任务。
+动作：`seed / export / inspect / restore / verify`；合并为 `seed-merge / merge / verify-merge`；旧版为 `seed-legacy / export-legacy`。尺寸参数目前 `small / large / huge`，第三参数是 Android Downloads 文件路径。`OT_APK_REPORT_TAG` 可区分重复记录。恢复前由操作者明确清空独立包，merge 则要求已有本地样本。驱动支持记录旧／新数据库版本、精确 CDP 堆、归属进程 PSS、心跳和长任务。
 
 不要直接用 CDP 文件路径模拟共享文件读取：清空包后缺 URI 授权，会 NotReadable。驱动已改用系统文件选择器（英文 Downloads / OpenTavern 标签），按实时 UI XML 定位并选择文件。系统语言变化需要调整匹配，不要猜坐标。
 
@@ -72,14 +72,14 @@ Android 构建／单元：`npm run cap:sync` 已实际执行；JDK 21，`-Pbacku
 - 当前新 APK：`mobile/android/app/build/outputs/apk/debug/app-debug.apk`。
 - 旧 main 归档：路径存于 `/tmp/ot-stream-upgrade-path`，当前 `/tmp/ot-stream-upgrade.HlcJ2O`，只改测试 applicationId；旧 APK SHA-256 `339c917686c0816221bde75ceeeebca3032afdd182dcfb03ffb5300f510cca41`。
 - 模拟器当前仍运行，序列号 `emulator-5554`（启动 exec session `6395`）；不可仅因会话句柄失效就重复启动。先 `adb devices` 核对。
-- 当前包是新 APK，库为刚从旧 main schema 1 升级的大样本，最后 `/tmp/ot-apk-large-verify-upgraded.json` 通过。测试产物保留在该只读实例的 Downloads；临时空间有限，扩展更大样本前检查空间，只清理明确属于本测试的重复导出。
+- 当前包是新 APK，之后已为 huge 空库恢复清空独立测试包；最后一次正式恢复崩溃，尚未验证崩溃后的持久化状态。测试产物保留在该只读实例的 Downloads；临时空间有限，扩展更大样本前检查空间，只清理明确属于本测试的重复导出。
 - 核心证据 `/tmp/ot-apk-small-*`、`/tmp/ot-apk-large-*`；原始大文件 `/tmp/ot-apk-large-backup.json`。这些为本机临时证据，不随 Git 交接；仓库记录摘要和可复现脚本，大文件不提交。
 
 ## 6. 下一步与完成条件
 
-1. 扩展并验证 ≥1 GiB 与其他计划边界／形状，完成低内存模拟器配置。不要让脚本自身通过整份字符串／Base64 传入而制造假瓶颈。
+1. 首先实施已被 1.125 GiB 失败触发的 P5，独立分块生成脚本和正式恢复证据见计划第 47 节。先完善记录化迁移设计与事务基础，再接恢复／日常存储／按需加载，最后重测同一文件。
 2. 完善恢复／提交／启动与磁盘占用的测量，以及剩余 APK 取消、空间不足、中断／SAF 矩阵。既有单元和原生测试不能被写成未实际执行的设备结果。
 3. 已向用户询问可连接的 Android 真机；提问时只有模拟器。未收到答复前继续可独立完成的模拟器验收，真机项保持待测，不视为已获准删除该要求。
-4. 当前储存仍全库常驻。如果更大或低内存样本在恢复、保存、启动失败，应细化并实施 P5 记录化＋稳定 generation＋合并 staging，再回到 P4。不能用更小样本替换失败样本后宣称完成。
+4. 当前储存仍全库常驻，已必须实施 P5 记录化＋稳定 generation＋合并 staging，再回到 P4。不能用更小样本替换失败样本后宣称完成。
 5. P6 按实际瓶颈决定，目标直写／压缩需要单独故障与收益验证。当前不启用没有充分依据的新格式或写盘机制。
 6. 每个可验证批次本地提交；完成必要实现和验收后再更新交接／支持范围。无推送、PR、正式发布或改版本授权。未完成项必须保留在 active goal，不能因本轮取得大文件成功而 complete。

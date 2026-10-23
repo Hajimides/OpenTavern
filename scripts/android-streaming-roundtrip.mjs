@@ -1,7 +1,7 @@
 /**
  * Opt-in APK roundtrip evidence, against the isolated backupInstrumentation build.
  * No product hooks or mocked bridges. Seeding changes only .backuptest IndexedDB.
- * Usage: node scripts/android-streaming-roundtrip.mjs <action> small|large [device-file]
+ * Usage: node scripts/android-streaming-roundtrip.mjs <action> small|large|huge [device-file]
  * Actions: seed, export, inspect, restore, verify; seed-merge, merge, verify-merge;
  * seed-legacy/export-legacy exercise the protocol-v3 APK and schema-v1 database.
  * OT_APK_REPORT_TAG keeps separate reports for repeated runs.
@@ -16,7 +16,8 @@ const [action, size = 'small', inputPath] = process.argv.slice(2);
 const reportTag = process.env.OT_APK_REPORT_TAG || '';
 assert.match(reportTag, /^[a-z0-9-]*$/);
 assert.ok(['seed', 'export', 'inspect', 'restore', 'verify', 'seed-merge', 'merge', 'verify-merge', 'seed-legacy', 'export-legacy'].includes(action));
-assert.ok(['small', 'large'].includes(size));
+assert.ok(['small', 'large', 'huge'].includes(size));
+const fixtureCount = size === 'small' ? 2 : size === 'large' ? 48 : 96;
 const pkg = 'com.hajimides.opentavern.backuptest';
 const devices = await _android.devices({ omitDriverInstall: true });
 assert.equal(devices.length, 1, 'Choose a single isolated test device');
@@ -44,14 +45,16 @@ async function memorySnapshot(cdp, processes) {
     }));
     return { heap, processes: memory };
 }
-async function pickerTap(attribute, label) {
+async function pickerTap(attribute, label, optional = false) {
     await device.shell('uiautomator dump /sdcard/ot-backup-picker.xml');
     const xml = (await device.shell('cat /sdcard/ot-backup-picker.xml')).toString();
     const tag = [...xml.matchAll(/<node\b[^>]*>/g)].map(match => match[0])
         .reverse().find(tag => tag.includes(`${attribute}="${label}"`) && tag.includes('enabled="true"'));
+    if (!tag && optional) return false;
     assert.ok(tag, `System picker item unavailable: ${label}`);
     const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag).slice(1).map(Number);
     await device.shell(`input tap ${Math.round((bounds[0] + bounds[2]) / 2)} ${Math.round((bounds[1] + bounds[3]) / 2)}`);
+    return true;
 }
 const status = () => page.evaluate(() => ({
     progress: document.getElementById('ot-stream-backup-progress')?.innerText || '',
@@ -81,8 +84,8 @@ try {
             const characters = {}, worldBooks = {}, conversations = {};
             const settings = { language: 'en', saveApiKey: false, backupIncludeApiKeys: false,
                 userName: 'APK roundtrip 用户😀', model: 'roundtrip-model', globalWorldBookIds: [] };
-            const chars = size === 'large' ? 1024 * 1024 : 4096;
-            const count = merge ? 1 : size === 'large' ? 48 : 2;
+            const chars = size === 'small' ? 4096 : 1024 * 1024;
+            const count = merge ? 1 : size === 'small' ? 2 : size === 'large' ? 48 : 96;
             const body = '备'.repeat(chars) + '份😀\\\"\n';
             // Keep an ordinary small chat active, so rendering one gigantic bubble is
             // not mistaken for export or storage overhead.
@@ -218,7 +221,15 @@ try {
         await pickerTap('content-desc', 'Show roots');
         await pickerTap('text', 'Downloads');
         await pickerTap('text', 'OpenTavern');
-        await pickerTap('text', inputPath.split('/').at(-1));
+        const filename = inputPath.split('/').at(-1);
+        assert.match(filename, /^[a-zA-Z0-9_.-]+$/);
+        if (!await pickerTap('text', filename, true)) {
+            await pickerTap('content-desc', 'Search');
+            await pickerTap('resource-id', 'com.google.android.documentsui:id/search_src_text');
+            await device.shell('input text ' + filename);
+            await device.shell('input keyevent KEYCODE_ENTER');
+            await pickerTap('text', filename);
+        }
         report.samples = []; const start = Date.now(); let answered = false;
         for (;;) {
             await new Promise(resolve => setTimeout(resolve, 2000));
@@ -260,10 +271,10 @@ try {
                     secretsEmpty: !data.settings.apiKey && !data.settings.summarizeApiKey && !data.settings.ttsApiKey }, storageMeta: record.storageMeta };
         });
         const merge = action === 'verify-merge';
-        assert.equal(report.persisted.hashes.length, merge ? 99 : size === 'large' ? 193 : 9);
+        assert.equal(report.persisted.hashes.length, merge ? 3 + 2 * fixtureCount : 1 + 4 * fixtureCount);
         for (const message of report.persisted.hashes) {
             const index = Number(message.id.split('-').at(-1));
-            const body = '备'.repeat(size === 'large' ? 1024 * 1024 : 4096) + '份😀\\\"\n';
+            const body = '备'.repeat(size === 'small' ? 4096 : 1024 * 1024) + '份😀\\\"\n';
             const local = merge ? { 'control-u': 'local conflict 用户😀', 'local-history': 'local stored history', 'local-only': 'local only message' } : {};
             const expected = local[message.id] ?? (message.id === 'control-u' ? 'control 用户😀' : message.role === 'user'
                 ? `question-${index}` : `${message.conversation}/${index}:` + body);
