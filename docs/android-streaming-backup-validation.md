@@ -425,3 +425,13 @@ Node v26.8.1 单次诊断：
 - 切换活动 head 后旧读者仍读旧设置；旧 generation 因租约无法回收。流未结束时不能 close，结束后可释放并回收。未加载正文直接共享投影，回收源 generation 后仍可读取。
 - `json-record-tree-browser.test.mjs` 原专项通过；`snapshot-record-migration-browser.test.mjs` 加入数组 main 拒绝并重跑通过，原 48 MiB 迁移和中断／并发／故障用例仍通过。
 - 核心 86 passed／0 skipped／0 failed，日志 `/tmp/ot-p5-reader-core.log`；build:check 和 CRLF diff 检查通过。本批没有 UI／APK 接入验收。
+
+## 46. 显式快照修改验证（2026-10-24）
+
+- `tests/record-snapshot-patch-browser.test.mjs`：真实 IDB 中顺序执行字段修改、复制当前回复为历史快照、消息插入、插入后的索引修改、字段删除、设置新增和顺序调整，完整结果与独立原生操作基准一致。
+- 保存期间禁止读取 >64 KiB 标量，大正文读取为 0；原用户版本、助手版本、其他会话和未编辑字段保持完整。复制历史不受后续正文编辑影响，回收源 generation 后仍正确。
+- 调用后立即修改传入嵌套对象和操作列表，最终结果仍为调用时捕获的值；访问器值拒绝且 getter 未执行。
+- 错误路径／数组范围／根结构、取消、写入中取消、QuotaExceeded 均拒绝且活动 head 不变；注入后检查 generations 仅有原 published 项，无本次失败 staging 残留。
+- 旧快照创建新写入报 STORAGE_CONFLICT；同一基准准备两份结果，只有一份可发布，另一份冲突后可清理。
+- 核心 86 passed／0 skipped／0 failed（`/tmp/ot-p5-patch-core.log`），build:check 和 diff 检查通过。写入中取消／清理用例追加后专项再次通过。
+- 未测 APK 或大存档日常保存性能。当前未变索引复制与数组引用展开仍需优化，不能把“大正文未解码”扩大解释为全部 IO 仅覆盖变化字段。

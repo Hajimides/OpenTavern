@@ -155,3 +155,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 记录树 materializeWithStats 为字段组共享预算提供计数，既有 materialize 兼容。旧 main 迁移现要求 conversations 字典，数组格式应经外来备份规划转换。目录／消息／版本浏览大字段读取为 0，稳定快照／租约／共享引用、迁移、原记录树和核心 86 项通过，见计划 59／验证 45。
 
 下一步实现显式脏实体／字段写入并处理未变索引复制成本，之后接 UI 启动、历史分页、版本切换、搜索、生成上下文等所有日常操作。读取层没有保存入口，不得以空历史占位或直接整库 materialize 作为临时接入。全计划仍 active。
+
+### 显式保存入口续作
+
+分页读取提交 `8e72816`。新增 `record-snapshot-patch.mjs` 的 stageRecordSnapshotPatch(store, snapshot, operations, options)，操作为 set／remove／splice／copy；返回封存 stage，由调用者 publish。不要把 readFields 的 data 当整个会话保存，必须提交明确字段操作；数组删除用 splice。copy 捕获当前操作点的源节点，适合保留回复历史而不解码正文。
+
+真实 IDB 顺序操作、未加载历史保留、输入捕获、数据错误／QuotaExceeded／开始前及写入中取消、清理与 CAS 竞争通过；核心 86 项通过，详见计划 60／验证 46。
+
+当前实现仍复制未变子树的索引元数据，修改数组会展开成员引用，未满足日常保存的最终成本目标。下一步先优化完整 generation 对未变记录的继承／索引结构，再接页面脏字段队列和按需操作；此保存入口尚未接正式 UI，不能移除已有备份／保存互斥或使用空历史占位。

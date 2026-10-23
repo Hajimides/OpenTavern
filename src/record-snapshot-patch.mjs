@@ -1,0 +1,156 @@
+import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
+
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const fail = message => Object.assign(new Error(message), { code: 'RECORD_PATCH_INVALID' });
+const kind = value => value === null || typeof value !== 'object' ? 'scalar' : Array.isArray(value) ? 'array' : 'object';
+
+// Capture JSON containers before any asynchronous IO. Text is immutable and is
+// shared; structuredClone would duplicate large changed fields needlessly.
+function capture(value, ancestors = new Set(), depth = 0, arrayItem = false) {
+    if (value === undefined) { if (arrayItem) return null; throw fail('Use remove to delete a field'); }
+    if (value === null || ['string', 'boolean'].includes(typeof value)) return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value !== 'object' || depth >= 256 || ancestors.has(value)) throw fail('Patch values must be acyclic JSON data');
+    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw fail('Patch values must be plain JSON containers');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const result = [];
+            for (let i = 0; i < value.length; i++) {
+                const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+                if (descriptor && !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+                result.push(capture(descriptor?.value, ancestors, depth + 1, true));
+            }
+            return result;
+        }
+        const result = {};
+        for (const key of Object.keys(value)) {
+            if (omitted.has(key)) continue;
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (!descriptor || !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+            if (descriptor.value === undefined) continue;
+            Object.defineProperty(result, key, { value: capture(descriptor.value, ancestors, depth + 1), enumerable: true });
+        }
+        return result;
+    } finally { ancestors.delete(value); }
+}
+function path(value) {
+    if (!Array.isArray(value) || !value.length || value.length > 256 || value.some(key =>
+        typeof key !== 'string' && !(Number.isSafeInteger(key) && key >= 0) || typeof key === 'string' && omitted.has(key))) {
+        throw fail('Expected a nonempty safe field/index path');
+    }
+    return value.slice();
+}
+
+// Sequential explicit operations, like editing a JSON document. They never infer
+// deletion from fields omitted by readFields or from a page not currently loaded.
+// The result is sealed only; caller publishes and then replaces its pinned view.
+export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now() } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+    check();
+    if (!Array.isArray(operations)) throw fail('Expected patch operations');
+    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    const edits = operations.map(edit => {
+        if (!edit || !['set', 'remove', 'splice', 'copy'].includes(edit.op)) throw fail('Unknown patch operation');
+        const result = { op: edit.op, path: path(edit.path) };
+        if (edit.op === 'set') result.value = capture(edit.value);
+        if (edit.op === 'copy') result.from = path(edit.from);
+        if (edit.op === 'splice') {
+            if (!Number.isSafeInteger(edit.index) || edit.index < 0 || !Number.isSafeInteger(edit.deleteCount) || edit.deleteCount < 0 || !Array.isArray(edit.items)) throw fail('Invalid array splice');
+            result.index = edit.index; result.deleteCount = edit.deleteCount; result.items = capture(edit.items);
+        }
+        return result;
+    });
+    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
+    const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
+    const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
+    const root = sourced(snapshot.root);
+    async function expand(node) {
+        check();
+        if (node.kind === 'scalar') throw fail('Cannot traverse a scalar');
+        if (node.children) return;
+        if (node.kind === 'object') {
+            const children = new Map();
+            if (node.handle) {
+                for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
+            } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
+            node.children = children;
+        } else if (node.handle) {
+            const children = []; let offset = 0, total;
+            do {
+                const page = await snapshot.arrayPage(node.handle, { offset, limit: 200 });
+                total = page.total;
+                for (const handle of page.items) children.push(sourced(handle));
+                offset += page.items.length; check();
+            } while (offset < total);
+            node.children = children;
+        } else node.children = node.value.map(literal);
+    }
+    function child(node, key) {
+        if (node.kind === 'array') {
+            if (!Number.isSafeInteger(key) || key < 0 || key >= node.children.length) throw fail('Array index does not exist; use splice to append');
+            return node.children[key];
+        }
+        if (typeof key !== 'string') throw fail('Object paths require string keys');
+        return node.children.get(key);
+    }
+    async function locate(parts, dirty) {
+        let node = root;
+        for (const key of parts) {
+            await expand(node); if (dirty) node.dirty = true;
+            node = child(node, key);
+            if (!node) throw fail('Patch parent does not exist');
+        }
+        return node;
+    }
+    function clone(node) {
+        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.map(clone)
+            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) };
+    }
+    for (const edit of edits) {
+        check();
+        // Capture the source at this operation's point in time. Later edits must
+        // not mutate a response-history snapshot copied from the current message.
+        const copied = edit.op === 'copy' ? clone(await locate(edit.from, false)) : null;
+        if (edit.op === 'splice') {
+            const node = await locate(edit.path, true); await expand(node);
+            if (node.kind !== 'array' || edit.index > node.children.length || edit.deleteCount > node.children.length - edit.index) throw fail('Splice range does not exist');
+            node.children = node.children.slice(0, edit.index).concat(edit.items.map(literal), node.children.slice(edit.index + edit.deleteCount));
+            node.dirty = true; continue;
+        }
+        const parent = await locate(edit.path.slice(0, -1), true); await expand(parent); parent.dirty = true;
+        const key = edit.path.at(-1);
+        child(parent, key); // Validate object key / existing array index.
+        if (edit.op === 'remove') {
+            if (parent.kind !== 'object') throw fail('Use splice to remove array items');
+            parent.children.delete(key);
+        } else if (parent.kind === 'array') parent.children[key] = copied || literal(edit.value);
+        else parent.children.set(key, copied || literal(edit.value));
+    }
+    await expand(root);
+    if (root.children.get('conversations')?.kind !== 'object') throw fail('Snapshot requires a conversation dictionary');
+    root.dirty = true;
+    root.children.set('lastSaved', literal(now));
+    // The control head is authoritative; do not perpetuate a legacy main's tuple.
+    root.children.delete('storageCommit');
+    check();
+    const stage = await store.createStaging({ expectedHead: snapshot.head });
+    const writer = createJsonRecordTreeWriter(stage, { signal });
+    async function emit(node) {
+        check();
+        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle);
+        if (node.kind === 'scalar') return writer.value(node.value);
+        await expand(node);
+        if (node.kind === 'array') return writer.array((async function* () { for (const item of node.children) yield await emit(item); })());
+        return writer.object((async function* () {
+            for (const [key, value] of node.children) { if (!omitted.has(key)) yield { key, child: await emit(value) }; }
+        })());
+    }
+    try {
+        const ref = await emit(root), result = await writer.finish(ref); check();
+        return { stage, ...result, unchanged: false };
+    } catch (failure) {
+        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+        throw failure;
+    }
+}
