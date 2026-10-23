@@ -52,7 +52,8 @@ lease.release();
 assert.equal(calls.filter(call => call === 'messages').length, 1);
 
 const renderMessagesSource = extractFunction('renderMessages');
-assert.match(renderMessagesSource, /depth:\s*visibleMessages\.length\s*-\s*i\s*-\s*1/);
-assert.doesNotMatch(renderMessagesSource, /depth:\s*messages\.length\s*-\s*i\s*-\s*1/);
+assert.match(renderMessagesSource, /(?:renderMessageDisplayRow|createMessageDisplayElement)\(conv, msg, actualIdx, visibleMessages\.length - i - 1\)/);
+assert.doesNotMatch(renderMessagesSource, /(?:renderMessageDisplayRow|createMessageDisplayElement)\(conv, msg, actualIdx, messages\.length - i - 1\)/);
+assert.match(extractFunction('renderMessageDisplayRow'), /depth: depth/);
 
 console.log('library-initial-render: all assertions passed');

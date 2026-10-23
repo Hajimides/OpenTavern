@@ -4,10 +4,12 @@ import { openRecordEditSession } from './record-edit-session.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
 import { createRecordConversationView } from './record-conversation-view.mjs';
 import { renderConversationDirectoryRows as renderDirectoryRows } from './conversation-directory.mjs';
+import { renderConversationMessageRow as renderMessageRow } from './conversation-message-row.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
+export function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };

@@ -9785,6 +9785,26 @@ function renderConversationDirectoryRows(rows, { activeId, escapeHtml, icon, lab
 }
 return Object.freeze({ renderConversationDirectoryRows });
 })();
+modules["conversation-message-row.mjs"] = (function() {
+
+// Display-only HTML assembly. Body/header/action fragments are produced by the
+// host's existing formatting/sanitization pipeline, never by stored raw text.
+// This function does not inspect or normalize a conversation or message history.
+function renderConversationMessageRow({ index, id, isUser, headerHtml = '', cotHtml = '',
+    bubbleHtml = '', actionsHtml = '', metaHtml = '' }, { escapeHtml } = {}) {
+    if (!Number.isSafeInteger(index) || index < 0 || typeof isUser !== 'boolean' || typeof escapeHtml !== 'function') {
+        throw new TypeError('Explicit message position, role and HTML escaping required');
+    }
+    if ([headerHtml, cotHtml, bubbleHtml, actionsHtml, metaHtml].some(value => typeof value !== 'string')) {
+        throw new TypeError('Message display fragments must be strings');
+    }
+    return '<div class="msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start') +
+        '" data-mes="true" data-mesid="' + index + '" mesid="' + index + '" data-message-id="' + escapeHtml(String(id ?? index)) + '">' +
+        '<div class="max-w-[80%] msg-wrapper">' + headerHtml + cotHtml + bubbleHtml +
+        '<div class="msg-actions">' + actionsHtml + '</div>' + metaHtml + '</div></div>';
+}
+return Object.freeze({ renderConversationMessageRow });
+})();
 modules["record-message-edit.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -10228,9 +10248,11 @@ const { openRecordEditSession } = modules["record-edit-session.mjs"];
 const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
 const { createRecordConversationView } = modules["record-conversation-view.mjs"];
 const { renderConversationDirectoryRows: renderDirectoryRows } = modules["conversation-directory.mjs"];
+const { renderConversationMessageRow: renderMessageRow } = modules["conversation-message-row.mjs"];
 const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
+function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };
@@ -10390,7 +10412,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         }
     });
 }
-return Object.freeze({ renderConversationDirectoryRows, openRecordApplication });
+return Object.freeze({ renderConversationDirectoryRows, renderConversationMessageRow, openRecordApplication });
 })();
 window.OpenTavernRecords = modules["record-application.mjs"];
 })();
@@ -21262,38 +21284,12 @@ function appendFinalAssistantMessage(conv, fullContent, fullCot) {
     var container = dom.messagesContainer;
     // 使用消息自带的 speaker（如果有）或通过 helper 获取
     var lastMsg = conv.messages[conv.messages.length - 1];
-    var senderName = getMessageSenderName(lastMsg, conv);
     var actualIdx = conv.messages.length - 1; // 刚 push 进去的索引
 
-    var msgDiv = document.createElement('div');
-    msgDiv.className = 'msg-enter mes ot-message msg-assistant flex justify-start';
-    msgDiv.setAttribute('data-mes', 'true');
-    msgDiv.setAttribute('data-mesid', String(actualIdx));
-    msgDiv.setAttribute('mesid', String(actualIdx));
-    msgDiv.setAttribute('data-message-id', getMessageDomId(lastMsg, actualIdx));
-    msgDiv.innerHTML = `
-        <div class="max-w-[80%] msg-wrapper">
-            ${renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(lastMsg, conv))}
-            ${renderCotBlock(fullCot, false, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) })}
-            ${renderMessageBubbleShell(renderAssistantContent(fullContent, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) }), lastMsg, actualIdx)}
-            <div class="msg-actions">${renderGreetingSwipeControls(lastMsg, actualIdx)}
-                <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                </button>
-                ${renderFavoriteStarHtml(lastMsg, actualIdx)}
-                ${renderSpeakButton(actualIdx)}
-                <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                ${renderContinueButton(conv, lastMsg, actualIdx)}
-                <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-                </button>
-                ${renderResponseHistoryButton(conv, lastMsg, actualIdx)}
-                <button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="${actualIdx}" title="${t('delete_msg')}">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                </button>
-            </div>
-            ${renderMsgTokenMeta(lastMsg)}
-        </div>`;
+    var msgDiv = createMessageDisplayElement(conv, lastMsg, actualIdx, undefined, {
+        cot: fullCot,
+        bodyHtml: renderAssistantContent(fullContent, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) })
+    });
 
     var scrollSnapshot = captureMessagesScroll(container);
     container.appendChild(msgDiv);
@@ -41326,6 +41322,47 @@ function loadMoreHistory(conv, container, silent) {
     }
 }
 
+// Shared display fragments; whole-state lookups remain in this legacy adapter.
+// The record controller passes explicit display rows to the same HTML assembler.
+function renderMessageDisplayRow(conv, msg, actualIdx, depth, options) {
+    options = options || {};
+    var isUser = msg.role === 'user';
+    var character = getMessageSpeakerCharacter(msg, conv);
+    var context = { conv: conv, msg: msg, actualIdx: actualIdx, character: character, depth: depth };
+    var headerHtml = isUser ? '' : renderAssistantNameAndAvatarHtml(getMessageSenderName(msg, conv), character);
+    var cotHtml = isUser ? '' : renderCotBlock(Object.prototype.hasOwnProperty.call(options, 'cot') ? options.cot : msg.cot, false, context);
+    var bubbleHtml = renderMessageBubbleShell(Object.prototype.hasOwnProperty.call(options, 'bodyHtml') ? options.bodyHtml : renderMessageBubbleContent(msg, isUser, context), msg, actualIdx);
+    var actions = '';
+    actions += renderGreetingSwipeControls(msg, actualIdx);
+    actions += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+    actions += renderFavoriteStarHtml(msg, actualIdx);
+    actions += renderSpeakButton(actualIdx);
+    actions += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
+    if (isUser) actions += renderMessageEditedLabel(msg);
+    if (!isUser) {
+        actions += renderContinueButton(conv, msg, actualIdx);
+        actions += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
+        actions += renderResponseHistoryButton(conv, msg, actualIdx);
+    }
+    actions += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
+    return OpenTavernRecords.renderConversationMessageRow({
+        index: actualIdx,
+        id: getMessageDomId(msg, actualIdx),
+        isUser: isUser,
+        headerHtml: headerHtml,
+        cotHtml: cotHtml,
+        bubbleHtml: bubbleHtml,
+        actionsHtml: actions,
+        metaHtml: isUser ? '' : renderMsgTokenMeta(msg)
+    }, { escapeHtml: escapeHtml });
+}
+
+function createMessageDisplayElement(conv, msg, actualIdx, depth, options) {
+    var template = document.createElement('template');
+    template.innerHTML = renderMessageDisplayRow(conv, msg, actualIdx, depth, options);
+    return template.content.firstElementChild;
+}
+
 function renderMessages() {
     if (deferBackupRender(renderMessages, arguments)) return;
     var conv = getActiveConv();
@@ -41389,43 +41426,9 @@ function renderMessages() {
         var fragment = document.createDocumentFragment();
         for (var i = lastRenderedCount; i < currentVisibleCount; i++) {
             var msg = visibleMessages[i];
-            var isUser = msg.role === 'user';
-            var senderName = getMessageSenderName(msg, conv);
             var actualIdx = conv.messages.indexOf(msg);
 
-            var msgDiv = document.createElement('div');
-            msgDiv.className = 'msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start');
-            msgDiv.setAttribute('data-mes', 'true');
-            msgDiv.setAttribute('data-mesid', String(actualIdx));
-            msgDiv.setAttribute('mesid', String(actualIdx));
-            msgDiv.setAttribute('data-message-id', getMessageDomId(msg, actualIdx));
-            msgDiv.innerHTML = `
-                <div class="max-w-[80%] msg-wrapper">
-                    ${!isUser ? renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv)) : ''}
-                    ${!isUser ? renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }) : ''}
-                    ${renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx)}
-                    <div class="msg-actions">${renderGreetingSwipeControls(msg, actualIdx)}
-                        <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        </button>
-                        ${renderFavoriteStarHtml(msg, actualIdx)}
-                        ${renderSpeakButton(actualIdx)}
-                        <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                        ${isUser ? renderMessageEditedLabel(msg) : ''}
-                        ${!isUser ? `
-                        ${renderContinueButton(conv, msg, actualIdx)}
-                        <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-                        </button>
-                        ${renderResponseHistoryButton(conv, msg, actualIdx)}` : ''}
-                        <button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="${actualIdx}" title="${t('delete_msg')}">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                        </button>
-                    </div>
-                    ${!isUser ? renderMsgTokenMeta(msg) : ''}
-                </div>`;
-
-            fragment.appendChild(msgDiv);
+            fragment.appendChild(createMessageDisplayElement(conv, msg, actualIdx, visibleMessages.length - i - 1));
         }
         container.appendChild(fragment);
         mountFrontendFrames(container);
@@ -41451,31 +41454,9 @@ function renderMessages() {
 
     for (var i = 0; i < visibleMessages.length; i++) {
         var msg = visibleMessages[i];
-        var isUser = msg.role === 'user';
-        var senderName = getMessageSenderName(msg, conv);
         var actualIdx = conv.messages.indexOf(msg);
 
-        html += '<div class="msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start') + '" data-mes="true" data-mesid="' + actualIdx + '" mesid="' + actualIdx + '" data-message-id="' + escapeHtml(getMessageDomId(msg, actualIdx)) + '">';
-        html += '<div class="max-w-[80%] msg-wrapper">';
-        if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
-        if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 });
-        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx);
-        html += '<div class="msg-actions">';
-        html += renderGreetingSwipeControls(msg, actualIdx);
-        html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-        html += renderFavoriteStarHtml(msg, actualIdx);
-        html += renderSpeakButton(actualIdx);
-        html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
-        if (isUser) html += renderMessageEditedLabel(msg);
-        if (!isUser) {
-            html += renderContinueButton(conv, msg, actualIdx);
-            html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
-            html += renderResponseHistoryButton(conv, msg, actualIdx);
-        }
-        html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
-        html += '</div>';
-        if (!isUser) html += renderMsgTokenMeta(msg);
-        html += '</div></div>';
+        html += renderMessageDisplayRow(conv, msg, actualIdx, visibleMessages.length - i - 1);
     }
 
     if (state.isGenerating) {
@@ -41526,31 +41507,9 @@ function renderMessagesFullHistory(conv) {
     var html = '';
     for (var i = 0; i < messages.length; i++) {
         var msg = messages[i];
-        var isUser = msg.role === 'user';
-        var senderName = getMessageSenderName(msg, conv);
         var actualIdx = conv.messages.indexOf(msg);
 
-        html += '<div class="msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start') + '" data-mes="true" data-mesid="' + actualIdx + '" mesid="' + actualIdx + '" data-message-id="' + escapeHtml(getMessageDomId(msg, actualIdx)) + '">';
-        html += '<div class="max-w-[80%] msg-wrapper">';
-        if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
-        if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 });
-        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 }), msg, actualIdx);
-        html += '<div class="msg-actions">';
-        html += renderGreetingSwipeControls(msg, actualIdx);
-        html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-        html += renderFavoriteStarHtml(msg, actualIdx);
-        html += renderSpeakButton(actualIdx);
-        html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
-        if (isUser) html += renderMessageEditedLabel(msg);
-        if (!isUser) {
-            html += renderContinueButton(conv, msg, actualIdx);
-            html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
-            html += renderResponseHistoryButton(conv, msg, actualIdx);
-        }
-        html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
-        html += '</div>';
-        if (!isUser) html += renderMsgTokenMeta(msg);
-        html += '</div></div>';
+        html += renderMessageDisplayRow(conv, msg, actualIdx, messages.length - i - 1);
     }
 
     container.innerHTML = html;

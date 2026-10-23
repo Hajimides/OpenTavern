@@ -58,6 +58,13 @@ try {
             check(document.querySelector('.conv-item p').textContent === 'a'.repeat(255) + '…', 'Truncated label not explicit');
             document.getElementById('directory').innerHTML = OpenTavernRecords.renderConversationDirectoryRows([{ key: 'x" onclick="evil', title: { text: '<img src=x onerror=evil>', truncated: false }, characterName: { text: 'Card', truncated: false } }], { labels, escapeHtml, icon: () => '' });
             check(!document.querySelector('#directory img') && !document.querySelector('#directory [onclick]'), 'Directory content escaped into HTML');
+            document.getElementById('directory').innerHTML = OpenTavernRecords.renderConversationMessageRow({ index: 80,
+                id: 'm" onclick="evil', isUser: false, headerHtml: '<span>Speaker</span>', cotHtml: '<details>Thinking</details>',
+                bubbleHtml: '<div class="msg-bubble">Body</div>', actionsHtml: '<button data-action="edit">Edit</button>', metaHtml: '<small>Usage</small>' }, { escapeHtml });
+            const rendered = document.querySelector('#directory .ot-message');
+            check(rendered.dataset.mesid === '80' && rendered.dataset.messageId === 'm" onclick="evil' && !rendered.hasAttribute('onclick'), 'Message identity escaped its attribute');
+            check(rendered.querySelector('.msg-wrapper > .msg-bubble').textContent === 'Body' && rendered.querySelector('.msg-actions > button').dataset.action === 'edit', 'Shared message row layout changed');
+            await rejects(() => OpenTavernRecords.renderConversationMessageRow({ index: -1, isUser: true }, { escapeHtml }), 'TypeError');
             const pending = view.messagePage({ conversationKey: 'chat', limit: 10, maxBodyBytes: 128, hiddenMessageId: 'm-85' });
             await rejects(() => view.release(), 'RECORD_BUSY');
             const window = await pending;
