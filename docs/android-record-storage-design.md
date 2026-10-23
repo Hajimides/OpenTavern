@@ -180,3 +180,11 @@ view.prepareWorldInfoLookup(row,{names,maxScan,maxMetadataBytes,maxFingerprintBy
 不能仅扫描命中条目：旧 MVU 收集器按标签＋完整正文的 32 位指纹去重，碰撞也影响选择。字符串内容通过 scalarTextFingerprint 流式计算，扫描字节和最终正文预算独立，结果超限不降级成截断文本。非字符串内容受元数据预算约束后按旧 String 规则处理。字典 entries 通过有界 objectEntries 保持数字键与重复键语义。
 
 全局独有书按会话所有角色匹配 names／tags 后应用排除，静音角色不剔除；局部绑定绕过该筛选。其余来源顺序、rawCard.data 优先、重复指纹首条及最后 exact／首个 partial 保持旧规则。模板依赖名字的自动发现与一次性宏展开仍需接入，当前不能用未知名字返回空文本来掩盖未准备状态。
+
+## 记录消息正则准备器（计划 77）
+
+prepareRecordMessageRegexContext(view,row,{rewriteReplacement,renderEmptyMatch,processingPhase,promptSeed,budgets,signal,maxPreparedBytes}) 返回给 formatMessage 的显示 context。它读取 snapshot editedAt 和准确 depth，筛选有效规则，先一次性 ST 展开，再仅探测 MVU 选中分支的 getwi，异步批量读取世界书，最后完成替换文本。prepared context 属于一次显示准备，重用它不会重新随机；需要重新抽取显示随机值时重新准备，不跨 view 混用资料。
+
+宏与资源步骤在 prepare 中已经实际完成，交给同步格式化器的透传回调用于避免执行第二遍。空匹配组件仍由宿主真实回调提供。无有效规则不加载宏资料。maxPreparedBytes 默认 8 MiB，计入中间与最终替换文本；显式宏自身及 MVU 末尾插值也有追加前预算。超限失败不返回半成品。
+
+这些限制尚未覆盖正则对完整正文的所有扩张或 HTML／组件渲染，正式记录窗口启用前仍须处理对应边界和真实资源／组件来源。既有正式旧页面继续用原调用路径。

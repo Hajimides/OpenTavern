@@ -9687,7 +9687,7 @@ function createRecordDisplayReader(snapshot) {
     async function context(conversation, message, { maxBytes = 128 * 1024, signal, labels = {} } = {}) {
         check(signal); const read = budget(snapshot, maxBytes, signal), settings = await settingsHandle();
         const settingsProjection = await read.fields(settings, switches);
-        const { data: messageHeader } = await read.fields(message, ['role', 'speaker']);
+        const { data: messageHeader } = await read.fields(message, ['role', 'speaker', 'editedAt']);
         const group = await snapshot.field(conversation, 'group');
         const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
         const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0, isGroup = count >= 2;
@@ -23616,6 +23616,110 @@ function createSillyTavernMacroEnv(conv, extras) {
     };
 }
 
+async function prepareRecordMessageRegexContext(view, row, options) {
+    options = options || {};
+    var signal = options.signal, budgets = options.budgets || {};
+    var phase = options.processingPhase || 'display';
+    var maximum = options.maxPreparedBytes == null ? 8 * 1024 * 1024 : options.maxPreparedBytes;
+    if ((phase !== 'display' && phase !== 'prompt') || typeof options.rewriteReplacement !== 'function' ||
+        typeof options.renderEmptyMatch !== 'function' || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024) {
+        throw new TypeError('Explicit record regex preparation options required');
+    }
+    function check() { if (signal && signal.aborted) throw new DOMException('Record regex preparation cancelled', 'AbortError'); }
+    var bytes = 0, encoder = new TextEncoder();
+    function charge(value) {
+        bytes += encoder.encode(value).byteLength;
+        if (bytes > maximum) throw Object.assign(new Error('Prepared regex text exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        return value;
+    }
+    check();
+    var display = await view.displayContext(row, Object.assign({}, budgets.display, { signal: signal }));
+    var depth = await view.readRegexDepth(row, Object.assign({}, budgets.depth, { signal: signal }));
+    var context = { processingPhase: phase, forPrompt: phase === 'prompt', depth: depth.depth,
+        sourcePlacement: String(display.message.role || '').toLowerCase() === 'user' ? 'USER_INPUT' : 'AI_OUTPUT', isEdit: !!display.message.editedAt };
+    var rules = await view.readRegex(display, Object.assign({}, budgets.regex, { signal: signal, forPrompt: context.forPrompt,
+        includeScript: function(script) { return regexScriptHasPlacement(script, context.sourcePlacement) &&
+            regexScriptMatchesProcessingPhase(script, phase) && (!context.isEdit || script.runOnEdit === true) && regexScriptMatchesDepth(script, context.depth); }
+    }));
+    var valid = rules.scripts.filter(function(script) { return !!buildRegexScriptPattern(getRegexScriptFindSource(script), script.flags); });
+    var charName = display.character.header.data.name || 'Assistant', userName = String(display.settings.data.userName || 'User');
+    var prepared = [], requested = new Set(), sources, lookup;
+    function collect(name) {
+        name = String(name || '').trim();
+        if (name) requested.add(name);
+        if (requested.size > 200) throw new TypeError('Too many display world info dependencies');
+        return '';
+    }
+    function mvu(text, resolver) {
+        if (!sources.hasMvu && !/<%|format_message_variable|getwi\s*\(/i.test(text)) return text;
+        return replaceMvuPromptMacrosInData(text, sources.mvuData || createEmptyMvuData(), { lookupWorldInfo: resolver });
+    }
+    if (valid.length) {
+        sources = await view.readMacroContext(row, Object.assign({}, budgets.macros, { signal: signal }));
+        var expandSt = createExplicitDisplayPlaceholderReplacer(sources, { lookupWorldInfo: collect, promptSeed: options.promptSeed,
+            deferMvu: true, maxOutputCodeUnits: Math.min(maximum, 16 * 1024 * 1024) });
+        for (var i = 0; i < valid.length; i++) {
+            check(); var rewritten = options.rewriteReplacement(getRegexScriptReplacement(valid[i]));
+            if (typeof rewritten !== 'string') throw new TypeError('Regex replacement adapter must return text synchronously');
+            var text = charge(expandSt(rewritten, charName, userName));
+            mvu(text, collect); // Only chosen template branches contribute names.
+            prepared.push({ script: valid[i], text: text });
+        }
+        lookup = await view.prepareWorldInfoLookup(row, Object.assign({}, budgets.worldInfo, { names: Array.from(requested), signal: signal }));
+        prepared = prepared.map(function(item) {
+            check(); return Object.freeze(Object.assign({}, item.script, { replaceString: charge(mvu(item.text, lookup.lookup)) }));
+        });
+    }
+    check();
+    context.regexEnvironment = Object.freeze({ scripts: Object.freeze(prepared), characterName: charName, userName: userName,
+        // These stages have already run once during asynchronous preparation.
+        rewriteReplacement: function(text) { return text; }, replacePlaceholders: function(text) { return text; }, renderEmptyMatch: options.renderEmptyMatch });
+    context.preparation = Object.freeze({ bytes: bytes, sourceScripts: rules.scripts.length, preparedScripts: prepared.length,
+        worldInfoNames: Object.freeze(Array.from(requested)), worldInfo: lookup || null });
+    return Object.freeze(context);
+}
+
+function replaceTextWithDisplayBudget(text, pattern, replacement, maximum) {
+    var pieces = [], length = 0, cursor = 0, match;
+    function append(value) {
+        value = String(value);
+        if (value.length > maximum - length) throw Object.assign(new Error('Display macro output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        length += value.length; pieces.push(value);
+    }
+    pattern.lastIndex = 0;
+    while ((match = pattern.exec(text))) {
+        append(text.slice(cursor, match.index));
+        if (typeof replacement === 'function') append(replacement.apply(null, Array.from(match).concat(match.index, text)));
+        else {
+            // String.replace substitution for patterns with no capture groups.
+            var token = /\$[$&`']/g, found, start = 0;
+            while ((found = token.exec(replacement))) {
+                append(replacement.slice(start, found.index));
+                append(found[0] === '$$' ? '$' : found[0] === '$&' ? match[0] : found[0] === '$`' ? text.slice(0, match.index) : text.slice(match.index + match[0].length));
+                start = found.index + 2;
+            }
+            append(replacement.slice(start));
+        }
+        cursor = match.index + match[0].length;
+        if (!pattern.global) break;
+        if (!match[0].length) pattern.lastIndex++;
+    }
+    append(text.slice(cursor)); return pieces.join('');
+}
+
+function replaceExplicitDisplaySimpleMacros(text, charName, userName, env) {
+    var sources = env.displaySources;
+    var replacements = [
+        [/\{\{\s*original\s*\}\}/gi, env.original], [/\{\{\s*persona\s*\}\}/gi, env.persona],
+        [/\{\{\s*newline\s*\}\}/gi, '\n'], [/\{\{\s*noop\s*\}\}/gi, ''], [/\{\{\s*trim\s*\}\}/gi, ''],
+        [/\{\{\s*charPrompt\s*\}\}/gi, sources.charPrompt], [/\{\{\s*charJailbreak\s*\}\}/gi, sources.charJailbreak],
+        [/\{\{\s*authorsNote\s*\}\}/gi, sources.authorsNote], [/\{\{\s*defaultAuthorsNote\s*\}\}/gi, sources.defaultAuthorsNote],
+        [/\{\{\s*charDepthPrompt\s*\}\}/gi, sources.charDepthPrompt], [/\{\{char\}\}/gi, charName || ''], [/\{\{user\}\}/gi, userName || 'User']
+    ];
+    replacements.forEach(function(item) { text = replaceTextWithDisplayBudget(text, item[0], item[1], env.maxOutputCodeUnits); });
+    return text;
+}
+
 function createExplicitDisplayMacroEnv(sources, options) {
     options = options || {};
     var requiredText = ['conversationId', 'userName', 'persona', 'charPrompt', 'charJailbreak',
@@ -23628,6 +23732,8 @@ function createExplicitDisplayMacroEnv(sources, options) {
         (options.promptSeed != null && typeof options.promptSeed !== 'string')) {
         throw new TypeError('Complete explicit display macro sources required');
     }
+    var maximum = options.maxOutputCodeUnits == null ? 2 * 1024 * 1024 : options.maxOutputCodeUnits;
+    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16 * 1024 * 1024) throw new TypeError('Invalid display macro output budget');
     var values = {};
     requiredText.forEach(function(key) { values[key] = sources[key]; });
     values.hasMvu = sources.hasMvu;
@@ -23640,7 +23746,7 @@ function createExplicitDisplayMacroEnv(sources, options) {
         persona: sources.persona, original: options.original == null ? '' : String(options.original),
         historyMessages: [], lastUserMessage: '', lastCharMessage: '', lastMessage: '',
         pickSalt: (sources.conversationId || 'chat') + ':pick' + (promptSeed ? ':' + promptSeed : ''),
-        pickCounter: 0, promptSeed: promptSeed, displaySources: Object.freeze(values)
+        pickCounter: 0, promptSeed: promptSeed, maxOutputCodeUnits: maximum, displaySources: Object.freeze(values)
     };
 }
 
@@ -23648,11 +23754,12 @@ function createExplicitDisplayPlaceholderReplacer(sources, options) {
     // Capture bounded source values once. Each regex replacement gets the same
     // fresh variable/pick state as the legacy replacePlaceholders call.
     var base = createExplicitDisplayMacroEnv(sources, Object.assign({}, options || {}, { charName: '' }));
+    var deferMvu = !!options && options.deferMvu === true;
     return function(text, charName, userName) {
         if (typeof charName !== 'string' || typeof userName !== 'string') throw new TypeError('Explicit macro names required');
         var env = Object.assign({}, base, { charName: charName, userName: userName || 'User',
             vars: Object.assign(Object.create(null), base.vars), pickCounter: 0 });
-        return replacePlaceholders(text, charName, userName, { displayEnvironment: env });
+        return replacePlaceholders(text, charName, userName, { displayEnvironment: env, deferMvu: deferMvu });
     };
 }
 
@@ -23878,19 +23985,24 @@ function evaluateSillyTavernMacros(text, env, options, depth) {
     options = options || {};
     var openToken = sillyTavernMacroOpenToken();
     var result = '';
+    function append(value) {
+        value = String(value);
+        if (env.displaySources && value.length > env.maxOutputCodeUnits - result.length) throw Object.assign(new Error('Display macro output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        result += value;
+    }
     var cursor = 0;
     var steps = 0;
     while (cursor < text.length) {
         if (++steps > ST_MACRO_MAX_STEPS) {
-            result += text.slice(cursor);
+            append(text.slice(cursor));
             break;
         }
         var open = text.indexOf(openToken, cursor);
         if (open === -1) {
-            result += text.slice(cursor);
+            append(text.slice(cursor));
             break;
         }
-        result += text.slice(cursor, open);
+        append(text.slice(cursor, open));
         var close = findSillyTavernMacroClose(text, open);
         if (close === -1) {
             result += text.slice(open);
@@ -23900,7 +24012,7 @@ function evaluateSillyTavernMacros(text, env, options, depth) {
         var expandedInner = inner.indexOf(openToken) === -1
             ? inner
             : evaluateSillyTavernMacros(inner, env, options, depth + 1);
-        result += resolveSillyTavernMacro(expandedInner, env, options);
+        append(resolveSillyTavernMacro(expandedInner, env, options));
         cursor = close + 2;
     }
     return result;
@@ -23952,7 +24064,7 @@ function replacePlaceholders(text, charName, userName, extras) {
         macroEnv.userName = userName || macroEnv.userName;
         text = evaluateSillyTavernMacros(text, macroEnv, { mutate: extras.allowStVarMutations === true });
     }
-    var replaced = text
+    var replaced = explicitDisplay ? replaceExplicitDisplaySimpleMacros(text, charName, userName, displayEnv) : text
         .replace(/\{\{\s*original\s*\}\}/gi, original)
         .replace(/\{\{\s*persona\s*\}\}/gi, persona == null ? '' : String(persona))
         .replace(/\{\{\s*newline\s*\}\}/gi, '\n')
@@ -23977,6 +24089,7 @@ function replacePlaceholders(text, charName, userName, extras) {
         })())
         .replace(/\{\{char\}\}/gi, charName || '')
         .replace(/\{\{user\}\}/gi, userName || 'User');
+    if (explicitDisplay && extras.deferMvu === true) return replaced;
     if (explicitDisplay) {
         if (displaySources.hasMvu || /<%|format_message_variable|getwi\s*\(/i.test(replaced)) {
             replaced = replaceMvuPromptMacrosInData(replaced, displaySources.mvuData, { lookupWorldInfo: displaySources.lookupWorldInfo });
@@ -25520,7 +25633,9 @@ function renderDeclarativeTemplateSubset(text, data, options) {
     }
     var output = renderNodes(parsed.nodes);
     if (diagnostics.length) return { output: source, supported: false, diagnostics: diagnostics };
-    output = output.replace(/\{\{(?:get_message_variable|getvar|format_message_variable)::([^}]+)\}\}/gi, function(_, path) { return serialize(path); });
+    var variablePattern = /\{\{(?:get_message_variable|getvar|format_message_variable)::([^}]+)\}\}/gi;
+    output = explicitWorldInfo ? replaceTextWithDisplayBudget(output, variablePattern, function(_, path) { return serialize(path); }, 200000)
+        : output.replace(variablePattern, function(_, path) { return serialize(path); });
     return { output: output, supported: true, diagnostics: [] };
 }
 

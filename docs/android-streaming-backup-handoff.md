@@ -293,3 +293,11 @@ view.readRegexDepth(row,{maxScan,maxBytes,signal}) 从所属固定快照只读�
 scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 有界处理数字键／重复键。15 场景 × 19 查询与旧函数一致，含实际哈希碰撞。实际正则／宏／getwi 执行通过；大世界书正文未整段解码，未请求消息／附件／描述大 payload 读取 0。预算、取消、租约、跨视图、旧新提交、核心 90 项、宏与快照回归通过。
 
 下一步自动准备模板里的 getwi 名字：必须先保留一次性的 ST 宏结果，再依据 MVU 条件查找需要的世界书，避免为准备数据重跑 random／pick 或悄悄漏查动态模板。可使用现有明确的 lookup 失败来暴露遗漏，不能用空查询替代正式依赖。之后继续公共资源／远程 HTML／组件 RPC、MVU 重建／事件、记录窗口启用及其余业务和 APK 全量往返。目标仍 active，按批本地提交，不推送／发布。
+
+## 自动正则资料准备续作（2026-10-24，计划 77／验证 63）
+
+世界书提交 `32e2623` 后，新增 prepareRecordMessageRegexContext。调用方不再手工列出 getwi 名字：固定 view 读显示、depth、规则和宏，ST 只展开一次，再探测 MVU 实际分支、批量读世界书并完成替换，返回实际 formatMessage 可用 context。无有效规则不加载宏；snapshot editedAt 优先于外部显示投影。
+
+9 组旧函数差分、随机调用次数、未进入分支零查询、世界书 ST 不重复执行、准备期间提交不混用版本通过。显式宏输出、简单占位符和末尾 MVU 插值设有追加前预算，准备阶段另统计中间＋最终 UTF-8 文本。核心 90 项、宏／世界书专项、正式编辑与九种布局通过，构建／CRLF 正常。
+
+下一步继续真实公共资源、rewriteRegexRemoteHtmlReplacement 所需缓存、getMessageTagWidgetHtml／TavernHelper／iframe 等显示依赖，并为最终正则扩张和 HTML 输出制定与实现预算。当前 rewriteReplacement／renderEmptyMatch 仍由宿主提供，测试使用可控函数；不能以空替身直接启用正式记录 UI。宏与 getwi 的实际准备已接通，但完整富文本消费者、MVU 业务效果、其他业务、正式 initState 和 APK 大样本往返仍未完成。按批本地提交，目标保持 active。

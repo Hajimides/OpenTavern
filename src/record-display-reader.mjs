@@ -32,7 +32,7 @@ export function createRecordDisplayReader(snapshot) {
     async function context(conversation, message, { maxBytes = 128 * 1024, signal, labels = {} } = {}) {
         check(signal); const read = budget(snapshot, maxBytes, signal), settings = await settingsHandle();
         const settingsProjection = await read.fields(settings, switches);
-        const { data: messageHeader } = await read.fields(message, ['role', 'speaker']);
+        const { data: messageHeader } = await read.fields(message, ['role', 'speaker', 'editedAt']);
         const group = await snapshot.field(conversation, 'group');
         const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
         const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0, isGroup = count >= 2;
