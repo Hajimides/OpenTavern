@@ -1,0 +1,143 @@
+import { createJsonRecordTreeReader } from './json-record-tree.mjs';
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
+function pageBounds(offset, limit) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new RangeError('Invalid snapshot page');
+}
+function byteBudget(maxBytes) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid snapshot read budget');
+}
+
+// A pinned generation with explicit handles, never a partially hydrated state
+// object. Missing/unloaded fields cannot be confused with empty message arrays.
+// Handles stay immutable and remain valid after another writer publishes a head.
+export async function openRecordSnapshot(store, { head, signal } = {}) {
+    check(signal);
+    const reader = await store.openReader(head);
+    const tree = createJsonRecordTreeReader({ ...reader, readRecord: (key, options) => reader.readRecord(key, { signal, ...options }) });
+    const references = new WeakMap(), collectionIndexes = new Map();
+    let closed = false, closing, operations = 0;
+    const ensureOpen = () => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Snapshot is closed'); };
+    function handle(ref) {
+        if (!ref) return undefined;
+        const result = Object.freeze({ kind: ref.kind });
+        references.set(result, Object.freeze({ ...ref }));
+        return result;
+    }
+    function reference(value) {
+        const ref = references.get(value);
+        if (!ref) throw fail('RECORD_FOREIGN_HANDLE', 'Handle does not belong to this snapshot');
+        return ref;
+    }
+    async function operation(run) {
+        ensureOpen(); operations++;
+        try { const result = await run(); ensureOpen(); return result; }
+        finally { operations--; }
+    }
+    let root;
+    try {
+        root = await tree.root(); check(signal);
+        if (root.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot root must be an object');
+    } catch (error) { await reader.close(); throw error; }
+    const rootHandle = handle(root);
+    async function field(value, key) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind === 'scalar') throw new TypeError('Scalar has no fields');
+            return handle(await tree.get(ref, key));
+        });
+    }
+    async function fields(value) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            const result = [];
+            for await (const { key } of tree.properties(ref)) { ensureOpen(); result.push(key); }
+            return Object.freeze(result);
+        });
+    }
+    async function read(value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) {
+        byteBudget(maxBytes);
+        return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
+    }
+    async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
+        byteBudget(maxBytes);
+        if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            let remaining = maxBytes;
+            const data = {}, present = [];
+            for (const name of new Set(names)) {
+                ensureOpen();
+                const child = await tree.get(ref, name);
+                if (!child) continue;
+                if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Field selection exceeds read budget');
+                const item = await tree.materializeWithStats(child, { maxBytes: remaining, maxDepth });
+                remaining -= item.bytesRead; present.push(name);
+                Object.defineProperty(data, name, { value: item.value, enumerable: true, writable: true, configurable: true });
+            }
+            // This envelope explicitly describes the projection. It has no save
+            // method and cannot accidentally be passed off as a full conversation.
+            return { data, present: Object.freeze(present), bytesRead: maxBytes - remaining };
+        });
+    }
+    async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+            const { count } = await tree.metadata(ref), items = [];
+            for (let i = offset; i < count && items.length < limit; i++) { ensureOpen(); items.push(handle(await tree.get(ref, i))); }
+            return { offset, total: count, items: Object.freeze(items) };
+        });
+    }
+    async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
+        return operation(async () => {
+            const cacheKey = JSON.stringify([name, orderField]);
+            if (!collectionIndexes.has(cacheKey)) {
+                const ref = await tree.get(root, name), entries = new Map();
+                if (ref && ref.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot collection must be a dictionary');
+                if (ref) for await (const { key, child } of tree.properties(ref)) { ensureOpen(); entries.set(key, child); }
+                const ordered = [], listed = new Set(), order = orderField ? await tree.get(root, orderField) : null;
+                if (order?.kind === 'array') for await (const { child } of tree.members(order)) {
+                    ensureOpen();
+                    if (child.kind !== 'scalar') continue;
+                    // Storage IDs are metadata (maximum supported safe ID is 81
+                    // characters). A pathological order token cannot load a body.
+                    const key = await tree.materialize(child, { maxBytes: 1024 });
+                    if (typeof key !== 'string' || listed.has(key) || !entries.has(key)) continue;
+                    listed.add(key); ordered.push(key);
+                }
+                for (const key of entries.keys()) if (!listed.has(key)) ordered.push(key);
+                collectionIndexes.set(cacheKey, { entries, ordered });
+            }
+            const { entries, ordered } = collectionIndexes.get(cacheKey);
+            return { offset, total: ordered.length, items: Object.freeze(ordered.slice(offset, offset + limit)
+                .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
+        });
+    }
+    async function* scalarChunks(value, options = {}) {
+        ensureOpen(); const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try { for await (const chunk of tree.scalarChunks(ref, options)) { ensureOpen(); yield chunk; } }
+        finally { operations--; }
+    }
+    const project = (writer, value) => operation(() => writer.copy(reader, reference(value)));
+    async function close() {
+        if (closed) return;
+        if (closing) return closing;
+        if (operations) throw fail('RECORD_BUSY', 'Finish snapshot reads before closing');
+        closing = (async () => {
+            try { await reader.close(); closed = true; collectionIndexes.clear(); }
+            finally { closing = null; }
+        })();
+        return closing;
+    }
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
+        arrayPage, collection, scalarChunks, project, close });
+}

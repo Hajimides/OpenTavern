@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import { chromium } from 'playwright';
+const names = ['record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-snapshot-reader'];
+const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
+const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', sources.has(req.url) ? 'text/javascript' : 'text/html');
+    res.end(sources.get(req.url) || '<!doctype html><title>Lazy record snapshot</title>');
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const browser = await chromium.launch({ headless: true });
+try {
+    const page = await browser.newPage(); await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const result = await page.evaluate(async () => {
+        const { openRecordGenerationStore } = await import('/record-generation-store.mjs');
+        const { createJsonRecordTreeWriter } = await import('/json-record-tree.mjs');
+        const { openRecordSnapshot } = await import('/record-snapshot-reader.mjs');
+        const check = (value, message) => { if (!value) throw Error(message); };
+        async function rejects(fn, expected) {
+            let error; try { await fn(); } catch (failure) { error = failure; }
+            if (!error || (error.code !== expected && error.name !== expected)) throw Error('Expected ' + expected + ', got ' + (error?.code || error?.name));
+        }
+        const store = await openRecordGenerationStore({ databaseName: 'snapshot-reader-test' });
+        await rejects(() => openRecordSnapshot(store), 'RECORD_MISSING');
+        const stage = await store.createStaging({ expectedHead: null }), writer = createJsonRecordTreeWriter(stage);
+        const body = '正'.repeat(1024 * 1024) + '😀';
+        await writer.finish(await writer.value({ conversations: {
+            a: { id: 'a', title: 'A', character: { name: 'card', description: body }, messages: Array.from({ length: 6 }, (_, n) =>
+                ({ id: 'm-' + n, role: 'assistant', content: body + n, responseVersions: [{ id: 'v-' + n, message: { content: body + 'v' + n } }] })) },
+            b: { id: 'b', title: 'B', messages: [] }, c: { id: 'c', messages: [] }
+        }, conversationOrder: ['b', 'missing', 'b', 'a'], settings: { userName: 'before' }, characters: {}, worldBooks: {} }));
+        const oldHead = await stage.publish();
+        let allowBody = false, largeReads = 0;
+        const guarded = { async openReader(head) {
+            const reader = await store.openReader(head);
+            return { ...reader, async *readRecord(key, options) {
+                const large = (await reader.recordInfo(key)).bytes > 64 * 1024;
+                if (large && !allowBody) throw Error('Unrequested body was loaded');
+                if (large) largeReads++;
+                yield* reader.readRecord(key, options);
+            } };
+        } };
+        const snapshot = await openRecordSnapshot(guarded);
+        const first = await snapshot.collection('conversations', { orderField: 'conversationOrder', limit: 1 });
+        const rest = await snapshot.collection('conversations', { orderField: 'conversationOrder', offset: 1 });
+        check(first.total === 3 && first.items[0].key === 'b' && rest.items.map(item => item.key).join() === 'a,c', 'directory order/deduplication');
+        const conv = rest.items[0].handle;
+        const header = await snapshot.readFields(conv, ['id', 'title', 'missing']);
+        check(JSON.stringify(header.data) === '{"id":"a","title":"A"}' && header.present.join() === 'id,title', 'partial header changed');
+        check(!('messages' in header.data) && !('messages' in conv) && Object.isFrozen(conv), 'partial view pretends to contain empty messages');
+        const messages = await snapshot.field(conv, 'messages');
+        const page = await snapshot.arrayPage(messages, { offset: 4, limit: 2 });
+        check(page.total === 6 && page.offset === 4 && page.items.length === 2, 'message page');
+        const msg = page.items[0], metadata = await snapshot.readFields(msg, ['id', 'role']);
+        check(metadata.data.id === 'm-4', 'wrong paged message');
+        const versions = await snapshot.field(msg, 'responseVersions'), version = (await snapshot.arrayPage(versions)).items[0];
+        check((await snapshot.readFields(version, ['id'])).data.id === 'v-4', 'version metadata');
+        const versionMessage = await snapshot.field(version, 'message'), content = await snapshot.field(versionMessage, 'content');
+        check(largeReads === 0, 'directory/history/version browsing loaded bodies');
+        allowBody = true;
+        check(await snapshot.read(content, { maxBytes: 4 * 1024 * 1024 }) === body + 'v4', 'explicit version body changed');
+        check(largeReads === 1, 'explicit body read accessed other bodies');
+        allowBody = false;
+        await rejects(() => snapshot.readFields(msg, ['id', 'role'], { maxBytes: 10 }), 'RECORD_READ_BUDGET');
+        await rejects(() => snapshot.arrayPage(messages, { limit: 201 }), 'RangeError');
+        check((await snapshot.arrayPage(messages, { offset: 99 })).items.length === 0, 'out-of-range page is not empty');
+        await rejects(() => snapshot.field({ kind: 'object' }, 'id'), 'RECORD_FOREIGN_HANDLE');
+        const other = await openRecordSnapshot(store);
+        await rejects(() => other.read(conv), 'RECORD_FOREIGN_HANDLE'); await other.close();
+        const replacement = await store.createStaging({ expectedHead: oldHead }), replacementWriter = createJsonRecordTreeWriter(replacement);
+        // Preserve an unread body by reference without decoding it. This is the
+        // primitive the upcoming explicit dirty-field writer must use.
+        const shared = await snapshot.project(replacementWriter, content);
+        await replacementWriter.finish(await replacementWriter.object([
+            { key: 'settings', child: await replacementWriter.value({ userName: 'after' }) },
+            { key: 'conversations', child: await replacementWriter.value({}) }, { key: 'shared', child: shared }
+        ]));
+        await replacement.publish();
+        const oldSettings = await snapshot.field(snapshot.root, 'settings');
+        check((await snapshot.readFields(oldSettings, ['userName'])).data.userName === 'before', 'snapshot drifted to new head');
+        await rejects(() => store.collectGeneration(oldHead.generationId), 'RECORD_BUSY');
+        allowBody = true;
+        const chunks = snapshot.scalarChunks(content)[Symbol.asyncIterator](); await chunks.next();
+        await rejects(() => snapshot.close(), 'RECORD_BUSY'); await chunks.return();
+        await snapshot.close(); await snapshot.close();
+        await rejects(() => snapshot.field(conv, 'messages'), 'RECORD_CLOSED');
+        await store.collectGeneration(oldHead.generationId);
+        const current = await openRecordSnapshot(store);
+        check(await current.read(await current.field(current.root, 'shared')) === body + 'v4', 'shared unread body lost after retiring source');
+        const cancel = new AbortController(), cancelled = await openRecordSnapshot(store, { signal: cancel.signal });
+        cancel.abort(); await rejects(() => cancelled.collection('conversations'), 'AbortError'); await cancelled.close();
+        await current.close(); store.close();
+        return { conversations: 3, messagePage: 2, unrequestedBodies: 0, versions: 1 };
+    });
+    assert.deepEqual(result, { conversations: 3, messagePage: 2, unrequestedBodies: 0, versions: 1 });
+    console.log('Record snapshot reader: metadata-only directory/history/version paging, explicit body budget, stable generations, opaque handles, stream leases, cancellation and unread payload projection passed');
+} finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

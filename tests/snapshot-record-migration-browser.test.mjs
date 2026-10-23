@@ -70,6 +70,9 @@ try {
         const invalid = await raw('migration-invalid', 1); await write(invalid, { unrelated: true }); invalid.close();
         const invalidStore = await open({ databaseName: 'migration-invalid' });
         await rejects(() => invalidStore.migrateLegacySnapshot(), 'RECORD_LEGACY_INVALID'); check(await invalidStore.readHead() === null, 'invalid legacy published'); invalidStore.close();
+        const arrayDb = await raw('migration-array', 1); await write(arrayDb, { conversations: [{ id: 'array', messages: [] }] }); arrayDb.close();
+        const arrayStore = await open({ databaseName: 'migration-array' });
+        await rejects(() => arrayStore.migrateLegacySnapshot(), 'RECORD_LEGACY_INVALID'); check(await arrayStore.readHead() === null, 'unsupported array snapshot published'); arrayStore.close();
         const failures = await raw('migration-failures', 2); await write(failures, { data: small, storageMeta: meta }); failures.close();
         const failedStore = await open({ databaseName: 'migration-failures' });
         const add = IDBObjectStore.prototype.add;

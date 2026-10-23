@@ -130,7 +130,7 @@ export function createJsonRecordTreeReader(reader) {
         }
         return undefined;
     }
-    async function materialize(ref, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) {
+    async function materializeWithStats(ref, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) {
         const remaining = budget(maxBytes);
         if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new RangeError('Invalid tree read depth');
         async function visit(current, depth) {
@@ -146,14 +146,16 @@ export function createJsonRecordTreeReader(reader) {
             }
             return result;
         }
-        return visit(ref, 0);
+        const value = await visit(ref, 0);
+        return { value, bytesRead: maxBytes - remaining.remaining };
     }
+    async function materialize(ref, options) { return (await materializeWithStats(ref, options)).value; }
     function scalarChunks(ref, options) {
         reference(ref);
         if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
         return reader.readRecord(ref.node, options);
     }
-    return Object.freeze({ root, metadata, members, properties, get, materialize, scalarChunks });
+    return Object.freeze({ root, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
 }
 
 

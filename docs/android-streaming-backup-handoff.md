@@ -147,3 +147,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 迁移专项涵盖 schema 1／2、阻塞升级、磁盘失败／取消／重试、并发 CAS、真实页面中断、48 MiB 正文＋版本、禁止回读陈旧 main；核心 86 项和底层存储浏览器回归通过，详见计划 58／验证 44。该模块未接页面，首次旧 main structured clone 仍一次加载；无主 staging 与旧 main／密钥的清理仍待完成。
 
 下一步先完善应用实体索引、未加载数据的引用保留和脏实体保存，再接 schema 3 启动与按需交互，避免把记录树重新还原成整个 state 或用空历史占位后误保存。随后稳定 generation 导出和设备迁移／原失败文件验收；全计划仍 active。
+
+### 快照分页读取续作
+
+迁移提交 `a7b5961`。新增 record-snapshot-reader：openRecordSnapshot 固定 published head；collection 返回有序实体句柄，field 获取字段句柄，arrayPage 分页消息／版本，readFields 返回显式部分投影，read 才解码指定内容。project(writer, handle) 可在不读正文时共享引用。close 前必须结束读取／流／投影；不能把部分投影直接当整个实体保存。
+
+记录树 materializeWithStats 为字段组共享预算提供计数，既有 materialize 兼容。旧 main 迁移现要求 conversations 字典，数组格式应经外来备份规划转换。目录／消息／版本浏览大字段读取为 0，稳定快照／租约／共享引用、迁移、原记录树和核心 86 项通过，见计划 59／验证 45。
+
+下一步实现显式脏实体／字段写入并处理未变索引复制成本，之后接 UI 启动、历史分页、版本切换、搜索、生成上下文等所有日常操作。读取层没有保存入口，不得以空历史占位或直接整库 materialize 作为临时接入。全计划仍 active。

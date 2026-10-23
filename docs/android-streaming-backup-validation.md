@@ -416,3 +416,12 @@ Node v26.8.1 单次诊断：
 - 约 24 MiB 正文＋24 MiB 回复版本迁移后重开连接，各自内容哈希一致；默认 8 MiB materialize 预算拒绝整个快照重建。该专项是桌面隔离库，不是 576 MiB 旧 APK 迁移验收。
 - `record-generation-store-browser.test.mjs` 完整回归通过（输出总记录样本 100761600 字节）；核心 86 passed／0 skipped／0 failed，日志 `/tmp/ot-p5-migration-core.log`；build:check、CRLF diff 检查通过。
 - 正式页面、生产数据库、APK 和版本号未修改。主库第一次 structured clone、旧 main 密钥清理、无主 staging 回收和应用层接入仍待后续。
+
+## 45. 按需快照读取专项（2026-10-24）
+
+- `tests/record-snapshot-reader-browser.test.mjs` 真实 IDB：多会话、多条约 3 MiB 正文和历史版本；读取目录、页尾两条消息与版本元数据时，守卫禁止 >64 KiB 标量读取，实际大正文读取 0 次。
+- 显式请求一个版本内容后大字段读取恰好 1 次，内容一致；会话部分投影不含伪空 messages，present 明确标记已读取字段。
+- 多字段共享预算越界、页大小上限、超范围空页、伪造／其他快照句柄、关闭后访问均按预期处理。
+- 切换活动 head 后旧读者仍读旧设置；旧 generation 因租约无法回收。流未结束时不能 close，结束后可释放并回收。未加载正文直接共享投影，回收源 generation 后仍可读取。
+- `json-record-tree-browser.test.mjs` 原专项通过；`snapshot-record-migration-browser.test.mjs` 加入数组 main 拒绝并重跑通过，原 48 MiB 迁移和中断／并发／故障用例仍通过。
+- 核心 86 passed／0 skipped／0 failed，日志 `/tmp/ot-p5-reader-core.log`；build:check 和 CRLF diff 检查通过。本批没有 UI／APK 接入验收。

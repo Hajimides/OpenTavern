@@ -56,7 +56,7 @@ export async function openSnapshotRecordStore({ databaseName } = {}) {
             const legacy = source.legacy;
             const data = legacy?.data || legacy;
             if (!data || typeof data !== 'object' || Array.isArray(data) || !data.conversations ||
-                typeof data.conversations !== 'object') throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot is not a conversation snapshot');
+                typeof data.conversations !== 'object' || Array.isArray(data.conversations)) throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot requires a conversation dictionary');
             // This is the unavoidable one-time structured clone of legacy main.
             // The shallow root copy shares its text; streaming never serializes
             // another whole snapshot string. All legacy business fields remain.
@@ -72,7 +72,7 @@ export async function openSnapshotRecordStore({ databaseName } = {}) {
             // reconstruct the snapshot for this structural check.
             reader = await prepared.stage.openReader();
             const tree = createJsonRecordTreeReader(reader), root = await tree.root();
-            if (root.kind !== 'object' || !['object', 'array'].includes((await tree.get(root, 'conversations'))?.kind)) {
+            if (root.kind !== 'object' || (await tree.get(root, 'conversations'))?.kind !== 'object') {
                 throw error('RECORD_LEGACY_INVALID', 'Migrated snapshot structure is invalid');
             }
             await reader.close(); reader = null;
