@@ -187,3 +187,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 16 组 v4 规则差分和 29,400,637 字节真实 IDB 导出哈希通过；并发发布、原代回收保护、背压、取消／读取失败清理、新页正文验证通过，核心 88 项。native task 已支持直接字节流，index.html 仅同步该兼容扩展；正式按钮还没有接记录来源。详见计划 63／验证 49。
 
 下一步实施显式修改队列，将 flush／读者／导出来源固定到明确提交版本；之后接应用 schema 3 启动、实体版本适配、所有按需 UI 操作、拥有者证明清理和旧 main／密钥清除，最后回到原 APK 样本验收。不得跳过 prepared head 前提或临时重建整个 state。
+
+### 显式修改会话续作
+
+固定版本导出提交 `df6bd54`。新增 record-edit-session 的 openRecordEditSession(store, { head, writerId })：用 status／acquireRead 返回的 revision token 调用 enqueue，flush 确认调用前的待保存修改；acquireRead／acquireBackup 都先保存，再固定明确提交版本。调用方仍须负责业务规范化和页面上的自动保存调度，不能传整段投影替代显式操作。
+
+失败与冲突保留操作，retry flush 不重复已成功的插入；跨页冲突后不自动向新 head 重放索引操作，reload 丢弃必须显式选择。取消等待不撤销已接受保存。发布后释放失败作为 cleanupError／pendingReleases 暴露，由 retryCleanup 释放；不能重新执行该批数据修改。
+
+专项涵盖真实 IDB 队列并发、配额／CAS、取消、旧视图拒绝、清理失败、导出先保存和重开连接，核心 88 项通过，详见计划 64／验证 50。上轮审批用量失败已由本轮实际运行取代。正式页面仍未接入，下一步应落实应用 schema 3 启动及所有按需操作、业务版本迁移、拥有者证明清理，再完成设备往返验收；全计划仍 active。

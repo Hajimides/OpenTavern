@@ -43,15 +43,9 @@ function path(value) {
     return value.slice();
 }
 
-// Sequential explicit operations, like editing a JSON document. They never infer
-// deletion from fields omitted by readFields or from a page not currently loaded.
-// The result is sealed only; caller publishes and then replaces its pinned view.
-export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true } = {}) {
-    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
-    check();
+export function captureRecordSnapshotEdits(operations) {
     if (!Array.isArray(operations)) throw fail('Expected patch operations');
-    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
-    const edits = operations.map(edit => {
+    return operations.map(edit => {
         if (!edit || !['set', 'remove', 'splice', 'copy'].includes(edit.op)) throw fail('Unknown patch operation');
         const result = { op: edit.op, path: path(edit.path) };
         if (edit.op === 'set') result.value = capture(edit.value);
@@ -62,6 +56,16 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         }
         return result;
     });
+}
+
+// Sequential explicit operations, like editing a JSON document. They never infer
+// deletion from fields omitted by readFields or from a page not currently loaded.
+// The result is sealed only; caller publishes and then replaces its pinned view.
+export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+    check();
+    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    const edits = captureRecordSnapshotEdits(operations);
     if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
     const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
     const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
@@ -130,7 +134,7 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
     // The control head is authoritative; do not perpetuate a legacy main's tuple.
     root.children.delete('storageCommit');
     check();
-    const stage = await snapshot.fork(store, { inherit });
+    const stage = await snapshot.fork(store, { inherit, writerId });
     const writer = createJsonRecordTreeWriter(stage, { signal });
     async function emit(node) {
         check();
