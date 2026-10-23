@@ -124,3 +124,11 @@ acquireConversationView 固定应用 revision 和存储读租约，返回显示�
 窗口正文的 present／deferred 明确区分已完整读取和未读取，附件／usage 仍为句柄；readBody 才可提供完整编辑输入，预算不足必须失败。textPreview 只用于显示，明确 truncated，绝不能回写成完整正文。行句柄只能用于所属 view，view 释放前所有读取必须结束，保存仍须验证应用 revision。
 
 正式会话目录 HTML 已共用同一个只依赖显示行的渲染器；角色筛选和动作分发仍使用原页面逻辑。新读取窗口尚未取代正式聊天气泡及业务消费者，版本切换／搜索／生成／摘要等接入仍是未完成项。
+
+## 消息编辑写入边界现状（计划 69）
+
+`app.enqueueMessageEdit({ expectedRevision, conversationKey, messageIndex, content, mode, confirmTruncate })` 对固定快照规划用户／助手编辑，只返回入队 revision、changed 与 effects。消息索引属于调用方 view，必须连同该 view 的 token 使用。相同正文是无变化；未来视图若已改变，即使正文相同也不能绕过 token 校验。操作成功后须 flush，失败重试 flush，不重复调用业务编辑来重放 splice。
+
+历史和 pending 回复使用 copy 操作按批次顺序捕获，未改正文／附件共享原记录。用户版本比较使用有界字符串流，可能扫描候选用户正文，不能称为所有正文零读取。编辑需要完整的新字符串；预览不能回写。规划扫描会话头字段以建立关联，但不加载整个会话正文。
+
+调用方须先完成会话历史与摘要规范化。该操作维护已验证的摘要依赖失效，不重复读取全部正文做指纹校验。effects 是应用待完成的行为契约，不是已执行的事件：保存后还须处理 MVU、世界书缓存、通知／生成及渲染。正式 UI 仍用旧编辑逻辑，版本切换和生成失败恢复尚未迁移。

@@ -4,6 +4,7 @@ import { openRecordEditSession } from './record-edit-session.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
 import { createRecordConversationView } from './record-conversation-view.mjs';
 import { renderConversationDirectoryRows as renderDirectoryRows } from './conversation-directory.mjs';
+import { planRecordMessageEdit } from './record-message-edit.mjs';
 
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 
@@ -79,6 +80,23 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     const acquireRead = options => acquire(() => session.acquireRead(options));
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
     const acquireConversationView = async options => createRecordConversationView(await acquireRead(options));
+    async function enqueueMessageEdit({ expectedRevision, ...options } = {}) {
+        ensureWritable(); session.enqueue([], { expectedRevision }); acquiring++;
+        let lease;
+        try {
+            lease = await acquireRead({ signal: options.signal });
+            const plan = await planRecordMessageEdit(lease.snapshot, options);
+            // Release before enqueue so a release error cannot be mistaken for
+            // a failed edit and cause the same version insertion to be retried.
+            await lease.release(); lease = null;
+            ensureWritable(); check(options.signal);
+            const revision = session.enqueue(plan.operations, { expectedRevision });
+            return { revision, changed: plan.changed, effects: plan.effects };
+        } catch (error) {
+            if (lease) try { await lease.release(); } catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
+            throw error;
+        } finally { acquiring--; }
+    }
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -126,7 +144,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

@@ -73,9 +73,22 @@ try {
         await rejects(() => snapshot.textPreview(previews[1], { signal: previewCancel.signal }), 'AbortError');
         const pendingPreview = snapshot.textPreview(previews[1]);
         await rejects(() => snapshot.close(), 'RECORD_BUSY'); await pendingPreview;
+        for (const [index, value] of ['', 'ab', '😀x', '\ud800x', '\n"\\', '中文'].entries()) {
+            check(await snapshot.textEquals(previews[index], value), 'Decoded string equality mismatch');
+            check(await snapshot.textEquals(previews[index], previews[index]), 'Handle equality mismatch');
+            check(!await snapshot.textEquals(previews[index], value + 'z'), 'Prefix incorrectly compared equal');
+        }
+        const number = await snapshot.field(settings, 'number');
+        check(!await snapshot.textEquals(number, '42'), 'Non-string compared as text');
+        await rejects(() => snapshot.textEquals(number, '42', { signal: previewCancel.signal }), 'AbortError');
+        await rejects(() => snapshot.textEquals(previews[1], {}, {}), 'RECORD_FOREIGN_HANDLE');
+        const pendingCompare = snapshot.textEquals(previews[1], 'ab');
+        await rejects(() => snapshot.close(), 'RECORD_BUSY'); await pendingCompare;
         allowBody = true;
         check(await snapshot.read(content, { maxBytes: 4 * 1024 * 1024 }) === body + 'v4', 'explicit version body changed');
         check(largeReads === 1, 'explicit body read accessed other bodies');
+        check(await snapshot.textEquals(content, body + 'v4'), 'Multi-chunk text equality changed Unicode');
+        check(!await snapshot.textEquals(content, body + 'v5'), 'Final-chunk mismatch ignored');
         allowBody = false;
         await rejects(() => snapshot.readFields(msg, ['id', 'role'], { maxBytes: 10 }), 'RECORD_READ_BUDGET');
         await rejects(() => snapshot.arrayPage(messages, { limit: 201 }), 'RangeError');

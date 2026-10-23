@@ -1,6 +1,6 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
 import { MAX_RECORD_BASE_DEPTH } from './record-generation-store.mjs';
-import { RecordValue, recordStringWindows } from './record-value.mjs';
+import { RecordValue, recordStringWindows, recordStringsEqual } from './record-value.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
@@ -127,6 +127,22 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
             return Object.freeze({ text: text.slice(0, end), truncated });
         });
     }
+    async function textEquals(value, other, { signal: requestedSignal = signal } = {}) {
+        return operation(async () => {
+            check(requestedSignal);
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const left = RecordValue.from(source, reference(value));
+            const right = typeof other === 'string' ? RecordValue.value(other) : RecordValue.from(source, reference(other));
+            const strings = await left.type() === 'string' && await right.type() === 'string';
+            check(requestedSignal);
+            if (!strings) return false;
+            let deadline = performance.now() + 8;
+            return recordStringsEqual(left, right, { signal: requestedSignal, checkpoint: async () => {
+                ensureOpen(); check(requestedSignal);
+                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+            } });
+        });
+    }
     async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
         pageBounds(offset, limit);
         if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
@@ -186,5 +202,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
-        arrayPage, arrayLength, scalarBytes, textPreview, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, scalarBytes, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

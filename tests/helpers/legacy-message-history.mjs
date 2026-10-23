@@ -12,10 +12,13 @@ const functions = ['cloneJsonData', 'normalizeUserVersionRecord', 'ensureUserVer
     'createLinkedResponseMessageSnapshot', 'getLinkedSecondStageMessages', 'getTurnUserMessage', 'getResponseUserVersionLink',
     'createResponseVersionRecord', 'normalizeResponseVersionRecord', 'ensureResponseVersions', 'restorePendingResponseRegeneration',
     'ensureMessageIdentity', 'ensureConversationFavorites', 'pruneConversationFavorites'];
+export function legacyMessageHistorySource(extra = []) {
+    return [...new Set([...functions, ...extra])].map(extract).join('\n');
+}
 export function normalizeLegacyMessageHistory(value, initialSequence = 0) {
     let sequence = initialSequence;
     const runtime = { makeId: () => 'new-' + ++sequence, Date: class extends Date { static now() { return 123456; } }, structuredClone };
-    vm.createContext(runtime); vm.runInContext(functions.map(extract).join('\n'), runtime);
+    vm.createContext(runtime); vm.runInContext(legacyMessageHistorySource(), runtime);
     runtime.input = structuredClone(value);
     vm.runInContext(`
         var conv = input;
