@@ -68,3 +68,5 @@ RecordValue 提供按记录的可变元数据视图，字段值保持原引用�
 ## 完整准备适配器现状（计划 56）
 
 `record-conversation-prepare.mjs` 现将头部、历史、摘要组合为真实 prepareConversation，持有派生私有 staging 到合并投影完成，close 清理资源。sanitize 元数据视图在指纹前过滤危险／派生字段；数据错误显式跳过，存储、取消、资源错误传播。原 1.125 GiB 文件在桌面隔离库完成准备、结果发布、输入清理、新页哈希验证；早期 history-only 待测状态已被更完整验证替代。此进度仍不包含正式设置策略、用户库迁移及页面按需加载。
+
+记录化设置策略已补齐（计划 57）：普通设置和密钥／正则选择分开，预设保持独立导入，世界书绑定按合并结果过滤。无 ID 正则正文按规范 JSON 分段精确比较，哈希碰撞不影响正确性。prepareConversation、compareRegex、resolveSettings 三个接口已有真实隔离 IDB 组合验证；接下来实施用户库迁移和按需应用层，不能直接把记录树重建成整个 state。

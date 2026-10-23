@@ -133,3 +133,9 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 原 1.125 GiB 文件已在 `--normalize-conversations` 实际通过，替代此前 pending 的 history-only 测试：385 正文＋385 版本、新页面顺序哈希一致，归一化 2 s 采样堆最高 18.09 MiB。报告 `/tmp/ot-json-record-conversations-huge.json`；详见计划 56／验证 42。先前“未执行”的记录是历史状态，不是当前结果。
 
 下一步：实现真实 compareRegex／resolveSettings，维护本机密钥、预设独立导入、全局正则确认和世界书绑定规则；随后 schema 3 迁移、脏实体保存、按需页面加载和稳定 generation 导出。正式 APK 仍是旧整库路径，不能宣称 OOM 修复或全计划完成。每个验证批次继续先本地提交。
+
+### 设置策略补齐后的续作
+
+完整准备批次提交 `d37a33d`。`record-backup-settings.mjs` 提供 compareRecordBackupRegex 和 createRecordBackupSettingsResolver({ apiKeys, globalRegex })，可与真实 preparation 一起接恢复规划／投影。settings 是否接受仍由 stageRecordBackupMerge 的 settings 参数控制；独立预设导入仍需正式页面原有流程。计划 57／验证 43 记录核心 86 项、差分和真实 IDB 全链路证据。
+
+三项强制恢复策略现均有真实实现，不再需要测试替身。下一步进入设计 C／D：同库 schema 3 迁移、实体索引和脏实体保存、按需加载／操作、稳定 generation 导出、Web Locks 拥有者证明清理。正式页面仍未打包这些模块，保持全计划 active，并继续按批本地提交，不推送／发布。

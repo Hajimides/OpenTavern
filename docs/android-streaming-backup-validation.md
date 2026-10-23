@@ -398,3 +398,11 @@ Node v26.8.1 单次诊断：
 - 解析／归一化／新页验证的 2 s 采样 JS 堆最高分别 8.33／18.09／34.89 MiB；对应 backing storage 250.74／51.03／61.14 MiB。不可写成连续峰值或进程总内存，更不可代替 APK 的 WebView PSS。
 - 核心 85 passed／0 skipped／0 failed（`/tmp/ot-p5-prepare-core.log`）、build:check、diff 检查通过。
 - 这是桌面隔离库的原失败文件验证，正式页面尚未接新库；没有新版 APK 成功恢复证据。临时报告与大文件不入 Git，可用脚本复现。
+
+## 43. 设置与正则真实策略（2026-10-23）
+
+- `tests/record-backup-settings.test.mjs`：320 组设置、80 组正则合并差分，基准为现有页面真实函数。密钥／保存开关、预设独立导入、backupIncludeApiKeys、正则开关／提示、世界书绑定均一致。
+- 约 3 MiB 脚本禁止 native 时去重正确；两个相同长度、相同 FNV 桶但内容不同的脚本均保留，验证哈希不是去重判据；取消抛 AbortError。
+- `tests/record-backup-settings-browser.test.mjs`：真实 IDB 中组合三项实际策略，含大消息、摘要和大脚本。两种授权选择的最终设置 SHA-256 与旧路径一致；准备不改变活动 head，投影后关闭准备器、发布并删除来源后仍可读取；会话顺序／活动对话／摘要状态正确。
+- 核心 86 passed／0 skipped／0 failed（`/tmp/ot-p5-settings-core.log`），build:check 和 diff 检查通过。随后追加的哈希碰撞用例单独专项再次通过。
+- 未修改正式页面、schema、版本或 APK；仍为独立存储集成证据。

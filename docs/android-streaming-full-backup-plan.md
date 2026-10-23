@@ -737,3 +737,13 @@ RecordValue 增加 sanitize 读取视图：读取容器时过滤危险键／派�
 每 2 s CDP 采样：解析 JS 堆最高 8.33 MiB、backing storage 250.74 MiB；归一化 JS 堆最高 18.09 MiB、backing storage 51.03 MiB；新页面验证最高 34.89／61.14 MiB。这些是离散采样，不是精确峰值、进程 PSS 或 Android 结果。核心 85 项、build:check、diff 检查通过；未改变根页面／用户库／APK。
 
 P5 后续仍须完成设置／正则策略、schema 3 迁移、日常脏实体保存、页面按需加载、稳定 generation 导出、遗留租约拥有者证明与 APK 原失败样本验收。全计划保持进行中，不能将隔离桌面通过标为产品 OOM 已修复。
+
+## 57. 记录化设置／正则恢复策略（2026-10-23）
+
+完整会话准备批次已提交 `d37a33d`。新增 `record-backup-settings.mjs`，提供 compareRecordBackupRegex 与 createRecordBackupSettingsResolver，补齐恢复规划／投影的真实策略接口。接受普通设置后，本机预设库及旧预设保留给独立导入流程；未授权导入密钥时，三项密钥及两项保存开关保留本机；backupIncludeApiKeys 始终保留本机决定。世界书绑定按合并后实际存在的书去重，保持本机绑定优先。
+
+全局正则保留本机列表和原顺序，按 ID 或无 ID 的精确 JSON 内容去重；无新脚本时不改开关／提示状态。新增脚本且本机关闭时，仅按用户选择启用；原本启用不会因拒绝而关闭。脚本正文以分段 JSON 比较，哈希只选候选桶，真实碰撞仍逐段核实，不整块 materialize。
+
+320 组设置及 80 组正则差分直接调用页面现有 applyFullBackupRestore／mergeGlobalRegexScripts，全部一致；约 3 MiB 脚本禁止 native、真实哈希碰撞及取消通过。真实 IndexedDB 已将会话准备→规划→设置合并→结果发布→源清理完整组合，分别验证两种密钥／正则选择，输出设置哈希与旧实现一致，新增会话摘要 valid，本机活动对话保留。核心 86 项、build:check、diff 检查通过。
+
+当前独立恢复模块所需三项策略已有真实实现，但还未接用户库或页面。下一阶段是 schema 3 迁移、实体索引与脏实体保存、按需页面加载、稳定 generation 导出及拥有者证明回收；之后回 APK 失败样本和设备矩阵。原 P5 触发问题仍不能算产品修复完成。
