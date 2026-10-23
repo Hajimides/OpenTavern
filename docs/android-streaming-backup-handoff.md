@@ -223,3 +223,13 @@ acquireStartup 返回 snapshot／revision／release、metadata、settings 投影
 scripts/inline-record-modules.mjs 将实际依赖按模块隔离打包，index.html 的 OpenTavernRecords 现可调用但不会自动打开 DB。新增应用专项直接执行这一打包内容；120 会话目录／设置／消息元数据的大字段读取为 0，初始化失败／竞争、脏保存、租约清理、旧 main 维护与重开通过。核心 89 项及现有空会话创建四宽度回归通过，见计划 67／验证 53。
 
 下一步应改造真实目录和消息窗口消费者，再逐个落实版本切换、搜索、上下文、摘要、编辑及其余业务写入，并完成设置／角色库业务迁移与 OPFS／LS 旧来源选择。正式 initState 尚未切换，不能声称 P5 或原 APK OOM 已解决。后续每批验证后先本地提交，目标保持 active。
+
+### 目录与消息窗口续作
+
+应用启动提交 `3c0ef9c`。新增 app.acquireConversationView()，以独立 lease 固定 revision。directoryPage 返回显示头、标题／角色名 preview 与消息数量；messagePage({ conversationKey, before, limit, maxBodyBytes, maxMetadataBytes, maxScan, hiddenMessageId }) 向前分页，返回原 index、nextBefore、hasEarlier 与明确 present／deferred 的 body 投影。items 空但 hasEarlier 为真时应继续扫描，不可判定没有历史。
+
+versionPage(row,{kind:'response'|'user'}) 只取历史版本目录；readBody(row) 为完整编辑读取，超预算拒绝；previewBody 仅供显示。不同 view 的行不能混用。snapshot.scalarBytes 不读正文，textPreview 分块解码并避免拆有效代理对。正常 view.release 前结束读取，应用 lease 由 view 负责释放。
+
+正式 renderConversationList 已调用 OpenTavernRecords.renderConversationDirectoryRows，共用显示行渲染，保留原筛选和动作；新记录目录可以直接交给该渲染器。消息渲染、版本选择、搜索和其他业务消费者尚未切换，不能将窗口 body 的部分 data 直接交给旧完整 state 保存。
+
+87 消息专项、紧预算／扫描游标、版本元数据零大字段读取、Unicode 预览、DOM 转义、保存后固定视图通过；核心 89 项与快照／启动／patch／四宽度页面回归通过，见计划 68／验证 54。下一步落实消息气泡及动作的异步加载／明确修改，再完成业务版本适配、旧来源检查、正式启动切换和 APK 大样本验收。全目标保持 active，按批本地提交。

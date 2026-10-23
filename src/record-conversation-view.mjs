@@ -1,0 +1,153 @@
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
+const metadataFields = ['id', 'role', 'stage', 'speaker', 'created', 'createdAt', 'timestamp', 'edited', 'editedAt',
+    'activeResponseVersion', 'activeUserVersion'];
+function positive(value, maximum, name) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
+}
+
+// A render-facing view owns one application read lease. Projections carry raw
+// positions and revision identity; they never masquerade as whole conversations.
+export function createRecordConversationView(lease) {
+    if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
+    const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
+    let closed = false, closing, busy = 0;
+    const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
+    async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
+    async function conversation(key) {
+        if (typeof key !== 'string' || !key || ['__proto__', 'prototype', 'constructor'].includes(key)) throw new TypeError('Conversation key required');
+        const all = await snapshot.field(snapshot.root, 'conversations');
+        const item = all && await snapshot.field(all, key);
+        if (item?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+        return item;
+    }
+    async function label(value, field, signal) {
+        const handle = value && await snapshot.field(value, field);
+        if (!handle) return { handle: undefined, text: '', truncated: false };
+        if (handle.kind !== 'scalar') throw fail('RECORD_SNAPSHOT_FORMAT', 'Display label requires normalization');
+        // Normalized conversation/card labels are strings. The explicit type
+        // error preserves malformed data instead of coercing a huge container.
+        return { handle, ...await snapshot.textPreview(handle, { maxCodeUnits: 256, signal }) };
+    }
+    const directoryPage = ({ offset = 0, limit = 50, signal } = {}) => run(signal, async () => {
+        const page = await snapshot.collection('conversations', { orderField: 'conversationOrder', offset, limit }), items = [];
+        for (const item of page.items) {
+            ensure(signal);
+            const header = await snapshot.readFields(item.handle, ['id', 'created', 'updated', 'autoPlaceholder', 'titleCustom'], { maxBytes: 8192 });
+            const character = await snapshot.field(item.handle, 'character'), group = await snapshot.field(item.handle, 'group');
+            const history = await snapshot.field(item.handle, 'messages');
+            if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
+            items.push(Object.freeze({ key: item.key, handle: item.handle, revision, header,
+                title: await label(item.handle, 'title', signal),
+                characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
+                characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) }));
+        }
+        return Object.freeze({ offset: page.offset, total: page.total, items: Object.freeze(items), revision });
+    });
+    async function countVersions(handle, name) {
+        const value = await snapshot.field(handle, name);
+        if (!value) return { handle: undefined, count: 0 };
+        if (value.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Message versions require normalization');
+        return Object.freeze({ handle: value, count: await snapshot.arrayLength(value) });
+    }
+    async function body(handle, maximum, signal) {
+        let bytesRead = 0; const data = {}, present = [], deferred = [], handles = {};
+        for (const name of ['content', 'cot']) {
+            ensure(signal); const field = await snapshot.field(handle, name);
+            if (!field) continue;
+            handles[name] = field;
+            // Only string/scalar bodies are automatically read. Other legacy
+            // shapes stay explicit handles until business normalization runs.
+            if (field.kind !== 'scalar' || await snapshot.scalarBytes(field) > maximum - bytesRead) { deferred.push(name); continue; }
+            const selected = await snapshot.readFields(handle, [name], { maxBytes: maximum - bytesRead });
+            Object.assign(data, selected.data); present.push(name); bytesRead += selected.bytesRead;
+        }
+        return Object.freeze({ data, present: Object.freeze(present), deferred: Object.freeze(deferred), handles: Object.freeze(handles), bytesRead });
+    }
+    const messagePage = ({ conversationKey, before, limit = 50, maxBodyBytes = 4 * 1024 * 1024,
+        maxMetadataBytes = 256 * 1024, maxScan = 500, hiddenMessageId, signal } = {}) => run(signal, async () => {
+        positive(limit, 200, 'message limit'); positive(maxBodyBytes, 64 * 1024 * 1024, 'body budget');
+        positive(maxMetadataBytes, 4 * 1024 * 1024, 'metadata budget'); positive(maxScan, 10000, 'scan limit');
+        if (hiddenMessageId !== undefined && typeof hiddenMessageId !== 'string') throw new TypeError('Hidden message ID must be a string');
+        const conv = await conversation(conversationKey), history = await snapshot.field(conv, 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Conversation history requires normalization');
+        const total = await snapshot.arrayLength(history), end = before === undefined ? total : before;
+        if (!Number.isSafeInteger(end) || end < 0 || end > total) throw new RangeError('Invalid message cursor');
+        let cursor = end, scanned = 0, bodyBytes = 0, metadataBytes = 0;
+        const items = [];
+        while (cursor > 0 && items.length < limit && scanned < maxScan) {
+            ensure(signal);
+            const start = Math.max(0, cursor - Math.min(50, maxScan - scanned));
+            const block = await snapshot.arrayPage(history, { offset: start, limit: cursor - start });
+            let budgetStopped = false;
+            for (let i = block.items.length - 1; i >= 0 && items.length < limit; i--) {
+                ensure(signal); const handle = block.items[i], index = start + i;
+                if (handle.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Message requires normalization');
+                let metadata;
+                try {
+                    if (metadataBytes === maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'Page metadata budget exhausted');
+                    metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: Math.min(16384, maxMetadataBytes - metadataBytes) });
+                } catch (error) {
+                    // Retry this exact raw index on the next page. A page whose
+                    // first row cannot fit fails instead of looping forever.
+                    if (error.code !== 'RECORD_READ_BUDGET' || !scanned) throw error;
+                    budgetStopped = true; break;
+                }
+                cursor = index; scanned++; metadataBytes += metadata.bytesRead;
+                if (metadata.data.role === 'system' || hiddenMessageId && metadata.data.id === hiddenMessageId) continue;
+                const projection = await body(handle, maxBodyBytes - bodyBytes, signal); bodyBytes += projection.bytesRead;
+                const item = Object.freeze({ index, handle, revision, metadata, body: projection,
+                    responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+                    attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
+                messages.set(item, { conversationKey, index, handle }); items.push(item);
+            }
+            if (budgetStopped) break;
+        }
+        return Object.freeze({ conversationKey, revision, total, before: end, nextBefore: cursor, hasEarlier: cursor > 0,
+            scanned, bodyBytes, metadataBytes, items: Object.freeze(items.reverse()) });
+    });
+    const versionPage = (message, { kind = 'response', offset = 0, limit = 50, signal } = {}) => run(signal, async () => {
+        const entry = messages.get(message);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        if (!['response', 'user'].includes(kind)) throw new TypeError('Invalid version kind');
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError('Invalid version offset');
+        positive(limit, 200, 'version limit');
+        const source = kind === 'response' ? message.responseVersions : message.userVersions;
+        if (!source.handle) return Object.freeze({ offset, total: 0, items: Object.freeze([]), revision });
+        const page = await snapshot.arrayPage(source.handle, { offset, limit }), items = [];
+        for (let i = 0; i < page.items.length; i++) {
+            ensure(signal); const handle = page.items[i];
+            if (handle.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Version requires normalization');
+            const metadata = await snapshot.readFields(handle, ['id', 'created', 'createdAt', 'timestamp'], { maxBytes: 8192 });
+            const contentHandle = kind === 'response' ? await snapshot.field(handle, 'message') : handle;
+            if (contentHandle?.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Version message requires normalization');
+            const item = Object.freeze({ index: offset + i, handle, contentHandle, metadata, revision });
+            versions.set(item, { ...entry, handle: contentHandle }); items.push(item);
+        }
+        return Object.freeze({ offset, total: page.total, items: Object.freeze(items), revision });
+    });
+    const readBody = (item, { maxBytes = 8 * 1024 * 1024, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 256 * 1024 * 1024, 'body budget');
+        const entry = messages.get(item) || versions.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Row belongs to another view');
+        // Explicit full selection fails on overflow; it must not silently give
+        // an editor a preview that can overwrite the original full content.
+        return snapshot.readFields(entry.handle, ['content', 'cot'], { maxBytes });
+    });
+    const previewBody = (item, { field = 'content', maxCodeUnits = 4096, signal } = {}) => run(signal, async () => {
+        if (!['content', 'cot'].includes(field)) throw new TypeError('Invalid body field');
+        const entry = messages.get(item) || versions.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Row belongs to another view');
+        const handle = await snapshot.field(entry.handle, field);
+        return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
+    });
+    return Object.freeze({ revision, directoryPage, messagePage, versionPage, readBody, previewBody,
+        release() {
+            if (closing) return closing;
+            if (closed) return Promise.resolve();
+            if (busy) throw fail('RECORD_BUSY', 'Finish view reads before releasing');
+            closing = lease.release().then(() => { closed = true; }).finally(() => { closing = null; });
+            return closing;
+        }
+    });
+}

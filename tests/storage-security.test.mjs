@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { renderConversationDirectoryRows } from '../src/conversation-directory.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(testDir, '..');
@@ -163,8 +164,17 @@ assert.match(quotaSource, /ttsApiKey: ''/);
 const convListStart = source.indexOf('function renderConversationList()');
 const convListEnd = source.indexOf('function ensureHistoryLoadUI', convListStart);
 const convList = source.slice(convListStart, convListEnd);
-assert.match(convList, /escapeHtml\(charName/);
-assert.match(convList, /safeId = escapeHtml\(id\)/);
+assert.match(convList, /OpenTavernRecords\.renderConversationDirectoryRows\(rows/);
+assert.match(convList, /escapeHtml: escapeHtml/);
+vm.runInContext(extractFunction('escapeHtml'), context);
+const directoryHtml = renderConversationDirectoryRows([{ id: 'bad" onclick="attack', title: '<b>title</b>', charName: '<img src=x onerror=attack>', date: 'today' }], {
+    escapeHtml: context.escapeHtml, icon: () => '', labels: { chatWith: '', newChat: '', noCharacter: '', rename: 'rename', export: 'export', delete: 'delete' }
+});
+assert.ok(!directoryHtml.includes('<img') && !directoryHtml.includes('<b>'));
+assert.ok(!directoryHtml.includes('data-conv-id="bad" onclick='));
+for (const name of ['data-conv-id', 'data-rename-id', 'data-exp-id', 'data-del-id']) {
+    assert.ok(directoryHtml.includes(name + '="bad&quot; onclick=&quot;attack"'));
+}
 
 const importStart = source.indexOf('async function importConversations(file)');
 const importEnd = source.indexOf('function renderConversationList()', importStart);

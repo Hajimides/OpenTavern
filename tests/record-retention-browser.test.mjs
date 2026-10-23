@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
-const names = ['record-store-owner', 'record-generation-store', 'snapshot-record-migration', 'full-backup-stream',
+const names = ['record-value', 'record-store-owner', 'record-generation-store', 'snapshot-record-migration', 'full-backup-stream',
     'json-record-reader', 'json-record-tree', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
 const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
 const server = http.createServer((req, res) => {

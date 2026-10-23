@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
-const names = ['record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-snapshot-reader'];
+const names = ['record-value', 'record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-snapshot-reader'];
 const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
 const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', sources.has(req.url) ? 'text/javascript' : 'text/html');
@@ -29,7 +29,8 @@ try {
             a: { id: 'a', title: 'A', character: { name: 'card', description: body }, messages: Array.from({ length: 6 }, (_, n) =>
                 ({ id: 'm-' + n, role: 'assistant', content: body + n, responseVersions: [{ id: 'v-' + n, message: { content: body + 'v' + n } }] })) },
             b: { id: 'b', title: 'B', messages: [] }, c: { id: 'c', messages: [] }
-        }, conversationOrder: ['b', 'missing', 'b', 'a'], settings: { userName: 'before' }, characters: {}, worldBooks: {} }));
+        }, conversationOrder: ['b', 'missing', 'b', 'a'], settings: { userName: 'before',
+            previewCases: ['', 'ab', '😀x', '\ud800x', '\n"\\', '中文'], number: 42 }, characters: {}, worldBooks: {} }));
         const oldHead = await stage.publish();
         let allowBody = false, largeReads = 0;
         const guarded = { async openReader(head) {
@@ -58,6 +59,20 @@ try {
         check((await snapshot.readFields(version, ['id'])).data.id === 'v-4', 'version metadata');
         const versionMessage = await snapshot.field(version, 'message'), content = await snapshot.field(versionMessage, 'content');
         check(largeReads === 0, 'directory/history/version browsing loaded bodies');
+        check(await snapshot.scalarBytes(content) > 3 * 1024 * 1024 && !largeReads, 'Scalar sizing read the payload');
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        const previews = (await snapshot.arrayPage(await snapshot.field(settings, 'previewCases'))).items;
+        for (const [index, maxCodeUnits, text, truncated] of [[0, 0, '', false], [1, 2, 'ab', false], [1, 0, '', true],
+            [2, 1, '', true], [2, 2, '😀', true], [3, 1, '\ud800', true], [4, 3, '\n"\\', false], [5, 1, '中', true]]) {
+            const actual = await snapshot.textPreview(previews[index], { maxCodeUnits });
+            check(actual.text === text && actual.truncated === truncated, 'Text preview boundary/escape mismatch');
+        }
+        await rejects(async () => snapshot.textPreview(await snapshot.field(settings, 'number')), 'TypeError');
+        await rejects(() => snapshot.textPreview(previews[0], { maxCodeUnits: 65537 }), 'RangeError');
+        const previewCancel = new AbortController(); previewCancel.abort();
+        await rejects(() => snapshot.textPreview(previews[1], { signal: previewCancel.signal }), 'AbortError');
+        const pendingPreview = snapshot.textPreview(previews[1]);
+        await rejects(() => snapshot.close(), 'RECORD_BUSY'); await pendingPreview;
         allowBody = true;
         check(await snapshot.read(content, { maxBytes: 4 * 1024 * 1024 }) === body + 'v4', 'explicit version body changed');
         check(largeReads === 1, 'explicit body read accessed other bodies');

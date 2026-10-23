@@ -2,6 +2,10 @@ import { openOwnedRecordStore } from './record-store-owner.mjs';
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
+import { createRecordConversationView } from './record-conversation-view.mjs';
+import { renderConversationDirectoryRows as renderDirectoryRows } from './conversation-directory.mjs';
+
+export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Application opening cancelled', 'AbortError'); };
@@ -74,6 +78,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     }
     const acquireRead = options => acquire(() => session.acquireRead(options));
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
+    const acquireConversationView = async options => createRecordConversationView(await acquireRead(options));
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -121,7 +126,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

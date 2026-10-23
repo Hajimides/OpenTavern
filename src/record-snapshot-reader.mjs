@@ -1,5 +1,6 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
 import { MAX_RECORD_BASE_DEPTH } from './record-generation-store.mjs';
+import { RecordValue, recordStringWindows } from './record-value.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
@@ -100,6 +101,32 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         if (ref.kind !== 'array') throw new TypeError('Expected array handle');
         return (await tree.metadata(ref)).count;
     });
+    const scalarBytes = value => operation(async () => {
+        const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        return (await reader.recordInfo(ref.node)).bytes;
+    });
+    async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
+        if (!Number.isInteger(maxCodeUnits) || maxCodeUnits < 0 || maxCodeUnits > 65536) throw new RangeError('Invalid text preview size');
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'scalar') throw new TypeError('Expected string handle');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref);
+            let text = '', truncated = false;
+            for await (const part of recordStringWindows(record, Math.min(4096, maxCodeUnits + 1))) {
+                ensureOpen(); check(requestedSignal);
+                text += part.slice(0, maxCodeUnits + 1 - text.length);
+                if (text.length > maxCodeUnits) { truncated = true; break; }
+            }
+            ensureOpen(); check(requestedSignal);
+            let end = Math.min(text.length, maxCodeUnits);
+            // Never split a valid surrogate pair at the display boundary. Lone
+            // surrogates already present in user text retain their JSON meaning.
+            if (truncated && end && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+            return Object.freeze({ text: text.slice(0, end), truncated });
+        });
+    }
     async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
         pageBounds(offset, limit);
         if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
@@ -159,5 +186,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields,
-        arrayPage, arrayLength, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, scalarBytes, textPreview, collection, scalarChunks, project, fork, close });
 }
