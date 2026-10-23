@@ -1,0 +1,92 @@
+import { createRecordGenerationTables, connectRecordGenerationStore } from './record-generation-store.mjs';
+import { createFullBackupByteStream } from './full-backup-stream.mjs';
+import { stageJsonRecordTree, createJsonRecordTreeReader } from './json-record-tree.mjs';
+
+export const SNAPSHOT_RECORD_SCHEMA_VERSION = 3;
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const error = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot migration cancelled', 'AbortError'); };
+
+// Explicit same-database migration entry point. Importing this module does not
+// touch storage. The page must close its schema-2 connection before calling it.
+export async function openSnapshotRecordStore({ databaseName } = {}) {
+    if (typeof databaseName !== 'string' || !databaseName) throw new TypeError('Explicit snapshot database name required');
+    const db = await new Promise((resolve, reject) => {
+        let abandoned = false;
+        const req = indexedDB.open(databaseName, SNAPSHOT_RECORD_SCHEMA_VERSION);
+        req.onupgradeneeded = () => {
+            if (abandoned) { req.transaction.abort(); return; }
+            const database = req.result;
+            if (!database.objectStoreNames.contains('snapshots')) database.createObjectStore('snapshots');
+            createRecordGenerationTables(database);
+        };
+        req.onblocked = () => { abandoned = true; reject(error('RECORD_BLOCKED', 'Close other snapshot connections before migration')); };
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
+    });
+    db.onversionchange = () => db.close();
+    let store;
+    try { store = connectRecordGenerationStore(db); }
+    catch (failure) { db.close(); throw failure; }
+    // One readonly transaction selects either a record head or the old snapshot.
+    // Once head exists, main is not even requested, regardless of its contents.
+    function migrationSource() {
+        return new Promise((resolve, reject) => {
+            let result;
+            const tx = db.transaction(['control', 'snapshots'], 'readonly');
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = tx.onerror = () => reject(tx.error || error('RECORD_TX', 'Legacy snapshot read failed'));
+            const head = tx.objectStore('control').get('active');
+            head.onsuccess = () => {
+                if (head.result) { result = { head: head.result }; return; }
+                const main = tx.objectStore('snapshots').get('main');
+                main.onsuccess = () => { result = { legacy: main.result }; };
+            };
+        });
+    }
+    let migrating = false;
+    async function migrateLegacySnapshot({ signal, writerId = '', onProgress } = {}) {
+        if (migrating) throw error('RECORD_STATE', 'Snapshot migration is already running');
+        check(signal); migrating = true;
+        let prepared, reader;
+        try {
+            const source = await migrationSource(); check(signal);
+            if (source.head) return { status: 'current', head: source.head, legacyRetained: true };
+            if (source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
+            const legacy = source.legacy;
+            const data = legacy?.data || legacy;
+            if (!data || typeof data !== 'object' || Array.isArray(data) || !data.conversations ||
+                typeof data.conversations !== 'object') throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot is not a conversation snapshot');
+            // This is the unavoidable one-time structured clone of legacy main.
+            // The shallow root copy shares its text; streaming never serializes
+            // another whole snapshot string. All legacy business fields remain.
+            const snapshot = { ...data };
+            if (legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
+            if (onProgress) await onProgress({ phase: 'read-legacy' });
+            check(signal);
+            prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
+                signal, replacer: (key, value) => omitted.has(key) ? undefined : value
+            }), { expectedHead: null, writerId, signal });
+            // Validate the sealed root through the same reader used after restart.
+            // Parsing and seal already checked every record's bytes/counts; do not
+            // reconstruct the snapshot for this structural check.
+            reader = await prepared.stage.openReader();
+            const tree = createJsonRecordTreeReader(reader), root = await tree.root();
+            if (root.kind !== 'object' || !['object', 'array'].includes((await tree.get(root, 'conversations'))?.kind)) {
+                throw error('RECORD_LEGACY_INVALID', 'Migrated snapshot structure is invalid');
+            }
+            await reader.close(); reader = null;
+            if (onProgress) await onProgress({ phase: 'ready', records: prepared.records, bytes: prepared.bytes });
+            check(signal);
+            const head = await prepared.stage.publish();
+            // No fallible callback after publication: callers must never receive
+            // a failure that implies the already committed snapshot was rolled back.
+            return { status: 'migrated', head, legacyRetained: true, records: prepared.records, bytes: prepared.bytes };
+        } catch (failure) {
+            if (reader) { try { await reader.close(); } catch (cleanupError) { failure.readerCleanupError = cleanupError; } }
+            if (prepared) { try { await prepared.stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; } }
+            throw failure;
+        } finally { migrating = false; }
+    }
+    return Object.freeze({ ...store, migrateLegacySnapshot, schemaVersion: db.version });
+}

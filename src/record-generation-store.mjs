@@ -2,6 +2,11 @@
 // upgrades the application's legacy database. No whole-record read API exists.
 export const RECORD_CHUNK_BYTES = 240 * 1024;
 const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
+// Called only inside an explicitly owned versionchange transaction. The snapshot
+// migration adapter reuses these tables in schema 3 alongside legacy snapshots.
+export function createRecordGenerationTables(db) {
+    for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
+}
 const ACTIVE = 'active';
 const FORMAT = 1;
 const id = () => crypto.randomUUID();
@@ -65,13 +70,20 @@ export async function openRecordGenerationStore({ databaseName, version = 1 } = 
         const req = indexedDB.open(databaseName, version);
         req.onupgradeneeded = () => {
             if (abandoned) { req.transaction.abort(); return; }
-            for (const table of TABLES) if (!req.result.objectStoreNames.contains(table)) req.result.createObjectStore(table);
+            createRecordGenerationTables(req.result);
         };
         req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
         req.onerror = () => reject(req.error);
         req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
     });
     db.onversionchange = () => db.close();
+    return connectRecordGenerationStore(db);
+}
+
+// The caller owns schema/version selection. This never opens or upgrades a DB;
+// close() transfers through to this connection, so callers must not reuse it.
+export function connectRecordGenerationStore(db) {
+    if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
     const tx = (tables, mode, work) => transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
 

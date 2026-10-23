@@ -406,3 +406,13 @@ Node v26.8.1 单次诊断：
 - `tests/record-backup-settings-browser.test.mjs`：真实 IDB 中组合三项实际策略，含大消息、摘要和大脚本。两种授权选择的最终设置 SHA-256 与旧路径一致；准备不改变活动 head，投影后关闭准备器、发布并删除来源后仍可读取；会话顺序／活动对话／摘要状态正确。
 - 核心 86 passed／0 skipped／0 failed（`/tmp/ot-p5-settings-core.log`），build:check 和 diff 检查通过。随后追加的哈希碰撞用例单独专项再次通过。
 - 未修改正式页面、schema、版本或 APK；仍为独立存储集成证据。
+
+## 44. 同库迁移适配器验证（2026-10-24）
+
+- `tests/snapshot-record-migration-browser.test.mjs` 真实浏览器专项通过：schema 1 原始 main 与 schema 2 包装 main 升到同库 schema 3，原 main 逐字 JSON 对照不变；新记录正文、设置、旧 commit 元数据及净化结果正确。
+- 已有活动 head 时拦截 snapshots.get(main) 并禁止读取，第二次迁移仍返回 current；显式以旧版本打开报 VersionError。阻塞升级失败后释放旧连接，数据库仍为 schema 2，未执行已拒绝的升级。
+- 故障注入 QuotaExceeded、ready 后取消均未发布，拥有的失败 staging 清理后数量为 0，可正常重试。两连接准备后同时发布只有一方成功，另一方 STORAGE_CONFLICT。
+- 实际关闭停在 ready 的页面，新页面确认 head 仍为空并重新迁移成功；没有宣称清理了失去句柄的旧 staging。
+- 约 24 MiB 正文＋24 MiB 回复版本迁移后重开连接，各自内容哈希一致；默认 8 MiB materialize 预算拒绝整个快照重建。该专项是桌面隔离库，不是 576 MiB 旧 APK 迁移验收。
+- `record-generation-store-browser.test.mjs` 完整回归通过（输出总记录样本 100761600 字节）；核心 86 passed／0 skipped／0 failed，日志 `/tmp/ot-p5-migration-core.log`；build:check、CRLF diff 检查通过。
+- 正式页面、生产数据库、APK 和版本号未修改。主库第一次 structured clone、旧 main 密钥清理、无主 staging 回收和应用层接入仍待后续。

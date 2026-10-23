@@ -70,3 +70,9 @@ RecordValue 提供按记录的可变元数据视图，字段值保持原引用�
 `record-conversation-prepare.mjs` 现将头部、历史、摘要组合为真实 prepareConversation，持有派生私有 staging 到合并投影完成，close 清理资源。sanitize 元数据视图在指纹前过滤危险／派生字段；数据错误显式跳过，存储、取消、资源错误传播。原 1.125 GiB 文件在桌面隔离库完成准备、结果发布、输入清理、新页哈希验证；早期 history-only 待测状态已被更完整验证替代。此进度仍不包含正式设置策略、用户库迁移及页面按需加载。
 
 记录化设置策略已补齐（计划 57）：普通设置和密钥／正则选择分开，预设保持独立导入，世界书绑定按合并结果过滤。无 ID 正则正文按规范 JSON 分段精确比较，哈希碰撞不影响正确性。prepareConversation、compareRegex、resolveSettings 三个接口已有真实隔离 IDB 组合验证；接下来实施用户库迁移和按需应用层，不能直接把记录树重建成整个 state。
+
+## 同库迁移基础现状（计划 58）
+
+snapshot-record-migration 显式升级同库 schema 3，保留 snapshots/main，以无 head 时的一次旧 main 读取为源，流式写入新记录树、封存检查后 CAS 发布。已有 head 时不再请求 main。原始与包装快照、48 MiB 正文／版本、失败重试／竞争／页面中断均有隔离浏览器证据。迁移保留原业务结构与设置，后续应用层加载负责对应的版本适配；本批并未完成实体索引／脏实体保存或页面启动。
+
+旧 main 首次 structured clone 的内存约束仍存在；原 main 保留会继续占空间并可能含旧密钥，须在确定迁移／回退策略后接既有禁存密钥清理。崩溃后遗留 ready generation 暂不删除，等待拥有者存活证明。不得把这些剩余项隐藏为已完成迁移验收。

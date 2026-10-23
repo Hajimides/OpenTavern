@@ -139,3 +139,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 完整准备批次提交 `d37a33d`。`record-backup-settings.mjs` 提供 compareRecordBackupRegex 和 createRecordBackupSettingsResolver({ apiKeys, globalRegex })，可与真实 preparation 一起接恢复规划／投影。settings 是否接受仍由 stageRecordBackupMerge 的 settings 参数控制；独立预设导入仍需正式页面原有流程。计划 57／验证 43 记录核心 86 项、差分和真实 IDB 全链路证据。
 
 三项强制恢复策略现均有真实实现，不再需要测试替身。下一步进入设计 C／D：同库 schema 3 迁移、实体索引和脏实体保存、按需加载／操作、稳定 generation 导出、Web Locks 拥有者证明清理。正式页面仍未打包这些模块，保持全计划 active，并继续按批本地提交，不推送／发布。
+
+### 同库 schema 3 迁移续作
+
+设置策略批次已提交 `e9e100e`。新增 `src/snapshot-record-migration.mjs`：显式 openSnapshotRecordStore({ databaseName }) 后调用 migrateLegacySnapshot；返回 current／empty／migrated。只在无 head 时读取旧 main，迁移通过封存与 CAS 发布，旧 main 保留。底层 connectRecordGenerationStore 只绑定已初始化连接，不自行升级数据库；独立测试 open 继续拒绝生产库名。
+
+迁移专项涵盖 schema 1／2、阻塞升级、磁盘失败／取消／重试、并发 CAS、真实页面中断、48 MiB 正文＋版本、禁止回读陈旧 main；核心 86 项和底层存储浏览器回归通过，详见计划 58／验证 44。该模块未接页面，首次旧 main structured clone 仍一次加载；无主 staging 与旧 main／密钥的清理仍待完成。
+
+下一步先完善应用实体索引、未加载数据的引用保留和脏实体保存，再接 schema 3 启动与按需交互，避免把记录树重新还原成整个 state 或用空历史占位后误保存。随后稳定 generation 导出和设备迁移／原失败文件验收；全计划仍 active。
