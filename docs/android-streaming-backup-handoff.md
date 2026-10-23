@@ -119,3 +119,9 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 消息历史批次已提交 `4f855dd`。新增 `src/record-conversation-header.mjs`，应先调用它，再调用 normalizeRecordMessageHistory，最后处理摘要。pending 恢复已抽成历史模块的 restoreRecordPendingRegeneration，头部和历史均调用且成功后幂等；不要把它挪到发言角色选择之后。215 组实际页面差分及核心 84 项通过，见计划 54／验证 40。
 
 下一步适配 summary ID 净化、recoverSummaryCoverage 与 markStaleSummaries，然后才能组成正式 prepareConversation。继续保留大正文引用；元数据解码边界应明确。此批只有核心验证，未跑浏览器／APK，1.125 GiB 历史测试仍待执行。
+
+### 摘要适配续作
+
+头部批次已提交 `3909fe4`。`src/record-summary.mjs` 现提供流式修订指纹、摘要 ID／覆盖恢复／失效处理。调用顺序为 normalizeRecordConversationHeader → normalizeRecordMessageHistory → normalizeRecordSummaries；最后一个返回 summaryCoverageRecovered。164 组差分、核心 85 项、三组完整组合的真实 IDB 大字段守卫通过，详见计划 55／验证 41。
+
+审批服务本轮允许并完成了新的浏览器专项；原 1.125 GiB 历史 benchmark 仍未执行。下一步将三个真实适配器组合为带私有 staging 生命周期的 prepareConversation，再接设置策略与主库迁移。不能直接 publish 准备中的对话，引用读租约必须持续到投影完成。

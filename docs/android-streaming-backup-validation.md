@@ -380,3 +380,11 @@ Node v26.8.1 单次诊断：
 - `record-message-history.test.mjs` 的 113 组差分与 `record-history-large-pending.test.mjs` 的 140000 条 pending 恢复通过，事件循环心跳 36 次。
 - `npm run test:core`：84 passed，0 skipped，0 failed；日志 `/tmp/ot-p5-header-core.log`。`npm run build:check`、`git -c core.whitespace=cr-at-eol diff --check` 通过。
 - 本批未执行浏览器／APK；上一批 1.125 GiB 历史测试因自动审批用量限制未启动，仍不得计作成功。页面仍未接入记录化恢复。
+
+## 41. 记录化摘要与完整会话组合专项（2026-10-23）
+
+- `tests/record-summary.test.mjs`：164 组差分，直接调用真实 prompt-phase2 摘要恢复及页面 ID／stale 函数；结果、ID 顺序、coverage recovered 标记全部一致。
+- 流式指纹与现有 summaryMessageRevision 一致，覆盖 Unicode 跨窗口代理对、孤立代理、数组文本、附件和缺省值；约 3 MiB 正文与附件在禁止 native 重建时通过。
+- 核心 85 passed／0 skipped／0 failed（`/tmp/ot-p5-summary-core.log`）；build:check 与 CRLF diff 检查通过。
+- `tests/record-message-history-browser.test.mjs` 已扩为头部＋历史＋摘要三组真实 Chromium IndexedDB 专项，本轮审批获准且执行通过。记录化阶段禁止所有 >64 KiB 标量及合成字符串 native；输出发布、输入清理后，完整结果 SHA-256、ID 次数及恢复标记与旧路径一致。
+- 浏览器专项是隔离库合成样本，不是 APK 正式入口，也不是 1.125 GiB 原失败文件；这些验收仍未完成。上一轮审批拒绝没有被绕过，本轮新专项经正常审批执行。
