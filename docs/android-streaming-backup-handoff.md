@@ -113,3 +113,9 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 新 `measure-json-record-tree.mjs --normalize-history` 原 1.125 GiB 文件验证尚未运行：自动审批服务用量限制导致启动被拒绝，不能绕过或将旧记录树测试当成此次历史测试。审批恢复后运行该命令并重新执行 history／projection 浏览器专项。原失败文件 SHA-256 已复核不变。
 
 归一化新生成 ID／时间的顺序很重要：差分助手从当前页面提取既有函数，不能换成测试替身。正式适配可以按候选对话生成各自的私有封存 staging，并在归一化完成后返回 reader/ref；保留读租约直到投影完成，失败后释放并清理。不要让未完成的群聊或摘要步骤悄悄通过恢复策略的强制接口。
+
+### 会话头部／群聊适配续作
+
+消息历史批次已提交 `4f855dd`。新增 `src/record-conversation-header.mjs`，应先调用它，再调用 normalizeRecordMessageHistory，最后处理摘要。pending 恢复已抽成历史模块的 restoreRecordPendingRegeneration，头部和历史均调用且成功后幂等；不要把它挪到发言角色选择之后。215 组实际页面差分及核心 84 项通过，见计划 54／验证 40。
+
+下一步适配 summary ID 净化、recoverSummaryCoverage 与 markStaleSummaries，然后才能组成正式 prepareConversation。继续保留大正文引用；元数据解码边界应明确。此批只有核心验证，未跑浏览器／APK，1.125 GiB 历史测试仍待执行。

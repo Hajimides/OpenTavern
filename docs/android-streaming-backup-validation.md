@@ -371,3 +371,12 @@ Node v26.8.1 单次诊断：
 待执行：`node scripts/measure-json-record-tree.mjs /tmp/ot-apk-huge-input.json --normalize-history > /tmp/ot-json-record-history-huge.json`。该模式保持原输入私有，按记录归一化完整文件、共享正文保存，再重建页面核对 385 条正文及 385 个版本。启动自动审批返回用量限制／review failure，明确未执行，并非测试失败或安全判定；不得绕过。文件当前 SHA-256 已重新核对为 `8e0d8730e45e62aa5005be109cc1e8d410562fbb2357f44a4332a2cba9c8f5ee`。
 
 仍未完成：群聊／对话头部、摘要归一化与正式 prepareConversation 组合；正则／设置策略；旧库迁移、页面接线、低内存／物理真机及 APK 原失败样本验收。本节不证明这些内容。
+
+## 40. 会话头部与群聊记录适配（2026-10-23）
+
+- `tests/record-conversation-header.test.mjs`：215 组差分，基准从当前 `index.html` 提取头部及实际角色／群聊辅助函数。覆盖旧角色数组、去重／序号间隙、静音／退化群聊、旧发言者、待恢复消息、世界书覆盖和 ID 次序。
+- 卡片正文／头像及消息正文使用禁止读取的记录引用：归一化及 writer 投影通过，保证未隐藏加载这些大字段。此为核心引用守卫，不等同真实 IndexedDB／设备测试。
+- 取消前／让出期间取消均通过；错误名称和不可转换控制字段与旧实现一致拒绝。
+- `record-message-history.test.mjs` 的 113 组差分与 `record-history-large-pending.test.mjs` 的 140000 条 pending 恢复通过，事件循环心跳 36 次。
+- `npm run test:core`：84 passed，0 skipped，0 failed；日志 `/tmp/ot-p5-header-core.log`。`npm run build:check`、`git -c core.whitespace=cr-at-eol diff --check` 通过。
+- 本批未执行浏览器／APK；上一批 1.125 GiB 历史测试因自动审批用量限制未启动，仍不得计作成功。页面仍未接入记录化恢复。

@@ -1,5 +1,26 @@
 import { RecordValue as V, recordString, recordStringWindows, recordStringsEqual, firstTruthy } from './record-value.mjs';
 
+// Run before group speaker selection, which may inspect a recovered assistant.
+// Calling this again during the history pass is safe: successful recovery removes
+// the pending marker. Keep references rather than spreading an unbounded list.
+export async function restoreRecordPendingRegeneration(conv) {
+    let list = await conv.get('messages');
+    if (list?.kind !== 'array') list = V.value([]);
+    const pending = await conv.get('_pendingResponseRegeneration');
+    const pendingMessages = await pending?.get('messages');
+    if (pendingMessages?.kind === 'array') {
+        const messages = await list.items();
+        const index = await pending.get('insertIndex');
+        const number = !index ? NaN : Number(await (index.kind === 'scalar' ? index.native() : (await recordString(index)).native()));
+        const insertAt = Math.max(0, Math.min(number || 0, messages.length));
+        const recovered = (await pendingMessages.items()).map(item => item.clone());
+        list = V.value(messages.slice(0, insertAt).concat(recovered, messages.slice(insertAt)));
+        await conv.delete('_pendingResponseRegeneration');
+    }
+    await conv.set('messages', list);
+    return list;
+}
+
 // Restore-time history normalization, in the same order as normalizeConversationSteps.
 // Headers/group migration must run first; summary recovery runs afterward. Text
 // and historical snapshots stay as immutable references throughout this pass.
@@ -21,18 +42,8 @@ export async function normalizeRecordMessageHistory(conv, { makeId = () => crypt
     const empty = () => literal('');
     if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
     check();
-    let list = await conv.get('messages');
-    if (list?.kind !== 'array') list = literal([]);
-    let messages = await list.items();
-    const pending = await conv.get('_pendingResponseRegeneration');
-    const pendingMessages = await field(pending, 'messages');
-    if (pendingMessages?.kind === 'array') {
-        const insertAt = Math.max(0, Math.min(await number(await field(pending, 'insertIndex')) || 0, messages.length));
-        const recovered = (await pendingMessages.items()).map(item => item.clone());
-        messages = messages.slice(0, insertAt).concat(recovered, messages.slice(insertAt));
-        list = literal(messages); await conv.delete('_pendingResponseRegeneration');
-    }
-    await conv.set('messages', list);
+    const list = await restoreRecordPendingRegeneration(conv);
+    const messages = await list.items();
     const positions = new Map(messages.map((msg, i) => [msg, i]));
     const roles = new Map(), stages = new Map(), byId = new Map(), linked = new Map(), userBefore = [];
     const idKey = async value => value?.kind === 'scalar' ? native(value) : value;
