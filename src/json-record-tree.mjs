@@ -72,6 +72,12 @@ export function createJsonRecordTreeReader(reader) {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid record read budget');
         return { remaining: maxBytes };
     }
+    function keyBudget(maxKeyBytes) {
+        // The scalar/key limit excludes the fixed edge envelope and reference.
+        budget(maxKeyBytes);
+        if (!Number.isSafeInteger(maxKeyBytes + 4096)) throw new RangeError('Invalid record key budget');
+        return budget(maxKeyBytes + 4096);
+    }
     async function root() {
         const value = await decode(ROOT, budget(4096));
         if (value.format !== 1) throw error('RECORD_CORRUPT');
@@ -92,7 +98,7 @@ export function createJsonRecordTreeReader(reader) {
     async function* members(ref, { maxKeyBytes = 256 * 1024 * 1024 } = {}) {
         const meta = await metadata(ref);
         if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
-        for (let n = 0; n < meta.count; n++) yield await edge(ref, n, budget(maxKeyBytes));
+        for (let n = 0; n < meta.count; n++) yield await edge(ref, n, keyBudget(maxKeyBytes));
     }
     async function* properties(ref, options) {
         if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
@@ -119,7 +125,7 @@ export function createJsonRecordTreeReader(reader) {
         // Objects use last-value-wins even for nested duplicate collections. Only
         // edge metadata is read; overwritten messages/body text are never loaded.
         for (let n = meta.count - 1; n >= 0; n--) {
-            const entry = await edge(ref, n, budget(options?.maxKeyBytes ?? 256 * 1024 * 1024));
+            const entry = await edge(ref, n, keyBudget(options?.maxKeyBytes ?? 256 * 1024 * 1024));
             if (entry.key === key) return entry.child;
         }
         return undefined;

@@ -10,7 +10,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 51 节）、[验证记录](android-streaming-backup-validation.md)（最新第 37 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 52 节）、[验证记录](android-streaming-backup-validation.md)（最新第 38 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -99,3 +99,9 @@ P5-A 已提交为 `7ba05b3`。P5-B 新增增量 sink 解析和独立 JSON 记录
 P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输入，不必先 publish；私有读租约保护 discard，共享引用可跨输入清理存活。业务投影／合并应使用这个入口，不能为了获取读者先把未经验证的导入设为活动 head。证据见计划 50／验证 36。
 
 投影工具补充：`createJsonRecordTreeWriter(stage)` 可 `copy(reader, ref)`、新建 value／object／array、最后 finish(root)；copy 不读标量，源重复节点号按 generation 隔离。目标只接受自身拥有的引用，完成异步写入后才可 finish。`tree.properties()` 用于最后值＋Object.keys 顺序语义；普通 members 仍表示原始边序列。证据见计划 51／验证 37。
+
+### 记录恢复业务接口续作
+
+私有读取提交 `8c7e6d1`；安全投影提交 `6a84889`。`src/record-backup-merge.mjs` 已提供 planRecordBackupRestore／stageRecordBackupMerge，覆盖目录选择、碰撞、本机优先、顺序和封存快照；完整要求与证据见计划 52／验证 38。引用必须由调用者保持读租约直到投影结束。
+
+下一步落实强制策略接口：prepareConversation 必须执行真实逐记录历史归一化（用户版本、助手版本、第二阶段关联、pending regeneration、群聊／收藏／摘要等），不能传测试用的直接返回原引用替身；compareRegex 和 resolveSettings 必须保持既有正则、密钥、预设和全局世界书确认规则。随后接旧 main 迁移、脏实体保存、按需页面加载与稳定 generation 导出，再回原失败 APK 样本验收。当前这些新模块仍未打包到页面，应用仍是整库 main 路径。
