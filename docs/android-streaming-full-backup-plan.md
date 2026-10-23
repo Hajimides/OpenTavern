@@ -725,3 +725,15 @@ Android 使用符合项目要求的 JDK 与 SDK，在 `mobile/` 执行 `npm run 
 164 组差分直接使用现有 prompt-phase2 和页面摘要函数，完整结果、ID 次序及 summaryCoverageRecovered 一致；大正文／附件禁止 native 时指纹一致。核心 85 项、build:check 与 diff 检查通过。审批服务本轮已允许新浏览器专项：真实 IndexedDB 将头部、历史和摘要组合，三组多 MiB 样本的完整输出哈希、ID 和恢复标志与旧实现一致，输入删除后仍可读取输出。
 
 这是隔离记录库验证，仍须实现 prepareConversation staging 生命周期、设置策略、旧主库迁移、按需读取和稳定 generation 导出。原 1.125 GiB 历史验证尚未执行；APK 正式恢复仍未修复，不能用该浏览器专项替代失败样本。
+
+## 56. 会话准备生命周期与原 1.125 GiB 样本通过（2026-10-23）
+
+摘要批次提交为 `9fe050d`。新增 `createRecordConversationPreparation(store, { expectedHead, ...options })`，其 prepareConversation 可交给恢复规划，执行真实头部→历史→摘要归一化并返回封存的私有 reader/ref。close 必须在合并投影结束后或失败时调用，只释放自身生成的读租约与 staging，不操作输入或活动 head；支持重复关闭与清理失败重试。明确的数据归一化错误返回 false，取消、写盘和资源错误继续抛出，不静默跳过。
+
+RecordValue 增加 sanitize 读取视图：读取容器时过滤危险键／派生字段，未访问子树由投影统一过滤。该步骤先于附件摘要指纹，保证指纹对应最终净化后的内容。真实 IDB 组合专项覆盖多 MiB 正文／卡片／附件、危险键、私有准备不发布、投影后关闭准备器仍可读取、取消、损坏数据跳过、写盘失败和清理失败重试。差分基准使用页面现有备份过滤函数和真实归一化函数。
+
+原 1,208,088,293 字节文件终于完成新的全会话准备测试，命令为 `node scripts/measure-json-record-tree.mjs /tmp/ot-apk-huge-input.json --normalize-conversations`，报告 `/tmp/ot-json-record-conversations-huge.json`。Chromium 151.0.7922.34：解析 40.371 s，准备／封存／结果发布 69.108 s；新页面校验 11.588 s，385 正文＋385 版本哈希、三对话顺序、设置用户名一致，生成新 ID 为 0。输入与派生 staging 在结果发布／重新读取前已清理，输出持有共享正文。
+
+每 2 s CDP 采样：解析 JS 堆最高 8.33 MiB、backing storage 250.74 MiB；归一化 JS 堆最高 18.09 MiB、backing storage 51.03 MiB；新页面验证最高 34.89／61.14 MiB。这些是离散采样，不是精确峰值、进程 PSS 或 Android 结果。核心 85 项、build:check、diff 检查通过；未改变根页面／用户库／APK。
+
+P5 后续仍须完成设置／正则策略、schema 3 迁移、日常脏实体保存、页面按需加载、稳定 generation 导出、遗留租约拥有者证明与 APK 原失败样本验收。全计划保持进行中，不能将隔离桌面通过标为产品 OOM 已修复。

@@ -6,10 +6,11 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 const [input] = process.argv.slice(2);
-const normalizeHistory = process.argv.includes('--normalize-history');
+const normalizeConversations = process.argv.includes('--normalize-conversations');
+const normalizeHistory = normalizeConversations || process.argv.includes('--normalize-history');
 assert.match(input || '', /^\/tmp\/ot-apk-huge-input\.json$/);
 const size = fs.statSync(input).size;
-const names = ['record-generation-store.mjs', 'json-record-reader.mjs', 'json-record-tree.mjs', 'full-backup-stream.mjs', 'record-value.mjs', 'record-message-history.mjs'];
+const names = ['record-generation-store.mjs', 'json-record-reader.mjs', 'json-record-tree.mjs', 'full-backup-stream.mjs', 'record-value.mjs', 'record-message-history.mjs', 'record-conversation-header.mjs', 'record-summary.mjs', 'record-conversation-prepare.mjs'];
 const sources = new Map(names.map(name => ['/' + name, fs.readFileSync(new URL('../src/' + name, import.meta.url))]));
 const server = http.createServer((req, res) => {
     if (req.url === '/synthetic.json') {
@@ -23,7 +24,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext();
 const url = `http://127.0.0.1:${server.address().port}`;
-const report = { inputBytes: size, browser: browser.version(), normalizeHistory, samples: [] };
+const report = { inputBytes: size, browser: browser.version(), normalizeHistory, normalizeConversations, samples: [] };
 let timer, sampling = false;
 async function sample(cdp, phase) {
     if (sampling) return;
@@ -57,34 +58,53 @@ try {
     clearInterval(timer); await sample(cdp, 'staged');
     if (normalizeHistory) {
         timer = setInterval(() => sample(cdp, 'normalize'), 2000);
-        report.normalized = await page.evaluate(async () => {
+        report.normalized = await page.evaluate(async normalizeConversations => {
             const { createJsonRecordTreeReader, createJsonRecordTreeWriter } = await import('/json-record-tree.mjs');
             const { RecordValue } = await import('/record-value.mjs');
             const { normalizeRecordMessageHistory } = await import('/record-message-history.mjs');
+            const { createRecordConversationPreparation } = await import('/record-conversation-prepare.mjs');
             const { store, result: input } = window.privateNormalizationInput;
             const reader = await input.stage.openReader();
-            const value = RecordValue.from(reader, await createJsonRecordTreeReader(reader).root());
+            const value = RecordValue.from(reader, await createJsonRecordTreeReader(reader).root(), { sanitize: true });
             const stage = await store.createStaging({ expectedHead: null }), writer = createJsonRecordTreeWriter(stage);
             const start = performance.now(); let generatedIds = 0;
+            const options = { makeId: () => 'normalization-' + ++generatedIds };
+            const preparation = createRecordConversationPreparation(store, { expectedHead: null, ...options });
             const native = RecordValue.prototype.native;
             RecordValue.prototype.native = async function() {
                 if (this.ref && this.kind === 'scalar' && (await this.reader.recordInfo(this.ref.node)).bytes > 64 * 1024) {
                     throw Error('Normalization materialized a large scalar');
                 }
+                if (this.parts) throw Error('Normalization materialized a generated string');
                 return native.call(this);
             };
             let sealed;
             try {
-                for (const conv of await (await value.get('conversations')).items()) {
-                    await normalizeRecordMessageHistory(conv, { makeId: () => 'normalization-' + ++generatedIds });
+                if (normalizeConversations) {
+                    const root = await writer.object((async function* () {
+                        for (const [key, child] of await value.fields()) {
+                            if (key !== 'conversations') { yield { key, child: await child.emit(writer) }; continue; }
+                            const conversations = await writer.array((async function* () {
+                                for (const conv of await child.items()) {
+                                    const id = await (await conv.get('id')).native();
+                                    const prepared = await preparation.prepareConversation({ id, reader, ref: conv.ref });
+                                    yield await writer.copy(prepared.reader, prepared.ref);
+                                }
+                            })());
+                            yield { key, child: conversations };
+                        }
+                    })());
+                    sealed = await writer.finish(root);
+                } else {
+                    for (const conv of await (await value.get('conversations')).items()) await normalizeRecordMessageHistory(conv, options);
+                    sealed = await writer.finish(await value.emit(writer));
                 }
-                sealed = await writer.finish(await value.emit(writer));
-            } finally { RecordValue.prototype.native = native; }
+            } finally { RecordValue.prototype.native = native; await preparation.close(); }
             if (await store.readHead() !== null) throw Error('Input was published before normalization finished');
             const head = await stage.publish(), elapsedMs = performance.now() - start;
             await reader.close(); await input.stage.discard(); store.close(); delete window.privateNormalizationInput;
             return { head, ...sealed, elapsedMs, generatedIds };
-        });
+        }, normalizeConversations);
         clearInterval(timer); await sample(cdp, 'normalized');
         assert.equal(report.normalized.generatedIds, 0, 'Canonical fixture unexpectedly lost existing identities');
     }

@@ -125,3 +125,11 @@ P5 接入补充：`stage.openReader()` 已支持持有者私有读取封存输�
 头部批次已提交 `3909fe4`。`src/record-summary.mjs` 现提供流式修订指纹、摘要 ID／覆盖恢复／失效处理。调用顺序为 normalizeRecordConversationHeader → normalizeRecordMessageHistory → normalizeRecordSummaries；最后一个返回 summaryCoverageRecovered。164 组差分、核心 85 项、三组完整组合的真实 IDB 大字段守卫通过，详见计划 55／验证 41。
 
 审批服务本轮允许并完成了新的浏览器专项；原 1.125 GiB 历史 benchmark 仍未执行。下一步将三个真实适配器组合为带私有 staging 生命周期的 prepareConversation，再接设置策略与主库迁移。不能直接 publish 准备中的对话，引用读租约必须持续到投影完成。
+
+### 完整会话准备与大文件通过后的续作
+
+摘要批次提交 `9fe050d`。当前真实 prepareConversation 在 `src/record-conversation-prepare.mjs`：创建 preparation 后将其方法传给 planRecordBackupRestore，投影结束或失败时 finally 调用 close。准备器只封存私有会话，绝不发布输入；close 释放自身租约／staging，输入读者由调用者管理。RecordValue sanitize 必须打开，保证附件指纹基于去掉危险键和派生缓存后的数据。
+
+原 1.125 GiB 文件已在 `--normalize-conversations` 实际通过，替代此前 pending 的 history-only 测试：385 正文＋385 版本、新页面顺序哈希一致，归一化 2 s 采样堆最高 18.09 MiB。报告 `/tmp/ot-json-record-conversations-huge.json`；详见计划 56／验证 42。先前“未执行”的记录是历史状态，不是当前结果。
+
+下一步：实现真实 compareRegex／resolveSettings，维护本机密钥、预设独立导入、全局正则确认和世界书绑定规则；随后 schema 3 迁移、脏实体保存、按需页面加载和稳定 generation 导出。正式 APK 仍是旧整库路径，不能宣称 OOM 修复或全计划完成。每个验证批次继续先本地提交。

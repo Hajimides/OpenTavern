@@ -2,6 +2,7 @@ import { createJsonRecordTreeReader } from './json-record-tree.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const SCALAR_BYTES = 256 * 1024 * 1024;
 const emittedStrings = new WeakMap();
+const omittedKeys = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 
 // Mutable normalization views contain record references, not whole message text.
 // Reading fields loads only container edges. Snapshots clone these small views;
@@ -15,7 +16,10 @@ export class RecordValue {
         this.children = null;
         this.scalarType = undefined;
     }
-    static from(reader, ref) { return new RecordValue({ reader, tree: createJsonRecordTreeReader(reader), ref }); }
+    static from(reader, ref, { sanitize = false } = {}) {
+        const value = new RecordValue({ reader, tree: createJsonRecordTreeReader(reader), ref });
+        value.sanitize = sanitize; return value;
+    }
     static value(value) {
         if (value instanceof RecordValue) return value;
         const kind = value !== null && typeof value === 'object' ? Array.isArray(value) ? 'array' : 'object' : 'scalar';
@@ -30,13 +34,19 @@ export class RecordValue {
         const value = new RecordValue({ kind: 'scalar' });
         value.loaded = false; value.parts = parts; value.scalarType = 'string'; return value;
     }
-    child(ref) { return new RecordValue({ reader: this.reader, tree: this.tree, ref }); }
+    child(ref) {
+        const value = new RecordValue({ reader: this.reader, tree: this.tree, ref });
+        value.sanitize = this.sanitize; return value;
+    }
     async fields() {
         if (this.children) return this.children;
         if (this.kind === 'scalar') return new Map();
         this.children = new Map();
         if (this.kind === 'object') {
-            for await (const { key, child } of this.tree.properties(this.ref)) this.children.set(key, this.child(child));
+            for await (const { key, child } of this.tree.properties(this.ref)) {
+                if (this.sanitize && omittedKeys.has(key)) continue;
+                this.children.set(key, this.child(child));
+            }
         } else if (this.kind === 'array') {
             for await (const { key, child } of this.tree.members(this.ref)) this.children.set(String(key), this.child(child));
         }
@@ -95,6 +105,7 @@ export class RecordValue {
     clone() {
         const result = new RecordValue({ reader: this.reader, tree: this.tree, ref: this.ref, value: this.literal, kind: this.kind });
         result.loaded = this.loaded; result.scalarType = this.scalarType; result.parts = this.parts;
+        result.sanitize = this.sanitize;
         if (this.children) result.children = new Map(Array.from(this.children, ([key, value]) => [key, value.clone()]));
         return result;
     }
@@ -114,7 +125,7 @@ export class RecordValue {
         const self = this;
         return writer.object((async function* () {
             for (const [key, child] of await self.fields()) {
-                if (['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft'].includes(key)) continue;
+                if (omittedKeys.has(key)) continue;
                 yield { key, child: await child.emit(writer) };
             }
         })());
@@ -203,7 +214,7 @@ export async function recordString(value) {
     if (!value) return RecordValue.value('undefined');
     if (await value.type() === 'string') return value;
     if (value.kind === 'object') {
-        if (await value.has('toString')) throw new TypeError('Cannot convert object to primitive value');
+        if (await value.has('toString')) throw Object.assign(new TypeError('Cannot convert object to primitive value'), { code: 'RECORD_INVALID_CONVERSATION' });
         return RecordValue.value('[object Object]');
     }
     if (value.kind === 'array') {

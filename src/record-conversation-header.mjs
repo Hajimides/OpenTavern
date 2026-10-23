@@ -24,7 +24,7 @@ export async function normalizeRecordConversationHeader(conv, {
         const name = await field(character, 'name');
         if (!await truthy(name)) return '';
         // The legacy registry requires a string name (it calls .trim directly).
-        if (await name.type() !== 'string') throw new TypeError('Character name must be a string');
+        if (await name.type() !== 'string') throw Object.assign(new TypeError('Character name must be a string'), { code: 'RECORD_INVALID_CONVERSATION' });
         return (await name.native()).trim().toLowerCase();
     }
     async function addedAt(member) {

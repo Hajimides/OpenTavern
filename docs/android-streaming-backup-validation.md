@@ -388,3 +388,13 @@ Node v26.8.1 单次诊断：
 - 核心 85 passed／0 skipped／0 failed（`/tmp/ot-p5-summary-core.log`）；build:check 与 CRLF diff 检查通过。
 - `tests/record-message-history-browser.test.mjs` 已扩为头部＋历史＋摘要三组真实 Chromium IndexedDB 专项，本轮审批获准且执行通过。记录化阶段禁止所有 >64 KiB 标量及合成字符串 native；输出发布、输入清理后，完整结果 SHA-256、ID 次数及恢复标记与旧路径一致。
 - 浏览器专项是隔离库合成样本，不是 APK 正式入口，也不是 1.125 GiB 原失败文件；这些验收仍未完成。上一轮审批拒绝没有被绕过，本轮新专项经正常审批执行。
+
+## 42. 私有会话准备及 1.125 GiB 全会话测试（2026-10-23）
+
+- 组合真实 IndexedDB 专项通过 prepareConversation：净化在摘要指纹前、三步真实归一化、私有准备不 publish、输出共享引用在关闭准备器和删除输入后存活。
+- 故障注入通过：取消抛 AbortError；两种损坏会话明确返回 false；写盘错误不降格成跳过；首次清理失败保留资源，close 再试成功。重复 close 无副作用，关闭后拒绝继续准备。
+- 原样本 `/tmp/ot-apk-huge-input.json`，1,208,088,293 字节；`--normalize-conversations` 经正常审批实际执行成功，包含头部、历史和摘要步骤，比此前未运行的 history-only 模式覆盖更完整。
+- 报告 `/tmp/ot-json-record-conversations-huge.json`，Chromium 151.0.7922.34；解析 40.371 s、准备＋结果写入／发布 69.108 s，新页面验证 11.588 s。385 条正文和 385 个版本的 SHA-256、顺序与用户名均与独立生成基准一致，生成 ID 0。
+- 解析／归一化／新页验证的 2 s 采样 JS 堆最高分别 8.33／18.09／34.89 MiB；对应 backing storage 250.74／51.03／61.14 MiB。不可写成连续峰值或进程总内存，更不可代替 APK 的 WebView PSS。
+- 核心 85 passed／0 skipped／0 failed（`/tmp/ot-p5-prepare-core.log`）、build:check、diff 检查通过。
+- 这是桌面隔离库的原失败文件验证，正式页面尚未接新库；没有新版 APK 成功恢复证据。临时报告与大文件不入 Git，可用脚本复现。
