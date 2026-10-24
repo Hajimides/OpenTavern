@@ -1,6 +1,7 @@
 import { createRecordDisplayReader } from './record-display-reader.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
 import { prepareRecordWorldInfoLookup } from './record-world-info-lookup.mjs';
+import { readRecordMvuSnapshots } from './record-mvu-snapshots.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
@@ -165,6 +166,15 @@ export function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
+    const readMvuSnapshots = (item, options = {}) => {
+        const captured = { ...options, indices: Array.isArray(options.indices) ? options.indices.slice() : options.indices };
+        return run(captured.signal, async () => {
+            const entry = messages.get(item);
+            if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+            const result = await readRecordMvuSnapshots(snapshot, await conversation(entry.conversationKey), captured);
+            return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
+        });
+    };
     const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
         const entry = messages.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
@@ -208,7 +218,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

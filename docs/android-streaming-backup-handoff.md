@@ -349,3 +349,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 ## Phase 3 冒烟修复续作（2026-10-24，计划 84／验证 70）
 
 帧准备提交 `9d21ad8` 后，已修复旧冒烟对兼容 parent.document 代理和单模块闭包的错误假设。真实 parent／top 隔离、代理本帧归属、完整依赖／哈希／字节数与其他原有检查共九项全部通过，Phase 3 为 1/1。构建同步和 diff 检查通过。下一步继续实际记录帧生命周期及授权／RPC；正式记录启动、其他业务与原 1.125 GiB APK 往返仍未完成。
+
+## 历史 MVU 读取续作（2026-10-24，计划 85／验证 71）
+
+上一批提交 `4e2f33c`。新增 record-mvu-snapshots 和 view.readMvuSnapshots；实际 prepareRecordMvuSnapshots 绑定现有纯 MVU 解释器，从固定快照 initial 单次重放至最大请求位置，只保留最多 200 个指定状态。保留选中 swipe、手动数据归属与覆盖顺序，明确读取／扫描／中间状态／输出预算。未准备 MVU 拒绝，不隐式初始化或写入。返回 revision／conversationKey，结果独立于 view 的后续释放。
+
+20 场景、81 个历史状态差分通过，包含 205 条消息跨检查点、真实解释器中间膨胀预算、取消／租约／请求与结果隔离。无关大 payload 读取 0；核心 92 项、帧资料 36 组及构建检查通过。原解释器内部峰值仍未约束，尚无跨调用检查点缓存。
+
+下一步继续真实 RPC 消息查询，保留 getFrontendRpcMessages 的 system 过滤、范围／before／after、末尾 limit 及 getMvuDataForMessage 的 ID／messageId／索引定位差异（含重复或数字 ID）；不能直接将所有 messageRef 当作 raw index。仍需 MVU 初始化、变量写入／事件、帧注册挂载与授权、其余消费者和正式启动，以及原 1.125 GiB APK 往返。全目标 active，按批本地提交，不推送／发布／升版。

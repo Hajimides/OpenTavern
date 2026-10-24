@@ -1023,3 +1023,13 @@ prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时�
 ## 84. L2 隔离冒烟断言修复（2026-10-24）
 
 帧准备提交 `9d21ad8` 后，修正已在旧基线复现的 Phase 3 冒烟夹具。通过方括号访问真实 parent／top WindowProxy，另验证兼容代理仍指向本 iframe 文档；接收结果必须匹配实际 iframe 窗口。闭包验证改为根模块及全部导入可解析、URL 唯一、卡片与宿主 bootstrap 存在，并重新计算每模块 SHA-256、UTF-8 字节数和总量。九项必需检查均通过，不再以固定模块数量判断闭包。详见验证 70；此修复不表示记录运行时已挂载。
+
+## 85. 历史消息 MVU 状态的记录重放（2026-10-24）
+
+隔离冒烟修复已提交 `4e2f33c`。继续 RPC 迁移前，先处理其历史变量依赖：旧 getFrontendRpcMessages 会对每条消息调用 getMvuDataForMessage，不能直接把 conv.mvu.current 当作所有历史消息的数据。新增 view.readMvuSnapshots(row,options)，实际页面 prepareRecordMvuSnapshots 固定传入原 normalizeMvuData／applyMvuContent 解释器；同一租约从 initial 顺序重放到最大请求位置，只保留请求的状态，不构造完整会话。
+
+最多请求 200 个位置，去重排序后单次重放。只读取 assistant 的实际内容或选中的 swipe；手动数据按当前 swipe 与 mvuManualSwipeId 匹配后读取和覆盖。用户／system 内容、未选中的 swipe、过期手动状态、附件／版本历史及当前状态正文不读。返回固定 revision、conversationKey、原始 index、状态及读量，不能用外部行投影改变来源。
+
+默认扫描 10000 条、累计读取 64 MiB、单次字段 8 MiB、中间状态 2 MiB、结果合计 16 MiB。使用分块 JSON 计量中间状态与独立结果副本，不能由稍后的手动覆盖掩盖中间超限。MVU 未准备（version／initial／current 不合法）明确拒绝；读取时不调用旧初始化器、写入或事件。单次原解释器内部临时分配和正则耗时尚未受此接口限制，不将结果预算表述为完整峰值保证。
+
+20 场景、81 个历史状态与旧 calculateMvuSnapshotAt 对照通过；预算、固定版本、取消、租约和零无关大字段读取通过，详见验证 71。下一步仍是 RPC 的消息范围、ID 定位与本批状态结果接线，并补 MVU 初始化／写入／事件；此批不是完整记录运行时启用。

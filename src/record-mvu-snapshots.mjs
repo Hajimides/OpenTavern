@@ -1,0 +1,114 @@
+import { createFullBackupByteStream } from './full-backup-stream.mjs';
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+function positive(value, maximum, name) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
+}
+
+// Replay prepared MVU state from a pinned record snapshot. Never initialize MVU
+// during a read or materialize an entire conversation/swipe array. The callbacks
+// are the application's real pure MVU interpreter, not a partial legacy conv.
+export async function readRecordMvuSnapshots(snapshot, conversation, { indices, normalizeData, applyContent,
+    maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
+    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}) {
+    if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
+    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+    positive(maxScan, 1000000, 'MVU scan limit'); positive(maxReadBytes, 256 * 1024 * 1024, 'MVU read budget');
+    positive(maxFieldBytes, 64 * 1024 * 1024, 'MVU field budget'); positive(maxStateBytes, 64 * 1024 * 1024, 'MVU state budget');
+    positive(maxOutputBytes, 64 * 1024 * 1024, 'MVU output budget');
+    // Capture the request before awaiting; caller mutation cannot expand work.
+    const targets = [...new Set(indices)].sort((a, b) => a - b), wanted = new Set(targets);
+    const check = () => { if (signal?.aborted) throw new DOMException('MVU read cancelled', 'AbortError'); };
+    let bytesRead = 0, outputBytes = 0, scanned = 0;
+    const states = [];
+    const budget = () => {
+        check(); if (bytesRead >= maxReadBytes) throw fail('RECORD_READ_BUDGET', 'MVU read budget exceeded');
+        return Math.min(maxFieldBytes, maxReadBytes - bytesRead);
+    };
+    async function fields(handle, names) {
+        const result = await snapshot.readFields(handle, names, { maxBytes: budget() });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    async function scalar(handle) {
+        if (handle?.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU swipe requires a scalar');
+        const maximum = budget(), size = await snapshot.scalarBytes(handle);
+        if (size > maximum) throw fail('RECORD_READ_BUDGET', 'MVU scalar exceeds read budget');
+        const value = await snapshot.read(handle, { maxBytes: maximum }); bytesRead += size; check(); return value;
+    }
+    function normalized(value) {
+        const result = normalizeData(value);
+        if (!plain(result) || typeof result.then === 'function') throw new TypeError('Synchronous MVU data required');
+        return result;
+    }
+    async function measure(value, retain) {
+        let size = 0; const pieces = [], decoder = retain ? new TextDecoder() : null;
+        // Streaming JSON measures escaping, Unicode and nested containers without
+        // first allocating a complete serialized state. Selected states are cloned.
+        for await (const chunk of createFullBackupByteStream(value, { signal, chunkBytes: 4096 })) {
+            size += chunk.byteLength;
+            if (size > maxStateBytes || retain && size > maxOutputBytes - outputBytes) {
+                throw fail('RECORD_READ_BUDGET', 'MVU state/output budget exceeded');
+            }
+            if (retain) pieces.push(decoder.decode(chunk, { stream: true }));
+        }
+        check();
+        if (!retain) return;
+        outputBytes += size; pieces.push(decoder.decode());
+        return JSON.parse(pieces.join(''));
+    }
+    check();
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const count = await snapshot.arrayLength(history), last = targets.at(-1);
+    if (last >= count) throw new RangeError('MVU message index does not exist');
+    if (last >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
+    if (!targets.length) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
+    const mvu = await snapshot.field(conversation, 'mvu');
+    if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
+    const version = await fields(mvu, ['version']);
+    const initial = await snapshot.field(mvu, 'initial'), currentHandle = await snapshot.field(mvu, 'current');
+    if (version.version !== 1 || initial?.kind !== 'object' || currentHandle?.kind !== 'object') {
+        throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
+    }
+    let current = normalized((await fields(mvu, ['initial'])).initial);
+    await measure(current, false);
+    for (let offset = 0; offset <= last; offset += 200) {
+        check();
+        const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
+        for (let n = 0; n < block.items.length; n++) {
+            check(); const handle = block.items[n], index = offset + n; scanned++;
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU message requires normalization');
+            const header = await fields(handle, ['role']);
+            const manual = await snapshot.field(handle, 'mvuManualData');
+            let swipeIndex = null, swipes;
+            if (header.role === 'assistant' || manual) {
+                swipes = await snapshot.field(handle, 'swipes');
+                const length = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
+                if (length) {
+                    const rawIndex = Number((await fields(handle, ['swipe_id'])).swipe_id);
+                    swipeIndex = Number.isInteger(rawIndex) && rawIndex >= 0 && rawIndex < length ? rawIndex : 0;
+                }
+            }
+            if (header.role === 'assistant') {
+                const content = swipeIndex === null ? (await fields(handle, ['content'])).content
+                    : await scalar((await snapshot.arrayPage(swipes, { offset: swipeIndex, limit: 1 })).items[0]);
+                const applied = applyContent(current, content);
+                if (!plain(applied) || typeof applied.then === 'function' || !plain(applied.data)) throw new TypeError('Synchronous MVU result required');
+                current = applied.data;
+                // Bound intermediate growth even when a manual override follows.
+                await measure(current, false);
+            }
+            if (manual) {
+                const owner = swipeIndex === null ? undefined : (await fields(handle, ['mvuManualSwipeId'])).mvuManualSwipeId;
+                if (swipeIndex === null || !Number.isInteger(owner) || owner === swipeIndex) {
+                    const value = (await fields(handle, ['mvuManualData'])).mvuManualData;
+                    if (value) { current = normalized(value); await measure(current, false); }
+                }
+            }
+            if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+        }
+    }
+    check(); return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
+}

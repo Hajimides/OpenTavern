@@ -232,3 +232,11 @@ readFrontendIdentity 从所属行的私有句柄读取原始 ID 与位置；read
 prepareRecordFrontendFrameFactory 返回身份和未注册条目工厂，脚本清单分块转义保持原 JSON.stringify 字节语义，UTF-16 代理对不会在转义窗口中被拆坏。L3 配置在准备时捕获，条目各自得到 URL 对象；资源回调在工厂创建时捕获。旧入口也调用同一个条目／占位 HTML 构建器，但仍自行注册到原 registry。
 
 记录条目不能交给旧 RPC；recordIdentity 触发 RECORD_RUNTIME_REQUIRED。只有实际记录宿主实现授权、MVU、RPC、注册／卸载与失败清理之后才可启用，不允许用空上下文掩盖缺失依赖。该工厂不是完整运行时。
+
+## 历史 MVU 读取边界（计划 85）
+
+view.readMvuSnapshots(row,{indices,normalizeData,applyContent,...}) 只接受本 view 的消息行，以其私有会话归属读取；返回 revision／conversationKey 和按原始消息位置排序的 states。实际页面使用 prepareRecordMvuSnapshots，绑定原纯 MVU 解释器。调用者传入的 indices／options 在首次 await 前捕获，修改投影或请求对象不能改变读者身份和范围。
+
+要求持久状态已经具有 version=1、对象 initial 和 current。没有准备完成的 MVU 必须交后续初始化事务处理，不能返回伪造空变量。历史重放从 initial 开始，只消费 assistant 的当前 swipe／content，再按原规则应用各角色的手动覆盖；非法或过大的记录显式失败。当前实现一次查询从头重放，尚无跨调用检查点缓存；未来缓存必须包含固定修订、会话及原始位置，不能混用新版状态。
+
+输入与结果计量独立；单状态和总输出的 JSON 文本以小块计量，选中状态完成计量后解码成独立副本。旧 applyMvuContent 内部可能先扩张再返回，当前限制不能保证其内部峰值或单次正则时限。RPC 尚须实现旧消息 ID／messageId／索引定位规则及授权，不能把本接口的 raw index 简化为所有 RPC 的 messageRef。

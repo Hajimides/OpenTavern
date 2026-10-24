@@ -665,3 +665,13 @@ record-frontend-frame-browser 使用 tests/fixtures/legacy-frontend-frame-placeh
 `node tests/run-browser-smoke.mjs --only phase3` 通过（1/1）。module、networkBlocked、parentBlocked、topBlocked、localProxy、opaqueOrigin、noNative、variablesDenied、closure 九项全部为 true。真实父／顶层文档访问与兼容文档代理分别验证；闭包逐项重算哈希与字节数并核对完整依赖关系。结果来源校验和固定必需检查列表避免遗漏检查被误判为通过。日志 `/tmp/ot-phase3-smoke-fixed.log`。
 
 `npm run build:check` 与 CRLF 感知 diff 检查通过。本批仅修改冒烟夹具，保留验证 69 的原失败及基线证据；未改变生产隔离策略，未执行 Android 大样本验收。
+
+## 71. 历史 MVU 单次重放（2026-10-24，计划 85）
+
+record-mvu-snapshots-browser 使用实际页面 normalizeMvuData／applyMvuContent，与旧 calculateMvuSnapshotAt 做 20 个场景、81 个历史状态差分。覆盖 initvar、JSONPatch／失败操作、_.set、用户内容不执行、swipe 数字／字符串／非法索引、空／非数组 swipes、手动状态匹配／过期／无整数归属、system 手动覆盖、Unicode／孤立代理项及第 99／100／199／204 条跨检查点结果。current 刻意与历史结果不同，验证没有以当前值冒充历史值。
+
+读量与总输出精确边界通过；扫描／字段／中间状态／总输出不足拒绝。实际解释器先产生超限状态、再由小手动状态覆盖的场景仍拒绝。空请求、非法参数、异步解释器、未准备 MVU、调用前／解释器中取消、busy release、跨 view、释放后读取、旧新 head 及请求对象／返回对象篡改验证通过。旧 state、MVU 初始化／持久化／事件设为抛错，记录重放仍正常。
+
+大字段专项把用户正文、cot、附件、未选 swipe、被 swipe 替代的 content、过期手动变量、回复历史、角色描述和 mvu.current 设为大 payload；查询指定早期位置时大 payload 读取 0。要求读取后续巨大 assistant 正文且字段预算不足时，在 payload 读取前拒绝。结果不是截断后的假历史状态。
+
+核心 92 项、帧准备 36 组冻结旧实现差分通过；build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-mvu-final.log`、`/tmp/ot-record-mvu-core.log`、`/tmp/ot-record-mvu-frame-regression.log`。没有真实记录 iframe RPC 或 Android 大样本验收，正式入口仍未启用。
