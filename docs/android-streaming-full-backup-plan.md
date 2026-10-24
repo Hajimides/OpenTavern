@@ -1011,3 +1011,11 @@ HTML 边界批次已提交 `9849bdd`。新增 view.readFrontendScripts(displayCo
 默认单脚本 3 MiB、合计 8 MiB、32 条，与现有运行时相同。字段读取、无 ID 去重指纹和正文扫描另有独立拒绝预算，默认 8 MiB／256 MiB／256 MiB；这些预算不足是整次准备失败，不能伪装为旧运行时跳过。返回 selected／skipped／totalBytes 与读量，selected 可供实际帧注册使用，未构造完整角色卡。
 
 432 组流式分析对照、22 组实际旧脚本选择对照、大字段流式扫描／零无关读取、固定版本和生命周期验证通过；核心 92 项及共用脚本／快照回归通过，见验证 68。本批尚未把这些结果接入真实帧注册、授权和 RPC；后续继续运行时身份、资源来源和生命周期改造，不能以此宣布正式记录模式或 APK 大样本验收完成。
+
+## 83. 帧资料、身份与共用条目构建（2026-10-24）
+
+运行时脚本读取提交 `f581ca7` 后，新增 view.readFrontendIdentity(row) 与 readFrontendUrls(displayContext,{extractUrl})。身份读取固定快照的会话 ID、消息 id／messageId 和原位置，沿用 DOM ID 替换／截断规则；不使用可变行投影。角色 URL 收集只按 disabled／enabled 过滤，保留 replacement 别名优先级，不套当前消息的 placement／depth／prompt 适用性条件，也不受角色显示正则开关影响。未选中的别名、pattern 和未知字段不读。
+
+prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时脚本和 URL，捕获现有 L3 页面配置与资源重写器。脚本清单以分块 JSON 转义生成原顺序的 canonical 文本，默认上限 16 Mi UTF-16 单位；source／重写结果默认各 8 Mi。返回 createEntry，使用与旧入口共用的 buildFrontendFrameEntry 和 renderPreparedFrontendFramePlaceholder，维持 sourceHash、trustKey、域名、networkOrigins、autorun 和占位 HTML。创建出的记录条目携带精确 recordIdentity，但不自动注册到旧全局运行时。
+
+旧 RPC 的 getFrontendRpcContext 收到 recordIdentity 明确报 RECORD_RUNTIME_REQUIRED，避免按相同 ID 误取旧全局 state。实际记录 RPC／注册／挂载尚未实现，这个保护不能当作完成适配。36 组与 f581ca7 冻结函数对照、预算／固定版本／零无关大字段读取、核心 92 项及正式编辑九种布局通过。旧 Phase 3 冒烟两项失败在修改前也复现，详情和后续断言核对见验证 69。

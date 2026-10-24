@@ -193,8 +193,22 @@ export function createRecordConversationView(lease) {
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
     const readMessageTagScripts = (context, options = {}) => run(options.signal, () => display.messageTagScripts(context, options));
+    const readFrontendIdentity = (item, { maxBytes = 16384, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 1024 * 1024, 'frontend identity budget');
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        const header = await snapshot.readFields(entry.handle, ['id', 'messageId'], { maxBytes });
+        if (header.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Frontend identity budget exceeded');
+        const conv = await snapshot.readFields(await conversation(entry.conversationKey), ['id'], { maxBytes: maxBytes - header.bytesRead });
+        const raw = header.data.id || header.data.messageId;
+        const messageDomId = String(raw == null || raw === '' ? entry.index : raw).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'message';
+        return Object.freeze({ conversationKey: entry.conversationKey, conversationId: conv.data.id || '', messageDomId,
+            messageId: header.data.id, legacyMessageId: header.data.messageId, index: entry.index, revision,
+            bytesRead: header.bytesRead + conv.bytesRead });
+    });
+    const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

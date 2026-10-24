@@ -158,7 +158,35 @@ export function createRecordDisplayReader(snapshot) {
         check(signal);
         return Object.freeze({ scripts: Object.freeze(scripts), sources: Object.freeze(sources), presetStatus: preset.status, scanned, bytesRead: read.bytesRead });
     }
+    async function frontendUrls(value, { maxBytes = 4 * 1024 * 1024, maxScripts = 10000, extractUrl, signal } = {}) {
+        const entry = owned(value), read = budget(snapshot, maxBytes, signal);
+        if (typeof extractUrl !== 'function') throw new TypeError('Explicit remote HTML URL extractor required');
+        if (!Number.isSafeInteger(maxScripts) || maxScripts < 1 || maxScripts > 100000) throw new RangeError('Invalid frontend regex scan limit');
+        check(signal);
+        const extensions = entry.character && await snapshot.field(entry.character, 'extensions');
+        const list = extensions?.kind === 'object' ? await snapshot.field(extensions, 'regex_scripts') : null;
+        const count = list?.kind === 'array' ? await snapshot.arrayLength(list) : 0;
+        if (count > maxScripts) throw fail('RECORD_READ_BUDGET', 'Frontend regex scan limit exceeded');
+        const urls = new Set();
+        for (let offset = 0; offset < count; offset += 200) {
+            for (const script of (await snapshot.arrayPage(list, { offset, limit: 200 })).items) {
+                check(signal); if (script.kind !== 'object') continue;
+                const { data: header } = await read.fields(script, ['disabled', 'enabled']);
+                if (header.disabled === true || header.enabled === false) continue;
+                let replacement = '';
+                for (const key of ['replaceString', 'replacement', 'replace']) {
+                    const { data } = await read.fields(script, [key]);
+                    if (data[key] != null) { replacement = String(data[key]); break; }
+                }
+                const url = extractUrl(replacement);
+                if (typeof url !== 'string') throw new TypeError('Remote HTML URL extractor must return text synchronously');
+                if (url) urls.add(url);
+                check(signal);
+            }
+        }
+        return Object.freeze({ urls: Object.freeze(Array.from(urls)), scanned: count, bytesRead: read.bytesRead });
+    }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
     const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts });
+    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
 }

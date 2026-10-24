@@ -337,3 +337,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 默认 runtime 上限 3 MiB／8 MiB／32 条；字段、指纹和正文扫描有独立拒绝预算。scalarTextWindows 的生成器持有操作，必须消耗完或 return 后才能释放快照。432 组分析、22 组实际选择、大样本流式 33 块与无关读取 0、生命周期／取消和共用标签／快照回归通过；核心 92 项、构建及 CRLF 检查通过。
 
 下一步将这些真实脚本结果连同远程 HTML URL、角色名、会话／消息身份和 L3 设置接入帧准备／注册，再迁移授权与 RPC，处理失败清理。不要用部分假角色调用旧 selectFrontendPinnedCardScripts，也不要把此读取 API 当作 iframe 已正常运行。正式记录 UI、业务 effects、导入导出入口和原 1.125 GiB APK 往返仍未完成，保持全目标 active，逐批本地提交。
+
+## 帧资料与条目构建续作（2026-10-24，计划 83／验证 69）
+
+上一批提交 `f581ca7`。新增固定身份／角色 URL 读取和 prepareRecordFrontendFrameFactory，记录工厂与旧入口共用实际条目／占位 HTML 构建器；canonical 脚本 JSON 分块生成，source／manifest 有预算。36 组冻结旧函数差分、无关大字段读取 0、核心 92 项、正式编辑及九种布局通过。
+
+记录条目尚不注册；旧 getFrontendRpcContext 收到 recordIdentity 报 RECORD_RUNTIME_REQUIRED。下一步仍须真实记录宿主的注册／挂载、授权、MVU／RPC 与失败清理。不能把准备工厂接到旧 registry 后宣称运行时迁移完成。
+
+额外旧 Phase 3 冒烟 parentBlocked／closure 失败，已在 f581ca7 基线复现。夹具把已重写到本帧的 parent.document 当作真实父文档，并错误假定闭包仅一模块；下一批应改用无法被兼容重写的真实 WindowProxy 访问及依赖完整性检查，保留断网、opaque origin、Native 隔离和变量权限检查。全计划仍 active，正式记录入口和 APK 全量往返未完成。

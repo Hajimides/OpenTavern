@@ -224,3 +224,11 @@ view.readFrontendScripts(context,options) 使用消息显示角色的私有句�
 scalarTextWindows 是拥有操作租约的异步生成器，预先检查标量 JSON 字节预算，输出最大 4096 单位解码窗口，关闭／取消／跨快照按快照规则拒绝。调用者必须消耗完或 return，不能挂起生成器后释放快照。数字等标量采用 String(value || '')；非标对象正文由有界字段读取处理。
 
 frontend-script-summary 统计 trim 后长度与 UTF-8 字节数、以短尾窗口匹配宿主标记，保留最多单脚本预算（另至少 2400 字节以判断小于 800 字符的导入器）的文本。默认 runtime 上限 3 MiB／8 MiB／32 条，可明确配置且受验证范围限制；sourceScanBytes 与 fingerprintBytes 分别计量序列化输入读取。超出 runtime 限制按原原因列入 skipped；读预算不足则抛错。返回结果尚未自动注册帧或授予能力。
+
+## 帧条目准备与旧 RPC 隔离（计划 83）
+
+readFrontendIdentity 从所属行的私有句柄读取原始 ID 与位置；readFrontendUrls 使用消息显示角色，只加载已启用卡片规则的首个非 null replacement 别名，要求同步真实提取器。它与消息正则执行规则读取语义不同，不能合用过滤后的 rules。两者具备读取预算、取消和视图生命周期检查。
+
+prepareRecordFrontendFrameFactory 返回身份和未注册条目工厂，脚本清单分块转义保持原 JSON.stringify 字节语义，UTF-16 代理对不会在转义窗口中被拆坏。L3 配置在准备时捕获，条目各自得到 URL 对象；资源回调在工厂创建时捕获。旧入口也调用同一个条目／占位 HTML 构建器，但仍自行注册到原 registry。
+
+记录条目不能交给旧 RPC；recordIdentity 触发 RECORD_RUNTIME_REQUIRED。只有实际记录宿主实现授权、MVU、RPC、注册／卸载与失败清理之后才可启用，不允许用空上下文掩盖缺失依赖。该工厂不是完整运行时。

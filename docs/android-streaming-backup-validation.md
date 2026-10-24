@@ -649,3 +649,13 @@ record-frontend-scripts-browser 在真实 IndexedDB 中对 11 种来源 × 2 组
 大字段专项禁止大于 64 Ki 字符的 JSON.parse，仍完成约 1.1 MB 正文、超长首尾空白及远端标记的分析。一次正常查询累计读取 33 个大 payload 块，未请求消息／角色描述／禁用或重复脚本 type 与正文／folder 正文读取为 0。保留去空白后的 ok😀（6 UTF-8 字节），超限正文输出精确 bytes 和 script-size 原因，宿主与标签脚本不误列入 skipped。字段／扫描／数量预算、调用前与 payload 中途取消、busy release、跨 view、旧新 head 和关闭保护通过。
 
 快照专项补充 scalarTextWindows 的数字／Unicode、预读预算、生成器挂起关闭拒绝、return 释放、恢复迭代时取消及跨快照拒绝。消息标签 14 组差分与资源链路回归通过。核心 92 项、构建同步与 CRLF 感知 diff 检查通过。新浏览器专项首次空库缺少 activeConvId:null，被初始化器拒绝，修正夹具后通过。没有真实帧运行／授权／RPC 或 Android 大样本证据，结论仅限脚本资料准备。
+
+## 69. 帧资料与冻结旧实现对照（2026-10-24，计划 83）
+
+record-frontend-frame-browser 使用 tests/fixtures/legacy-frontend-frame-placeholder.js 中冻结的 f581ca7 原函数作基准，避免新旧入口共用构建器造成自证。6 种身份／角色 × 3 种 L3 配置 × 2 种 autorun 共 36 组，逐字段比较新旧条目（随机 token 除外），并比较替换 token 后的 HTML。内容哈希、canonical 脚本清单、trustKey、远程 URL 合并、域名／origin 和错误配置结果一致。记录工厂不注册到旧 registry，误交旧 RPC 明确拒绝。
+
+专项验证投影 id 篡改无效、释放 view 后工厂可复用、缓存／options 修改不影响捕获回调、manifest 精确边界与 Unicode／转义、source／重写结果上限、异步回调拒绝、取消／busy／跨 view／关闭与旧新 head。角色显示正则关闭、非当前 placement／depth 的规则仍参与资源 URL 收集。禁用规则正文、未选中的 alias、pattern、未知字段及消息／角色描述大 payload 读取为 0。
+
+核心 92 项、运行时脚本 22 组差分、正式 message-edit-browser 及九种语言／视口布局通过；build:check 与 CRLF 感知 diff 检查通过。测试初次直接按 JSON 对象插入顺序比较条目，修正为排序字段值后对照；对不可配置的全局函数改用抛错函数替换，未绕过依赖守卫。
+
+额外 Phase 3 冒烟失败：parentBlocked=false、closure=false，其余检查 true。使用 git show f581ca7:index.html 保存至临时路径，在同一 runner 下替换仅 HTTP 返回的主页面，修改前复现完全相同结果，未切换／覆盖工作区。源码表明 parent.document 已按既有设计重写为 iframe 内代理，下载闭包也已包含宿主 bootstrap 依赖；旧夹具仍直接期望 parent.document 抛错及 modules.length===1。下一步修正测试以验证真实父文档隔离和完整依赖闭包，而非将此失败标记通过。记录运行时挂载／RPC 与 APK 大样本仍未验收。

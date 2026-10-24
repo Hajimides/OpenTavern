@@ -10016,9 +10016,37 @@ function createRecordDisplayReader(snapshot) {
         check(signal);
         return Object.freeze({ scripts: Object.freeze(scripts), sources: Object.freeze(sources), presetStatus: preset.status, scanned, bytesRead: read.bytesRead });
     }
+    async function frontendUrls(value, { maxBytes = 4 * 1024 * 1024, maxScripts = 10000, extractUrl, signal } = {}) {
+        const entry = owned(value), read = budget(snapshot, maxBytes, signal);
+        if (typeof extractUrl !== 'function') throw new TypeError('Explicit remote HTML URL extractor required');
+        if (!Number.isSafeInteger(maxScripts) || maxScripts < 1 || maxScripts > 100000) throw new RangeError('Invalid frontend regex scan limit');
+        check(signal);
+        const extensions = entry.character && await snapshot.field(entry.character, 'extensions');
+        const list = extensions?.kind === 'object' ? await snapshot.field(extensions, 'regex_scripts') : null;
+        const count = list?.kind === 'array' ? await snapshot.arrayLength(list) : 0;
+        if (count > maxScripts) throw fail('RECORD_READ_BUDGET', 'Frontend regex scan limit exceeded');
+        const urls = new Set();
+        for (let offset = 0; offset < count; offset += 200) {
+            for (const script of (await snapshot.arrayPage(list, { offset, limit: 200 })).items) {
+                check(signal); if (script.kind !== 'object') continue;
+                const { data: header } = await read.fields(script, ['disabled', 'enabled']);
+                if (header.disabled === true || header.enabled === false) continue;
+                let replacement = '';
+                for (const key of ['replaceString', 'replacement', 'replace']) {
+                    const { data } = await read.fields(script, [key]);
+                    if (data[key] != null) { replacement = String(data[key]); break; }
+                }
+                const url = extractUrl(replacement);
+                if (typeof url !== 'string') throw new TypeError('Remote HTML URL extractor must return text synchronously');
+                if (url) urls.add(url);
+                check(signal);
+            }
+        }
+        return Object.freeze({ urls: Object.freeze(Array.from(urls)), scanned: count, bytesRead: read.bytesRead });
+    }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
     const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts });
+    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
 }
 return Object.freeze({ createRecordDisplayReader });
 })();
@@ -10499,8 +10527,22 @@ function createRecordConversationView(lease) {
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
     const readMessageTagScripts = (context, options = {}) => run(options.signal, () => display.messageTagScripts(context, options));
+    const readFrontendIdentity = (item, { maxBytes = 16384, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 1024 * 1024, 'frontend identity budget');
+        const entry = messages.get(item);
+        if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        const header = await snapshot.readFields(entry.handle, ['id', 'messageId'], { maxBytes });
+        if (header.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Frontend identity budget exceeded');
+        const conv = await snapshot.readFields(await conversation(entry.conversationKey), ['id'], { maxBytes: maxBytes - header.bytesRead });
+        const raw = header.data.id || header.data.messageId;
+        const messageDomId = String(raw == null || raw === '' ? entry.index : raw).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'message';
+        return Object.freeze({ conversationKey: entry.conversationKey, conversationId: conv.data.id || '', messageDomId,
+            messageId: header.data.id, legacyMessageId: header.data.messageId, index: entry.index, revision,
+            bytesRead: header.bytesRead + conv.bytesRead });
+    });
+    const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -46883,9 +46925,89 @@ function createFrontendFrameToken() {
     return 'otf-' + hashFrontendText(String(Date.now()) + ':' + (++frontendFrameSequence)).repeat(4);
 }
 
+function stringifyFrontendScriptsWithBudget(scripts, maximum) {
+    var parts = [], length = 0;
+    function append(text) {
+        if (text.length > maximum - length) throw Object.assign(new Error('Frontend script manifest exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        length += text.length; if (text) parts.push(text);
+    }
+    function string(text) {
+        append('"');
+        for (var start = 0; start < text.length;) {
+            var end = Math.min(start + 4096, text.length);
+            if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+            append(JSON.stringify(text.slice(start, end)).slice(1, -1)); start = end;
+        }
+        append('"');
+    }
+    append('[');
+    scripts.forEach(function(script, i) {
+        if (i) append(','); append('{"id":'); string(script.id);
+        append(',"name":'); string(script.name); append(',"source":'); string(script.source); append('}');
+    });
+    append(']'); return parts.join('');
+}
+
+async function prepareRecordFrontendFrameFactory(view, row, options) {
+    options = options || {};
+    if (typeof options.rewriteReplacement !== 'function') throw new TypeError('Explicit frontend resource rewriter required');
+    var maximum = displayResourceLimit(options.maxSourceCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var manifestLimit = displayResourceLimit(options.maxManifestCodeUnits, 16 * 1024 * 1024, 64 * 1024 * 1024);
+    var signal = options.signal, budgets = options.budgets || {};
+    function check() { if (signal && signal.aborted) throw new DOMException('Frontend preparation cancelled', 'AbortError'); }
+    check();
+    var display = await view.displayContext(row, Object.assign({}, budgets.display, { signal: signal }));
+    var identity = await view.readFrontendIdentity(row, Object.assign({}, budgets.identity, { signal: signal }));
+    var scripts = await view.readFrontendScripts(display, Object.assign({}, budgets.scripts, { signal: signal }));
+    var urls = await view.readFrontendUrls(display, Object.assign({}, budgets.urls, { extractUrl: extractRegexRemoteHtmlLoadUrl, signal: signal }));
+    check();
+    var runtimeUrl = null, runtimeError = '';
+    try { runtimeUrl = getConfiguredFrontendL3RuntimeUrl(); }
+    catch (error) { runtimeError = error && error.message || String(error); }
+    var canonical = stringifyFrontendScriptsWithBudget(scripts.selected, manifestLimit);
+    var details = Object.freeze({ characterName: display.character.header.data.name || 'unknown', convId: identity.conversationId,
+        messageId: identity.messageDomId, pinnedCardScripts: scripts.selected, skippedPinnedScripts: scripts.skipped,
+        pinnedScriptError: '', pinnedCardScriptsCanonical: canonical, regexRemoteHtmlUrls: urls.urls,
+        l3RuntimeUrl: runtimeUrl && runtimeUrl.href, l3RuntimeError: runtimeError });
+    var rewrite = options.rewriteReplacement;
+    return Object.freeze({ identity: identity, scripts: scripts, urls: urls,
+        createEntry: function(source, frameOptions) {
+            if (typeof source !== 'string') throw new TypeError('Frontend source must be text');
+            if (source.length > maximum) throw Object.assign(new Error('Frontend source exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            var resolved = rewrite(source);
+            if (typeof resolved !== 'string') throw new TypeError('Frontend resource rewriter must return text synchronously');
+            if (resolved.length > maximum) throw Object.assign(new Error('Frontend rewritten source exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            var entry = buildFrontendFrameEntry(source, resolved, Object.assign({}, details, {
+                l3RuntimeUrl: details.l3RuntimeUrl ? new URL(details.l3RuntimeUrl) : null
+            }), frameOptions);
+            // The future record runtime must resolve this exact identity. This
+            // factory does not register or mount an entry through the old RPC.
+            entry.recordIdentity = identity;
+            return entry;
+        }
+    });
+}
+
+function buildFrontendFrameEntry(source, resolvedSource, details, options) {
+    var regexRemoteHtmlUrls = details.regexRemoteHtmlUrls.slice();
+    collectRegexRemoteHtmlUrlsFromText(source).forEach(function(url) {
+        if (regexRemoteHtmlUrls.indexOf(url) < 0) regexRemoteHtmlUrls.push(url);
+    });
+    var entry = {
+        token: createFrontendFrameToken(), source: resolvedSource, sourceHash: hashFrontendText(source), abiVersion: FRONTEND_L2_ABI_VERSION,
+        autorun: !!(options && options.autorun), characterName: details.characterName, convId: details.convId, messageId: details.messageId,
+        domains: extractFrontendNetworkDomains(resolvedSource), pinnedCardScripts: details.pinnedCardScripts,
+        pinnedCardScriptsCanonical: details.pinnedCardScriptsCanonical, skippedPinnedScripts: details.skippedPinnedScripts,
+        pinnedScriptError: details.pinnedScriptError, regexRemoteHtmlUrls: regexRemoteHtmlUrls,
+        hasPinnedCandidates: details.pinnedCardScripts.length > 0 || regexRemoteHtmlUrls.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(resolvedSource),
+        capabilities: Object.create(null), eventSubscriptions: Object.create(null), eventOnce: Object.create(null), l3RuntimeUrl: details.l3RuntimeUrl
+    };
+    if (details.l3RuntimeError) entry.l3RuntimeError = details.l3RuntimeError;
+    entry.networkOrigins = collectFrontendL3TargetOrigins(entry);
+    entry.trustKey = frontendTrustKey(entry); return entry;
+}
+
 function renderFrontendFramePlaceholder(source, context, options) {
-    var sourceHash = hashFrontendText(source);
-    var token = createFrontendFrameToken();
     var character = context && context.character;
     var pinnedCardScripts = [], skippedPinnedScripts = [], pinnedScriptError = '';
     try {
@@ -46901,41 +47023,29 @@ function renderFrontendFramePlaceholder(source, context, options) {
     var regexRemoteHtmlUrls = typeof collectCharacterRegexRemoteHtmlUrls === 'function'
         ? collectCharacterRegexRemoteHtmlUrls(character)
         : [];
-    collectRegexRemoteHtmlUrlsFromText(source).forEach(function(url) {
-        if (regexRemoteHtmlUrls.indexOf(url) < 0) regexRemoteHtmlUrls.push(url);
-    });
     var pinnedCardScriptsCanonical = JSON.stringify(pinnedCardScripts.map(function(script) {
         return { id: script.id, name: script.name, source: script.source };
     }));
-    var autorun = !!(options && options.autorun);
     var resolvedSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
         ? rewriteRegexRemoteHtmlReplacement(source)
         : source;
-    var entry = {
-        token: token,
-        source: resolvedSource,
-        sourceHash: sourceHash,
-        abiVersion: FRONTEND_L2_ABI_VERSION,
-        autorun: autorun,
+    var runtimeUrl = null, runtimeError = '';
+    try { runtimeUrl = getConfiguredFrontendL3RuntimeUrl(); }
+    catch (error) { runtimeError = error && error.message || String(error); }
+    var entry = buildFrontendFrameEntry(source, resolvedSource, {
         characterName: character && character.name ? String(character.name) : 'unknown',
         convId: context && context.conv && context.conv.id ? context.conv.id : '',
         messageId: getMessageDomId(context && context.msg, context && context.actualIdx),
-        domains: extractFrontendNetworkDomains(resolvedSource),
-        pinnedCardScripts: pinnedCardScripts,
-        pinnedCardScriptsCanonical: pinnedCardScriptsCanonical,
-        skippedPinnedScripts: skippedPinnedScripts,
-        pinnedScriptError: pinnedScriptError,
-        regexRemoteHtmlUrls: regexRemoteHtmlUrls,
-        hasPinnedCandidates: pinnedCardScripts.length > 0 || regexRemoteHtmlUrls.length > 0 || /<script\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(resolvedSource),
-        capabilities: Object.create(null),
-        eventSubscriptions: Object.create(null),
-        eventOnce: Object.create(null)
-    };
-    entry.networkOrigins = collectFrontendL3TargetOrigins(entry);
-    try { entry.l3RuntimeUrl = getConfiguredFrontendL3RuntimeUrl(); }
-    catch (error) { entry.l3RuntimeError = error && error.message || String(error); entry.l3RuntimeUrl = null; }
-    entry.trustKey = frontendTrustKey(entry);
-    frontendFrameSources[token] = entry;
+        pinnedCardScripts: pinnedCardScripts, skippedPinnedScripts: skippedPinnedScripts, pinnedScriptError: pinnedScriptError,
+        pinnedCardScriptsCanonical: pinnedCardScriptsCanonical, regexRemoteHtmlUrls: regexRemoteHtmlUrls,
+        l3RuntimeUrl: runtimeUrl, l3RuntimeError: runtimeError
+    }, options);
+    frontendFrameSources[entry.token] = entry;
+    return renderPreparedFrontendFramePlaceholder(entry);
+}
+
+function renderPreparedFrontendFramePlaceholder(entry) {
+    var token = entry.token, sourceHash = entry.sourceHash, autorun = entry.autorun;
     if (autorun) {
         return '<div class="ot-frontend-frame ot-frontend-frame-autorun ot-frontend-frame-placeholder" data-ot-frontend-token="' + escapeHtml(token) + '" data-ot-frontend-autorun="1"></div>';
     }
@@ -46960,6 +47070,7 @@ function frontendEntryForEvent(event) {
 }
 
 function getFrontendRpcContext(entry) {
+    if (entry && entry.recordIdentity) throw Object.assign(new Error('Record frontend runtime adapter required'), { code: 'RECORD_RUNTIME_REQUIRED' });
     var conv = entry && entry.convId && state.conversations ? state.conversations[entry.convId] : getActiveConv();
     return { conv: conv || null, character: conv && conv.character ? conv.character : null };
 }
