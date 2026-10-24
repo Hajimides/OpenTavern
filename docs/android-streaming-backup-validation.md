@@ -697,3 +697,13 @@ record-frontend-variables-browser 对实际旧 getFrontendRpcVariableData 做 10
 旧全局 state、MVU 初始化、持久化与事件均设为抛错，记录路径仍正常。大 payload 守卫覆盖未选消息内容、cot、附件、历史、角色描述、current 和被跳过的局部变量值，读取数为 0。原帧资料与冻结旧实现回归 36 组通过；核心 92 项、build:check 与 CRLF 感知 diff 检查通过。
 
 首次浏览器启动因自动审批使用额度不足未执行，未形成活跃测试进程；后续额度查询明确 ordinaryUsageAllowed=true，再经自动审批成功启动。验证日志 `/tmp/ot-record-rpc-variables-final.log`、`/tmp/ot-record-rpc-variables-frame.log`、`/tmp/ot-record-rpc-variables-core.log`。未绕过审批，未将首次未执行当作通过。实际记录 iframe dispatcher、变更后重挂载及 Android 大样本尚无验收证据。
+
+## 74. 八方法只读 RPC 与旧分发器差分（2026-10-25，计划 88）
+
+record-frontend-read-rpc-browser 提取实际旧 handleFrontendRpc、能力映射和 MVU 解释器，比较 9 类会话 × 10 个请求，共 90 次结果。覆盖八个方法、聊天 limit 与显式变量引用、空／数组／标量角色、falsy 字段、群聊当前角色与历史署名不同、无消息 ID，以及 85 条历史中超过 50 条可见消息的旧索引语义。
+
+拒绝无权限时使用一旦访问便抛错的 view，证明权限检查先于记录读取；getContext 要求 chat.read 和 character.read 两项能力。读取期间撤权、停止帧和替换 token 均阻止结果返回。未知写方法无旧状态回退，复制／过期身份、取消、busy release、关闭后访问、请求／嵌套预算篡改及新旧快照验证通过。
+
+getContext 未读取巨大的角色头像／描述、cot、附件及 current；getCharacter 的字段预算不足在 payload 读取前拒绝。另用没有 mvu、正文全部巨大的会话，在 IDB payload 拦截下验证最后 ID／索引与当前 ID 仍可读取，巨大 payload 读取 0。最终整体输出精确边界与上下文字段预算通过。
+
+消息读取 99 次旧 RPC 回归、核心 92 项通过；build:check、CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-read-rpc-final.log`、`/tmp/ot-record-read-rpc-messages.log`、`/tmp/ot-record-read-rpc-core.log`。本专项直接调用真实读取入口，没有真实 iframe 注册／网络消息来源／完整授权 UI 或 Android 大样本验收证据。

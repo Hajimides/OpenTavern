@@ -6,6 +6,8 @@ import { captureFrontendMessageQuery, readRecordFrontendMessages } from './recor
 
 import { captureFrontendVariableReference, readRecordFrontendVariables } from './record-frontend-variables.mjs';
 
+import { captureRecordFrontendReadRpc, readRecordFrontendRpc } from './record-frontend-read-rpc.mjs';
+
 const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
@@ -170,6 +172,15 @@ export function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
+    const readFrontendRpc = (identity, options = {}) => {
+        const captured = captureRecordFrontendReadRpc(options);
+        return run(captured.signal, async () => {
+            const row = await resolveFrontendIdentity(identity, { signal: captured.signal });
+            const entry = messages.get(row);
+            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, captured);
+            return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
+        });
+    };
     const readFrontendVariables = (item, options = {}, resolveIdentity = false) => {
         const captured = { ...options, reference: captureFrontendVariableReference(options.messageRef), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -262,7 +273,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

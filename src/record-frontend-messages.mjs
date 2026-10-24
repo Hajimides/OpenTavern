@@ -24,12 +24,8 @@ export function captureFrontendMessageQuery(query) {
     return Object.freeze({ limit });
 }
 
-export async function readRecordFrontendMessages(snapshot, conversation, { query, normalizeData, applyContent,
-    maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxBodyBytes = 8 * 1024 * 1024,
-    maxOutputBytes = 16 * 1024 * 1024, mvu = {}, signal } = {}) {
-    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+export async function selectRecordFrontendMessages(snapshot, conversation, { query, maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, signal } = {}) {
     positive(maxScan, 1000000, 'message scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'message metadata budget');
-    positive(maxBodyBytes, 64 * 1024 * 1024, 'message body budget'); positive(maxOutputBytes, 64 * 1024 * 1024, 'message output budget');
     // query is already captured by the owning view; no live caller object survives.
     const check = () => { if (signal?.aborted) throw new DOMException('Frontend message read cancelled', 'AbortError'); };
     check();
@@ -38,7 +34,7 @@ export async function readRecordFrontendMessages(snapshot, conversation, { query
     const count = await snapshot.arrayLength(history);
     if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'Frontend message scan limit exceeded');
     const visible = [], firstIds = new Map();
-    let metadataBytes = 0, bodyBytes = 0;
+    let metadataBytes = 0;
     for (let offset = 0; offset < count; offset += 200) {
         check(); const page = await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) });
         for (let n = 0; n < page.items.length; n++) {
@@ -75,6 +71,18 @@ export async function readRecordFrontendMessages(snapshot, conversation, { query
         return byPosition === undefined ? byId : Math.min(byId, byPosition);
     }
     const positions = selected.map(variableIndex);
+    check(); return { selected, positions, count, metadataBytes };
+}
+
+export async function readRecordFrontendMessages(snapshot, conversation, { query, normalizeData, applyContent,
+    maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxBodyBytes = 8 * 1024 * 1024,
+    maxOutputBytes = 16 * 1024 * 1024, mvu = {}, signal } = {}) {
+    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+    positive(maxScan, 1000000, 'message scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'message metadata budget');
+    positive(maxBodyBytes, 64 * 1024 * 1024, 'message body budget'); positive(maxOutputBytes, 64 * 1024 * 1024, 'message output budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Frontend message read cancelled', 'AbortError'); };
+    const { selected, positions, count, metadataBytes } = await selectRecordFrontendMessages(snapshot, conversation, { query, maxScan, maxMetadataBytes, signal });
+    let bodyBytes = 0;
     const variables = await readRecordMvuSnapshots(snapshot, conversation, { ...mvu, indices: positions.filter(i => i !== null),
         includeCurrent: positions.includes(null), normalizeData, applyContent, signal });
     const byIndex = new Map(variables.states.map(state => [state.index, state.data]));

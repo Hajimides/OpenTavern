@@ -256,3 +256,11 @@ readRecordFrontendRpcMessages(view,row,query,options) 绑定实际 MVU 解释器
 readRecordFrontendRpcVariables 把身份恢复与变量读取置于同一 view 操作中，防止中间释放租约；请求引用及嵌套 MVU 预算立即捕获。默认变量定位保留旧 getFrontendRpcMessage／getFrontendRpcVariableData 的组合语义，因而与帧精确源位置可能不同（例如 DOM ID 碰撞）。未来写操作应使用独立的当前 assistant 身份校验，不能直接把只读变量定位结果作为写入目标。
 
 局部 stLocalVars 通过有界字段枚举后按键读取；保留键及已有 MVU 键的正文不读。结果流式计量后形成独立对象，禁止依赖旧 state 或读取时初始化 MVU。此接口不负责调用方授权，也没有挂入旧全局 registry／dispatcher。
+
+## 只读 RPC 组合与授权边界（计划 88）
+
+handleRecordFrontendReadRpc(view,entry,request,options) 使用真实 assertFrontendRpcCapability，在任何记录访问前拒绝缺权限／停止帧；等待结果后再次核对原 token、身份与能力。view.readFrontendRpc 内部恢复身份并串行完成所需读者，整个期间禁止释放 view。入口返回协议值；view 的原始结果另带 revision／conversationKey／outputBytes，仅供宿主诊断。
+
+getContext 使用固定会话的当前 character 投影，与历史消息显示角色不同；默认仅 name。getCharacter 返回 name／avatar／description；大型字段仅在明确请求该方法时读取。主题来自当前 DOM，不从旧全局 state 取值。最后消息 ID／索引复用消息身份筛选，省略正文和 MVU。输出统一经有界流式 JSON，getContext 的包装与角色名也纳入最终预算。
+
+调用方仍必须验证事件来源、registry 身份和 manifest 授权，并取得适合的当前快照；该函数不自动注册帧或把 capabilities 对象视作持久授权凭据。当前支持八个只读方法；宏／格式化、事件与写入需要继续实现并接入。缺失方法拒绝，不把旧完整 conv 伪装成记录投影。

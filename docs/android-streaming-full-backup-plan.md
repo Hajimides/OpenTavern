@@ -1051,3 +1051,13 @@ prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时�
 局部变量仅补入 MVU 中不存在的键，保留已有 null／继承键的原行为，跳过 MVU 保留键和原型键。被排除的值不读取；枚举数量、键和值总预算及完整结果都有边界。引用文本上限 4096，数组在拼接前计量；默认身份扫描 10000、身份字段 2 MiB、局部键和值 2 MiB、局部条目 10000、输出 8 MiB，另沿用 MVU 预算。
 
 验证见 73。授权与 RPC dispatcher 尚未接线，身份对象也不是网络授权令牌；宿主必须取得当前 view 并处理旧身份失效后的重新渲染。初始化／写入／事件和正式记录启动、APK 大样本验收仍未完成。
+
+## 88. 八个只读 RPC 的组合入口（2026-10-25）
+
+帧身份与变量读取已提交 `1615f48`。新增 view.readFrontendRpc 与实际 handleRecordFrontendReadRpc，支持 getChatMessages、getCurrentMessageId、getLastMessageId、getLastMessageIndex、getCharacter、getTheme、getVariables、getContext。入口使用已有能力映射，在读取前和返回前检查能力、runtimeStopped、token 与精确身份；读取中撤权／停止／替换 token 不返回结果。
+
+整个组合读取持有同一 view 操作计数，请求及嵌套预算在首次 await 前捕获，回复只返回旧协议的值，不泄漏内部修订／计量信封。getContext 读取会话当前 character.name，不误用历史消息署名角色，也不读头像／描述；getCharacter 才读取三项角色字段。主题由实际页面 DOM 捕获。角色上下文读取默认 4 MiB，完整 RPC 输出默认 16 MiB。
+
+消息筛选提取为共用 selectRecordFrontendMessages。最后 ID／索引只读身份字段，不读取正文或初始化／重放 MVU；返回索引仍沿用旧默认最多 50 条窗口的长度减一，而非擅自改为整个会话索引。聊天／变量结果继续使用现有有界读者和实际解释器。未实现的宏、格式化及写入／事件方法明确拒绝，不调用旧 state 回退。
+
+本批完成可直接供宿主调用的八方法读取分发，但尚未接入全局消息监听与帧注册。现有能力标志检查也不替代运行时 registry、manifest 授权及源窗口校验；这些须在后续生命周期接线中完成。验证见 74；正式启动与 Android 大样本仍待完成。

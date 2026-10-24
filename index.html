@@ -10477,12 +10477,8 @@ function captureFrontendMessageQuery(query) {
     return Object.freeze({ limit });
 }
 
-async function readRecordFrontendMessages(snapshot, conversation, { query, normalizeData, applyContent,
-    maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxBodyBytes = 8 * 1024 * 1024,
-    maxOutputBytes = 16 * 1024 * 1024, mvu = {}, signal } = {}) {
-    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+async function selectRecordFrontendMessages(snapshot, conversation, { query, maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, signal } = {}) {
     positive(maxScan, 1000000, 'message scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'message metadata budget');
-    positive(maxBodyBytes, 64 * 1024 * 1024, 'message body budget'); positive(maxOutputBytes, 64 * 1024 * 1024, 'message output budget');
     // query is already captured by the owning view; no live caller object survives.
     const check = () => { if (signal?.aborted) throw new DOMException('Frontend message read cancelled', 'AbortError'); };
     check();
@@ -10491,7 +10487,7 @@ async function readRecordFrontendMessages(snapshot, conversation, { query, norma
     const count = await snapshot.arrayLength(history);
     if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'Frontend message scan limit exceeded');
     const visible = [], firstIds = new Map();
-    let metadataBytes = 0, bodyBytes = 0;
+    let metadataBytes = 0;
     for (let offset = 0; offset < count; offset += 200) {
         check(); const page = await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) });
         for (let n = 0; n < page.items.length; n++) {
@@ -10528,6 +10524,18 @@ async function readRecordFrontendMessages(snapshot, conversation, { query, norma
         return byPosition === undefined ? byId : Math.min(byId, byPosition);
     }
     const positions = selected.map(variableIndex);
+    check(); return { selected, positions, count, metadataBytes };
+}
+
+async function readRecordFrontendMessages(snapshot, conversation, { query, normalizeData, applyContent,
+    maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxBodyBytes = 8 * 1024 * 1024,
+    maxOutputBytes = 16 * 1024 * 1024, mvu = {}, signal } = {}) {
+    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+    positive(maxScan, 1000000, 'message scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'message metadata budget');
+    positive(maxBodyBytes, 64 * 1024 * 1024, 'message body budget'); positive(maxOutputBytes, 64 * 1024 * 1024, 'message output budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Frontend message read cancelled', 'AbortError'); };
+    const { selected, positions, count, metadataBytes } = await selectRecordFrontendMessages(snapshot, conversation, { query, maxScan, maxMetadataBytes, signal });
+    let bodyBytes = 0;
     const variables = await readRecordMvuSnapshots(snapshot, conversation, { ...mvu, indices: positions.filter(i => i !== null),
         includeCurrent: positions.includes(null), normalizeData, applyContent, signal });
     const byIndex = new Map(variables.states.map(state => [state.index, state.data]));
@@ -10554,7 +10562,7 @@ async function readRecordFrontendMessages(snapshot, conversation, { query, norma
     return Object.freeze({ messages: Object.freeze(JSON.parse(pieces.join(''))), scanned: count, metadataBytes, bodyBytes,
         outputBytes, mvuScanned: variables.scanned, mvuBytesRead: variables.bytesRead });
 }
-return Object.freeze({ captureFrontendMessageQuery, readRecordFrontendMessages });
+return Object.freeze({ captureFrontendMessageQuery, selectRecordFrontendMessages, readRecordFrontendMessages });
 })();
 modules["record-frontend-variables.mjs"] = (function() {
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
@@ -10656,6 +10664,88 @@ async function readRecordFrontendVariables(snapshot, conversation, sourceIndex, 
 }
 return Object.freeze({ frontendRecordDomId, captureFrontendVariableReference, readRecordFrontendVariables });
 })();
+modules["record-frontend-read-rpc.mjs"] = (function() {
+const { captureFrontendMessageQuery, selectRecordFrontendMessages, readRecordFrontendMessages } = modules["record-frontend-messages.mjs"];
+const { captureFrontendVariableReference, readRecordFrontendVariables } = modules["record-frontend-variables.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext']);
+
+function captureRecordFrontendReadRpc(options) {
+    const { method, argument, theme } = options;
+    if (!methods.has(method)) throw fail('RECORD_RPC_UNSUPPORTED', 'Record read RPC method is not implemented');
+    const query = captureFrontendMessageQuery(method === 'getChatMessages' ? argument : method === 'getLastMessageId' ? 1 : undefined);
+    const reference = method === 'getVariables' ? captureFrontendVariableReference(argument) : undefined;
+    return { ...options, method, query, reference, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
+        messages: { ...options.messages, mvu: { ...options.messages?.mvu } }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } } };
+}
+
+// Only persisted fields required by each RPC are read. In particular getContext
+// uses conv.character (not a historical speaker card), and never reads its avatar
+// or description. This is a projection, never a fake legacy conversation.
+async function context(snapshot, conversation, fullCharacter, maximum, signal) {
+    let bytesRead = 0;
+    const fields = async (handle, names) => {
+        if (signal?.aborted) throw new DOMException('RPC context cancelled', 'AbortError');
+        if (bytesRead >= maximum) throw fail('RECORD_READ_BUDGET', 'Frontend context read budget exceeded');
+        const result = await snapshot.readFields(handle, names, { maxBytes: maximum - bytesRead });
+        bytesRead += result.bytesRead; return result.data;
+    };
+    const header = await fields(conversation, ['id']), handle = await snapshot.field(conversation, 'character');
+    const names = fullCharacter ? ['name', 'avatar', 'description'] : ['name'];
+    let character = null;
+    if (handle) {
+        if (handle.kind === 'object') {
+            const values = await fields(handle, names);
+            character = Object.fromEntries(names.map(name => [name, values[name] || '']));
+        } else if (handle.kind === 'array' || (await fields(conversation, ['character'])).character) {
+            character = Object.fromEntries(names.map(name => [name, '']));
+        }
+    }
+    return { chatId: header.id || '', character, bytesRead };
+}
+
+async function readRecordFrontendRpc(snapshot, conversation, sourceIndex, identity, options) {
+    const { method, query, reference, normalizeData, applyContent, theme, signal,
+        maxContextBytes = 4 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024 } = options;
+    for (const limit of [maxContextBytes, maxOutputBytes]) if (!Number.isSafeInteger(limit) || limit < 1 || limit > 64 * 1024 * 1024) throw new RangeError('Invalid frontend RPC budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Frontend RPC cancelled', 'AbortError'); };
+    check(); let result;
+    const readMessages = () => readRecordFrontendMessages(snapshot, conversation, { ...options.messages, query, normalizeData, applyContent, signal });
+    switch (method) {
+        case 'getCurrentMessageId': result = identity.messageDomId; break;
+        case 'getTheme':
+            if (typeof theme?.bodyClass !== 'string' || typeof theme?.language !== 'string') throw new TypeError('Captured host theme required');
+            result = theme; break;
+        case 'getChatMessages': result = (await readMessages()).messages; break;
+        case 'getLastMessageId':
+        case 'getLastMessageIndex': {
+            const { selected } = await selectRecordFrontendMessages(snapshot, conversation, { ...options.messages, query, signal });
+            const last = selected.at(-1);
+            result = method === 'getLastMessageId' ? (last ? last.id || last.messageId || '0' : null) : (selected.length ? selected.length - 1 : 0);
+            break;
+        }
+        case 'getCharacter': result = (await context(snapshot, conversation, true, maxContextBytes, signal)).character; break;
+        case 'getVariables': result = (await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
+            reference, normalizeData, applyContent, signal })).data; break;
+        case 'getContext': {
+            const ctx = await context(snapshot, conversation, false, maxContextBytes, signal);
+            result = { chatId: ctx.chatId, character: ctx.character, chat: (await readMessages()).messages }; break;
+        }
+        default: throw fail('RECORD_RPC_UNSUPPORTED', 'Record read RPC method is not implemented');
+    }
+    // Enforce one final budget including character/context wrapper fields.
+    const decoder = new TextDecoder(), pieces = []; let outputBytes = 0;
+    for await (const chunk of createFullBackupByteStream(result, { signal, chunkBytes: 4096 })) {
+        outputBytes += chunk.byteLength;
+        if (outputBytes > maxOutputBytes) throw fail('RECORD_READ_BUDGET', 'Frontend RPC output budget exceeded');
+        pieces.push(decoder.decode(chunk, { stream: true }));
+    }
+    check(); pieces.push(decoder.decode());
+    return Object.freeze({ result: JSON.parse(pieces.join('')), outputBytes });
+}
+return Object.freeze({ captureRecordFrontendReadRpc, readRecordFrontendRpc });
+})();
 modules["record-conversation-view.mjs"] = (function() {
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -10663,6 +10753,7 @@ const { prepareRecordWorldInfoLookup } = modules["record-world-info-lookup.mjs"]
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
 const { captureFrontendMessageQuery, readRecordFrontendMessages } = modules["record-frontend-messages.mjs"];
 const { captureFrontendVariableReference, readRecordFrontendVariables } = modules["record-frontend-variables.mjs"];
+const { captureRecordFrontendReadRpc, readRecordFrontendRpc } = modules["record-frontend-read-rpc.mjs"];
 const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
@@ -10827,6 +10918,15 @@ function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
+    const readFrontendRpc = (identity, options = {}) => {
+        const captured = captureRecordFrontendReadRpc(options);
+        return run(captured.signal, async () => {
+            const row = await resolveFrontendIdentity(identity, { signal: captured.signal });
+            const entry = messages.get(row);
+            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, captured);
+            return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
+        });
+    };
     const readFrontendVariables = (item, options = {}, resolveIdentity = false) => {
         const captured = { ...options, reference: captureFrontendVariableReference(options.messageRef), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -10919,7 +11019,7 @@ function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -47323,6 +47423,30 @@ function stringifyFrontendScriptsWithBudget(scripts, maximum) {
         append(',"name":'); string(script.name); append(',"source":'); string(script.source); append('}');
     });
     append(']'); return parts.join('');
+}
+
+async function handleRecordFrontendReadRpc(view, entry, request, options) {
+    var method = request && request.method;
+    var identity = entry && entry.recordIdentity;
+    var token = entry && entry.token;
+    var signal = options && options.signal;
+    function authorize() {
+        if (!entry || entry.runtimeStopped) throw new Error('Pinned runtime has been stopped');
+        if (!identity || entry.recordIdentity !== identity || entry.token !== token || entry.messageId !== identity.messageDomId) {
+            throw Object.assign(new Error('Record frontend identity changed'), { code: 'RECORD_STALE_VIEW' });
+        }
+        assertFrontendRpcCapability(entry, method);
+    }
+    authorize();
+    var result = await view.readFrontendRpc(identity, Object.assign({}, options, {
+        method: method, argument: request && request.args && request.args[0],
+        normalizeData: normalizeMvuData, applyContent: applyMvuContent,
+        theme: method === 'getTheme' ? { bodyClass: document.body.className, language: document.documentElement.lang || 'zh-CN' } : undefined
+    }));
+    // Revocation while an asynchronous read was pending must suppress its reply.
+    authorize();
+    if (signal && signal.aborted) throw new DOMException('Frontend RPC cancelled', 'AbortError');
+    return result.result;
 }
 
 async function readRecordFrontendRpcVariables(view, identity, messageRef, options) {
