@@ -629,3 +629,13 @@ record-display-resources 新增 52 组组件差分，使用实际旧 getMessageT
 record-message-tag-scripts-browser 增加真实端到端准备链路：固定 view 读脚本，实际组件解析器提取 PLAYER_NAMES HTML，显式缓存提供包含 char 宏的远程 HTML，再交给实际 prepareRecordMessageRegexContext 与 formatMessage。预期名字 JSON 和角色宏结果一致；旧全局资源路径设为抛错，修改缓存与组件对象、释放 view 后复用 prepared context 仍正确。测试首次尝试重定义不可配置的全局 var，被浏览器拒绝；改为对缓存对象设置抛错 Proxy 后通过。
 
 核心 91 项全部通过；上述浏览器专项同时保留 14 组来源差分、大正文流式签名 6 块、未请求大字段读取 0 与生命周期验证。build:check、CRLF 感知 diff 检查通过。本批没有远程网络请求、真实 iframe 交互或 Android 大样本验收；证据范围截至真实格式化文本输出。
+
+## 67. HTML 渲染与显式帧边界（2026-10-24，计划 81）
+
+record-message-html-browser 使用仓库实际 Marked／DOMPurify，与旧 renderAssistantContent 对照 13 组内容：Markdown／代码／表格、options XML、CSS 清洗／多选择器／空选择器／keyframes、完整 HTML、混合围栏、SVG、相邻 HTML、脚本组件及事件属性。全局旧规则／消息 ID／帧入口设为抛错，conv／msg／character 用抛错 getter，显式路径仍输出相同；CSS 绑定显式消息身份。
+
+专项验证原始输入、Markdown 扩张、作用域 CSS 扩张／步骤、多段与合计输出上限；异步帧、异常帧、超限帧、非法身份和缺少环境明确失败。帧结果仍被 DOMPurify 清理，regex 改写保留 autorun 提示；重复渲染固定 context 不共享预算。无 DOMPurify／Marked 时原转义／高亮回退及超限拒绝通过。帧使用可控回调，只验证传参与净化，不证明真实 iframe／RPC 已迁移。
+
+核心 91 项、community-engine-card、旧对白高亮、状态栏、正式 message-edit-browser 保存／版本／事件／守卫／持久化与九种语言／视口布局通过。CSS 逐段预算补强后再次运行新专项与状态栏回归。build:check 与 CRLF 感知 diff 检查通过。上次审批因额度失败而未执行的写测试／浏览器命令，本轮先核对文件不存在再写入，重新审批后成功运行；没有把拒绝当作测试通过。
+
+本批没有 Android 大样本或真实 iframe 交互证据。HTML 阶段输出限制不涵盖第三方解析器内部峰值、DOM 节点数量、单次正则运行时间或帧注册失败清理，正式记录入口与业务接线仍未完成。

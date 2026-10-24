@@ -208,3 +208,11 @@ view.readMessageTagScripts(context,{maxBytes,maxFingerprintBytes,maxScripts,sign
 createExplicitRegexRemoteHtmlRewriter 要求宿主提供真实 cache 对象，仅捕获自有文本值，返回 rewriteReplacement。未命中保持原文本，命中时内联 HTML 并计入 12 单位围栏开销。两者捕获字符串而不保留可变对象引用，准备后不会随缓存或投影修改而改变。默认准备／输出预算各 8 Mi UTF-16 单位；这些预算与记录读取的字节预算分别计量。
 
 接口只完成资源替换文本，不进行下载、iframe 创建、脚本授权或 RPC 注册；后续格式化消费者须保留现有前端安全／授权语义。尤其不能把实际格式化函数输出正确等同于组件在真实 iframe 内可交互，或证明 HTML 处理峰值已受控。
+
+## HTML 渲染依赖与阶段预算（计划 81）
+
+renderAssistantContent 的显式路径同时要求 regexEnvironment 与 renderEnvironment。renderEnvironment 必须包含经过验证的 messageDomId（原 DOM ID 规则字符范围、最多 120 单位）和同步 renderFrame(source,{autorun,messageDomId})。帧回调应由实际运行时提供，负责授权资料及注册生命周期，不能用空占位符作为正式产品实现。CSS 无须伪造 msg，显式渲染不读取旧 conv／character。
+
+maxInputCodeUnits 默认 2 Mi，maxHtmlCodeUnits 默认 8 Mi（均最高 64 Mi）；maxSegments 默认 256／最高 10000，maxStyleSteps 默认 10000／最高 100000。每次渲染新建预算；HTML 分段、CSS 选择器、style 聚合与最终输出在追加前拒绝超限，第三方解析／净化与回调返回后校验。DOMPurify 仍净化帧回调输出，异常不隐式调用旧 renderFrontendFramePlaceholder。
+
+阶段输出检查不能控制 Marked、DOMParser、DOMPurify 内部的临时内存或组件运行时分配。renderFrame 的副作用及失败时清理亦属于后续宿主生命周期工作，本接口没有替代该责任。旧调用不启用这些预算，正式记录窗口也尚未启用。

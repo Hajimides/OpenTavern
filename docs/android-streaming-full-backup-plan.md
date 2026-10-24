@@ -993,3 +993,11 @@ scalarTextFingerprint 可选 edgeCodeUnits，同时流式取得不含 prefix 的
 52 组组件新旧输出对照、缓存命中／未命中与隔离、JSON／美元膨胀和名字段数边界通过。真实 IDB 脚本→实际组件解析器→两个资源适配器→prepareRecordMessageRegexContext→formatMessage 链路输出通过；禁止隐式全局缓存／旧资源函数访问后仍成功，修改原资料、释放 view 后结果保持。核心 91 项和构建检查通过，见验证 66。
 
 这两个函数可作为正则准备器必需的真实回调；宿主应把已有授权缓存传入，不能为凑齐接口而伪造缓存或组件结果。缓存下载授权／更新、公共头像解析、完整 HTML／iframe／RPC 和业务 effects 还需接入；本批不启用正式记录页面，也未证明 Android 大样本 OOM 已消除。
+
+## 81. 实际 HTML 渲染的显式依赖与阶段预算（2026-10-24）
+
+资源适配批次已提交 `9d54b73`。renderAssistantContent 在记录模式要求 regexEnvironment 和 renderEnvironment；后者明确提供 messageDomId、同步 renderFrame 及预算。实际格式化、HTML 分段、CSS 作用域、Marked、对白高亮、布局整理和 DOMPurify 仍走共用实现；显式路径只复制所需格式化字段，不读取完整 msg／conv／character，CSS 使用显式消息 DOM 身份。脚本组件交给必需回调，缺失／异步／超限输出明确失败，不回退旧角色查询。
+
+默认原始输入上限 2 Mi UTF-16 单位、阶段与合计 HTML 上限 8 Mi、最多 256 段、CSS 处理最多 10000 步。分段在添加前检查，选择器逐段展开、style 聚合和最终多段 HTML 追加前检查；Markdown、DOM 转换、净化和组件回调返回后逐阶段检查。重复使用 prepared context 会取得新的预算，不共享计数。旧整库入口保持原默认行为。
+
+13 组真实 Marked／DOMPurify 输出对照及阶段边界专项通过；旧状态栏、对白高亮、正式消息编辑与九种布局、核心 91 项通过，见验证 67。此批只落实 HTML 文本生成及帧回调契约；测试帧回调不等于真实 runtime registry／授权／RPC 已迁移。第三方解析器内部临时分配、DOM 节点数量和单次正则耗时仍需进一步处理，不能将阶段输出预算写成完整峰值内存保证。继续实际帧上下文、生命周期与业务效果接线，正式记录启动及 APK 全量验收仍未完成。

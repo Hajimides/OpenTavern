@@ -24911,27 +24911,54 @@ function sanitizeCardCss(css) {
         .replace(/pointer-events\s*:[^;}]+;?/gi, '');
 }
 
-function scopeCssText(css, scope) {
-    return sanitizeCardCss(css).replace(/(^|[{}])\s*([^@{}][^{}]*)\{/g, function(match, prefix, selectors) {
+function scopeCssText(css, scope, budget) {
+    var source = sanitizeCardCss(css);
+    if (budget) budget.check(source);
+    var pattern = /(^|[{}])\s*([^@{}][^{}]*)\{/g;
+    var replace = function(match, prefix, selectors) {
+        if (budget) {
+            budget.step();
+            var commas = /,/g; while (commas.exec(selectors)) budget.step();
+        }
         if (/^(from|to|\d+(?:\.\d+)?%)$/i.test(selectors.trim())) return match;
-        var scoped = selectors.split(',').map(function(selector) {
+        function scopedSelector(selector) {
             selector = selector.trim();
             if (!selector) return selector;
             if (/^(?:html|body|:root)$/i.test(selector)) return scope;
-            return scope + ' ' + selector;
-        }).join(', ');
-        return prefix + '\n' + scoped + ' {';
-    });
+            return budget ? budget.append(scope + ' ', selector) : scope + ' ' + selector;
+        }
+        if (budget) {
+            var parts = [], length = prefix.length + 3, start = 0, comma, first = true;
+            do {
+                comma = selectors.indexOf(',', start);
+                var part = scopedSelector(selectors.slice(start, comma < 0 ? selectors.length : comma));
+                var addition = part.length + (first ? 0 : 2);
+                if (addition > budget.maximum - length) throw Object.assign(new Error('Scoped selector output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+                length += addition;
+                if (!first) parts.push(', ');
+                if (part) parts.push(part);
+                first = false; start = comma + 1;
+            } while (comma >= 0);
+            return prefix + '\n' + parts.join('') + ' {';
+        }
+        return prefix + '\n' + selectors.split(',').map(scopedSelector).join(', ') + ' {';
+    };
+    return budget ? replaceTextWithDisplayBudget(source, pattern, replace, budget.maximum) : source.replace(pattern, replace);
 }
 
 function extractAndScopeStyles(text, context) {
     var raw = String(text || '');
-    var styleBlocks = [];
-    var messageId = getMessageDomId(context && context.msg, context && context.actualIdx);
+    var styleBlocks = [], styleLength = 0, budget = context && context._messageHtmlBudget;
+    if (budget) budget.check(raw);
+    var messageId = budget ? budget.messageDomId : getMessageDomId(context && context.msg, context && context.actualIdx);
     var scope = '.mes[data-message-id="' + messageId + '"]';
     raw = raw.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, function(_, css) {
-        var scoped = scopeCssText(css, scope);
-        if (scoped.trim()) styleBlocks.push('<style>' + scoped + '</style>');
+        if (budget) budget.step();
+        var scoped = scopeCssText(css, scope, budget);
+        if (scoped.trim()) {
+            if (budget && scoped.length + 15 > budget.maximum - styleLength) throw Object.assign(new Error('Scoped styles exceed budget'), { code: 'RECORD_READ_BUDGET' });
+            styleLength += scoped.length + 15; styleBlocks.push('<style>' + scoped + '</style>');
+        }
         return '';
     });
     return { text: raw, styles: styleBlocks.join('') };
@@ -46098,11 +46125,12 @@ function htmlWidgetNeedsScript(text) {
     return /<script\b[^>]*\bsrc\s*=/i.test(raw);
 }
 
-function extractHtmlWidgetBody(source) {
+function extractHtmlWidgetBody(source, budget) {
     var raw = String(source || '').trim();
     if (!raw) return '';
     var styles = [];
     raw.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, function(_, css) {
+        if (budget) budget.step();
         if (String(css || '').trim()) styles.push('<style>' + css + '</style>');
         return '';
     });
@@ -46115,7 +46143,8 @@ function extractHtmlWidgetBody(source) {
             .replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, '')
             .trim();
     inner = inner.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-    return styles.join('') + inner;
+    var styleText = styles.join('');
+    return budget ? budget.append(styleText, inner) : styleText + inner;
 }
 
 function sanitizeInlineWidgetHtml(html) {
@@ -46129,7 +46158,13 @@ function sanitizeInlineWidgetHtml(html) {
     });
 }
 
-function splitAssistantMessageSegments(text) {
+function splitAssistantMessageSegments(text, options) {
+    var maximum = options && options.maxSegments;
+    if (maximum != null && (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 10000)) throw new RangeError('Invalid message segment budget');
+    function add(list, item) {
+        if (maximum != null && list.length >= maximum) throw Object.assign(new Error('Message segment budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+        list.push(item);
+    }
     var raw = String(text || '');
     if (!raw) return [{ type: 'text', value: '' }];
     var cuts = [];
@@ -46196,12 +46231,12 @@ function splitAssistantMessageSegments(text) {
             : /<(?:style|details|summary|table|svg|section|article|header|footer|div)\b/i.test(body);
         if (!isAssistantHtmlFenceLanguage(lang) && !isFrontendHtmlDocument(body) && !looksLikeHtml) continue;
         var absStart = match.index + match[1].length;
-        cuts.push({ start: absStart, end: match.index + match[0].length, value: body });
+        add(cuts, { start: absStart, end: match.index + match[0].length, value: body });
     }
     var docRe = /(?:<!doctype\s+html[\s\S]*?<\/html\s*>|<html\b[\s\S]*?<\/html\s*>)/gi;
     while ((match = docRe.exec(raw))) {
         if (htmlCutOverlaps(cuts, match.index, match.index + match[0].length)) continue;
-        cuts.push({ start: match.index, end: match.index + match[0].length, value: match[0] });
+        add(cuts, { start: match.index, end: match.index + match[0].length, value: match[0] });
     }
 
     var islandRe = /<(style|details|table|svg|section|article|header|footer|nav|aside|figure|blockquote|ul|ol|div)\b[^>]*>/gi;
@@ -46216,12 +46251,12 @@ function splitAssistantMessageSegments(text) {
             islandRe.lastIndex = islandStart + match[0].length;
             continue;
         }
-        islands.push({ start: islandStart, end: islandEnd, value: raw.slice(islandStart, islandEnd) });
+        add(islands, { start: islandStart, end: islandEnd, value: raw.slice(islandStart, islandEnd) });
         islandRe.lastIndex = islandEnd;
     }
     mergeAdjacentHtmlIslands(raw, islands).forEach(function(island) {
         if (htmlCutOverlaps(cuts, island.start, island.end)) return;
-        cuts.push(island);
+        add(cuts, island);
     });
 
     cuts.sort(function(a, b) { return a.start - b.start; });
@@ -46229,11 +46264,11 @@ function splitAssistantMessageSegments(text) {
     var segments = [];
     var cursor = 0;
     cuts.forEach(function(cut) {
-        if (cut.start > cursor) segments.push({ type: 'text', value: raw.slice(cursor, cut.start) });
-        segments.push({ type: 'widget', value: cut.value });
+        if (cut.start > cursor) add(segments, { type: 'text', value: raw.slice(cursor, cut.start) });
+        add(segments, { type: 'widget', value: cut.value });
         cursor = cut.end;
     });
-    if (cursor < raw.length) segments.push({ type: 'text', value: raw.slice(cursor) });
+    if (cursor < raw.length) add(segments, { type: 'text', value: raw.slice(cursor) });
     return segments.length ? segments : [{ type: 'text', value: raw }];
 }
 
@@ -47569,9 +47604,40 @@ async function requestFrontendFrameTrust(token) {
     renderMessagesOnly();
 }
 
-function renderAssistantMarkdownHtml(raw) {
+function createExplicitMessageHtmlBudget(environment) {
+    if (!environment || typeof environment.messageDomId !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(environment.messageDomId) ||
+        typeof environment.renderFrame !== 'function') throw new TypeError('Explicit message identity and frontend renderer required');
+    var inputLimit = displayResourceLimit(environment.maxInputCodeUnits, 2 * 1024 * 1024, 64 * 1024 * 1024);
+    var outputLimit = displayResourceLimit(environment.maxHtmlCodeUnits, 8 * 1024 * 1024, 64 * 1024 * 1024);
+    var maxSegments = displayResourceLimit(environment.maxSegments, 256, 10000);
+    var remaining = displayResourceLimit(environment.maxStyleSteps, 10000, 100000);
+    return {
+        messageDomId: environment.messageDomId, renderFrame: environment.renderFrame, maximum: outputLimit, maxSegments: maxSegments,
+        check: function(value, input) {
+            if (typeof value !== 'string') throw new TypeError('Message HTML adapter must return text synchronously');
+            if (value.length > (input ? inputLimit : outputLimit)) throw Object.assign(new Error('Message HTML exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            return value;
+        },
+        append: function(left, right) {
+            this.check(right);
+            if (right.length > outputLimit - left.length) throw Object.assign(new Error('Combined message HTML exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            return left + right;
+        },
+        step: function(count) {
+            remaining -= count == null ? 1 : count;
+            if (remaining < 0) throw Object.assign(new Error('Message style work exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        }
+    };
+}
+
+function renderAssistantMarkdownHtml(raw, budget) {
+    if (budget) budget.check(raw);
     var optionsHtml = renderOptionsXml(raw);
-    if (optionsHtml) return sanitizeRenderedMessageHtml(optionsHtml);
+    if (optionsHtml) {
+        if (budget) budget.check(optionsHtml);
+        var optionsResult = sanitizeRenderedMessageHtml(optionsHtml);
+        return budget ? budget.check(optionsResult) : optionsResult;
+    }
     var html = '';
     try {
         if (window.marked && typeof window.marked.parse === 'function') {
@@ -47590,58 +47656,83 @@ function renderAssistantMarkdownHtml(raw) {
     } catch (e) {
         html = highlightDialogue(raw).replace(/\n/g, '<br>');
     }
+    if (budget) budget.check(html);
     html = highlightDialogueInRenderedHtml(html);
+    if (budget) budget.check(html);
     html = normalizeRenderedMessageLayout(html);
-    return sanitizeRenderedMessageHtml(html);
+    if (budget) budget.check(html);
+    html = sanitizeRenderedMessageHtml(html);
+    return budget ? budget.check(html) : html;
 }
 
 function renderAssistantHtmlWidget(source, context, regexRewrote) {
+    context = context || {};
+    var budget = context._messageHtmlBudget;
+    if (!budget && (Object.prototype.hasOwnProperty.call(context, 'renderEnvironment') || Object.prototype.hasOwnProperty.call(context, 'regexEnvironment'))) {
+        budget = createExplicitMessageHtmlBudget(context.renderEnvironment);
+        context = { _messageHtmlBudget: budget };
+    }
     var raw = String(source || '').trim();
     if (!raw) return '';
+    if (budget) budget.check(raw);
     var documentSource = extractFrontendSource(raw) || raw;
+    if (budget) budget.check(documentSource);
     if (!htmlWidgetNeedsScript(documentSource)) {
-        var body = extractHtmlWidgetBody(documentSource);
+        var body = extractHtmlWidgetBody(documentSource, budget);
         var extracted = extractAndScopeStyles(body, context);
         var clean = sanitizeInlineWidgetHtml(extracted.text);
+        if (budget) return budget.append(extracted.styles, budget.append(budget.append('<div class="ot-inline-html-widget">', clean), '</div>'));
         return extracted.styles + '<div class="ot-inline-html-widget">' + clean + '</div>';
     }
-    var frameHtml = renderFrontendFramePlaceholder(documentSource, context, { autorun: !!regexRewrote });
-    return sanitizeRenderedMessageHtml(frameHtml);
+    var frameHtml = budget ? budget.check(budget.renderFrame(documentSource, { autorun: !!regexRewrote, messageDomId: budget.messageDomId }))
+        : renderFrontendFramePlaceholder(documentSource, context, { autorun: !!regexRewrote });
+    var safeFrame = sanitizeRenderedMessageHtml(frameHtml);
+    return budget ? budget.check(safeFrame) : safeFrame;
 }
 
 function renderAssistantContent(text, context) {
-    if (!text) return '';
-
     context = context || {};
+    var explicit = Object.prototype.hasOwnProperty.call(context, 'renderEnvironment') || Object.prototype.hasOwnProperty.call(context, 'regexEnvironment');
+    var budget = explicit ? createExplicitMessageHtmlBudget(context.renderEnvironment) : null;
+    if (budget) {
+        if (!Object.prototype.hasOwnProperty.call(context, 'regexEnvironment')) throw new TypeError('Explicit regex environment required for record HTML');
+        context = { _messageHtmlBudget: budget, regexEnvironment: context.regexEnvironment, depth: context.depth,
+            messageRole: context.messageRole, processingPhase: context.processingPhase, forPrompt: context.forPrompt,
+            sourcePlacement: context.sourcePlacement, isEdit: context.isEdit };
+    }
+    if (!text) return '';
     var original = String(text);
+    if (budget) budget.check(original, true);
     var formatted = formatMessage(original, context);
+    if (budget) budget.check(formatted);
     var regexRewrote = formatted !== original;
     var segments = typeof splitAssistantMessageSegments === 'function'
-        ? splitAssistantMessageSegments(formatted)
+        ? splitAssistantMessageSegments(formatted, budget ? { maxSegments: budget.maxSegments } : undefined)
         : [{ type: 'text', value: formatted }];
     var hasWidget = segments.some(function(seg) { return seg.type === 'widget'; });
 
     if (!hasWidget) {
         var extracted = extractAndScopeStyles(formatted, context);
         var raw = extracted.text;
-        if (!window.DOMPurify) return extracted.styles + highlightDialogue(raw).replace(/\n/g, '<br>');
-        return extracted.styles + renderAssistantMarkdownHtml(raw);
+        var rendered = window.DOMPurify ? renderAssistantMarkdownHtml(raw, budget) : highlightDialogue(raw).replace(/\n/g, '<br>');
+        return budget ? budget.append(extracted.styles, rendered) : extracted.styles + rendered;
     }
 
     var html = '';
+    function append(part) { html = budget ? budget.append(html, part) : html + part; }
     segments.forEach(function(seg) {
         if (seg.type !== 'widget') {
             var textExtracted = extractAndScopeStyles(seg.value, context);
             if (!String(textExtracted.text || '').trim()) {
-                html += textExtracted.styles;
+                append(textExtracted.styles);
                 return;
             }
-            html += textExtracted.styles + (window.DOMPurify
-                ? renderAssistantMarkdownHtml(textExtracted.text)
+            append(textExtracted.styles);
+            append(window.DOMPurify ? renderAssistantMarkdownHtml(textExtracted.text, budget)
                 : highlightDialogue(textExtracted.text).replace(/\n/g, '<br>'));
             return;
         }
-        html += renderAssistantHtmlWidget(seg.value, context, regexRewrote);
+        append(renderAssistantHtmlWidget(seg.value, context, regexRewrote));
     });
     return html;
 }

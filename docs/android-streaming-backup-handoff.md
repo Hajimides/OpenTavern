@@ -323,3 +323,9 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 52 组组件差分、缓存对照及边界测试、真实记录脚本→解析→资源→宏准备→formatMessage 链路通过；禁止旧隐式资源访问后仍成功。核心现为 91 项全部通过，构建同步且 CRLF 保持。不存在网络下载或 iframe 交互验收，不能扩大这些证据的范围。
 
 接下来将真实格式化文本接入最终 HTML／iframe 消费者，继续公共头像／附件、TavernHelper 授权与 RPC、MVU 重建和事件／生成等业务 effects；随后才能完成正式记录启动、记录化导入导出入口及原 1.125 GiB APK 保存／重启／合并／编辑／再导出哈希往返。全目标仍 active，本地逐批提交，不推送、不发布、不升版。
+
+## HTML 实际渲染续作（2026-10-24，计划 81／验证 67）
+
+上一批资源回调提交 `9d54b73`。记录模式 renderAssistantContent 要求 regexEnvironment＋renderEnvironment，后者含 messageDomId、renderFrame 和预算。CSS 直接按显式 ID 作用域化；共用分段／Marked／高亮／布局／DOMPurify 输出，避免读取旧 msg／conv／character。输入默认 2 Mi、阶段／合计 HTML 默认 8 Mi UTF-16 单位，最多 256 段及 10000 CSS 步骤；超限报错，计数每次重置。
+
+13 组真实 HTML 新旧差分、预算／错误依赖／异步回调拒绝通过；核心 91 项、旧对白／状态栏、正式编辑和九种布局通过。仅帧回调契约被验证，测试替身不能作为生产 runtime。下一步必须处理实际帧注册所需角色脚本／远程来源／身份／授权及失败清理，迁移 RPC 和业务效果；还需公共头像、附件及异步窗口准备。最终正式启动、导入导出按钮和原 1.125 GiB APK 全量往返仍未完成，目标保持 active，逐批验证后本地提交。
