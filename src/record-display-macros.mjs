@@ -35,9 +35,9 @@ export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes
     if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
     const config = await fields(settings, ['userName', 'userDescription', 'systemPrompt', 'postHistoryInstructions']);
     const header = await fields(conversation, ['id', '_nextGroupSpeaker']);
-    const character = await snapshot.field(conversation, 'character');
+    const character = (conversation ? await snapshot.field(conversation, 'character') : undefined);
     let promptOwner = character;
-    const group = await snapshot.field(conversation, 'group');
+    const group = (conversation ? await snapshot.field(conversation, 'group') : undefined);
     const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
     if (members?.kind === 'array' && await snapshot.arrayLength(members) >= 2) {
         const count = await snapshot.arrayLength(members), available = [];
@@ -62,7 +62,7 @@ export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes
         const storedName = text(groupHeader.activeSpeakerName).trim();
         let selected = find(header._nextGroupSpeaker) || find(storedName);
         if (!selected && !storedName && available.length) {
-            const history = await snapshot.field(conversation, 'messages');
+            const history = (conversation ? await snapshot.field(conversation, 'messages') : undefined);
             if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
             let before = await snapshot.arrayLength(history);
             while (before && !selected) {
@@ -82,13 +82,13 @@ export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes
     // Do not read a large card prompt which is completely overridden by settings.
     const card = await fields(promptOwner, [...(!customPrompt ? ['system_prompt'] : []), ...(!customJailbreak ? ['post_history_instructions'] : [])]);
     const defaultNote = settings?.kind === 'object' ? await snapshot.field(settings, 'authorsNote') : null;
-    const chatNote = await snapshot.field(conversation, 'authorsNote');
+    const chatNote = (conversation ? await snapshot.field(conversation, 'authorsNote') : undefined);
     const defaultAuthorsNote = await note(defaultNote);
     const authorsNote = chatNote && ['object', 'array'].includes(chatNote.kind) ? await note(chatNote) : defaultAuthorsNote;
     const characterNote = await fields(character, ['authorsNote']);
-    const vars = await snapshot.field(conversation, 'stLocalVars');
+    const vars = (conversation ? await snapshot.field(conversation, 'stLocalVars') : undefined);
     const localVars = vars?.kind === 'object' ? (await fields(conversation, ['stLocalVars'])).stLocalVars : {};
-    const mvu = await snapshot.field(conversation, 'mvu');
+    const mvu = (conversation ? await snapshot.field(conversation, 'mvu') : undefined);
     let hasMvu = false, mvuData = null;
     if (mvu) {
         const value = await fields(mvu, ['version']);

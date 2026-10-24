@@ -707,3 +707,13 @@ record-frontend-read-rpc-browser 提取实际旧 handleFrontendRpc、能力映�
 getContext 未读取巨大的角色头像／描述、cot、附件及 current；getCharacter 的字段预算不足在 payload 读取前拒绝。另用没有 mvu、正文全部巨大的会话，在 IDB payload 拦截下验证最后 ID／索引与当前 ID 仍可读取，巨大 payload 读取 0。最终整体输出精确边界与上下文字段预算通过。
 
 消息读取 99 次旧 RPC 回归、核心 92 项通过；build:check、CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-read-rpc-final.log`、`/tmp/ot-record-read-rpc-messages.log`、`/tmp/ot-record-read-rpc-core.log`。本专项直接调用真实读取入口，没有真实 iframe 注册／网络消息来源／完整授权 UI 或 Android 大样本验收证据。
+
+## 75. 宏 RPC 的双阶段语义（2026-10-25，计划 89）
+
+record-frontend-macros-browser 以实际旧 substituteFrontendMacros 为基准，9 类状态 × 11 种文本共 99 次对照通过。涵盖活动与帧会话不同／相同、无活动／找不到活动会话、活动会话无 MVU、帧消息缺 ID、seeded pick、全局提示词覆盖和群聊当前提示词角色。文本覆盖 ST 变量、注释、提示词、随机／pick、MVU 条件、动态 getwi 名称、世界书嵌套模板及未选择分支。随机调用次数与旧函数一致，世界书内容不重跑 ST，第二轮不误用活动世界书。
+
+精确输出边界测试暴露原输入被误套输出上限；已删除该重复检查，保留独立输入限制和各阶段输出限制，缩短文本的边界场景通过。另验证非法参数、资料／世界书预算、未选分支零查询、首次 await 前请求捕获、busy release、权限先于读取、读取中撤权、取消、旧新 head 与关闭保护。
+
+大 payload 守卫覆盖两个会话的头像／描述、活动会话消息正文／历史、帧消息 cot／附件和不应读取的帧世界书；查询活动世界书并完成宏替换时，大 payload 读取 0。其余八方法 90 次对照回归、核心 92 项通过；共用显示宏资料回归另见日志。build:check 与 CRLF 感知 diff 检查通过。
+
+日志 `/tmp/ot-record-macro-rpc-final.log`、`/tmp/ot-record-macro-rpc-reads.log`、`/tmp/ot-record-macro-rpc-display.log`、`/tmp/ot-record-macro-rpc-core.log`。没有真实记录 iframe、显示格式化 RPC 或 Android 大存档验收证据。

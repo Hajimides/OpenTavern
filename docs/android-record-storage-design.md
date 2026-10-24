@@ -264,3 +264,11 @@ handleRecordFrontendReadRpc(view,entry,request,options) 使用真实 assertFront
 getContext 使用固定会话的当前 character 投影，与历史消息显示角色不同；默认仅 name。getCharacter 返回 name／avatar／description；大型字段仅在明确请求该方法时读取。主题来自当前 DOM，不从旧全局 state 取值。最后消息 ID／索引复用消息身份筛选，省略正文和 MVU。输出统一经有界流式 JSON，getContext 的包装与角色名也纳入最终预算。
 
 调用方仍必须验证事件来源、registry 身份和 manifest 授权，并取得适合的当前快照；该函数不自动注册帧或把 capabilities 对象视作持久授权凭据。当前支持八个只读方法；宏／格式化、事件与写入需要继续实现并接入。缺失方法拒绝，不把旧完整 conv 伪装成记录投影。
+
+## substituteMacros 的两种会话来源（计划 89）
+
+旧 substituteFrontendMacros 调用 replacePlaceholders 时没有传 conv，因此使用活动会话；随后显式读取帧消息变量执行第二轮 MVU。记录入口从同一 snapshot.root.activeConvId 获取活动会话句柄，允许活动会话不存在；共用 readRecordDisplayMacros 支持无会话时仅取设置和默认值。帧上下文只读角色名，历史变量来自原帧身份，不能用活动会话或当前状态替代。
+
+实际解释器先做一次 ST／随机展开，保存文本，再根据活动会话 current 的真实条件分支收集世界书名字并完成第一轮 MVU；第二轮传帧变量且明确无世界书会话。prepareWorldInfoLookup 的闭包仅在同一 view 操作期间使用，不能泄漏到租约释放之后。输入、阶段输出和完整 JSON 回复分别有界；继续保留现有解释器自身模板兼容／回退规则。
+
+该方法仍为只读，不持久化 ST 变量变更，也不初始化缺失 MVU。已加入旧能力映射 macros.substitute 的读取前后检查；完整 registry／来源窗口／manifest 授权与挂载尚未接线。

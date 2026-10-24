@@ -1,15 +1,28 @@
 import { captureFrontendMessageQuery, selectRecordFrontendMessages, readRecordFrontendMessages } from './record-frontend-messages.mjs';
 import { captureFrontendVariableReference, readRecordFrontendVariables } from './record-frontend-variables.mjs';
+import { readRecordDisplayMacros } from './record-display-macros.mjs';
+import { prepareRecordWorldInfoLookup } from './record-world-info-lookup.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext']);
+const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros']);
 
 export function captureRecordFrontendReadRpc(options) {
     const { method, argument, theme } = options;
     if (!methods.has(method)) throw fail('RECORD_RPC_UNSUPPORTED', 'Record read RPC method is not implemented');
     const query = captureFrontendMessageQuery(method === 'getChatMessages' ? argument : method === 'getLastMessageId' ? 1 : undefined);
     const reference = method === 'getVariables' ? captureFrontendVariableReference(argument) : undefined;
-    return { ...options, method, query, reference, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
+    let text;
+    if (method === 'substituteMacros') {
+        if (argument != null && !['string', 'number', 'boolean'].includes(typeof argument)) throw new TypeError('RPC macro text required');
+        const maximum = options.maxMacroInputCodeUnits ?? 2 * 1024 * 1024;
+        if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16 * 1024 * 1024) throw new RangeError('Invalid macro input budget');
+        const output = options.maxMacroOutputCodeUnits ?? 2 * 1024 * 1024;
+        if (!Number.isSafeInteger(output) || output < 1 || output > 16 * 1024 * 1024) throw new RangeError('Invalid macro output budget');
+        text = String(argument || '');
+        if (text.length > maximum) throw fail('RECORD_READ_BUDGET', 'RPC macro input budget exceeded');
+        if (typeof options.substituteMacros !== 'function') throw new TypeError('Record macro interpreter required');
+    }
+    return { ...options, method, text, query, reference, macros: { ...options.macros }, worldInfo: { ...options.worldInfo }, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
         messages: { ...options.messages, mvu: { ...options.messages?.mvu } }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } } };
 }
 
@@ -61,6 +74,24 @@ export async function readRecordFrontendRpc(snapshot, conversation, sourceIndex,
         case 'getCharacter': result = (await context(snapshot, conversation, true, maxContextBytes, signal)).character; break;
         case 'getVariables': result = (await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
             reference, normalizeData, applyContent, signal })).data; break;
+        case 'substituteMacros': {
+            const header = await snapshot.readFields(snapshot.root, ['activeConvId'], { maxBytes: 8192 });
+            const key = header.data.activeConvId;
+            if (key != null && typeof key !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Active conversation key requires normalization');
+            const all = await snapshot.field(snapshot.root, 'conversations');
+            const active = key != null && all?.kind === 'object' ? await snapshot.field(all, key) : null;
+            if (active && active.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Active conversation requires normalization');
+            const sources = await readRecordDisplayMacros(snapshot, active, { ...options.macros, signal });
+            const ctx = await context(snapshot, conversation, false, maxContextBytes, signal);
+            const variables = await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
+                reference: { default: true }, normalizeData, applyContent, signal });
+            result = await options.substituteMacros({ text: options.text, sources, characterName: String(ctx.character?.name || 'Assistant'),
+                variables: variables.data, hasActiveConversation: !!active, promptSeed: options.promptSeed,
+                maxOutputCodeUnits: options.maxMacroOutputCodeUnits, signal,
+                prepareWorldInfoLookup: names => prepareRecordWorldInfoLookup(snapshot, active, { ...options.worldInfo, names, signal }) });
+            if (typeof result !== 'string') throw new TypeError('Record macro interpreter must return text');
+            break;
+        }
         case 'getContext': {
             const ctx = await context(snapshot, conversation, false, maxContextBytes, signal);
             result = { chatId: ctx.chatId, character: ctx.character, chat: (await readMessages()).messages }; break;

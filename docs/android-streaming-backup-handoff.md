@@ -381,3 +381,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 抽出共用消息身份筛选，最后 ID／索引无需正文或 MVU；保留旧最多 50 条窗口的索引语义。9 类会话／90 次实际旧分发器对照、权限与撤销／预算／大字段零读取通过，消息 99 次与核心 92 项回归通过。此入口尚未接入全局事件监听和 registry；能力标志校验不替代源窗口与 manifest 授权验证。
 
 下一步继续 substituteMacros／formatAsDisplayedMessage 的真实记录上下文适配，然后接完整帧宿主生命周期、授权、写入和事件。普通无 MVU 会话的初始化／确认无需初始化路径仍须在启动／事务中落实，聊天变量读者不会伪造空值。其余消费者、正式记录启动和原 1.125 GiB APK 往返仍未完成。目标保持 active，逐批本地提交，不推送／发布／升版。
+
+## 宏 RPC 续作（2026-10-25，计划 89／验证 75）
+
+上一批提交 `c68ea6a`。substituteMacros 已接入组合入口；实际解释器保留一次 ST／random／pick 展开、活动会话 current／世界书的第一轮 MVU，以及帧历史变量的第二轮 MVU。char 名称用帧会话当前角色，提示词／注释／ST 变量用活动会话，不能混同。无活动会话时共用资料读取器只准备设置默认值并跳过第一轮 MVU。
+
+9×11＝99 次实际旧函数对照通过，随机调用次数一致；世界书注入文本不重跑 ST，第二轮没有世界书会话。独立输入／输出预算、撤权／取消／固定版本与大 payload 读取 0 通过，其余八方法 90 次及核心 92 项回归通过。
+
+下一步实现 formatAsDisplayedMessage：旧入口显式 conv／character 来自帧会话，currentMessage 按旧 DOM ID 首匹配，sourcePlacement 固定 AI_OUTPUT；其正则替换中的 replacePlaceholders 仍可能使用活动会话。不能直接套当前消息显示准备器而忽略这些区别。之后仍需完整帧挂载、来源／manifest 授权、MVU 初始化／写入／事件、其余消费者和正式记录启动及原 APK 大样本往返。目标保持 active，按批本地提交，不推送／发布／升版。

@@ -10089,9 +10089,9 @@ async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 
     if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
     const config = await fields(settings, ['userName', 'userDescription', 'systemPrompt', 'postHistoryInstructions']);
     const header = await fields(conversation, ['id', '_nextGroupSpeaker']);
-    const character = await snapshot.field(conversation, 'character');
+    const character = (conversation ? await snapshot.field(conversation, 'character') : undefined);
     let promptOwner = character;
-    const group = await snapshot.field(conversation, 'group');
+    const group = (conversation ? await snapshot.field(conversation, 'group') : undefined);
     const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
     if (members?.kind === 'array' && await snapshot.arrayLength(members) >= 2) {
         const count = await snapshot.arrayLength(members), available = [];
@@ -10116,7 +10116,7 @@ async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 
         const storedName = text(groupHeader.activeSpeakerName).trim();
         let selected = find(header._nextGroupSpeaker) || find(storedName);
         if (!selected && !storedName && available.length) {
-            const history = await snapshot.field(conversation, 'messages');
+            const history = (conversation ? await snapshot.field(conversation, 'messages') : undefined);
             if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
             let before = await snapshot.arrayLength(history);
             while (before && !selected) {
@@ -10136,13 +10136,13 @@ async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 
     // Do not read a large card prompt which is completely overridden by settings.
     const card = await fields(promptOwner, [...(!customPrompt ? ['system_prompt'] : []), ...(!customJailbreak ? ['post_history_instructions'] : [])]);
     const defaultNote = settings?.kind === 'object' ? await snapshot.field(settings, 'authorsNote') : null;
-    const chatNote = await snapshot.field(conversation, 'authorsNote');
+    const chatNote = (conversation ? await snapshot.field(conversation, 'authorsNote') : undefined);
     const defaultAuthorsNote = await note(defaultNote);
     const authorsNote = chatNote && ['object', 'array'].includes(chatNote.kind) ? await note(chatNote) : defaultAuthorsNote;
     const characterNote = await fields(character, ['authorsNote']);
-    const vars = await snapshot.field(conversation, 'stLocalVars');
+    const vars = (conversation ? await snapshot.field(conversation, 'stLocalVars') : undefined);
     const localVars = vars?.kind === 'object' ? (await fields(conversation, ['stLocalVars'])).stLocalVars : {};
-    const mvu = await snapshot.field(conversation, 'mvu');
+    const mvu = (conversation ? await snapshot.field(conversation, 'mvu') : undefined);
     let hasMvu = false, mvuData = null;
     if (mvu) {
         const value = await fields(mvu, ['version']);
@@ -10667,16 +10667,29 @@ return Object.freeze({ frontendRecordDomId, captureFrontendVariableReference, re
 modules["record-frontend-read-rpc.mjs"] = (function() {
 const { captureFrontendMessageQuery, selectRecordFrontendMessages, readRecordFrontendMessages } = modules["record-frontend-messages.mjs"];
 const { captureFrontendVariableReference, readRecordFrontendVariables } = modules["record-frontend-variables.mjs"];
+const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
+const { prepareRecordWorldInfoLookup } = modules["record-world-info-lookup.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext']);
+const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros']);
 
 function captureRecordFrontendReadRpc(options) {
     const { method, argument, theme } = options;
     if (!methods.has(method)) throw fail('RECORD_RPC_UNSUPPORTED', 'Record read RPC method is not implemented');
     const query = captureFrontendMessageQuery(method === 'getChatMessages' ? argument : method === 'getLastMessageId' ? 1 : undefined);
     const reference = method === 'getVariables' ? captureFrontendVariableReference(argument) : undefined;
-    return { ...options, method, query, reference, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
+    let text;
+    if (method === 'substituteMacros') {
+        if (argument != null && !['string', 'number', 'boolean'].includes(typeof argument)) throw new TypeError('RPC macro text required');
+        const maximum = options.maxMacroInputCodeUnits ?? 2 * 1024 * 1024;
+        if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16 * 1024 * 1024) throw new RangeError('Invalid macro input budget');
+        const output = options.maxMacroOutputCodeUnits ?? 2 * 1024 * 1024;
+        if (!Number.isSafeInteger(output) || output < 1 || output > 16 * 1024 * 1024) throw new RangeError('Invalid macro output budget');
+        text = String(argument || '');
+        if (text.length > maximum) throw fail('RECORD_READ_BUDGET', 'RPC macro input budget exceeded');
+        if (typeof options.substituteMacros !== 'function') throw new TypeError('Record macro interpreter required');
+    }
+    return { ...options, method, text, query, reference, macros: { ...options.macros }, worldInfo: { ...options.worldInfo }, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
         messages: { ...options.messages, mvu: { ...options.messages?.mvu } }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } } };
 }
 
@@ -10728,6 +10741,24 @@ async function readRecordFrontendRpc(snapshot, conversation, sourceIndex, identi
         case 'getCharacter': result = (await context(snapshot, conversation, true, maxContextBytes, signal)).character; break;
         case 'getVariables': result = (await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
             reference, normalizeData, applyContent, signal })).data; break;
+        case 'substituteMacros': {
+            const header = await snapshot.readFields(snapshot.root, ['activeConvId'], { maxBytes: 8192 });
+            const key = header.data.activeConvId;
+            if (key != null && typeof key !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Active conversation key requires normalization');
+            const all = await snapshot.field(snapshot.root, 'conversations');
+            const active = key != null && all?.kind === 'object' ? await snapshot.field(all, key) : null;
+            if (active && active.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Active conversation requires normalization');
+            const sources = await readRecordDisplayMacros(snapshot, active, { ...options.macros, signal });
+            const ctx = await context(snapshot, conversation, false, maxContextBytes, signal);
+            const variables = await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
+                reference: { default: true }, normalizeData, applyContent, signal });
+            result = await options.substituteMacros({ text: options.text, sources, characterName: String(ctx.character?.name || 'Assistant'),
+                variables: variables.data, hasActiveConversation: !!active, promptSeed: options.promptSeed,
+                maxOutputCodeUnits: options.maxMacroOutputCodeUnits, signal,
+                prepareWorldInfoLookup: names => prepareRecordWorldInfoLookup(snapshot, active, { ...options.worldInfo, names, signal }) });
+            if (typeof result !== 'string') throw new TypeError('Record macro interpreter must return text');
+            break;
+        }
         case 'getContext': {
             const ctx = await context(snapshot, conversation, false, maxContextBytes, signal);
             result = { chatId: ctx.chatId, character: ctx.character, chat: (await readMessages()).messages }; break;
@@ -47425,6 +47456,40 @@ function stringifyFrontendScriptsWithBudget(scripts, maximum) {
     append(']'); return parts.join('');
 }
 
+async function substituteRecordFrontendMacros(input) {
+    var maximum = input.maxOutputCodeUnits == null ? 2 * 1024 * 1024 : input.maxOutputCodeUnits;
+    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16 * 1024 * 1024) throw new RangeError('Invalid RPC macro output budget');
+    var signal = input.signal, names = new Set();
+    function checked(text) {
+        if (signal && signal.aborted) throw new DOMException('RPC macro substitution cancelled', 'AbortError');
+        if (typeof text !== 'string') throw new TypeError('RPC macro stage must return text');
+        if (text.length > maximum) throw Object.assign(new Error('RPC macro output budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+        return text;
+    }
+    function collect(name) {
+        name = String(name || '').trim();
+        if (name) names.add(name);
+        if (names.size > 200) throw new TypeError('Too many RPC world info dependencies');
+        return '';
+    }
+    var sources = input.sources;
+    var expand = createExplicitDisplayPlaceholderReplacer(sources, { lookupWorldInfo: collect, deferMvu: true,
+        promptSeed: input.promptSeed, maxOutputCodeUnits: maximum });
+    checked('');
+    var text = checked(expand(input.text, input.characterName, sources.userName));
+    // replacePlaceholders historically uses the active conversation, which may
+    // differ from the frame's conversation. ST/random/pick expansion runs once.
+    if (input.hasActiveConversation && (sources.hasMvu || /<%|format_message_variable|getwi\s*\(/i.test(text))) {
+        var current = sources.mvuData || createEmptyMvuData();
+        checked(replaceMvuPromptMacrosInData(text, current, { lookupWorldInfo: collect }));
+        var worldInfo = await input.prepareWorldInfoLookup(Array.from(names));
+        text = checked(replaceMvuPromptMacrosInData(text, current, { lookupWorldInfo: worldInfo.lookup }));
+    }
+    // The second historical pass has frame variables but no conversation for
+    // getwi. An explicit empty lookup reproduces that absent-conversation rule.
+    return checked(replaceMvuPromptMacrosInData(text, input.variables, { lookupWorldInfo: function() { return ''; } }));
+}
+
 async function handleRecordFrontendReadRpc(view, entry, request, options) {
     var method = request && request.method;
     var identity = entry && entry.recordIdentity;
@@ -47441,6 +47506,8 @@ async function handleRecordFrontendReadRpc(view, entry, request, options) {
     var result = await view.readFrontendRpc(identity, Object.assign({}, options, {
         method: method, argument: request && request.args && request.args[0],
         normalizeData: normalizeMvuData, applyContent: applyMvuContent,
+        substituteMacros: substituteRecordFrontendMacros,
+        promptSeed: typeof activePromptAssemblySeed !== 'undefined' ? String(activePromptAssemblySeed || '') : '',
         theme: method === 'getTheme' ? { bodyClass: document.body.className, language: document.documentElement.lang || 'zh-CN' } : undefined
     }));
     // Revocation while an asynchronous read was pending must suppress its reply.
