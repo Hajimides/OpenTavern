@@ -659,3 +659,9 @@ record-frontend-frame-browser 使用 tests/fixtures/legacy-frontend-frame-placeh
 核心 92 项、运行时脚本 22 组差分、正式 message-edit-browser 及九种语言／视口布局通过；build:check 与 CRLF 感知 diff 检查通过。测试初次直接按 JSON 对象插入顺序比较条目，修正为排序字段值后对照；对不可配置的全局函数改用抛错函数替换，未绕过依赖守卫。
 
 额外 Phase 3 冒烟失败：parentBlocked=false、closure=false，其余检查 true。使用 git show f581ca7:index.html 保存至临时路径，在同一 runner 下替换仅 HTTP 返回的主页面，修改前复现完全相同结果，未切换／覆盖工作区。源码表明 parent.document 已按既有设计重写为 iframe 内代理，下载闭包也已包含宿主 bootstrap 依赖；旧夹具仍直接期望 parent.document 抛错及 modules.length===1。下一步修正测试以验证真实父文档隔离和完整依赖闭包，而非将此失败标记通过。记录运行时挂载／RPC 与 APK 大样本仍未验收。
+
+## 70. 修正 Phase 3 冒烟断言（2026-10-24，计划 84）
+
+`node tests/run-browser-smoke.mjs --only phase3` 通过（1/1）。module、networkBlocked、parentBlocked、topBlocked、localProxy、opaqueOrigin、noNative、variablesDenied、closure 九项全部为 true。真实父／顶层文档访问与兼容文档代理分别验证；闭包逐项重算哈希与字节数并核对完整依赖关系。结果来源校验和固定必需检查列表避免遗漏检查被误判为通过。日志 `/tmp/ot-phase3-smoke-fixed.log`。
+
+`npm run build:check` 与 CRLF 感知 diff 检查通过。本批仅修改冒烟夹具，保留验证 69 的原失败及基线证据；未改变生产隔离策略，未执行 Android 大样本验收。

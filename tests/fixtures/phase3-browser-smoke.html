@@ -34,9 +34,12 @@
                     'import * as pinned from "' + dependencyUrl + '";',
                     '(async function(){',
                     'var networkBlocked=false;try{await fetch("https://example.com/");}catch(error){networkBlocked=true;}',
-                    'var parentBlocked=false;try{void parent.document.body;}catch(error){parentBlocked=true;}',
+                    // Bracket access intentionally avoids the compatibility source rewriter.
+                    'var parentBlocked=false;try{void window["parent"]["document"]["body"];}catch(error){parentBlocked=true;}',
+                    'var topBlocked=false;try{void window["top"]["document"]["body"];}catch(error){topBlocked=true;}',
+                    'var localProxy=parent.document.body===document.body&&window.top.document===document;',
                     'var variablesDenied=false;try{getAllVariables();}catch(error){variablesDenied=true;}',
-                    'parent.postMessage({type:"phase3-smoke-result",checks:{module:Object.keys(pinned).length>0,networkBlocked:networkBlocked,parentBlocked:parentBlocked,opaqueOrigin:location.origin==="null",noNative:typeof OpenTavernNative==="undefined"&&typeof OpenTavernNativeTransport==="undefined",variablesDenied:variablesDenied}},"*");',
+                    'parent.postMessage({type:"phase3-smoke-result",checks:{module:Object.keys(pinned).length>0,networkBlocked:networkBlocked,parentBlocked:parentBlocked,topBlocked:topBlocked,localProxy:localProxy,opaqueOrigin:location.origin==="null",noNative:typeof OpenTavernNative==="undefined"&&typeof OpenTavernNativeTransport==="undefined",variablesDenied:variablesDenied}},"*");',
                     '})();'
                 ].join('');
                 var entry = {
@@ -45,15 +48,32 @@
                 };
                 progress('downloading-closure');
                 var closure = await runtime.downloadPinnedClosure(entry);
+                var modules = closure.modules || [];
+                var byUrl = new Map(modules.map(function(module) { return [module.url, module]; }));
+                var closureComplete = modules.length > 0 && byUrl.size === modules.length && byUrl.has(dependencyUrl)
+                    && closure.roots.every(function(root) { return byUrl.has(root.url); })
+                    && modules.every(function(module) { return (module.imports || []).every(function(url) { return byUrl.has(url); }); })
+                    && closure.cardScripts.some(function(script) { return script.id === 'phase3-card-script'; })
+                    && closure.cardScripts.some(function(script) { return script.id === '__ot_l2_host_globals__'; });
+                var hashesValid = true;
+                for (var module of modules) {
+                    var bytes = new TextEncoder().encode(module.originalSource);
+                    var digest = await crypto.subtle.digest('SHA-256', bytes);
+                    var actual = Array.from(new Uint8Array(digest)).map(function(value) { return value.toString(16).padStart(2, '0'); }).join('');
+                    if (actual !== module.sha256 || bytes.length !== module.bytes) hashesValid = false;
+                }
+                closureComplete = closureComplete && hashesValid
+                    && closure.totalBytes === modules.reduce(function(total, module) { return total + module.bytes; }, 0);
                 progress('caching-closure');
                 await runtime.cachePinnedClosure(closure);
                 progress('loading-l1');
                 var bundled = await runtime.loadBundledCompatSources();
                 app.addEventListener('message', function(event) {
-                    if (!event.data || event.data.type !== 'phase3-smoke-result') return;
+                    if (event.source !== frame.contentWindow || !event.data || event.data.type !== 'phase3-smoke-result') return;
                     var checks = event.data.checks || {};
-                    checks.closure = closure.modules.length === 1 && closure.modules[0].sha256.length === 64;
-                    var passed = Object.keys(checks).length > 0 && Object.keys(checks).every(function(key) { return checks[key] === true; });
+                    checks.closure = closureComplete;
+                    var expected = ['module', 'networkBlocked', 'parentBlocked', 'topBlocked', 'localProxy', 'opaqueOrigin', 'noNative', 'variablesDenied', 'closure'];
+                    var passed = expected.every(function(key) { return checks[key] === true; });
                     finish(passed ? 'passed' : 'failed', checks);
                 });
                 var frame = app.document.createElement('iframe');

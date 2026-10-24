@@ -1019,3 +1019,7 @@ HTML 边界批次已提交 `9849bdd`。新增 view.readFrontendScripts(displayCo
 prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时脚本和 URL，捕获现有 L3 页面配置与资源重写器。脚本清单以分块 JSON 转义生成原顺序的 canonical 文本，默认上限 16 Mi UTF-16 单位；source／重写结果默认各 8 Mi。返回 createEntry，使用与旧入口共用的 buildFrontendFrameEntry 和 renderPreparedFrontendFramePlaceholder，维持 sourceHash、trustKey、域名、networkOrigins、autorun 和占位 HTML。创建出的记录条目携带精确 recordIdentity，但不自动注册到旧全局运行时。
 
 旧 RPC 的 getFrontendRpcContext 收到 recordIdentity 明确报 RECORD_RUNTIME_REQUIRED，避免按相同 ID 误取旧全局 state。实际记录 RPC／注册／挂载尚未实现，这个保护不能当作完成适配。36 组与 f581ca7 冻结函数对照、预算／固定版本／零无关大字段读取、核心 92 项及正式编辑九种布局通过。旧 Phase 3 冒烟两项失败在修改前也复现，详情和后续断言核对见验证 69。
+
+## 84. L2 隔离冒烟断言修复（2026-10-24）
+
+帧准备提交 `9d21ad8` 后，修正已在旧基线复现的 Phase 3 冒烟夹具。通过方括号访问真实 parent／top WindowProxy，另验证兼容代理仍指向本 iframe 文档；接收结果必须匹配实际 iframe 窗口。闭包验证改为根模块及全部导入可解析、URL 唯一、卡片与宿主 bootstrap 存在，并重新计算每模块 SHA-256、UTF-8 字节数和总量。九项必需检查均通过，不再以固定模块数量判断闭包。详见验证 70；此修复不表示记录运行时已挂载。

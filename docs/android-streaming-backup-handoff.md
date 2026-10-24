@@ -345,3 +345,7 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 记录条目尚不注册；旧 getFrontendRpcContext 收到 recordIdentity 报 RECORD_RUNTIME_REQUIRED。下一步仍须真实记录宿主的注册／挂载、授权、MVU／RPC 与失败清理。不能把准备工厂接到旧 registry 后宣称运行时迁移完成。
 
 额外旧 Phase 3 冒烟 parentBlocked／closure 失败，已在 f581ca7 基线复现。夹具把已重写到本帧的 parent.document 当作真实父文档，并错误假定闭包仅一模块；下一批应改用无法被兼容重写的真实 WindowProxy 访问及依赖完整性检查，保留断网、opaque origin、Native 隔离和变量权限检查。全计划仍 active，正式记录入口和 APK 全量往返未完成。
+
+## Phase 3 冒烟修复续作（2026-10-24，计划 84／验证 70）
+
+帧准备提交 `9d21ad8` 后，已修复旧冒烟对兼容 parent.document 代理和单模块闭包的错误假设。真实 parent／top 隔离、代理本帧归属、完整依赖／哈希／字节数与其他原有检查共九项全部通过，Phase 3 为 1/1。构建同步和 diff 检查通过。下一步继续实际记录帧生命周期及授权／RPC；正式记录启动、其他业务与原 1.125 GiB APK 往返仍未完成。
