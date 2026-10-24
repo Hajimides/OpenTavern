@@ -4,6 +4,9 @@ import { prepareRecordWorldInfoLookup } from './record-world-info-lookup.mjs';
 import { readRecordMvuSnapshots } from './record-mvu-snapshots.mjs';
 import { captureFrontendMessageQuery, readRecordFrontendMessages } from './record-frontend-messages.mjs';
 
+import { captureFrontendVariableReference, readRecordFrontendVariables } from './record-frontend-variables.mjs';
+
+const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
 const metadataFields = ['id', 'role', 'stage', 'speaker', 'created', 'createdAt', 'timestamp', 'edited', 'editedAt',
@@ -167,6 +170,35 @@ export function createRecordConversationView(lease) {
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
+    const readFrontendVariables = (item, options = {}, resolveIdentity = false) => {
+        const captured = { ...options, reference: captureFrontendVariableReference(options.messageRef), mvu: { ...options.mvu } };
+        return run(captured.signal, async () => {
+            const target = resolveIdentity ? await resolveFrontendIdentity(item, { signal: captured.signal }) : item;
+            const entry = messages.get(target);
+            if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+            const result = await readRecordFrontendVariables(snapshot, await conversation(entry.conversationKey), entry.index, captured);
+            return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
+        });
+    };
+    const readFrontendVariablesForIdentity = (identity, options) => readFrontendVariables(identity, options, true);
+    const resolveFrontendIdentity = (identity, { signal } = {}) => run(signal, async () => {
+        const saved = frontendIdentities.get(identity);
+        if (!saved) throw fail('RECORD_FOREIGN_HANDLE', 'Frontend identity was not issued by a record view');
+        const head = snapshot.head;
+        if (saved.head.generationId !== head.generationId || saved.head.commitId !== head.commitId || saved.head.revision !== head.revision) {
+            throw fail('RECORD_STALE_VIEW', 'Refresh the frame after the stored snapshot changes');
+        }
+        const conv = await conversation(saved.conversationKey), history = await snapshot.field(conv, 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+        const handle = (await snapshot.arrayPage(history, { offset: saved.index, limit: 1 })).items[0];
+        if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Frontend message not found');
+        const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
+        const item = Object.freeze({ index: saved.index, handle, revision, metadata, body: await body(handle, 0, signal),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
+        messages.set(item, { conversationKey: saved.conversationKey, index: saved.index, handle });
+        return item;
+    });
     const readFrontendMessages = (item, options = {}) => {
         const captured = { ...options, query: captureFrontendMessageQuery(options.query), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -222,13 +254,15 @@ export function createRecordConversationView(lease) {
         const conv = await snapshot.readFields(await conversation(entry.conversationKey), ['id'], { maxBytes: maxBytes - header.bytesRead });
         const raw = header.data.id || header.data.messageId;
         const messageDomId = String(raw == null || raw === '' ? entry.index : raw).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'message';
-        return Object.freeze({ conversationKey: entry.conversationKey, conversationId: conv.data.id || '', messageDomId,
+        const identity = Object.freeze({ conversationKey: entry.conversationKey, conversationId: conv.data.id || '', messageDomId,
             messageId: header.data.id, legacyMessageId: header.data.messageId, index: entry.index, revision,
             bytesRead: header.bytesRead + conv.bytesRead });
+        frontendIdentities.set(identity, { head: snapshot.head, conversationKey: entry.conversationKey, index: entry.index });
+        return identity;
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

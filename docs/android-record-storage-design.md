@@ -248,3 +248,11 @@ readRecordFrontendRpcMessages(view,row,query,options) 绑定实际 MVU 解释器
 兼容点包括：过滤 system 后的数组范围／before／after、末尾 1–200 条、返回结果内缺 ID 时的局部编号、原始 mesid、数字 ID 作为变量索引、重复 ID 与索引字符串的最早匹配。当前变量回退通过 readMvuSnapshots(includeCurrent:true) 按需读取并计量；普通历史查询不读取 current 正文。固定快照中的 MVU 必须已准备，不能在查询里调用旧初始化器或伪造空变量。
 
 查询会扫描有界的全历史身份字段，然后只读选中正文；历史变量解释可能仍需读取目标之前的 assistant 内容，这是业务依赖而非无关读取。当前尚无查询元数据或历史变量跨调用缓存，大历史的 RPC 延迟需要在正式接线时验证。完整输出经流式 JSON 计量和解码，重复变量对象不共享可变引用。
+
+## 帧身份与变量读取生命周期（计划 87）
+
+帧 identity 为 readFrontendIdentity 签发的不可变对象，私有 WeakMap 保存会话键、原始位置和完整存档 head。resolveFrontendIdentity 不信任外部可写投影或复制后的对象；同一 head 可在新 view 恢复，head 变化则 RECORD_STALE_VIEW。恢复的消息行不自动读取 content／cot，仍可供现有按需消费者使用。该规则目前按整个存档版本失效，正式帧生命周期必须在持久更改后刷新／重新签发，不能绕过检查仅凭相同 message ID 重用。
+
+readRecordFrontendRpcVariables 把身份恢复与变量读取置于同一 view 操作中，防止中间释放租约；请求引用及嵌套 MVU 预算立即捕获。默认变量定位保留旧 getFrontendRpcMessage／getFrontendRpcVariableData 的组合语义，因而与帧精确源位置可能不同（例如 DOM ID 碰撞）。未来写操作应使用独立的当前 assistant 身份校验，不能直接把只读变量定位结果作为写入目标。
+
+局部 stLocalVars 通过有界字段枚举后按键读取；保留键及已有 MVU 键的正文不读。结果流式计量后形成独立对象，禁止依赖旧 state 或读取时初始化 MVU。此接口不负责调用方授权，也没有挂入旧全局 registry／dispatcher。

@@ -687,3 +687,13 @@ record-frontend-messages-browser 首轮对实际旧 getFrontendRpcMessages 做 1
 原历史 MVU 20 场景／81 状态回归和核心 92 项通过，build:check 与 CRLF 感知 diff 检查通过。完整矩阵日志 `/tmp/ot-record-rpc-messages.log`，日常精简回归日志 `/tmp/ot-record-rpc-messages-final.log`，其余日志 `/tmp/ot-record-rpc-mvu.log`、`/tmp/ot-record-rpc-core.log`。真实 iframe RPC dispatcher、授权和 Android 大存档验收仍未接通，本批不证明正式运行时完成。
 
 日常精简回归最终保留 99 次差分，全部通过，实测 16.34 秒，低于现有 browser runner 的 120 秒限制；没有扩大测试超时。
+
+## 73. 帧身份与 RPC 变量（2026-10-25，计划 87）
+
+record-frontend-variables-browser 对实际旧 getFrontendRpcVariableData 做 10 类会话 × 18 种引用，共 180 次差分。覆盖 legacy messageId-only、无／零 ID、重复与净化后 DOM ID 碰撞、数字 ID、越界位置、字符串索引、非对象局部变量，以及默认／空／数字／布尔／字符串／对象／简单数组引用。保留键、已有 null 值、继承键和数字局部键的合并结果一致。
+
+同 head 跨 view、释放原 view 后恢复、复制身份拒绝、不同库及新 head 拒绝、原快照继续固定读取通过。还验证查询对象与预算在身份恢复前捕获、busy release、取消、跨 view 行、关闭后访问、返回值与行投影篡改，以及扫描／身份／局部枚举／局部值／输出／MVU 预算精确边界。数组引用在 join 前拒绝超过 4096 单位。
+
+旧全局 state、MVU 初始化、持久化与事件均设为抛错，记录路径仍正常。大 payload 守卫覆盖未选消息内容、cot、附件、历史、角色描述、current 和被跳过的局部变量值，读取数为 0。原帧资料与冻结旧实现回归 36 组通过；核心 92 项、build:check 与 CRLF 感知 diff 检查通过。
+
+首次浏览器启动因自动审批使用额度不足未执行，未形成活跃测试进程；后续额度查询明确 ordinaryUsageAllowed=true，再经自动审批成功启动。验证日志 `/tmp/ot-record-rpc-variables-final.log`、`/tmp/ot-record-rpc-variables-frame.log`、`/tmp/ot-record-rpc-variables-core.log`。未绕过审批，未将首次未执行当作通过。实际记录 iframe dispatcher、变更后重挂载及 Android 大样本尚无验收证据。

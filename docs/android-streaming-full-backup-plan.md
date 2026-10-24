@@ -1041,3 +1041,13 @@ prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时�
 消息变量定位独立于返回的 mesid：数字 id／messageId 沿用旧原始数组位置语义，字符串与其他标量按 id／messageId／String(index) 的最早匹配定位，包含 system 和重复 ID。不存在的数字位置按旧逻辑返回已准备 current。历史变量仍经一次重放；只有确实需要回退时才读 current，且纳入相同 MVU 状态／输出预算。重复变量引用在最终 JSON 生成时形成独立对象，整体预算包含重复状态和转义后的正文。
 
 查询参数与 MVU 预算在首次 await 前捕获，返回固定修订和会话归属；非法容器 ID／锚点要求规范化，数字 NaN limit 明确拒绝，避免旧 slice(-NaN) 意外返回全部消息。未准备 MVU 仍拒绝，空结果不初始化。此批提供真实查询适配器，尚未注册到旧 RPC dispatcher；后续继续授权、变量写入、初始化、事件与帧生命周期。
+
+## 87. 帧身份恢复与记录变量读取（2026-10-25）
+
+聊天查询已提交 `db2f2e9`。readFrontendIdentity 现在将身份登记在模块私有 WeakMap 中；resolveFrontendIdentity 只恢复真正签发的对象，按 generationId／commitId／revision 校验固定存档版本，再取得原始位置的受控消息行。相同存档版本可跨 view 恢复，原 view 释放后身份仍可使用；复制身份对象拒绝，换版本的新 view 拒绝旧身份。仍持有旧快照的 view 可完成其固定版本读取，不会混读新数据。
+
+新增 readRecordFrontendRpcVariables 和 view.readFrontendVariablesForIdentity，身份恢复到变量读取整体持有 view 操作计数。消息引用与预算在首次 await 前捕获，使用原 MVU 解释器及历史／current 读取器。默认引用复现旧 DOM ID 首匹配以及 msg.id 为空时传消息对象、最终回退 current 的行为；显式引用保留数字原始位置、字符串 ID／messageId／位置最早匹配及简单对象／数组引用。帧的精确位置绑定与旧变量引用语义分别处理。
+
+局部变量仅补入 MVU 中不存在的键，保留已有 null／继承键的原行为，跳过 MVU 保留键和原型键。被排除的值不读取；枚举数量、键和值总预算及完整结果都有边界。引用文本上限 4096，数组在拼接前计量；默认身份扫描 10000、身份字段 2 MiB、局部键和值 2 MiB、局部条目 10000、输出 8 MiB，另沿用 MVU 预算。
+
+验证见 73。授权与 RPC dispatcher 尚未接线，身份对象也不是网络授权令牌；宿主必须取得当前 view 并处理旧身份失效后的重新渲染。初始化／写入／事件和正式记录启动、APK 大样本验收仍未完成。
