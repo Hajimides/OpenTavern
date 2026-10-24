@@ -9326,6 +9326,26 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
                 .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
         });
     }
+    // Decoded scalar text in bounded windows, using legacy String(value || '').
+    // The generator owns the snapshot operation until exhausted or returned.
+    async function* scalarTextWindows(value, { maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) {
+        byteBudget(maxBytes); ensureOpen(); check(requestedSignal);
+        const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try {
+            if ((await reader.recordInfo(ref.node)).bytes > maxBytes) throw fail('RECORD_READ_BUDGET', 'Scalar text scan budget exceeded');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref); let deadline = performance.now() + 8;
+            if (await record.type() === 'string') {
+                for await (const part of recordStringWindows(record)) {
+                    ensureOpen(); check(requestedSignal); yield part;
+                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+                }
+            } else { ensureOpen(); check(requestedSignal); yield String(await record.native() || ''); }
+            ensureOpen(); check(requestedSignal);
+        } finally { operations--; }
+    }
     async function* scalarChunks(value, options = {}) {
         ensureOpen(); const ref = reference(value);
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
@@ -9358,7 +9378,7 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
-        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }
 return Object.freeze({ openRecordSnapshot });
 })();
@@ -9667,17 +9687,17 @@ modules["record-message-tag-scripts.mjs"] = (function() {
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Message tag script read cancelled', 'AbortError'); };
 
-// Read only the script fields consumed by message-tag widget discovery. The
-// disabled entries still take part in legacy deduplication, before filtering.
-async function readRecordMessageTagScripts(snapshot, character, {
+// Shared bounded traversal for message widgets and runtime script selection.
+// Disabled entries participate in deduplication and retain their unique index.
+async function visitRecordCharacterScripts(snapshot, character, {
     maxBytes = 8 * 1024 * 1024, maxFingerprintBytes = 256 * 1024 * 1024, maxScripts = 10000, signal
-} = {}) {
+} = {}, visit) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024 ||
         !Number.isSafeInteger(maxFingerprintBytes) || maxFingerprintBytes < 1 || maxFingerprintBytes > 64 * 1024 ** 3 ||
         !Number.isSafeInteger(maxScripts) || maxScripts < 1 || maxScripts > 100000) throw new RangeError('Invalid message tag script budget');
     check(signal);
     let bytesRead = 0, fingerprintBytes = 0, scanned = 0;
-    const scripts = [], seen = new Set();
+    const seen = new Set(); let uniqueIndex = 0;
     async function field(handle, key) {
         check(signal);
         const value = handle?.kind === 'object' ? await snapshot.field(handle, key) : undefined;
@@ -9726,18 +9746,118 @@ async function readRecordMessageTagScripts(snapshot, character, {
                 }
                 if (seen.has(key)) continue;
                 seen.add(key);
-                if (header.enabled === false) continue;
-                const body = loaded || await fields(handle, ['content']);
-                scripts.push(Object.freeze({ ...header, ...body }));
+                const index = uniqueIndex++;
+                await visit({ header, index, handle, field: key => field(handle, key), readFields: names => fields(handle, names),
+                    readBody: async () => loaded || await fields(handle, ['content']) });
+                check(signal);
             }
         }
     }
     check(signal);
-    return Object.freeze({ scripts: Object.freeze(scripts), scanned, bytesRead, fingerprintBytes });
+    return Object.freeze({ scanned, bytesRead, fingerprintBytes });
 }
-return Object.freeze({ readRecordMessageTagScripts });
+
+async function readRecordMessageTagScripts(snapshot, character, options = {}) {
+    const scripts = [];
+    const stats = await visitRecordCharacterScripts(snapshot, character, options, async ({ header, readBody }) => {
+        if (header.enabled !== false) scripts.push(Object.freeze({ ...header, ...await readBody() }));
+    });
+    return Object.freeze({ scripts: Object.freeze(scripts), ...stats });
+}
+return Object.freeze({ visitRecordCharacterScripts, readRecordMessageTagScripts });
+})();
+modules["frontend-script-summary.mjs"] = (function() {
+
+// Incremental equivalent of the fields used by selectFrontendPinnedCardScripts.
+// Keep only a bounded trimmed source, while counting even discarded scripts.
+function createFrontendScriptSummary(maxSourceBytes) {
+    if (!Number.isSafeInteger(maxSourceBytes) || maxSourceBytes < 1 || maxSourceBytes > 64 * 1024 * 1024) throw new RangeError('Invalid script source budget');
+    const retain = Math.max(maxSourceBytes, 2400);
+    let bytes = 0, codeUnits = 0, started = false, previousHigh = false, parts = [], pending = [], pendingLength = 0, pendingBytes = 0;
+    let tail = '', register = false, schema = false, html = false, rendered = false, done = false;
+    const encoder = new TextEncoder();
+    function append(text) {
+        codeUnits += text.length;
+        for (let i = 0; i < text.length; i++) {
+            const n = text.charCodeAt(i), high = n >= 0xd800 && n <= 0xdbff, low = n >= 0xdc00 && n <= 0xdfff;
+            bytes += low && previousHigh ? 1 : n < 128 ? 1 : n < 2048 ? 2 : 3;
+            previousHigh = high;
+        }
+        if (bytes <= retain && parts) { if (text) parts.push(text); } else parts = null;
+    }
+    function write(text) {
+        if (done || typeof text !== 'string') throw new TypeError('Open text summary required');
+        const scan = tail + text;
+        register ||= /registerMvuSchema/i.test(scan); schema ||= /mvu_zod|variable_zod/i.test(scan);
+        html ||= /HTML_B64/.test(scan); rendered ||= /CHARACTER_MESSAGE_RENDERED/.test(scan); tail = scan.slice(-32);
+        if (!started) { text = text.trimStart(); if (!text) return; started = true; }
+        const trimmed = text.trimEnd(), suffix = text.slice(trimmed.length);
+        if (trimmed) {
+            // Whitespace only becomes internal when followed by non-whitespace.
+            if (pendingLength) {
+                bytes += pendingBytes; codeUnits += pendingLength; previousHigh = false;
+                if (bytes <= retain && parts) { for (const part of pending) parts.push(part); } else parts = null;
+                pending = []; pendingLength = 0; pendingBytes = 0;
+            }
+            append(trimmed);
+        }
+        if (suffix) {
+            pendingLength += suffix.length; pendingBytes += encoder.encode(suffix).byteLength;
+            if (pendingBytes <= retain && parts) pending.push(suffix); else pending = [];
+        }
+    }
+    function finish() {
+        if (done) throw new TypeError('Summary already finished'); done = true;
+        const source = parts ? parts.join('') : null;
+        const small = codeUnits < 800 ? source || '' : '';
+        const remoteImport = /import\s*['"]https?:/i.test(small) || /import\s*\(\s*['"]https?:/i.test(small) || /from\s*['"]https?:/i.test(small);
+        const hostProtocol = register && schema || remoteImport && /MagVarUpdate|MVU-offline|mvu_bundle(?:_full)?|data_schema\/index\.js/i.test(small);
+        return Object.freeze({ bytes, codeUnits, hostProtocol, messageWidget: html && rendered,
+            source: bytes <= maxSourceBytes ? source || '' : null });
+    }
+    return Object.freeze({ write, finish });
+}
+return Object.freeze({ createFrontendScriptSummary });
+})();
+modules["record-frontend-scripts.mjs"] = (function() {
+const { visitRecordCharacterScripts } = modules["record-message-tag-scripts.mjs"];
+const { createFrontendScriptSummary } = modules["frontend-script-summary.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Frontend script read cancelled', 'AbortError'); };
+
+async function readRecordFrontendScripts(snapshot, character, options = {}) {
+    const { maxSourceScanBytes = 256 * 1024 * 1024, perScriptLimit = 3 * 1024 * 1024,
+        totalLimit = 8 * 1024 * 1024, countLimit = 32, signal } = options;
+    for (const [value, max] of [[maxSourceScanBytes, 64 * 1024 ** 3], [perScriptLimit, 64 * 1024 * 1024],
+        [totalLimit, 64 * 1024 * 1024], [countLimit, 10000]]) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid frontend script limits');
+    }
+    const selected = [], skipped = []; let totalBytes = 0, sourceScanBytes = 0;
+    const stats = await visitRecordCharacterScripts(snapshot, character, options, async ({ header, index, handle, field, readFields, readBody }) => {
+        if (handle.kind !== 'object' || header.enabled === false) return;
+        if (String((await readFields(['type'])).type || 'script') !== 'script') return;
+        const summary = createFrontendScriptSummary(perScriptLimit), content = await field('content');
+        if (content?.kind === 'scalar') {
+            const bytes = await snapshot.scalarBytes(content);
+            if (bytes > maxSourceScanBytes - sourceScanBytes) throw fail('RECORD_READ_BUDGET', 'Frontend script scan budget exceeded');
+            sourceScanBytes += bytes;
+            for await (const part of snapshot.scalarTextWindows(content, { maxBytes: bytes, signal })) summary.write(part);
+        } else if (content) summary.write(String((await readBody()).content || ''));
+        check(signal);
+        const result = summary.finish();
+        if (!result.codeUnits || result.hostProtocol || result.messageWidget) return;
+        const id = String(header.id || ('script-' + index)), name = String(header.name || ('Script ' + (index + 1))), bytes = result.bytes;
+        const reason = selected.length >= countLimit ? 'count' : bytes > perScriptLimit ? 'script-size' : totalBytes + bytes > totalLimit ? 'total-size' : '';
+        if (reason) skipped.push(Object.freeze({ id, name, bytes, reason }));
+        else { totalBytes += bytes; selected.push(Object.freeze({ id, name, source: result.source, bytes })); }
+    });
+    check(signal);
+    return Object.freeze({ selected: Object.freeze(selected), skipped: Object.freeze(skipped), totalBytes, sourceScanBytes, ...stats });
+}
+return Object.freeze({ readRecordFrontendScripts });
 })();
 modules["record-display-reader.mjs"] = (function() {
+const { readRecordFrontendScripts } = modules["record-frontend-scripts.mjs"];
 const { readRecordMessageTagScripts } = modules["record-message-tag-scripts.mjs"];
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Display context read cancelled', 'AbortError'); };
@@ -9897,7 +10017,8 @@ function createRecordDisplayReader(snapshot) {
         return Object.freeze({ scripts: Object.freeze(scripts), sources: Object.freeze(sources), presetStatus: preset.status, scanned, bytesRead: read.bytesRead });
     }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, avatar, regex, messageTagScripts });
+    const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
+    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts });
 }
 return Object.freeze({ createRecordDisplayReader });
 })();
@@ -10378,7 +10499,8 @@ function createRecordConversationView(lease) {
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
     const readMessageTagScripts = (context, options = {}) => run(options.signal, () => display.messageTagScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts,
+    const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

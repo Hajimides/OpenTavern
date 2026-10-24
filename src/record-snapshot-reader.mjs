@@ -231,6 +231,26 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
                 .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
         });
     }
+    // Decoded scalar text in bounded windows, using legacy String(value || '').
+    // The generator owns the snapshot operation until exhausted or returned.
+    async function* scalarTextWindows(value, { maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) {
+        byteBudget(maxBytes); ensureOpen(); check(requestedSignal);
+        const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try {
+            if ((await reader.recordInfo(ref.node)).bytes > maxBytes) throw fail('RECORD_READ_BUDGET', 'Scalar text scan budget exceeded');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref); let deadline = performance.now() + 8;
+            if (await record.type() === 'string') {
+                for await (const part of recordStringWindows(record)) {
+                    ensureOpen(); check(requestedSignal); yield part;
+                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+                }
+            } else { ensureOpen(); check(requestedSignal); yield String(await record.native() || ''); }
+            ensureOpen(); check(requestedSignal);
+        } finally { operations--; }
+    }
     async function* scalarChunks(value, options = {}) {
         ensureOpen(); const ref = reference(value);
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
@@ -263,5 +283,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
-        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

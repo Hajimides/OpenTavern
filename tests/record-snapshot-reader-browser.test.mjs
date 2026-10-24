@@ -90,6 +90,17 @@ try {
             }
         }
         check((await snapshot.scalarTextFingerprint(number, { prefix })).hash === hash(prefix + '42'), 'Scalar coercion fingerprint changed');
+        for (const [handle, expected] of [[number, '42'], [previews[2], '😀x'], [previews[3], '\ud800x']]) {
+            let text = ''; for await (const part of snapshot.scalarTextWindows(handle)) text += part;
+            check(text === expected, 'Decoded scalar window coercion changed');
+        }
+        await rejects(() => snapshot.scalarTextWindows(content, { maxBytes: 64 }).next(), 'RECORD_READ_BUDGET');
+        await rejects(() => snapshot.scalarTextWindows(number, { signal: previewCancel.signal }).next(), 'AbortError');
+        const decoded = snapshot.scalarTextWindows(previews[1]); await decoded.next();
+        await rejects(() => snapshot.close(), 'RECORD_BUSY'); await decoded.return();
+        const interrupted = new AbortController(), stream = snapshot.scalarTextWindows(previews[1], { signal: interrupted.signal });
+        await stream.next(); interrupted.abort(); await rejects(() => stream.next(), 'AbortError');
+
         await rejects(() => snapshot.scalarTextFingerprint(content, { maxBytes: 64 }), 'RECORD_READ_BUDGET');
         check(largeReads === 0, 'Fingerprint budget read oversized payload');
         await rejects(() => snapshot.scalarTextFingerprint(number, { signal: previewCancel.signal }), 'AbortError');
@@ -117,6 +128,7 @@ try {
         const other = await openRecordSnapshot(store);
         await rejects(() => other.read(conv), 'RECORD_FOREIGN_HANDLE');
         await rejects(() => other.scalarTextFingerprint(content), 'RECORD_FOREIGN_HANDLE');
+        await rejects(() => other.scalarTextWindows(content).next(), 'RECORD_FOREIGN_HANDLE');
         await rejects(() => other.objectEntries(settings), 'RECORD_FOREIGN_HANDLE'); await other.close();
         const replacement = await store.createStaging({ expectedHead: oldHead }), replacementWriter = createJsonRecordTreeWriter(replacement);
         // Preserve an unread body by reference without decoding it. This is the

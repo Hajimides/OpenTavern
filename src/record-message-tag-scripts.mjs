@@ -1,17 +1,17 @@
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Message tag script read cancelled', 'AbortError'); };
 
-// Read only the script fields consumed by message-tag widget discovery. The
-// disabled entries still take part in legacy deduplication, before filtering.
-export async function readRecordMessageTagScripts(snapshot, character, {
+// Shared bounded traversal for message widgets and runtime script selection.
+// Disabled entries participate in deduplication and retain their unique index.
+export async function visitRecordCharacterScripts(snapshot, character, {
     maxBytes = 8 * 1024 * 1024, maxFingerprintBytes = 256 * 1024 * 1024, maxScripts = 10000, signal
-} = {}) {
+} = {}, visit) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024 ||
         !Number.isSafeInteger(maxFingerprintBytes) || maxFingerprintBytes < 1 || maxFingerprintBytes > 64 * 1024 ** 3 ||
         !Number.isSafeInteger(maxScripts) || maxScripts < 1 || maxScripts > 100000) throw new RangeError('Invalid message tag script budget');
     check(signal);
     let bytesRead = 0, fingerprintBytes = 0, scanned = 0;
-    const scripts = [], seen = new Set();
+    const seen = new Set(); let uniqueIndex = 0;
     async function field(handle, key) {
         check(signal);
         const value = handle?.kind === 'object' ? await snapshot.field(handle, key) : undefined;
@@ -60,12 +60,21 @@ export async function readRecordMessageTagScripts(snapshot, character, {
                 }
                 if (seen.has(key)) continue;
                 seen.add(key);
-                if (header.enabled === false) continue;
-                const body = loaded || await fields(handle, ['content']);
-                scripts.push(Object.freeze({ ...header, ...body }));
+                const index = uniqueIndex++;
+                await visit({ header, index, handle, field: key => field(handle, key), readFields: names => fields(handle, names),
+                    readBody: async () => loaded || await fields(handle, ['content']) });
+                check(signal);
             }
         }
     }
     check(signal);
-    return Object.freeze({ scripts: Object.freeze(scripts), scanned, bytesRead, fingerprintBytes });
+    return Object.freeze({ scanned, bytesRead, fingerprintBytes });
+}
+
+export async function readRecordMessageTagScripts(snapshot, character, options = {}) {
+    const scripts = [];
+    const stats = await visitRecordCharacterScripts(snapshot, character, options, async ({ header, readBody }) => {
+        if (header.enabled !== false) scripts.push(Object.freeze({ ...header, ...await readBody() }));
+    });
+    return Object.freeze({ scripts: Object.freeze(scripts), ...stats });
 }

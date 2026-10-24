@@ -329,3 +329,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 上一批资源回调提交 `9d54b73`。记录模式 renderAssistantContent 要求 regexEnvironment＋renderEnvironment，后者含 messageDomId、renderFrame 和预算。CSS 直接按显式 ID 作用域化；共用分段／Marked／高亮／布局／DOMPurify 输出，避免读取旧 msg／conv／character。输入默认 2 Mi、阶段／合计 HTML 默认 8 Mi UTF-16 单位，最多 256 段及 10000 CSS 步骤；超限报错，计数每次重置。
 
 13 组真实 HTML 新旧差分、预算／错误依赖／异步回调拒绝通过；核心 91 项、旧对白／状态栏、正式编辑和九种布局通过。仅帧回调契约被验证，测试替身不能作为生产 runtime。下一步必须处理实际帧注册所需角色脚本／远程来源／身份／授权及失败清理，迁移 RPC 和业务效果；还需公共头像、附件及异步窗口准备。最终正式启动、导入导出按钮和原 1.125 GiB APK 全量往返仍未完成，目标保持 active，逐批验证后本地提交。
+
+## 实际运行时脚本资料续作（2026-10-24，计划 82／验证 68）
+
+上一批 HTML 渲染提交 `9849bdd`。新增 view.readFrontendScripts(context)，返回实际 selected／skipped／totalBytes；来源和去重与消息标签读取共用，保留数组／禁用项的唯一索引，因此默认 ID 与名称不漂移。禁用和重复项不读 type／正文，非 script 类型也不读正文。流式正文分析保持 trim、TextEncoder 字节数、宿主／标签脚本分类和旧跳过原因顺序，超大脚本不整段物化。
+
+默认 runtime 上限 3 MiB／8 MiB／32 条；字段、指纹和正文扫描有独立拒绝预算。scalarTextWindows 的生成器持有操作，必须消耗完或 return 后才能释放快照。432 组分析、22 组实际选择、大样本流式 33 块与无关读取 0、生命周期／取消和共用标签／快照回归通过；核心 92 项、构建及 CRLF 检查通过。
+
+下一步将这些真实脚本结果连同远程 HTML URL、角色名、会话／消息身份和 L3 设置接入帧准备／注册，再迁移授权与 RPC，处理失败清理。不要用部分假角色调用旧 selectFrontendPinnedCardScripts，也不要把此读取 API 当作 iframe 已正常运行。正式记录 UI、业务 effects、导入导出入口和原 1.125 GiB APK 往返仍未完成，保持全目标 active，逐批本地提交。

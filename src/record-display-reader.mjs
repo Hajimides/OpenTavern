@@ -1,3 +1,4 @@
+import { readRecordFrontendScripts } from './record-frontend-scripts.mjs';
 import { readRecordMessageTagScripts } from './record-message-tag-scripts.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -158,5 +159,6 @@ export function createRecordDisplayReader(snapshot) {
         return Object.freeze({ scripts: Object.freeze(scripts), sources: Object.freeze(sources), presetStatus: preset.status, scanned, bytesRead: read.bytesRead });
     }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, avatar, regex, messageTagScripts });
+    const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
+    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts });
 }

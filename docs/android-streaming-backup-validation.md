@@ -639,3 +639,13 @@ record-message-html-browser 使用仓库实际 Marked／DOMPurify，与旧 rende
 核心 91 项、community-engine-card、旧对白高亮、状态栏、正式 message-edit-browser 保存／版本／事件／守卫／持久化与九种语言／视口布局通过。CSS 逐段预算补强后再次运行新专项与状态栏回归。build:check 与 CRLF 感知 diff 检查通过。上次审批因额度失败而未执行的写测试／浏览器命令，本轮先核对文件不存在再写入，重新审批后成功运行；没有把拒绝当作测试通过。
 
 本批没有 Android 大样本或真实 iframe 交互证据。HTML 阶段输出限制不涵盖第三方解析器内部峰值、DOM 节点数量、单次正则运行时间或帧注册失败清理，正式记录入口与业务接线仍未完成。
+
+## 68. 记录运行时脚本选择（2026-10-24，计划 82）
+
+frontend-script-summary 对 18 种正文 × 6 种分块宽度 × 4 种保留上限共 432 组，与 trim／TextEncoder／实际 isHostProtocolTavernHelperScript 对照。包含 1 单位分块、跨块代理对、孤立代理项、BOM／Unicode 空白、超长首尾与内部空白、宿主标记／远程导入和大小写差异；反复 finish／写入及非法预算拒绝。
+
+record-frontend-scripts-browser 在真实 IndexedDB 中对 11 种来源 × 2 组 runtime 限制共 22 组，与 selectFrontendPinnedCardScripts 的 selected／skipped／totalBytes 精确比较。覆盖默认 ID 索引、数组／禁用／重复 ID、body 签名碰撞、非字符串正文、type 强制转换、宿主及标签脚本排除，以及 count／script-size／total-size 优先级。
+
+大字段专项禁止大于 64 Ki 字符的 JSON.parse，仍完成约 1.1 MB 正文、超长首尾空白及远端标记的分析。一次正常查询累计读取 33 个大 payload 块，未请求消息／角色描述／禁用或重复脚本 type 与正文／folder 正文读取为 0。保留去空白后的 ok😀（6 UTF-8 字节），超限正文输出精确 bytes 和 script-size 原因，宿主与标签脚本不误列入 skipped。字段／扫描／数量预算、调用前与 payload 中途取消、busy release、跨 view、旧新 head 和关闭保护通过。
+
+快照专项补充 scalarTextWindows 的数字／Unicode、预读预算、生成器挂起关闭拒绝、return 释放、恢复迭代时取消及跨快照拒绝。消息标签 14 组差分与资源链路回归通过。核心 92 项、构建同步与 CRLF 感知 diff 检查通过。新浏览器专项首次空库缺少 activeConvId:null，被初始化器拒绝，修正夹具后通过。没有真实帧运行／授权／RPC 或 Android 大样本证据，结论仅限脚本资料准备。

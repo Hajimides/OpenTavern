@@ -216,3 +216,11 @@ renderAssistantContent 的显式路径同时要求 regexEnvironment 与 renderEn
 maxInputCodeUnits 默认 2 Mi，maxHtmlCodeUnits 默认 8 Mi（均最高 64 Mi）；maxSegments 默认 256／最高 10000，maxStyleSteps 默认 10000／最高 100000。每次渲染新建预算；HTML 分段、CSS 选择器、style 聚合与最终输出在追加前拒绝超限，第三方解析／净化与回调返回后校验。DOMPurify 仍净化帧回调输出，异常不隐式调用旧 renderFrontendFramePlaceholder。
 
 阶段输出检查不能控制 Marked、DOMParser、DOMPurify 内部的临时内存或组件运行时分配。renderFrame 的副作用及失败时清理亦属于后续宿主生命周期工作，本接口没有替代该责任。旧调用不启用这些预算，正式记录窗口也尚未启用。
+
+## 运行时脚本来源与选择（计划 82）
+
+view.readFrontendScripts(context,options) 使用消息显示角色的私有句柄。共用 visitRecordCharacterScripts 执行同一来源／去重顺序，回调得到去重后的原索引，disabled 和数组条目仍占索引；runtime 在过滤后读取 type 和正文，标签组件读取保持原接口。两类消费者都不读取未知卡片字段。
+
+scalarTextWindows 是拥有操作租约的异步生成器，预先检查标量 JSON 字节预算，输出最大 4096 单位解码窗口，关闭／取消／跨快照按快照规则拒绝。调用者必须消耗完或 return，不能挂起生成器后释放快照。数字等标量采用 String(value || '')；非标对象正文由有界字段读取处理。
+
+frontend-script-summary 统计 trim 后长度与 UTF-8 字节数、以短尾窗口匹配宿主标记，保留最多单脚本预算（另至少 2400 字节以判断小于 800 字符的导入器）的文本。默认 runtime 上限 3 MiB／8 MiB／32 条，可明确配置且受验证范围限制；sourceScanBytes 与 fingerprintBytes 分别计量序列化输入读取。超出 runtime 限制按原原因列入 skipped；读预算不足则抛错。返回结果尚未自动注册帧或授予能力。

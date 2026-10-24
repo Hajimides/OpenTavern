@@ -193,7 +193,8 @@ export function createRecordConversationView(lease) {
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
     const readMessageTagScripts = (context, options = {}) => run(options.signal, () => display.messageTagScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts,
+    const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
