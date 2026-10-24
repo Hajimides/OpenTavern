@@ -1033,3 +1033,11 @@ prepareRecordFrontendFrameFactory 串联真实显示角色、身份、运行时�
 默认扫描 10000 条、累计读取 64 MiB、单次字段 8 MiB、中间状态 2 MiB、结果合计 16 MiB。使用分块 JSON 计量中间状态与独立结果副本，不能由稍后的手动覆盖掩盖中间超限。MVU 未准备（version／initial／current 不合法）明确拒绝；读取时不调用旧初始化器、写入或事件。单次原解释器内部临时分配和正则耗时尚未受此接口限制，不将结果预算表述为完整峰值保证。
 
 20 场景、81 个历史状态与旧 calculateMvuSnapshotAt 对照通过；预算、固定版本、取消、租约和零无关大字段读取通过，详见验证 71。下一步仍是 RPC 的消息范围、ID 定位与本批状态结果接线，并补 MVU 初始化／写入／事件；此批不是完整记录运行时启用。
+
+## 86. 记录模式的前端聊天查询（2026-10-25）
+
+历史 MVU 提交 `ce7f4e1` 后，新增 view.readFrontendMessages 与实际页面 readRecordFrontendRpcMessages，将旧 getFrontendRpcMessages 的范围、字段输出和变量定位迁移到同一记录快照。只扫描 role／id／messageId，按原规则过滤 system，再处理数组范围或 before／after 与末尾 limit；仅选中条目读取 content／name／createdAt。默认扫描上限 10000、元数据 2 MiB、选中正文与显示字段 8 MiB、最终 RPC JSON 16 MiB。
+
+消息变量定位独立于返回的 mesid：数字 id／messageId 沿用旧原始数组位置语义，字符串与其他标量按 id／messageId／String(index) 的最早匹配定位，包含 system 和重复 ID。不存在的数字位置按旧逻辑返回已准备 current。历史变量仍经一次重放；只有确实需要回退时才读 current，且纳入相同 MVU 状态／输出预算。重复变量引用在最终 JSON 生成时形成独立对象，整体预算包含重复状态和转义后的正文。
+
+查询参数与 MVU 预算在首次 await 前捕获，返回固定修订和会话归属；非法容器 ID／锚点要求规范化，数字 NaN limit 明确拒绝，避免旧 slice(-NaN) 意外返回全部消息。未准备 MVU 仍拒绝，空结果不初始化。此批提供真实查询适配器，尚未注册到旧 RPC dispatcher；后续继续授权、变量写入、初始化、事件与帧生命周期。

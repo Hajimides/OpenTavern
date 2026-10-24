@@ -10,10 +10,11 @@ function positive(value, maximum, name) {
 // Replay prepared MVU state from a pinned record snapshot. Never initialize MVU
 // during a read or materialize an entire conversation/swipe array. The callbacks
 // are the application's real pure MVU interpreter, not a partial legacy conv.
-export async function readRecordMvuSnapshots(snapshot, conversation, { indices, normalizeData, applyContent,
+export async function readRecordMvuSnapshots(snapshot, conversation, { indices, includeCurrent = false, normalizeData, applyContent,
     maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
     maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}) {
     if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
+    if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
     if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
     positive(maxScan, 1000000, 'MVU scan limit'); positive(maxReadBytes, 256 * 1024 * 1024, 'MVU read budget');
     positive(maxFieldBytes, 64 * 1024 * 1024, 'MVU field budget'); positive(maxStateBytes, 64 * 1024 * 1024, 'MVU state budget');
@@ -64,7 +65,7 @@ export async function readRecordMvuSnapshots(snapshot, conversation, { indices, 
     const count = await snapshot.arrayLength(history), last = targets.at(-1);
     if (last >= count) throw new RangeError('MVU message index does not exist');
     if (last >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
-    if (!targets.length) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
+    if (!targets.length && !includeCurrent) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
     const mvu = await snapshot.field(conversation, 'mvu');
     if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
     const version = await fields(mvu, ['version']);
@@ -72,8 +73,9 @@ export async function readRecordMvuSnapshots(snapshot, conversation, { indices, 
     if (version.version !== 1 || initial?.kind !== 'object' || currentHandle?.kind !== 'object') {
         throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
     }
-    let current = normalized((await fields(mvu, ['initial'])).initial);
-    await measure(current, false);
+    const currentData = includeCurrent ? await measure(normalized((await fields(mvu, ['current'])).current), true) : undefined;
+    let current = targets.length ? normalized((await fields(mvu, ['initial'])).initial) : undefined;
+    if (targets.length) await measure(current, false);
     for (let offset = 0; offset <= last; offset += 200) {
         check();
         const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
@@ -110,5 +112,5 @@ export async function readRecordMvuSnapshots(snapshot, conversation, { indices, 
             if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
         }
     }
-    check(); return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
+    check(); return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: currentData } : {}), scanned, bytesRead, outputBytes });
 }

@@ -357,3 +357,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 20 场景、81 个历史状态差分通过，包含 205 条消息跨检查点、真实解释器中间膨胀预算、取消／租约／请求与结果隔离。无关大 payload 读取 0；核心 92 项、帧资料 36 组及构建检查通过。原解释器内部峰值仍未约束，尚无跨调用检查点缓存。
 
 下一步继续真实 RPC 消息查询，保留 getFrontendRpcMessages 的 system 过滤、范围／before／after、末尾 limit 及 getMvuDataForMessage 的 ID／messageId／索引定位差异（含重复或数字 ID）；不能直接将所有 messageRef 当作 raw index。仍需 MVU 初始化、变量写入／事件、帧注册挂载与授权、其余消费者和正式启动，以及原 1.125 GiB APK 往返。全目标 active，按批本地提交，不推送／发布／升版。
+
+## 前端聊天查询续作（2026-10-25，计划 86／验证 72）
+
+上一批提交 `ce7f4e1`。新增 record-frontend-messages、view.readFrontendMessages 和实际 readRecordFrontendRpcMessages，固定快照扫描身份后选择消息，只读取返回字段，结合一次历史 MVU 重放。保留过滤后范围、before／after、末尾 limit、局部默认 ID、原始 mesid，以及数字 ID 作为变量位置、重复／字符串索引的最早匹配。无法定位的数字引用按需读取已准备 current；正常历史查询不读 current 正文。
+
+完整 15×29＝435 次旧 RPC 差分通过；读取／输出预算、取消、快照身份、查询捕获、结果独立和大字段读取 0 通过，历史 MVU 81 状态与核心 92 项回归通过。日常用例保留基本查询全矩阵与身份／长历史的必要组合，减少重复重放。未准备 MVU 仍拒绝，数字 NaN limit 不沿用旧无限返回行为，而是明确报错。
+
+下一步实现帧身份的实时定位和 RPC 变量／角色／上下文读取，再接真实授权与 dispatcher；查询结果有 messages 字段及 revision／conversationKey，不能把整个计量信封当作旧 RPC 数组。还需 MVU 初始化／写入／事件、帧挂载生命周期、其余消费者、正式启动和 Android 大样本往返。当前全目标 active；继续逐批本地提交，不推送／发布／升版。

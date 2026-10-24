@@ -240,3 +240,11 @@ view.readMvuSnapshots(row,{indices,normalizeData,applyContent,...}) 只接受本
 要求持久状态已经具有 version=1、对象 initial 和 current。没有准备完成的 MVU 必须交后续初始化事务处理，不能返回伪造空变量。历史重放从 initial 开始，只消费 assistant 的当前 swipe／content，再按原规则应用各角色的手动覆盖；非法或过大的记录显式失败。当前实现一次查询从头重放，尚无跨调用检查点缓存；未来缓存必须包含固定修订、会话及原始位置，不能混用新版状态。
 
 输入与结果计量独立；单状态和总输出的 JSON 文本以小块计量，选中状态完成计量后解码成独立副本。旧 applyMvuContent 内部可能先扩张再返回，当前限制不能保证其内部峰值或单次正则时限。RPC 尚须实现旧消息 ID／messageId／索引定位规则及授权，不能把本接口的 raw index 简化为所有 RPC 的 messageRef。
+
+## 前端消息查询与变量身份（计划 86）
+
+readRecordFrontendRpcMessages(view,row,query,options) 绑定实际 MVU 解释器，调用 view.readFrontendMessages，返回 messages 与 revision／conversationKey／计量信息。消息行只用于确定私有快照中的会话归属；用户可变 metadata 不用于定位。query 必须在首次 await 前捕获，之后持有同一 view 至所有字段与变量读取完成。
+
+兼容点包括：过滤 system 后的数组范围／before／after、末尾 1–200 条、返回结果内缺 ID 时的局部编号、原始 mesid、数字 ID 作为变量索引、重复 ID 与索引字符串的最早匹配。当前变量回退通过 readMvuSnapshots(includeCurrent:true) 按需读取并计量；普通历史查询不读取 current 正文。固定快照中的 MVU 必须已准备，不能在查询里调用旧初始化器或伪造空变量。
+
+查询会扫描有界的全历史身份字段，然后只读选中正文；历史变量解释可能仍需读取目标之前的 assistant 内容，这是业务依赖而非无关读取。当前尚无查询元数据或历史变量跨调用缓存，大历史的 RPC 延迟需要在正式接线时验证。完整输出经流式 JSON 计量和解码，重复变量对象不共享可变引用。

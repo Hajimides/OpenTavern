@@ -675,3 +675,15 @@ record-mvu-snapshots-browser 使用实际页面 normalizeMvuData／applyMvuConte
 大字段专项把用户正文、cot、附件、未选 swipe、被 swipe 替代的 content、过期手动变量、回复历史、角色描述和 mvu.current 设为大 payload；查询指定早期位置时大 payload 读取 0。要求读取后续巨大 assistant 正文且字段预算不足时，在 payload 读取前拒绝。结果不是截断后的假历史状态。
 
 核心 92 项、帧准备 36 组冻结旧实现差分通过；build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-mvu-final.log`、`/tmp/ot-record-mvu-core.log`、`/tmp/ot-record-mvu-frame-regression.log`。没有真实记录 iframe RPC 或 Android 大样本验收，正式入口仍未启用。
+
+## 72. 记录前端聊天查询（2026-10-25，计划 86）
+
+record-frontend-messages-browser 首轮对实际旧 getFrontendRpcMessages 做 15 类会话 × 29 种查询，共 435 次差分，全部通过。覆盖默认／数值／字符串／非整数／极值 limit、范围负数／非整数／空值／反向区间、before／after 优先与未命中、system 过滤、缺失／重复／数字／布尔／旧 messageId，以及显示正文与变量 swipe 不同。数字 ID 越界或非整数时，正确返回已准备 current；字符串数字同时匹配位置与 ID 时取最早位置。205 条历史验证末尾截取和过滤后的范围。
+
+专项验证元数据／正文／完整 RPC JSON 精确边界、MVU 重放预算、非法参数、取消、busy release、跨 view、释放后读取、旧新 head、调用后修改查询／预算、行投影篡改与重复变量结果的对象隔离。旧全局 state、MVU 初始化和写入设为抛错，记录查询仍通过。未准备 MVU 明确失败；空范围无需 MVU 初始化；仅 current 回退时重放消息数为 0。
+
+大字段守卫覆盖未选用户／system 正文、后续 assistant 正文、cot、附件、回复历史、角色描述及 mvu.current，指定早期范围时大 payload 读取为 0。选中巨大用户正文但预算不足时，在读取 payload 前失败。所需历史 assistant 变量更新仍属于业务必要读取，不宣称所有非返回消息正文都可以跳过。
+
+原历史 MVU 20 场景／81 状态回归和核心 92 项通过，build:check 与 CRLF 感知 diff 检查通过。完整矩阵日志 `/tmp/ot-record-rpc-messages.log`，日常精简回归日志 `/tmp/ot-record-rpc-messages-final.log`，其余日志 `/tmp/ot-record-rpc-mvu.log`、`/tmp/ot-record-rpc-core.log`。真实 iframe RPC dispatcher、授权和 Android 大存档验收仍未接通，本批不证明正式运行时完成。
+
+日常精简回归最终保留 99 次差分，全部通过，实测 16.34 秒，低于现有 browser runner 的 120 秒限制；没有扩大测试超时。
