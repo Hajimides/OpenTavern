@@ -1,3 +1,5 @@
+import { RecordValue } from './record-value.mjs';
+import { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } from './record-summary.mjs';
 import { createRecordSnapshotDraft } from './record-snapshot-patch.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -71,5 +73,71 @@ export async function createRecordSnapshotPreview(snapshot, operations, { signal
         const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Scalar required');
         return target.handle && !target.dirty ? snapshot.scalarBytes(target.handle) : literalSize(target.value, Number.MAX_SAFE_INTEGER);
     }
-    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes });
+    async function inspectSummary(value, options = {}, textOnly = false) {
+        const { maxBytes = 256 * 1024 * 1024, maxNodes: limit = 10000, signal: requestedSignal = signal } = { ...options };
+        budget(maxBytes);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000000) throw new RangeError('Invalid summary node budget');
+        const visited = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
+        const checkpoint = async () => {
+            draft.check(); if (requestedSignal?.aborted) throw new DOMException('Summary preview cancelled', 'AbortError');
+            if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+        };
+        const charge = target => { visited.add(target); if (visited.size > limit) throw fail('RECORD_READ_BUDGET', 'Summary preview node budget exceeded'); };
+        const chargeBytes = size => { bytesRead += size; if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary preview source budget exceeded'); };
+        // RecordValue's streaming text/hash helpers only need this immutable
+        // adapter. Containers are expanded as references, never as native bodies.
+        class PreviewValue extends RecordValue {
+            constructor(target) {
+                super({ ref: { node: target, kind: target.kind } }); this.target = target; charge(target);
+                this.tree = {
+                    scalarChunks: () => this.bytes(),
+                    materialize: async () => {
+                        await checkpoint();
+                        const result = await materialize(target, Math.max(1, maxBytes - bytesRead), 256); chargeBytes(result.bytesRead); return result.value;
+                    }
+                };
+                this.reader = { recordInfo: async () => ({ bytes: await scalarBytes(handle(target)) }) };
+            }
+            async fields() {
+                await checkpoint(); if (this.children) return this.children;
+                if (this.kind === 'scalar') return new Map();
+                await draft.expand(this.target); const children = new Map();
+                const entries = this.kind === 'array' ? (async function* (target) {
+                    let index = 0; for await (const child of target.children.values(draft.loadItem)) yield [String(index++), child];
+                })(this.target) : this.target.children;
+                for await (const [key, child] of entries) { await checkpoint(); children.set(key, new PreviewValue(child)); }
+                if (this.kind === 'object') {
+                    const indexes = [], names = [];
+                    for (const key of children.keys()) {
+                        const n = Number(key);
+                        (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key);
+                    }
+                    indexes.sort((a, b) => Number(a) - Number(b));
+                    this.children = new Map(indexes.concat(names).map(key => [key, children.get(key)]));
+                } else this.children = children;
+                return this.children;
+            }
+            clone() { return this; } // immutable; summary helpers only read clones
+            set() { throw new TypeError('Read-only summary value'); }
+            delete() { throw new TypeError('Read-only summary value'); }
+            async *bytes() {
+                await checkpoint();
+                const source = this.target.handle && !this.target.dirty ? snapshot.scalarChunks(this.target.handle, { signal: requestedSignal })
+                    : createFullBackupByteStream(this.target.value, { signal: requestedSignal, chunkBytes: 4096 });
+                for await (const chunk of source) { chargeBytes(chunk.byteLength); await checkpoint(); yield chunk; }
+            }
+        }
+        await checkpoint(); const record = new PreviewValue(node(value)); let data;
+        if (textOnly) data = { hasText: await recordHasText(record, checkpoint) };
+        else {
+            const hasImages = options.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
+            const hasText = options.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
+            const revision = options.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
+            data = { hasImages, hasText, revision };
+        }
+        await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: visited.size });
+    }
+    const summaryTextPresent = (value, options) => inspectSummary(value, { ...options }, true);
+    const summaryMessageInfo = (value, options) => inspectSummary(value, { ...options });
+    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo });
 }

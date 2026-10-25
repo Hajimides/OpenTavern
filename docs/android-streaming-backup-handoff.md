@@ -505,3 +505,15 @@ createRecordSnapshotDraft 复用原持久化补丁语义；createRecordSnapshotP
 mvu.current 操作追加到原消息批次，mvuRebuilt:true／rebuildMvu:false 告诉通用消费者无需第二次变量写入。截断重新生成时先回算到保留历史，实际生成链路尚未接入记录消费者。controller 的编辑和切换都增加 beforeEnqueue，长时间规划后再次检查取消／写权限；保存重试继续使用同一已接受批次。
 
 9 组变量对照、控制器编辑／切换、入队前撤权、预算／取消、写满重试、固定快照、重开和无关大字段 0 读取已验证。独立模块测试服务器须包含 record-summary（snapshot reader 已导入它）；本批已修复相关测试依赖列表。完整摘要复核、消息更新通知／生成消费者及其余动作仍需继续，再完成正式记录 initState、恢复合并、原生导出与原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。
+
+## 编辑／切换摘要复核续作（2026-10-25，计划 103／验证 89）
+
+上一批提交 `b0e0929`。原 record-message-mvu.mjs 被 record-message-completion.mjs 替代，导出 completeRecordMessageMutation；application 的编辑／切换入队前先做原 planner，再在一次修改后预览上完成摘要复核和 MVU。宿主 createRecordMessageMutationLifecycle 新增 summaries 预算捕获，effects.summariesRevalidated 标记已完成；不要在保存后补一个独立摘要写入。
+
+record-snapshot-preview 新增 summaryTextPresent／summaryMessageInfo，内部是不可修改的 RecordValue 适配器，原正文来自 scalarChunks，字面量来自流式序列化。容器只展开引用，整数键排序匹配 JSON。摘要来源字节／节点预算与预览累计元信息／节点预算共同限制工作；任何失败都在 admission 前返回。
+
+readRecordSummaryCoverage 先收集来源和消息身份，再读取会影响来源区间的候选正文及图片；重复 ID 必须保留“最后身份位置／最后合格候选”语义，不能仅按物理位置裁剪。缺失的真值 ID、重复来源、非字符串指纹等可提前 invalid。正常无重叠选择仍保持原先排序。这个优化同时服务删除和只读 view。
+
+修复的新增行为包括：second 切换后图片／新候选消息破坏覆盖，以及恢复用户版本索引不变但指纹字段变化。既有差分的 same-user-version 预期已明确增加真实 markStaleSummaries；消息／版本数据仍按旧行为比对。12 组操作、32 组混合历史、流式指纹、0 次无关大字段读取、预算／取消／写满／固定快照／重开和已有回归通过，见验证 89。
+
+继续消息更新通知与生成效果消费者、其余消息动作，再完成生成上下文／摘要历史／搜索／设置等消费者及写入、正式记录 initState、恢复合并、原生导出与原 1.125 GiB APK 完整往返。正式启动仍走旧整库路径，目标 active，逐批本地提交，不推送／发布／升版。

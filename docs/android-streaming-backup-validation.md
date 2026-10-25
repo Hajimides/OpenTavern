@@ -867,3 +867,15 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 核心 92 项、build:check 和 CRLF diff 检查通过。原编辑 8 组与版本切换 12 组差分回归通过。
 
 日志：`/tmp/ot-record-message-mvu.log`、`/tmp/ot-record-message-mvu-preview.log`、`/tmp/ot-record-message-mvu-regression.log`、`/tmp/ot-record-message-mvu-final.log`、`/tmp/ot-record-message-mvu-core.log`。本批未新增 APK 大样本或正式启动入口验收。
+
+## 89. 修改后摘要复核与区间读取（2026-10-25）
+
+- 新增 record-summary-mutation-browser：12 组操作覆盖无关／来源／第二阶段文本编辑，第二阶段文本／附件图片／内联图片／变成候选消息的版本切换，截断重新生成，已过期摘要、重叠摘要、重复 ID 和 unverified 状态。最终状态逐条与真实 validSummaryCoverage 算法对照。
+- 32 组确定性混合历史对修改预览直接执行覆盖检查，包含 user／assistant／system、second、空正文、图片、重复身份、重叠／无效来源、内容修改、插入删除和排除位置；有效索引与无重叠选择都与旧算法一致。
+- 修改后的长分段正文、原记录大附件、引号／反斜线／代理项，以及新增整数对象键的指纹与实际 JSON／UTF-16 指纹一致。来源字节／节点、元信息／扫描预算及取消均拒绝；未入队消息变化。
+- 区间外大用户正文、大 assistant 正文和大附件的块读取为 0；缺失来源摘要直接 invalid，保留来源的有效摘要仍 valid。
+- 注入 chunks 写满时 active head 不变；消息切换与摘要失效一并重试成功。旧固定快照保持 valid，关闭重开保持新 invalid 状态。
+- 既有版本切换差分曾暴露 same-user-version 场景的旧漏检：索引不变但 editedAt 变更导致指纹不同。本批明确把完整摘要复核作为新增行为，旧消息变更对照后额外运行真实 markStaleSummaries，不再要求保留已失效的 valid 状态。
+- 删除 20 组、编辑 8 组、版本切换 12 组、MVU 9 组、控制器、删除弹窗与补丁预览回归通过；核心 92 项、构建一致性与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-summary-mutation.log`、`/tmp/ot-record-summary-mutation-coverage.log`、`/tmp/ot-record-summary-mutation-final.log`、`/tmp/ot-record-summary-mutation-core.log`。早期 `/tmp/ot-record-summary-mutation-regression.log` 保留 same-user-version 旧预期失败证据，最终结果以 final／coverage 日志为准。本批无新增 APK 设备或原 1.125 GiB 往返验收。

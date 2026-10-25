@@ -42,6 +42,9 @@ function expected(input, index, versionIndex) {
     vm.runInContext(`function getActiveConv() { return input; }
         function openReplyHistory(index) { syncActiveResponseVersion(input, input.messages[index]); ensureResponseVersions(input, input.messages[index]); }
         switchResponseVersion(index, versionIndex);
+        // The record transaction also fixes summaries whose source fingerprint
+        // changed without a different user version index (for example editedAt).
+        markStaleSummaries(input);
         delete input._wiCache; delete input._lastRenderedVisibleCount;
         if (input._wiBudgetWarning === false) delete input._wiBudgetWarning;
         if (input._wiTimedEffects && !Object.keys(input._wiTimedEffects).length) delete input._wiTimedEffects;
@@ -166,5 +169,5 @@ try {
     assert.equal(resumed.bodyLength, large.bodyLength + ' selected'.length); assert.equal(resumed.oldLength, large.bodyLength + ' current'.length);
     assert.equal(resumed.attachmentLength, large.bodyLength); assert.equal(resumed.secondLength, large.bodyLength + ' second'.length);
     assert.equal(resumed.secondHistoryLength, resumed.secondLength);
-    console.log('Record response switch: twelve legacy differential cases, round trip, metadata revision guards, zero large payload reads and reopened bodies/versions/attachments passed');
+    console.log('Record response switch: twelve legacy mutation cases plus full summary revalidation, round trip, metadata revision guards, zero large payload reads and reopened bodies/versions/attachments passed');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

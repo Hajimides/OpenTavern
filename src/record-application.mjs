@@ -1,4 +1,4 @@
-import { completeRecordMessageMvu } from './record-message-mvu.mjs';
+import { completeRecordMessageMutation } from './record-message-completion.mjs';
 import { openOwnedRecordStore } from './record-store-owner.mjs';
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
@@ -125,8 +125,8 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } finally { acquiring--; }
     }
     const enqueueMessageMutation = (planner, options) => {
-        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
-        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMvu(snapshot, await planner(snapshot, request), request), captured);
+        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview }, summaries: { ...options?.summaries } };
+        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMutation(snapshot, await planner(snapshot, request), request), captured);
     };
     const enqueueMessageEdit = options => enqueueMessageMutation(planRecordMessageEdit, options);
     const enqueueMessageDelete = options => {

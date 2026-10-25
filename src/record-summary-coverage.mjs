@@ -9,7 +9,7 @@ export async function readRecordSummaryCoverage(snapshot, conversation, { exclud
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid summary coverage budget');
     }
     if (!Array.isArray(excludedIndices) || excludedIndices.length > maxScan || excludedIndices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Invalid summary exclusions');
-    const excluded = new Set(excludedIndices), summaries = [], invalid = [], candidates = [], byId = new Map(), positions = new Map(), images = [];
+    const excluded = new Set(excludedIndices), summaries = [], invalid = [], candidates = [], byId = new Map(), positions = new Map(), images = [], headers = [];
     let scanned = 0, metadataBytes = 0, sourceBytes = 0, sourceNodes = 0;
     const check = () => { if (signal?.aborted) throw new DOMException('Summary coverage cancelled', 'AbortError'); };
     function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Summary coverage scan budget exceeded'); }
@@ -54,7 +54,12 @@ export async function readRecordSummaryCoverage(snapshot, conversation, { exclud
         if (header.summaryVersion !== 2 || sources?.kind !== 'array' || !await snapshot.arrayLength(sources) || !text || !(await inspect(text, {}, true)).hasText) {
             invalid.push(index); continue;
         }
-        summaries.push({ index, sources });
+        const sourceRows = []; let validSources = true;
+        for await (const { handle: source } of items(sources)) {
+            if (source.kind !== 'object') { validSources = false; break; }
+            sourceRows.push(await fields(source, ['id', 'revision']));
+        }
+        if (validSources) summaries.push({ index, sources: sourceRows }); else invalid.push(index);
     }
     if (!summaries.length) return finish([]);
     const history = await field(conversation, 'messages');
@@ -66,19 +71,39 @@ export async function readRecordSummaryCoverage(snapshot, conversation, { exclud
         const header = await fields(handle, ['id', 'role', 'stage']);
         if (!scalar(header.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary source identity requires a scalar');
         if (header.id) positions.set(header.id, position);
+        headers.push({ header, handle, position }); position++;
+    }
+    // Only inspect bodies that can affect a surviving summary interval. Keep
+    // all identity positions so duplicate-ID behavior remains legacy-compatible.
+    const possible = summaries.filter(row => {
+        const seen = new Set();
+        for (const source of row.sources) {
+            if (!scalar(source.id) || typeof source.revision !== 'string' || source.id && !positions.has(source.id) || seen.has(source.id)) {
+                invalid.push(row.index); return false;
+            }
+            seen.add(source.id);
+        }
+        return true;
+    });
+    if (!possible.length) return finish([]);
+    const sourceIds = new Set(possible.flatMap(row => row.sources.map(source => source.id)));
+    const ranges = possible.map(row => [positions.get(row.sources[0].id), positions.get(row.sources.at(-1).id)]);
+    const uncertain = ranges.some(([first, last]) => first === undefined || last === undefined);
+    const inside = position => uncertain || ranges.some(([first, last]) => position >= first && position <= last);
+    for (const { header, handle, position } of headers) {
         const eligible = ['user', 'assistant'].includes(header.role) && header.stage !== 'second';
-        const info = await inspect(handle, { includeText: eligible }); images.push(info.hasImages);
-        if (eligible && !info.hasImages && info.hasText) {
+        const candidateNeeded = eligible && (sourceIds.has(header.id) || inside(positions.get(header.id)));
+        if (!candidateNeeded && !inside(position)) continue;
+        const info = await inspect(handle, { includeText: candidateNeeded }); images[position] = info.hasImages;
+        if (candidateNeeded && !info.hasImages && info.hasText) {
             const row = { id: header.id, handle }; candidates.push(row); byId.set(row.id, row);
         }
-        position++;
     }
     const valid = [];
-    for (const summary of summaries) {
+    for (const summary of possible) {
         const ids = new Set(), ordered = []; let ok = true;
-        for await (const { handle } of items(summary.sources)) {
-            if (handle.kind !== 'object') { ok = false; break; }
-            const source = await fields(handle, ['id', 'revision']), message = byId.get(source.id);
+        for (const source of summary.sources) {
+            const message = byId.get(source.id);
             if (!message || ids.has(source.id)) { ok = false; break; }
             if (message.revision === undefined) message.revision = (await inspect(message.handle, { includeText: false, includeImages: false, includeRevision: true })).revision;
             if (message.revision !== source.revision) { ok = false; break; }

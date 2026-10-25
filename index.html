@@ -7869,6 +7869,479 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
 }
 return Object.freeze({ stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
 })();
+modules["record-value.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const SCALAR_BYTES = 256 * 1024 * 1024;
+const emittedStrings = new WeakMap();
+const omittedKeys = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+
+// Mutable normalization views contain record references, not whole message text.
+// Reading fields loads only container edges. Snapshots clone these small views;
+// unchanged text remains immutable and is shared by the destination writer.
+class RecordValue {
+    constructor({ reader, tree, ref, value, kind }) {
+        this.reader = reader; this.tree = tree; this.ref = ref;
+        this.kind = ref?.kind || kind;
+        this.literal = value;
+        this.loaded = !ref;
+        this.children = null;
+        this.scalarType = undefined;
+    }
+    static from(reader, ref, { sanitize = false } = {}) {
+        const value = new RecordValue({ reader, tree: createJsonRecordTreeReader(reader), ref });
+        value.sanitize = sanitize; return value;
+    }
+    static value(value) {
+        if (value instanceof RecordValue) return value;
+        const kind = value !== null && typeof value === 'object' ? Array.isArray(value) ? 'array' : 'object' : 'scalar';
+        const result = new RecordValue({ value, kind });
+        if (kind !== 'scalar') {
+            result.children = new Map(Object.entries(value).map(([key, item]) => [key, RecordValue.value(item)]));
+            result.literal = undefined;
+        }
+        return result;
+    }
+    static stringParts(parts) {
+        const value = new RecordValue({ kind: 'scalar' });
+        value.loaded = false; value.parts = parts; value.scalarType = 'string'; return value;
+    }
+    child(ref) {
+        const value = new RecordValue({ reader: this.reader, tree: this.tree, ref });
+        value.sanitize = this.sanitize; return value;
+    }
+    async fields() {
+        if (this.children) return this.children;
+        if (this.kind === 'scalar') return new Map();
+        this.children = new Map();
+        if (this.kind === 'object') {
+            for await (const { key, child } of this.tree.properties(this.ref)) {
+                if (this.sanitize && omittedKeys.has(key)) continue;
+                this.children.set(key, this.child(child));
+            }
+        } else if (this.kind === 'array') {
+            for await (const { key, child } of this.tree.members(this.ref)) this.children.set(String(key), this.child(child));
+        }
+        return this.children;
+    }
+    async get(key) { return (await this.fields()).get(String(key)); }
+    async has(key) { return (await this.fields()).has(String(key)); }
+    async set(key, value) {
+        if (this.kind === 'scalar') return;
+        (await this.fields()).set(String(key), value instanceof RecordValue ? value : RecordValue.value(value));
+    }
+    async delete(key) { (await this.fields()).delete(String(key)); }
+    async items() { return this.kind === 'array' ? Array.from(await this.fields()).filter(([key]) => /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < 4294967295).map(([, value]) => value) : []; }
+    async native() {
+        if (this.kind === 'scalar') {
+            if (!this.loaded) {
+                if (this.parts) {
+                    const pieces = []; let length = 0;
+                    for await (const piece of recordStringWindows(this)) {
+                        length += piece.length;
+                        if (length > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
+                        pieces.push(piece);
+                    }
+                    this.literal = pieces.join('');
+                } else this.literal = await this.tree.materialize(this.ref, { maxBytes: SCALAR_BYTES });
+                this.loaded = true;
+            }
+            return this.literal;
+        }
+        const result = this.kind === 'array' ? [] : {};
+        for (const [key, value] of await this.fields()) Object.defineProperty(result, key,
+            { value: await value.native(), enumerable: true, writable: true, configurable: true });
+        return result;
+    }
+    async type() {
+        if (this.kind !== 'scalar') return 'object';
+        if (this.loaded) return this.literal === null ? 'null' : typeof this.literal;
+        if (this.scalarType) return this.scalarType;
+        const stream = this.tree.scalarChunks(this.ref)[Symbol.asyncIterator]();
+        try {
+            const first = await stream.next();
+            if (first.done) throw new Error('Missing scalar token');
+            const byte = first.value[0];
+            this.scalarType = byte === 34 ? 'string' : byte === 110 ? 'null' : byte === 116 || byte === 102 ? 'boolean' : 'number';
+            return this.scalarType;
+        } finally { await stream.return(); }
+    }
+    async truthy() {
+        if (this.kind !== 'scalar') return true;
+        if (await this.type() === 'string' && !this.loaded) {
+            if (this.parts) { for await (const piece of recordStringWindows(this)) if (piece.length) return true; return false; }
+            return (await this.reader.recordInfo(this.ref.node)).bytes > 2;
+        }
+        return !!await this.native();
+    }
+    clone() {
+        const result = new RecordValue({ reader: this.reader, tree: this.tree, ref: this.ref, value: this.literal, kind: this.kind });
+        result.loaded = this.loaded; result.scalarType = this.scalarType; result.parts = this.parts;
+        result.sanitize = this.sanitize;
+        if (this.children) result.children = new Map(Array.from(this.children, ([key, value]) => [key, value.clone()]));
+        return result;
+    }
+    async emit(writer) {
+        if (this.ref && !this.children) return writer.copy(this.reader, this.ref);
+        if (this.kind === 'scalar') {
+            if (!this.parts) return writer.value(this.literal);
+            if (!emittedStrings.has(writer)) emittedStrings.set(writer, new WeakMap());
+            const strings = emittedStrings.get(writer);
+            if (!strings.has(this.parts)) strings.set(this.parts, writer.scalar(this.bytes()));
+            return strings.get(this.parts);
+        }
+        if (this.kind === 'array') {
+            const self = this;
+            return writer.array((async function* () { for (const child of await self.items()) yield await child.emit(writer); })());
+        }
+        const self = this;
+        return writer.object((async function* () {
+            for (const [key, child] of await self.fields()) {
+                if (omittedKeys.has(key)) continue;
+                yield { key, child: await child.emit(writer) };
+            }
+        })());
+    }
+    bytes() {
+        if (this.kind !== 'scalar') throw new TypeError('Expected scalar');
+        if (!this.parts) return this.ref ? this.tree.scalarChunks(this.ref) : createFullBackupByteStream(this.literal);
+        const self = this;
+        return (async function* () {
+            const encoder = new TextEncoder(); let bytes = 2;
+            yield encoder.encode('"');
+            for await (const piece of recordStringWindows(self)) {
+                const chunk = encoder.encode(JSON.stringify(piece).slice(1, -1)); bytes += chunk.length;
+                if (bytes > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
+                if (chunk.length) yield chunk;
+            }
+            yield encoder.encode('"');
+        })();
+    }
+}
+
+// Decode a validated JSON string into small UTF-16 windows. Equality compares
+// decoded text, so alternate escapes and lone surrogates retain JSON semantics.
+async function* recordStringWindows(value, width = 4096) {
+    if (!Number.isInteger(width) || width < 1 || width > 4096) throw new RangeError('Invalid string window');
+    if (await value.type() !== 'string') throw new TypeError('Expected string record');
+    if (value.loaded) {
+        for (let n = 0; n < value.literal.length; n += width) yield value.literal.slice(n, n + width);
+        return;
+    }
+    if (value.parts) {
+        let output = '';
+        for await (const piece of value.parts()) {
+            output += piece;
+            while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
+        }
+        if (output) yield output;
+        return;
+    }
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    const escapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+    let started = false, ended = false, escaped = false, unicode = '', remaining = 0, output = '';
+    function consume(text) {
+        let added = '';
+        for (const char of text) {
+            if (!started) { if (char !== '"') throw new Error('Invalid string token'); started = true; continue; }
+            if (ended) throw new Error('Trailing string token');
+            if (remaining) {
+                if (!/[0-9a-f]/i.test(char)) throw new Error('Invalid unicode escape');
+                unicode += char; remaining--;
+                if (!remaining) added += String.fromCharCode(parseInt(unicode, 16));
+            } else if (escaped) {
+                escaped = false;
+                if (char === 'u') { remaining = 4; unicode = ''; }
+                else if (Object.hasOwn(escapes, char)) added += escapes[char];
+                else throw new Error('Invalid string escape');
+            } else if (char === '\\') escaped = true;
+            else if (char === '"') ended = true;
+            else { if (char.charCodeAt(0) < 32) throw new Error('Invalid string character'); added += char; }
+        }
+        return added;
+    }
+    for await (const chunk of value.bytes()) {
+        output += consume(decoder.decode(chunk, { stream: true }));
+        while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
+    }
+    output += consume(decoder.decode());
+    if (!ended || escaped || remaining) throw new Error('Truncated string token');
+    if (output) yield output;
+}
+
+async function recordStringsEqual(left, right, { signal, checkpoint } = {}) {
+    const a = recordStringWindows(left)[Symbol.asyncIterator](), b = recordStringWindows(right)[Symbol.asyncIterator]();
+    try {
+        for (;;) {
+            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
+            if (checkpoint) await checkpoint();
+            const av = await a.next(), bv = await b.next();
+            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
+            if (av.done || bv.done) return av.done === bv.done;
+            if (av.value !== bv.value) return false;
+        }
+    } finally { await a.return(); await b.return(); }
+}
+async function recordString(value) {
+    if (!value) return RecordValue.value('undefined');
+    if (await value.type() === 'string') return value;
+    if (value.kind === 'object') {
+        if (await value.has('toString')) throw Object.assign(new TypeError('Cannot convert object to primitive value'), { code: 'RECORD_INVALID_CONVERSATION' });
+        return RecordValue.value('[object Object]');
+    }
+    if (value.kind === 'array') {
+        const snapshot = value.clone();
+        return RecordValue.stringParts(async function* () {
+            let first = true;
+            for (const item of await snapshot.items()) {
+                if (!first) yield ','; first = false;
+                if (await item.type() === 'null' || await item.type() === 'undefined') continue;
+                yield* recordStringWindows(await recordString(item));
+            }
+        });
+    }
+    return RecordValue.value(String(await value.native()));
+}
+async function firstTruthy(...values) {
+    for (const value of values) if (value && await value.truthy()) return value;
+    return RecordValue.value('');
+}
+return Object.freeze({ RecordValue, recordStringWindows, recordStringsEqual, recordString, firstTruthy });
+})();
+modules["record-summary.mjs"] = (function() {
+const { RecordValue: V, recordString, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
+const field = async (value, key) => value?.get(key);
+const truthy = async value => !!value && await value.truthy();
+const scalar = async value => value?.kind === 'scalar' ? value.native() : undefined;
+const identity = async value => !value ? undefined : value.kind === 'scalar' ? value.native() : value;
+const fallback = async (value, other) => await truthy(value) ? value : V.value(other);
+
+async function recordPlainMessageText(content) {
+    if (!content || await content.type() === 'null') return V.value('');
+    if (await content.type() === 'string') return content;
+    if (content.kind !== 'array') return recordString(content);
+    const snapshot = content.clone();
+    return V.stringParts(async function* () {
+        for (const part of await snapshot.items()) {
+            if (await part.type() === 'string') yield* recordStringWindows(part);
+            else {
+                const text = await part.get('text');
+                if (text && await text.type() === 'string') yield* recordStringWindows(text);
+            }
+        }
+    });
+}
+
+// JSON.stringify-compatible UTF-16 text without collecting a body or attachment.
+// A surrogate pair may straddle windows (or adjacent content parts); hold the last
+// high surrogate until the next window so JSON escaping matches native stringify.
+async function* recordJsonText(value, { checkpoint = async () => {} } = {}) {
+    await checkpoint();
+    if (!value) { yield 'null'; return; }
+    if (value.kind === 'scalar') {
+        if (await value.type() !== 'string') { yield JSON.stringify(await value.native()) ?? 'null'; return; }
+        yield '"';
+        let pending = '';
+        for await (const part of recordStringWindows(value)) {
+            await checkpoint();
+            let text = pending + part; pending = '';
+            const last = text.charCodeAt(text.length - 1);
+            if (last >= 0xd800 && last <= 0xdbff) { pending = text.slice(-1); text = text.slice(0, -1); }
+            if (text) yield JSON.stringify(text).slice(1, -1);
+        }
+        if (pending) yield JSON.stringify(pending).slice(1, -1);
+        yield '"'; return;
+    }
+    const array = value.kind === 'array';
+    yield array ? '[' : '{'; let first = true;
+    const entries = array ? (await value.items()).map(item => [null, item]) : await value.fields();
+    for (const [key, item] of entries) {
+        await checkpoint();
+        if (!array && await item.type() === 'undefined') continue;
+        if (!first) yield ','; first = false;
+        if (!array) yield JSON.stringify(key) + ':';
+        yield* recordJsonText(item, { checkpoint });
+    }
+    yield array ? ']' : '}';
+}
+
+async function recordSummaryMessageRevision(message, { checkpoint = async () => {} } = {}) {
+    const values = [await field(message, 'role'), await fallback(await field(message, 'stage'), ''),
+        await recordPlainMessageText(await field(message, 'content')), await fallback(await field(message, 'speaker'), ''),
+        await field(message, 'activeUserVersion'), await field(message, 'activeResponseVersion'), await field(message, 'swipe_id'),
+        await fallback(await field(message, 'editedAt'), 0), await fallback(await field(message, 'summaryRevision'), 0),
+        await fallback(await field(message, 'attachments'), [])];
+    let length = 0, hashA = 2166136261, hashB = 5381;
+    for await (const chunk of recordJsonText(V.value(values), { checkpoint })) {
+        length += chunk.length;
+        for (let i = 0; i < chunk.length; i++) {
+            hashA = Math.imul(hashA ^ chunk.charCodeAt(i), 16777619);
+            hashB = Math.imul(hashB, 33) ^ chunk.charCodeAt(i);
+        }
+    }
+    return length + ':' + (hashA >>> 0).toString(16) + ':' + (hashB >>> 0).toString(16);
+}
+
+async function recordHasText(value, checkpoint = async () => {}) {
+    for await (const chunk of recordStringWindows(await recordString(await fallback(value, '')))) {
+        await checkpoint();
+        if (chunk.trim()) return true;
+    }
+    return false;
+}
+async function exactText(value, text) { return !!value && await value.type() === 'string' && await recordStringsEqual(value, V.value(text)); }
+
+async function recordSummaryHasImages(message, checkpoint = async () => {}) {
+    const attachments = await field(message, 'attachments');
+    for (const att of attachments?.kind === 'array' ? await attachments.items() : []) {
+        await checkpoint();
+        if (await exactText(await att.get('type'), 'image') &&
+            (await truthy(await att.get('dataUrl')) || await truthy(await att.get('url')))) return true;
+    }
+    const content = await field(message, 'content');
+    for (const part of content?.kind === 'array' ? await content.items() : []) {
+        await checkpoint();
+        if (!await exactText(await part.get('type'), 'image_url')) continue;
+        const image = await part.get('image_url');
+        if (!image) continue;
+        const url = await image.type() === 'string' ? image : await image.get('url');
+        if (await truthy(url)) return true;
+    }
+    return false;
+}
+
+// Restore-only summary processing, after header + message history. Cache each
+// body revision once per pass while preserving the legacy duplicate-ID rules.
+async function normalizeRecordSummaries(conv, {
+    makeId = () => crypto.randomUUID(), signal, yieldAfterMs = 8,
+    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
+} = {}) {
+    if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Summary normalization cancelled', 'AbortError'); };
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint() {
+        check();
+        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
+    }
+    check();
+    const summariesValue = await conv.get('summaries');
+    if (summariesValue?.kind !== 'array') return { summaryCoverageRecovered: false };
+    const summaries = await summariesValue.items(), seen = new Set();
+    if (!summaries.length) return { summaryCoverageRecovered: false };
+    const safeId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/i.test(id);
+    // IDs are regenerated before status/coverage, including array summaries.
+    for (const summary of summaries) {
+        await checkpoint();
+        if (summary.kind === 'scalar') continue;
+        let id = await scalar(await summary.get('id'));
+        if (!safeId(id) || seen.has(id)) {
+            do { await checkpoint(); id = makeId(); } while (!safeId(id) || seen.has(id));
+            await summary.set('id', id);
+        }
+        seen.add(id);
+    }
+    for (const summary of summaries) {
+        await checkpoint();
+        if (await summary.truthy() && !await truthy(await summary.get('status'))) await summary.set('status', 'unverified');
+    }
+    const messagesValue = await conv.get('messages');
+    const messages = messagesValue?.kind === 'array' ? await messagesValue.items() : [];
+    const candidates = [], legacyMessages = [], byId = new Map(), positions = new Map(), images = [], revisions = new Map();
+    for (let i = 0; i < messages.length; i++) {
+        await checkpoint();
+        const message = messages[i], id = await identity(await message.get('id')), role = await scalar(await message.get('role'));
+        if (await message.truthy() && role !== 'system') legacyMessages.push({ message, id });
+        if (await message.truthy() && await truthy(await message.get('id'))) positions.set(id, i);
+        const image = await recordSummaryHasImages(message, checkpoint); images.push(image);
+        if ((role !== 'user' && role !== 'assistant') || await scalar(await message.get('stage')) === 'second' || image) continue;
+        if (!await recordHasText(await recordPlainMessageText(await message.get('content')), checkpoint)) continue;
+        candidates.push({ message, id }); byId.set(id, message);
+    }
+    const eligibleIds = new Set(candidates.map(item => item.id));
+    async function revision(message) {
+        if (!revisions.has(message)) revisions.set(message, await recordSummaryMessageRevision(message, { checkpoint }));
+        return revisions.get(message);
+    }
+    async function valid(summary) {
+        if (await scalar(await summary.get('summaryVersion')) !== 2) return false;
+        const sources = await summary.get('sourceMessages');
+        if (sources?.kind !== 'array' || !await recordHasText(await summary.get('text'), checkpoint)) return false;
+        const list = await sources.items();
+        if (!list.length) return false;
+        const ids = new Set(), ordered = [];
+        for (const source of list) {
+            await checkpoint();
+            const id = await identity(await source.get('id'));
+            const message = await source.truthy() && byId.get(id);
+            if (!message || ids.has(id) || await revision(message) !== await scalar(await source.get('revision'))) return false;
+            ids.add(id); ordered.push(positions.get(id));
+        }
+        for (let i = 1; i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) return false;
+        const first = ordered[0], last = ordered[ordered.length - 1];
+        for (const item of candidates) {
+            await checkpoint();
+            const position = positions.get(item.id);
+            if (position > first && position < last && !ids.has(item.id)) return false;
+        }
+        // Array.slice semantics matter for malformed IDs with no position.
+        for (const image of images.slice(first, last + 1)) if (image) return false;
+        return true;
+    }
+    const recoverable = [];
+    for (let index = 0; index < summaries.length; index++) {
+        await checkpoint();
+        const summary = summaries[index];
+        if (!await summary.truthy() || !await recordHasText(await summary.get('text'), checkpoint)) continue;
+        const status = await scalar(await summary.get('status'));
+        if (await scalar(await summary.get('summaryVersion')) === 2) {
+            if (status !== 'valid' && status !== 'unverified' || !await valid(summary)) continue;
+            const ids = [];
+            for (const source of await (await summary.get('sourceMessages')).items()) ids.push(await identity(await source.get('id')));
+            recoverable.push({ summary, index, ids });
+        } else {
+            if (await truthy(await summary.get('status')) && status !== 'unverified' && status !== 'valid') continue;
+            const start = await scalar(await summary.get('coveredStart')), end = await scalar(await summary.get('coveredEnd'));
+            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= legacyMessages.length) continue;
+            const covered = legacyMessages.slice(start, end + 1), ids = covered.map(item => item.id);
+            if (!covered.length || ids.some(id => !id || !eligibleIds.has(id)) || new Set(ids).size !== ids.length) continue;
+            recoverable.push({ summary, index, ids, legacy: covered });
+        }
+    }
+    for (const item of recoverable) {
+        const created = await item.summary.get('created');
+        item.created = Number(created ? await (created.kind === 'scalar' ? created.native() : (await recordString(created)).native()) : undefined) || 0;
+    }
+    recoverable.sort((a, b) => b.created - a.created || b.index - a.index);
+    const claimed = new Set(); let changed = false;
+    for (const item of recoverable) {
+        await checkpoint();
+        const summary = item.summary;
+        if (item.ids.some(id => claimed.has(id))) {
+            if (await scalar(await summary.get('status')) !== 'superseded') { await summary.set('status', 'superseded'); changed = true; }
+            continue;
+        }
+        item.ids.forEach(id => claimed.add(id));
+        if (item.legacy) {
+            const sources = [];
+            for (const { message } of item.legacy) {
+                await checkpoint();
+                sources.push({ id: await message.get('id'), revision: await revision(message) });
+            }
+            await summary.set('summaryVersion', 2); await summary.set('sourceMessages', sources);
+            await summary.set('legacyRecovered', true); changed = true;
+        }
+        if (await scalar(await summary.get('status')) !== 'valid') { await summary.set('status', 'valid'); changed = true; }
+    }
+    for (const summary of summaries) {
+        await checkpoint();
+        if (await scalar(await summary.get('status')) === 'valid' && !await valid(summary)) await summary.set('status', 'invalid');
+    }
+    check();
+    return { summaryCoverageRecovered: changed };
+}
+return Object.freeze({ recordPlainMessageText, recordJsonText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages, normalizeRecordSummaries });
+})();
 modules["record-array-draft.mjs"] = (function() {
 
 // A mutable edit list over immutable array ranges. Only touched items become
@@ -8115,6 +8588,8 @@ async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, n
 return Object.freeze({ captureRecordSnapshotValue, captureRecordSnapshotEdits, createRecordSnapshotDraft, stageRecordSnapshotPatch });
 })();
 modules["record-snapshot-preview.mjs"] = (function() {
+const { RecordValue } = modules["record-value.mjs"];
+const { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } = modules["record-summary.mjs"];
 const { createRecordSnapshotDraft } = modules["record-snapshot-patch.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -8188,7 +8663,73 @@ async function createRecordSnapshotPreview(snapshot, operations, { signal, maxNo
         const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Scalar required');
         return target.handle && !target.dirty ? snapshot.scalarBytes(target.handle) : literalSize(target.value, Number.MAX_SAFE_INTEGER);
     }
-    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes });
+    async function inspectSummary(value, options = {}, textOnly = false) {
+        const { maxBytes = 256 * 1024 * 1024, maxNodes: limit = 10000, signal: requestedSignal = signal } = { ...options };
+        budget(maxBytes);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000000) throw new RangeError('Invalid summary node budget');
+        const visited = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
+        const checkpoint = async () => {
+            draft.check(); if (requestedSignal?.aborted) throw new DOMException('Summary preview cancelled', 'AbortError');
+            if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+        };
+        const charge = target => { visited.add(target); if (visited.size > limit) throw fail('RECORD_READ_BUDGET', 'Summary preview node budget exceeded'); };
+        const chargeBytes = size => { bytesRead += size; if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary preview source budget exceeded'); };
+        // RecordValue's streaming text/hash helpers only need this immutable
+        // adapter. Containers are expanded as references, never as native bodies.
+        class PreviewValue extends RecordValue {
+            constructor(target) {
+                super({ ref: { node: target, kind: target.kind } }); this.target = target; charge(target);
+                this.tree = {
+                    scalarChunks: () => this.bytes(),
+                    materialize: async () => {
+                        await checkpoint();
+                        const result = await materialize(target, Math.max(1, maxBytes - bytesRead), 256); chargeBytes(result.bytesRead); return result.value;
+                    }
+                };
+                this.reader = { recordInfo: async () => ({ bytes: await scalarBytes(handle(target)) }) };
+            }
+            async fields() {
+                await checkpoint(); if (this.children) return this.children;
+                if (this.kind === 'scalar') return new Map();
+                await draft.expand(this.target); const children = new Map();
+                const entries = this.kind === 'array' ? (async function* (target) {
+                    let index = 0; for await (const child of target.children.values(draft.loadItem)) yield [String(index++), child];
+                })(this.target) : this.target.children;
+                for await (const [key, child] of entries) { await checkpoint(); children.set(key, new PreviewValue(child)); }
+                if (this.kind === 'object') {
+                    const indexes = [], names = [];
+                    for (const key of children.keys()) {
+                        const n = Number(key);
+                        (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key);
+                    }
+                    indexes.sort((a, b) => Number(a) - Number(b));
+                    this.children = new Map(indexes.concat(names).map(key => [key, children.get(key)]));
+                } else this.children = children;
+                return this.children;
+            }
+            clone() { return this; } // immutable; summary helpers only read clones
+            set() { throw new TypeError('Read-only summary value'); }
+            delete() { throw new TypeError('Read-only summary value'); }
+            async *bytes() {
+                await checkpoint();
+                const source = this.target.handle && !this.target.dirty ? snapshot.scalarChunks(this.target.handle, { signal: requestedSignal })
+                    : createFullBackupByteStream(this.target.value, { signal: requestedSignal, chunkBytes: 4096 });
+                for await (const chunk of source) { chargeBytes(chunk.byteLength); await checkpoint(); yield chunk; }
+            }
+        }
+        await checkpoint(); const record = new PreviewValue(node(value)); let data;
+        if (textOnly) data = { hasText: await recordHasText(record, checkpoint) };
+        else {
+            const hasImages = options.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
+            const hasText = options.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
+            const revision = options.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
+            data = { hasImages, hasText, revision };
+        }
+        await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: visited.size });
+    }
+    const summaryTextPresent = (value, options) => inspectSummary(value, { ...options }, true);
+    const summaryMessageInfo = (value, options) => inspectSummary(value, { ...options });
+    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo });
 }
 return Object.freeze({ createRecordSnapshotPreview });
 })();
@@ -8357,28 +8898,162 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
 }
 return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement, replayRecordMvuInitialization, replayRecordMvuDeletion });
 })();
-modules["record-message-mvu.mjs"] = (function() {
+modules["record-summary-coverage.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const scalar = value => value == null || ['string', 'number', 'boolean'].includes(typeof value);
+
+// Revalidate current v2 summaries without loading their text or source bodies.
+// Exclusions model an atomic deletion against this same pinned snapshot.
+async function readRecordSummaryCoverage(snapshot, conversation, { excludedIndices = [], maxScan = 10000,
+    maxMetadataBytes = 2 * 1024 * 1024, maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, signal } = {}) {
+    for (const [value, max] of [[maxScan, 1000000], [maxMetadataBytes, 64 * 1024 * 1024], [maxSourceBytes, 64 * 1024 ** 3], [maxSourceNodes, 1000000]]) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid summary coverage budget');
+    }
+    if (!Array.isArray(excludedIndices) || excludedIndices.length > maxScan || excludedIndices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Invalid summary exclusions');
+    const excluded = new Set(excludedIndices), summaries = [], invalid = [], candidates = [], byId = new Map(), positions = new Map(), images = [], headers = [];
+    let scanned = 0, metadataBytes = 0, sourceBytes = 0, sourceNodes = 0;
+    const check = () => { if (signal?.aborted) throw new DOMException('Summary coverage cancelled', 'AbortError'); };
+    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Summary coverage scan budget exceeded'); }
+    async function field(handle, key) { check(); return handle?.kind === 'object' ? snapshot.field(handle, key) : undefined; }
+    async function fields(handle, keys) {
+        check(); if (handle?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary metadata requires an object');
+        if (metadataBytes >= maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'Summary metadata budget exceeded');
+        const result = await snapshot.readFields(handle, keys, { maxBytes: Math.min(16384, maxMetadataBytes - metadataBytes) });
+        metadataBytes += result.bytesRead; check(); return result.data;
+    }
+    async function inspect(handle, options, text = false) {
+        check();
+        if (sourceBytes >= maxSourceBytes || sourceNodes >= maxSourceNodes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
+        const limits = { ...options, maxBytes: maxSourceBytes - sourceBytes, maxNodes: maxSourceNodes - sourceNodes, signal };
+        const result = text ? await snapshot.summaryTextPresent(handle, limits) : await snapshot.summaryMessageInfo(handle, limits);
+        sourceBytes += result.bytesRead; sourceNodes += result.nodesRead; check(); return result;
+    }
+    async function* items(list) {
+        const count = await snapshot.arrayLength(list);
+        for (let offset = 0; offset < count; offset += 200) {
+            const page = await snapshot.arrayPage(list, { offset, limit: Math.min(200, count - offset) });
+            for (let n = 0; n < page.items.length; n++) { scan(); yield { index: offset + n, handle: page.items[n] }; }
+        }
+    }
+    const finish = valid => {
+        const coveredIds = new Set(), selected = [];
+        for (const row of [...valid].sort((a, b) => a.first - b.first)) {
+            if (row.ids.some(id => coveredIds.has(id))) continue;
+            row.ids.forEach(id => coveredIds.add(id)); selected.push(row);
+        }
+        return Object.freeze({ valid: Object.freeze(valid), selected: Object.freeze(selected), invalid: Object.freeze(invalid),
+            coveredIds: Object.freeze([...coveredIds]), scanned, metadataBytes, sourceBytes, sourceNodes });
+    };
+    check(); const list = await field(conversation, 'summaries');
+    if (!list) return finish([]);
+    if (list.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summaries require an array');
+    for await (const { index, handle } of items(list)) {
+        if (handle.kind !== 'object') continue;
+        const header = await fields(handle, ['status', 'summaryVersion']);
+        if (header.status !== 'valid') continue;
+        const sources = await field(handle, 'sourceMessages'), text = await field(handle, 'text');
+        if (header.summaryVersion !== 2 || sources?.kind !== 'array' || !await snapshot.arrayLength(sources) || !text || !(await inspect(text, {}, true)).hasText) {
+            invalid.push(index); continue;
+        }
+        const sourceRows = []; let validSources = true;
+        for await (const { handle: source } of items(sources)) {
+            if (source.kind !== 'object') { validSources = false; break; }
+            sourceRows.push(await fields(source, ['id', 'revision']));
+        }
+        if (validSources) summaries.push({ index, sources: sourceRows }); else invalid.push(index);
+    }
+    if (!summaries.length) return finish([]);
+    const history = await field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary history requires an array');
+    let position = 0;
+    for await (const { index, handle } of items(history)) {
+        if (excluded.has(index)) continue;
+        if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary message requires normalization');
+        const header = await fields(handle, ['id', 'role', 'stage']);
+        if (!scalar(header.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary source identity requires a scalar');
+        if (header.id) positions.set(header.id, position);
+        headers.push({ header, handle, position }); position++;
+    }
+    // Only inspect bodies that can affect a surviving summary interval. Keep
+    // all identity positions so duplicate-ID behavior remains legacy-compatible.
+    const possible = summaries.filter(row => {
+        const seen = new Set();
+        for (const source of row.sources) {
+            if (!scalar(source.id) || typeof source.revision !== 'string' || source.id && !positions.has(source.id) || seen.has(source.id)) {
+                invalid.push(row.index); return false;
+            }
+            seen.add(source.id);
+        }
+        return true;
+    });
+    if (!possible.length) return finish([]);
+    const sourceIds = new Set(possible.flatMap(row => row.sources.map(source => source.id)));
+    const ranges = possible.map(row => [positions.get(row.sources[0].id), positions.get(row.sources.at(-1).id)]);
+    const uncertain = ranges.some(([first, last]) => first === undefined || last === undefined);
+    const inside = position => uncertain || ranges.some(([first, last]) => position >= first && position <= last);
+    for (const { header, handle, position } of headers) {
+        const eligible = ['user', 'assistant'].includes(header.role) && header.stage !== 'second';
+        const candidateNeeded = eligible && (sourceIds.has(header.id) || inside(positions.get(header.id)));
+        if (!candidateNeeded && !inside(position)) continue;
+        const info = await inspect(handle, { includeText: candidateNeeded }); images[position] = info.hasImages;
+        if (candidateNeeded && !info.hasImages && info.hasText) {
+            const row = { id: header.id, handle }; candidates.push(row); byId.set(row.id, row);
+        }
+    }
+    const valid = [];
+    for (const summary of possible) {
+        const ids = new Set(), ordered = []; let ok = true;
+        for (const source of summary.sources) {
+            const message = byId.get(source.id);
+            if (!message || ids.has(source.id)) { ok = false; break; }
+            if (message.revision === undefined) message.revision = (await inspect(message.handle, { includeText: false, includeImages: false, includeRevision: true })).revision;
+            if (message.revision !== source.revision) { ok = false; break; }
+            ids.add(source.id); ordered.push(positions.get(source.id));
+        }
+        for (let i = 1; ok && i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) ok = false;
+        const first = ordered[0], last = ordered.at(-1);
+        if (ok && candidates.some(row => positions.get(row.id) > first && positions.get(row.id) < last && !ids.has(row.id))) ok = false;
+        if (ok && images.slice(first, last + 1).some(Boolean)) ok = false;
+        if (ok) valid.push(Object.freeze({ index: summary.index, ids: Object.freeze([...ids]), first, last })); else invalid.push(summary.index);
+    }
+    check(); return finish(valid);
+}
+return Object.freeze({ readRecordSummaryCoverage });
+})();
+modules["record-message-completion.mjs"] = (function() {
 const { createRecordSnapshotPreview } = modules["record-snapshot-preview.mjs"];
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
-// Complete dependent variable state before admitting one atomic message batch.
-// No preview is published and no follow-up save is needed after an edit/switch.
-async function completeRecordMessageMvu(snapshot, plan, { conversationKey, normalizeData, applyContent, replay = {}, preview = {}, signal } = {}) {
+const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
+// Complete dependent state before admitting one atomic message batch. The
+// preview is never published; source/hash failures cannot commit half an edit.
+async function completeRecordMessageMutation(snapshot, plan, { conversationKey, normalizeData, applyContent,
+    replay = {}, preview = {}, summaries = {}, signal } = {}) {
     if (!plan.changed) return plan;
-    replay = { ...replay }; preview = { ...preview };
+    replay = { ...replay }; preview = { ...preview }; summaries = { ...summaries };
     const collection = await snapshot.field(snapshot.root, 'conversations'), conversation = await snapshot.field(collection, conversationKey);
-    const mvu = await snapshot.field(conversation, 'mvu');
+    const mvu = await snapshot.field(conversation, 'mvu'), summaryList = await snapshot.field(conversation, 'summaries');
     const present = mvu && (mvu.kind !== 'scalar' || (await snapshot.readFields(conversation, ['mvu'], { maxBytes: 16384 })).data.mvu);
-    if (!present) return { ...plan, effects: { ...plan.effects, rebuildMvu: false } };
+    const hasSummaries = summaryList && (summaryList.kind !== 'array' || await snapshot.arrayLength(summaryList) > 0);
+    if (!present && !hasSummaries) return { ...plan, effects: { ...plan.effects, rebuildMvu: false } };
     const view = await createRecordSnapshotPreview(snapshot, plan.operations, { ...preview, signal });
     const conv = await view.field(await view.field(view.root, 'conversations'), conversationKey);
-    const history = await view.field(conv, 'messages'), count = await view.arrayLength(history);
-    // An edit/switch always retains its target message.
-    if (!count) throw new TypeError('Message mutation must retain its target');
-    const result = await readRecordMvuSnapshots(view, conv, { ...replay, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal });
-    return { ...plan, operations: [...plan.operations, { op: 'set', path: ['conversations', conversationKey, 'mvu', 'current'], value: result.states[0].data }],
-        effects: { ...plan.effects, rebuildMvu: false, mvuRebuilt: true } };
+    const operations = [...plan.operations], effects = { ...plan.effects, rebuildMvu: false };
+    if (hasSummaries) {
+        const coverage = await readRecordSummaryCoverage(view, conv, { ...summaries, excludedIndices: [], signal });
+        for (const index of coverage.invalid) operations.push({ op: 'set', path: ['conversations', conversationKey, 'summaries', index, 'status'], value: 'invalid' });
+        effects.summariesRevalidated = true;
+    }
+    if (present) {
+        const history = await view.field(conv, 'messages'), count = await view.arrayLength(history);
+        // An edit/switch always retains its target message.
+        if (!count) throw new TypeError('Message mutation must retain its target');
+        const result = await readRecordMvuSnapshots(view, conv, { ...replay, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal });
+        operations.push({ op: 'set', path: ['conversations', conversationKey, 'mvu', 'current'], value: result.states[0].data }); effects.mvuRebuilt = true;
+    }
+    return { ...plan, operations, effects };
 }
-return Object.freeze({ completeRecordMessageMvu });
+return Object.freeze({ completeRecordMessageMutation });
 })();
 modules["record-generation-store.mjs"] = (function() {
 
@@ -9137,479 +9812,6 @@ async function openOwnedRecordStore({ databaseName, openStore = openSnapshotReco
 }
 return Object.freeze({ openOwnedRecordStore });
 })();
-modules["record-value.mjs"] = (function() {
-const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
-const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
-const SCALAR_BYTES = 256 * 1024 * 1024;
-const emittedStrings = new WeakMap();
-const omittedKeys = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
-
-// Mutable normalization views contain record references, not whole message text.
-// Reading fields loads only container edges. Snapshots clone these small views;
-// unchanged text remains immutable and is shared by the destination writer.
-class RecordValue {
-    constructor({ reader, tree, ref, value, kind }) {
-        this.reader = reader; this.tree = tree; this.ref = ref;
-        this.kind = ref?.kind || kind;
-        this.literal = value;
-        this.loaded = !ref;
-        this.children = null;
-        this.scalarType = undefined;
-    }
-    static from(reader, ref, { sanitize = false } = {}) {
-        const value = new RecordValue({ reader, tree: createJsonRecordTreeReader(reader), ref });
-        value.sanitize = sanitize; return value;
-    }
-    static value(value) {
-        if (value instanceof RecordValue) return value;
-        const kind = value !== null && typeof value === 'object' ? Array.isArray(value) ? 'array' : 'object' : 'scalar';
-        const result = new RecordValue({ value, kind });
-        if (kind !== 'scalar') {
-            result.children = new Map(Object.entries(value).map(([key, item]) => [key, RecordValue.value(item)]));
-            result.literal = undefined;
-        }
-        return result;
-    }
-    static stringParts(parts) {
-        const value = new RecordValue({ kind: 'scalar' });
-        value.loaded = false; value.parts = parts; value.scalarType = 'string'; return value;
-    }
-    child(ref) {
-        const value = new RecordValue({ reader: this.reader, tree: this.tree, ref });
-        value.sanitize = this.sanitize; return value;
-    }
-    async fields() {
-        if (this.children) return this.children;
-        if (this.kind === 'scalar') return new Map();
-        this.children = new Map();
-        if (this.kind === 'object') {
-            for await (const { key, child } of this.tree.properties(this.ref)) {
-                if (this.sanitize && omittedKeys.has(key)) continue;
-                this.children.set(key, this.child(child));
-            }
-        } else if (this.kind === 'array') {
-            for await (const { key, child } of this.tree.members(this.ref)) this.children.set(String(key), this.child(child));
-        }
-        return this.children;
-    }
-    async get(key) { return (await this.fields()).get(String(key)); }
-    async has(key) { return (await this.fields()).has(String(key)); }
-    async set(key, value) {
-        if (this.kind === 'scalar') return;
-        (await this.fields()).set(String(key), value instanceof RecordValue ? value : RecordValue.value(value));
-    }
-    async delete(key) { (await this.fields()).delete(String(key)); }
-    async items() { return this.kind === 'array' ? Array.from(await this.fields()).filter(([key]) => /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < 4294967295).map(([, value]) => value) : []; }
-    async native() {
-        if (this.kind === 'scalar') {
-            if (!this.loaded) {
-                if (this.parts) {
-                    const pieces = []; let length = 0;
-                    for await (const piece of recordStringWindows(this)) {
-                        length += piece.length;
-                        if (length > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
-                        pieces.push(piece);
-                    }
-                    this.literal = pieces.join('');
-                } else this.literal = await this.tree.materialize(this.ref, { maxBytes: SCALAR_BYTES });
-                this.loaded = true;
-            }
-            return this.literal;
-        }
-        const result = this.kind === 'array' ? [] : {};
-        for (const [key, value] of await this.fields()) Object.defineProperty(result, key,
-            { value: await value.native(), enumerable: true, writable: true, configurable: true });
-        return result;
-    }
-    async type() {
-        if (this.kind !== 'scalar') return 'object';
-        if (this.loaded) return this.literal === null ? 'null' : typeof this.literal;
-        if (this.scalarType) return this.scalarType;
-        const stream = this.tree.scalarChunks(this.ref)[Symbol.asyncIterator]();
-        try {
-            const first = await stream.next();
-            if (first.done) throw new Error('Missing scalar token');
-            const byte = first.value[0];
-            this.scalarType = byte === 34 ? 'string' : byte === 110 ? 'null' : byte === 116 || byte === 102 ? 'boolean' : 'number';
-            return this.scalarType;
-        } finally { await stream.return(); }
-    }
-    async truthy() {
-        if (this.kind !== 'scalar') return true;
-        if (await this.type() === 'string' && !this.loaded) {
-            if (this.parts) { for await (const piece of recordStringWindows(this)) if (piece.length) return true; return false; }
-            return (await this.reader.recordInfo(this.ref.node)).bytes > 2;
-        }
-        return !!await this.native();
-    }
-    clone() {
-        const result = new RecordValue({ reader: this.reader, tree: this.tree, ref: this.ref, value: this.literal, kind: this.kind });
-        result.loaded = this.loaded; result.scalarType = this.scalarType; result.parts = this.parts;
-        result.sanitize = this.sanitize;
-        if (this.children) result.children = new Map(Array.from(this.children, ([key, value]) => [key, value.clone()]));
-        return result;
-    }
-    async emit(writer) {
-        if (this.ref && !this.children) return writer.copy(this.reader, this.ref);
-        if (this.kind === 'scalar') {
-            if (!this.parts) return writer.value(this.literal);
-            if (!emittedStrings.has(writer)) emittedStrings.set(writer, new WeakMap());
-            const strings = emittedStrings.get(writer);
-            if (!strings.has(this.parts)) strings.set(this.parts, writer.scalar(this.bytes()));
-            return strings.get(this.parts);
-        }
-        if (this.kind === 'array') {
-            const self = this;
-            return writer.array((async function* () { for (const child of await self.items()) yield await child.emit(writer); })());
-        }
-        const self = this;
-        return writer.object((async function* () {
-            for (const [key, child] of await self.fields()) {
-                if (omittedKeys.has(key)) continue;
-                yield { key, child: await child.emit(writer) };
-            }
-        })());
-    }
-    bytes() {
-        if (this.kind !== 'scalar') throw new TypeError('Expected scalar');
-        if (!this.parts) return this.ref ? this.tree.scalarChunks(this.ref) : createFullBackupByteStream(this.literal);
-        const self = this;
-        return (async function* () {
-            const encoder = new TextEncoder(); let bytes = 2;
-            yield encoder.encode('"');
-            for await (const piece of recordStringWindows(self)) {
-                const chunk = encoder.encode(JSON.stringify(piece).slice(1, -1)); bytes += chunk.length;
-                if (bytes > SCALAR_BYTES) throw new RangeError('Normalized string exceeds scalar budget');
-                if (chunk.length) yield chunk;
-            }
-            yield encoder.encode('"');
-        })();
-    }
-}
-
-// Decode a validated JSON string into small UTF-16 windows. Equality compares
-// decoded text, so alternate escapes and lone surrogates retain JSON semantics.
-async function* recordStringWindows(value, width = 4096) {
-    if (!Number.isInteger(width) || width < 1 || width > 4096) throw new RangeError('Invalid string window');
-    if (await value.type() !== 'string') throw new TypeError('Expected string record');
-    if (value.loaded) {
-        for (let n = 0; n < value.literal.length; n += width) yield value.literal.slice(n, n + width);
-        return;
-    }
-    if (value.parts) {
-        let output = '';
-        for await (const piece of value.parts()) {
-            output += piece;
-            while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
-        }
-        if (output) yield output;
-        return;
-    }
-    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-    const escapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
-    let started = false, ended = false, escaped = false, unicode = '', remaining = 0, output = '';
-    function consume(text) {
-        let added = '';
-        for (const char of text) {
-            if (!started) { if (char !== '"') throw new Error('Invalid string token'); started = true; continue; }
-            if (ended) throw new Error('Trailing string token');
-            if (remaining) {
-                if (!/[0-9a-f]/i.test(char)) throw new Error('Invalid unicode escape');
-                unicode += char; remaining--;
-                if (!remaining) added += String.fromCharCode(parseInt(unicode, 16));
-            } else if (escaped) {
-                escaped = false;
-                if (char === 'u') { remaining = 4; unicode = ''; }
-                else if (Object.hasOwn(escapes, char)) added += escapes[char];
-                else throw new Error('Invalid string escape');
-            } else if (char === '\\') escaped = true;
-            else if (char === '"') ended = true;
-            else { if (char.charCodeAt(0) < 32) throw new Error('Invalid string character'); added += char; }
-        }
-        return added;
-    }
-    for await (const chunk of value.bytes()) {
-        output += consume(decoder.decode(chunk, { stream: true }));
-        while (output.length >= width) { yield output.slice(0, width); output = output.slice(width); }
-    }
-    output += consume(decoder.decode());
-    if (!ended || escaped || remaining) throw new Error('Truncated string token');
-    if (output) yield output;
-}
-
-async function recordStringsEqual(left, right, { signal, checkpoint } = {}) {
-    const a = recordStringWindows(left)[Symbol.asyncIterator](), b = recordStringWindows(right)[Symbol.asyncIterator]();
-    try {
-        for (;;) {
-            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
-            if (checkpoint) await checkpoint();
-            const av = await a.next(), bv = await b.next();
-            if (signal?.aborted) throw new DOMException('String comparison cancelled', 'AbortError');
-            if (av.done || bv.done) return av.done === bv.done;
-            if (av.value !== bv.value) return false;
-        }
-    } finally { await a.return(); await b.return(); }
-}
-async function recordString(value) {
-    if (!value) return RecordValue.value('undefined');
-    if (await value.type() === 'string') return value;
-    if (value.kind === 'object') {
-        if (await value.has('toString')) throw Object.assign(new TypeError('Cannot convert object to primitive value'), { code: 'RECORD_INVALID_CONVERSATION' });
-        return RecordValue.value('[object Object]');
-    }
-    if (value.kind === 'array') {
-        const snapshot = value.clone();
-        return RecordValue.stringParts(async function* () {
-            let first = true;
-            for (const item of await snapshot.items()) {
-                if (!first) yield ','; first = false;
-                if (await item.type() === 'null' || await item.type() === 'undefined') continue;
-                yield* recordStringWindows(await recordString(item));
-            }
-        });
-    }
-    return RecordValue.value(String(await value.native()));
-}
-async function firstTruthy(...values) {
-    for (const value of values) if (value && await value.truthy()) return value;
-    return RecordValue.value('');
-}
-return Object.freeze({ RecordValue, recordStringWindows, recordStringsEqual, recordString, firstTruthy });
-})();
-modules["record-summary.mjs"] = (function() {
-const { RecordValue: V, recordString, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
-const field = async (value, key) => value?.get(key);
-const truthy = async value => !!value && await value.truthy();
-const scalar = async value => value?.kind === 'scalar' ? value.native() : undefined;
-const identity = async value => !value ? undefined : value.kind === 'scalar' ? value.native() : value;
-const fallback = async (value, other) => await truthy(value) ? value : V.value(other);
-
-async function recordPlainMessageText(content) {
-    if (!content || await content.type() === 'null') return V.value('');
-    if (await content.type() === 'string') return content;
-    if (content.kind !== 'array') return recordString(content);
-    const snapshot = content.clone();
-    return V.stringParts(async function* () {
-        for (const part of await snapshot.items()) {
-            if (await part.type() === 'string') yield* recordStringWindows(part);
-            else {
-                const text = await part.get('text');
-                if (text && await text.type() === 'string') yield* recordStringWindows(text);
-            }
-        }
-    });
-}
-
-// JSON.stringify-compatible UTF-16 text without collecting a body or attachment.
-// A surrogate pair may straddle windows (or adjacent content parts); hold the last
-// high surrogate until the next window so JSON escaping matches native stringify.
-async function* recordJsonText(value, { checkpoint = async () => {} } = {}) {
-    await checkpoint();
-    if (!value) { yield 'null'; return; }
-    if (value.kind === 'scalar') {
-        if (await value.type() !== 'string') { yield JSON.stringify(await value.native()) ?? 'null'; return; }
-        yield '"';
-        let pending = '';
-        for await (const part of recordStringWindows(value)) {
-            await checkpoint();
-            let text = pending + part; pending = '';
-            const last = text.charCodeAt(text.length - 1);
-            if (last >= 0xd800 && last <= 0xdbff) { pending = text.slice(-1); text = text.slice(0, -1); }
-            if (text) yield JSON.stringify(text).slice(1, -1);
-        }
-        if (pending) yield JSON.stringify(pending).slice(1, -1);
-        yield '"'; return;
-    }
-    const array = value.kind === 'array';
-    yield array ? '[' : '{'; let first = true;
-    const entries = array ? (await value.items()).map(item => [null, item]) : await value.fields();
-    for (const [key, item] of entries) {
-        await checkpoint();
-        if (!array && await item.type() === 'undefined') continue;
-        if (!first) yield ','; first = false;
-        if (!array) yield JSON.stringify(key) + ':';
-        yield* recordJsonText(item, { checkpoint });
-    }
-    yield array ? ']' : '}';
-}
-
-async function recordSummaryMessageRevision(message, { checkpoint = async () => {} } = {}) {
-    const values = [await field(message, 'role'), await fallback(await field(message, 'stage'), ''),
-        await recordPlainMessageText(await field(message, 'content')), await fallback(await field(message, 'speaker'), ''),
-        await field(message, 'activeUserVersion'), await field(message, 'activeResponseVersion'), await field(message, 'swipe_id'),
-        await fallback(await field(message, 'editedAt'), 0), await fallback(await field(message, 'summaryRevision'), 0),
-        await fallback(await field(message, 'attachments'), [])];
-    let length = 0, hashA = 2166136261, hashB = 5381;
-    for await (const chunk of recordJsonText(V.value(values), { checkpoint })) {
-        length += chunk.length;
-        for (let i = 0; i < chunk.length; i++) {
-            hashA = Math.imul(hashA ^ chunk.charCodeAt(i), 16777619);
-            hashB = Math.imul(hashB, 33) ^ chunk.charCodeAt(i);
-        }
-    }
-    return length + ':' + (hashA >>> 0).toString(16) + ':' + (hashB >>> 0).toString(16);
-}
-
-async function recordHasText(value, checkpoint = async () => {}) {
-    for await (const chunk of recordStringWindows(await recordString(await fallback(value, '')))) {
-        await checkpoint();
-        if (chunk.trim()) return true;
-    }
-    return false;
-}
-async function exactText(value, text) { return !!value && await value.type() === 'string' && await recordStringsEqual(value, V.value(text)); }
-
-async function recordSummaryHasImages(message, checkpoint = async () => {}) {
-    const attachments = await field(message, 'attachments');
-    for (const att of attachments?.kind === 'array' ? await attachments.items() : []) {
-        await checkpoint();
-        if (await exactText(await att.get('type'), 'image') &&
-            (await truthy(await att.get('dataUrl')) || await truthy(await att.get('url')))) return true;
-    }
-    const content = await field(message, 'content');
-    for (const part of content?.kind === 'array' ? await content.items() : []) {
-        await checkpoint();
-        if (!await exactText(await part.get('type'), 'image_url')) continue;
-        const image = await part.get('image_url');
-        if (!image) continue;
-        const url = await image.type() === 'string' ? image : await image.get('url');
-        if (await truthy(url)) return true;
-    }
-    return false;
-}
-
-// Restore-only summary processing, after header + message history. Cache each
-// body revision once per pass while preserving the legacy duplicate-ID rules.
-async function normalizeRecordSummaries(conv, {
-    makeId = () => crypto.randomUUID(), signal, yieldAfterMs = 8,
-    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
-} = {}) {
-    if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
-    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
-    const check = () => { if (signal?.aborted) throw new DOMException('Summary normalization cancelled', 'AbortError'); };
-    let deadline = performance.now() + yieldAfterMs;
-    async function checkpoint() {
-        check();
-        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
-    }
-    check();
-    const summariesValue = await conv.get('summaries');
-    if (summariesValue?.kind !== 'array') return { summaryCoverageRecovered: false };
-    const summaries = await summariesValue.items(), seen = new Set();
-    if (!summaries.length) return { summaryCoverageRecovered: false };
-    const safeId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/i.test(id);
-    // IDs are regenerated before status/coverage, including array summaries.
-    for (const summary of summaries) {
-        await checkpoint();
-        if (summary.kind === 'scalar') continue;
-        let id = await scalar(await summary.get('id'));
-        if (!safeId(id) || seen.has(id)) {
-            do { await checkpoint(); id = makeId(); } while (!safeId(id) || seen.has(id));
-            await summary.set('id', id);
-        }
-        seen.add(id);
-    }
-    for (const summary of summaries) {
-        await checkpoint();
-        if (await summary.truthy() && !await truthy(await summary.get('status'))) await summary.set('status', 'unverified');
-    }
-    const messagesValue = await conv.get('messages');
-    const messages = messagesValue?.kind === 'array' ? await messagesValue.items() : [];
-    const candidates = [], legacyMessages = [], byId = new Map(), positions = new Map(), images = [], revisions = new Map();
-    for (let i = 0; i < messages.length; i++) {
-        await checkpoint();
-        const message = messages[i], id = await identity(await message.get('id')), role = await scalar(await message.get('role'));
-        if (await message.truthy() && role !== 'system') legacyMessages.push({ message, id });
-        if (await message.truthy() && await truthy(await message.get('id'))) positions.set(id, i);
-        const image = await recordSummaryHasImages(message, checkpoint); images.push(image);
-        if ((role !== 'user' && role !== 'assistant') || await scalar(await message.get('stage')) === 'second' || image) continue;
-        if (!await recordHasText(await recordPlainMessageText(await message.get('content')), checkpoint)) continue;
-        candidates.push({ message, id }); byId.set(id, message);
-    }
-    const eligibleIds = new Set(candidates.map(item => item.id));
-    async function revision(message) {
-        if (!revisions.has(message)) revisions.set(message, await recordSummaryMessageRevision(message, { checkpoint }));
-        return revisions.get(message);
-    }
-    async function valid(summary) {
-        if (await scalar(await summary.get('summaryVersion')) !== 2) return false;
-        const sources = await summary.get('sourceMessages');
-        if (sources?.kind !== 'array' || !await recordHasText(await summary.get('text'), checkpoint)) return false;
-        const list = await sources.items();
-        if (!list.length) return false;
-        const ids = new Set(), ordered = [];
-        for (const source of list) {
-            await checkpoint();
-            const id = await identity(await source.get('id'));
-            const message = await source.truthy() && byId.get(id);
-            if (!message || ids.has(id) || await revision(message) !== await scalar(await source.get('revision'))) return false;
-            ids.add(id); ordered.push(positions.get(id));
-        }
-        for (let i = 1; i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) return false;
-        const first = ordered[0], last = ordered[ordered.length - 1];
-        for (const item of candidates) {
-            await checkpoint();
-            const position = positions.get(item.id);
-            if (position > first && position < last && !ids.has(item.id)) return false;
-        }
-        // Array.slice semantics matter for malformed IDs with no position.
-        for (const image of images.slice(first, last + 1)) if (image) return false;
-        return true;
-    }
-    const recoverable = [];
-    for (let index = 0; index < summaries.length; index++) {
-        await checkpoint();
-        const summary = summaries[index];
-        if (!await summary.truthy() || !await recordHasText(await summary.get('text'), checkpoint)) continue;
-        const status = await scalar(await summary.get('status'));
-        if (await scalar(await summary.get('summaryVersion')) === 2) {
-            if (status !== 'valid' && status !== 'unverified' || !await valid(summary)) continue;
-            const ids = [];
-            for (const source of await (await summary.get('sourceMessages')).items()) ids.push(await identity(await source.get('id')));
-            recoverable.push({ summary, index, ids });
-        } else {
-            if (await truthy(await summary.get('status')) && status !== 'unverified' && status !== 'valid') continue;
-            const start = await scalar(await summary.get('coveredStart')), end = await scalar(await summary.get('coveredEnd'));
-            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= legacyMessages.length) continue;
-            const covered = legacyMessages.slice(start, end + 1), ids = covered.map(item => item.id);
-            if (!covered.length || ids.some(id => !id || !eligibleIds.has(id)) || new Set(ids).size !== ids.length) continue;
-            recoverable.push({ summary, index, ids, legacy: covered });
-        }
-    }
-    for (const item of recoverable) {
-        const created = await item.summary.get('created');
-        item.created = Number(created ? await (created.kind === 'scalar' ? created.native() : (await recordString(created)).native()) : undefined) || 0;
-    }
-    recoverable.sort((a, b) => b.created - a.created || b.index - a.index);
-    const claimed = new Set(); let changed = false;
-    for (const item of recoverable) {
-        await checkpoint();
-        const summary = item.summary;
-        if (item.ids.some(id => claimed.has(id))) {
-            if (await scalar(await summary.get('status')) !== 'superseded') { await summary.set('status', 'superseded'); changed = true; }
-            continue;
-        }
-        item.ids.forEach(id => claimed.add(id));
-        if (item.legacy) {
-            const sources = [];
-            for (const { message } of item.legacy) {
-                await checkpoint();
-                sources.push({ id: await message.get('id'), revision: await revision(message) });
-            }
-            await summary.set('summaryVersion', 2); await summary.set('sourceMessages', sources);
-            await summary.set('legacyRecovered', true); changed = true;
-        }
-        if (await scalar(await summary.get('status')) !== 'valid') { await summary.set('status', 'valid'); changed = true; }
-    }
-    for (const summary of summaries) {
-        await checkpoint();
-        if (await scalar(await summary.get('status')) === 'valid' && !await valid(summary)) await summary.set('status', 'invalid');
-    }
-    check();
-    return { summaryCoverageRecovered: changed };
-}
-return Object.freeze({ recordPlainMessageText, recordJsonText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages, normalizeRecordSummaries });
-})();
 modules["record-snapshot-reader.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
 const { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } = modules["record-summary.mjs"];
@@ -10244,104 +10446,6 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
     return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
 }
 return Object.freeze({ openRecordEditSession });
-})();
-modules["record-summary-coverage.mjs"] = (function() {
-
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const scalar = value => value == null || ['string', 'number', 'boolean'].includes(typeof value);
-
-// Revalidate current v2 summaries without loading their text or source bodies.
-// Exclusions model an atomic deletion against this same pinned snapshot.
-async function readRecordSummaryCoverage(snapshot, conversation, { excludedIndices = [], maxScan = 10000,
-    maxMetadataBytes = 2 * 1024 * 1024, maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, signal } = {}) {
-    for (const [value, max] of [[maxScan, 1000000], [maxMetadataBytes, 64 * 1024 * 1024], [maxSourceBytes, 64 * 1024 ** 3], [maxSourceNodes, 1000000]]) {
-        if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid summary coverage budget');
-    }
-    if (!Array.isArray(excludedIndices) || excludedIndices.length > maxScan || excludedIndices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Invalid summary exclusions');
-    const excluded = new Set(excludedIndices), summaries = [], invalid = [], candidates = [], byId = new Map(), positions = new Map(), images = [];
-    let scanned = 0, metadataBytes = 0, sourceBytes = 0, sourceNodes = 0;
-    const check = () => { if (signal?.aborted) throw new DOMException('Summary coverage cancelled', 'AbortError'); };
-    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Summary coverage scan budget exceeded'); }
-    async function field(handle, key) { check(); return handle?.kind === 'object' ? snapshot.field(handle, key) : undefined; }
-    async function fields(handle, keys) {
-        check(); if (handle?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary metadata requires an object');
-        if (metadataBytes >= maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'Summary metadata budget exceeded');
-        const result = await snapshot.readFields(handle, keys, { maxBytes: Math.min(16384, maxMetadataBytes - metadataBytes) });
-        metadataBytes += result.bytesRead; check(); return result.data;
-    }
-    async function inspect(handle, options, text = false) {
-        check();
-        if (sourceBytes >= maxSourceBytes || sourceNodes >= maxSourceNodes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
-        const limits = { ...options, maxBytes: maxSourceBytes - sourceBytes, maxNodes: maxSourceNodes - sourceNodes, signal };
-        const result = text ? await snapshot.summaryTextPresent(handle, limits) : await snapshot.summaryMessageInfo(handle, limits);
-        sourceBytes += result.bytesRead; sourceNodes += result.nodesRead; check(); return result;
-    }
-    async function* items(list) {
-        const count = await snapshot.arrayLength(list);
-        for (let offset = 0; offset < count; offset += 200) {
-            const page = await snapshot.arrayPage(list, { offset, limit: Math.min(200, count - offset) });
-            for (let n = 0; n < page.items.length; n++) { scan(); yield { index: offset + n, handle: page.items[n] }; }
-        }
-    }
-    const finish = valid => {
-        const coveredIds = new Set(), selected = [];
-        for (const row of [...valid].sort((a, b) => a.first - b.first)) {
-            if (row.ids.some(id => coveredIds.has(id))) continue;
-            row.ids.forEach(id => coveredIds.add(id)); selected.push(row);
-        }
-        return Object.freeze({ valid: Object.freeze(valid), selected: Object.freeze(selected), invalid: Object.freeze(invalid),
-            coveredIds: Object.freeze([...coveredIds]), scanned, metadataBytes, sourceBytes, sourceNodes });
-    };
-    check(); const list = await field(conversation, 'summaries');
-    if (!list) return finish([]);
-    if (list.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summaries require an array');
-    for await (const { index, handle } of items(list)) {
-        if (handle.kind !== 'object') continue;
-        const header = await fields(handle, ['status', 'summaryVersion']);
-        if (header.status !== 'valid') continue;
-        const sources = await field(handle, 'sourceMessages'), text = await field(handle, 'text');
-        if (header.summaryVersion !== 2 || sources?.kind !== 'array' || !await snapshot.arrayLength(sources) || !text || !(await inspect(text, {}, true)).hasText) {
-            invalid.push(index); continue;
-        }
-        summaries.push({ index, sources });
-    }
-    if (!summaries.length) return finish([]);
-    const history = await field(conversation, 'messages');
-    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary history requires an array');
-    let position = 0;
-    for await (const { index, handle } of items(history)) {
-        if (excluded.has(index)) continue;
-        if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary message requires normalization');
-        const header = await fields(handle, ['id', 'role', 'stage']);
-        if (!scalar(header.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary source identity requires a scalar');
-        if (header.id) positions.set(header.id, position);
-        const eligible = ['user', 'assistant'].includes(header.role) && header.stage !== 'second';
-        const info = await inspect(handle, { includeText: eligible }); images.push(info.hasImages);
-        if (eligible && !info.hasImages && info.hasText) {
-            const row = { id: header.id, handle }; candidates.push(row); byId.set(row.id, row);
-        }
-        position++;
-    }
-    const valid = [];
-    for (const summary of summaries) {
-        const ids = new Set(), ordered = []; let ok = true;
-        for await (const { handle } of items(summary.sources)) {
-            if (handle.kind !== 'object') { ok = false; break; }
-            const source = await fields(handle, ['id', 'revision']), message = byId.get(source.id);
-            if (!message || ids.has(source.id)) { ok = false; break; }
-            if (message.revision === undefined) message.revision = (await inspect(message.handle, { includeText: false, includeImages: false, includeRevision: true })).revision;
-            if (message.revision !== source.revision) { ok = false; break; }
-            ids.add(source.id); ordered.push(positions.get(source.id));
-        }
-        for (let i = 1; ok && i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) ok = false;
-        const first = ordered[0], last = ordered.at(-1);
-        if (ok && candidates.some(row => positions.get(row.id) > first && positions.get(row.id) < last && !ids.has(row.id))) ok = false;
-        if (ok && images.slice(first, last + 1).some(Boolean)) ok = false;
-        if (ok) valid.push(Object.freeze({ index: summary.index, ids: Object.freeze([...ids]), first, last })); else invalid.push(summary.index);
-    }
-    check(); return finish(valid);
-}
-return Object.freeze({ readRecordSummaryCoverage });
 })();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
@@ -13346,7 +13450,7 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
 return Object.freeze({ planRecordMvuInitialization });
 })();
 modules["record-application.mjs"] = (function() {
-const { completeRecordMessageMvu } = modules["record-message-mvu.mjs"];
+const { completeRecordMessageMutation } = modules["record-message-completion.mjs"];
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
 const { openRecordEditSession } = modules["record-edit-session.mjs"];
@@ -13472,8 +13576,8 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } finally { acquiring--; }
     }
     const enqueueMessageMutation = (planner, options) => {
-        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
-        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMvu(snapshot, await planner(snapshot, request), request), captured);
+        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview }, summaries: { ...options?.summaries } };
+        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMutation(snapshot, await planner(snapshot, request), request), captured);
     };
     const enqueueMessageEdit = options => enqueueMessageMutation(planRecordMessageEdit, options);
     const enqueueMessageDelete = options => {
@@ -50929,7 +51033,7 @@ async function requestDeleteMessage(actualIdx) {
 // Record deletion owns its confirmation and post-commit event lifecycle.
 // Use the real interpreter while planning edits and response switches.
 function createRecordMessageMutationLifecycle(application, options) {
-    var limits = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
+    var limits = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview }, summaries: { ...options?.summaries } };
     function requestOptions(request) {
         return { ...limits, ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent };
     }
