@@ -1022,3 +1022,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-assistant-message、record-user-send、record-response-switch、record-message-delete、record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-regeneration.log`、`/tmp/ot-record-regeneration-core.log`、`/tmp/ot-record-regeneration-regression.log`。
+
+## 103. 记录续写差分（2026-10-26）
+
+- 新增 record-continue-browser：Node vm 运行真实 continueMessage，并通过其真实回调执行完成、错误保留（salvagePartialAssistantOnError 的续写分支）或失败恢复；浏览器中真实记录库执行 enqueueRecordContinue＋completeRecordContinue，比较完整会话 JSON（含键顺序）、事件序列与第二阶段调用。
+- 16 个场景通过：带 MVU 补丁的完成、cot＋用量＋生成 id（转为 id 数组）＋原 incomplete、空新文本、两阶段完成（子回复移除并调度第二阶段）、失败恢复（原 cot／incomplete 保持）、两阶段失败且子回复在回复之前（插回后顺序改变）、两阶段错误保留、群组发言者／角色库卡片／回退第一位、无 MVU 且新文本含标记、历史含标记的无 MVU、无标记无 MVU、user 正文为空、残留隐藏标记、被隐藏的后续主回复。
+- 非主回复、非最后主回复、过短的保留文本、扫描预算与预先取消分别拒绝；租约 0。浏览器中旧 state、活动会话、makeId、persistState、旧 continueMessage／发言者函数一访问即抛错。
+- 变异检查：失败插回位置偏移、忽略角色库卡片、完成后不删 incomplete、两阶段完成仍链接已移除子回复、生成 id 不合并为数组，5 处均被发现。
+- 核心 93 项通过；record-assistant-message、record-regeneration、record-user-send、record-message-mvu、record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-continue.log`、`/tmp/ot-record-continue-core.log`、`/tmp/ot-record-continue-regression.log`。

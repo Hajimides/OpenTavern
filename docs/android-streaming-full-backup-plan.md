@@ -1351,3 +1351,11 @@ getResponseUserVersionLink 调用的 ensureUserVersions 会改写回合 user 行
 开始：syncActiveResponseVersion（目标回复当前版本快照与其第二阶段子回复链接，均用 copy 并去除私有键）；写 _pendingResponseRegeneration（targetId／stage／insertIndex／同步后的版本历史 copy／activeResponseVersion／回复及子回复 copy，键顺序同旧对象）；删除回复与主回复的子回复；MVU 在计划后的历史上重放；updated、_wiCache=null、_lastRenderedVisibleCount=0；主回复再按 setActiveGroupSpeaker(原发言者 || 最后 user 中的 @ || activeSpeakerName) 选择群组发言者并复制到 _nextGroupSpeaker。主回复删除后最后一行不是 user 时，旧代码立即恢复：把保存的回复与子回复连续插回 insertIndex（子回复原本不相邻时会因此改变顺序）并删除待重新生成记录，但版本同步与 MVU 重放结果仍被保存；记录路径在同一批次复现该净效果并返回 blocked。第二阶段回复返回父回复 id，供调用方运行第二阶段。
 
 恢复：存在待重新生成记录时，把其中的行按夹紧后的 insertIndex 插回并删除记录（消息列表不是数组时保留记录），然后重放 MVU 并写同样三个会话字段；没有记录时不写入。见验证 102。
+
+## 117. 记录续写（2026-10-26）
+
+上一批提交 `871856c`。新增 src/record-continue.mjs（planRecordContinue）、application.enqueueContinue、宿主 enqueueRecordContinue／completeRecordContinue／readRecordMvuEventStates；emitMvuEventsForContent 新增 explicitData（记录调用方提供提交后读出的前一行与本行 MVU 快照，不再访问活动会话）。
+
+continueMessage 开始时的改变（同步原版本、推入新版本并设为当前、群组 _nextGroupSpeaker、两阶段时移除子回复）旧代码只在内存中，结束后才保存，因此记录路径按结果各写一个批次的净效果：complete（前缀＋新文本、cot、删除 incomplete、用量、MVU 重放、新版本同步、生成 id、updated／_lastRenderedVisibleCount，两阶段时返回 secondStage）；salvaged（错误时保留流式文本：正文、cot、incomplete=true、新版本同步、生成 id，不重放 MVU，子回复保持移除）；failed（restoreAfterContinueFailure：新版本被弹出，但原版本同步、回合 user 行的版本内容同步与群组发言者卡片仍然保存；两阶段时子回复被连续插回回复之后，可能改变原顺序；随后 MESSAGE_UPDATED）。续写目标必须是最后一条可见主回复（跳过 _continueHideMsgId 指向的行）且有正文。
+
+会话没有 MVU 而续写后的正文含标记时，旧代码在发事件时初始化 MVU；记录路径提交后执行 enqueueRecordMvuInitialization 再按旧顺序发事件。群组发言者卡片按 getMessageSpeakerCharacter：成员（含静音）名称精确或不区分大小写匹配，其次角色库 characters[小写名]，最后第一位成员，均用 copy 写入。见验证 103。
