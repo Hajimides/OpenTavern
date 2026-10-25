@@ -24,6 +24,22 @@ export async function readRecordPromptMacros(snapshot, conversation, { maxBytes 
         const value = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
         bytesRead += value.bytesRead; return value.data;
     }
+    // Only the fields getCharacterDepthPrompt reads, as a stand-in card object.
+    async function depthSource(card) {
+        const source = { depth_prompt: (await fields(card, ['depth_prompt'])).depth_prompt };
+        const extensions = await snapshot.field(card, 'extensions');
+        if (extensions?.kind === 'array') source.extensions = [];
+        else if (extensions?.kind === 'object') source.extensions = { depth_prompt: (await fields(extensions, ['depth_prompt'])).depth_prompt };
+        return Object.freeze(source);
+    }
+    function depthText(source) {
+        for (const raw of [source.depth_prompt, source.extensions && !Array.isArray(source.extensions) ? source.extensions.depth_prompt : undefined]) {
+            if (!raw || typeof raw !== 'object') continue;
+            const prompt = String(raw.prompt || raw.text || raw.content || '').trim();
+            if (prompt) return prompt;
+        }
+        return '';
+    }
     if (owner?.kind === 'array') authorsNote = {};
     else if (owner) authorsNote = await fields(owner, noteFields);
     // Group card fields pass each member as replacePlaceholders' character.
@@ -38,21 +54,16 @@ export async function readRecordPromptMacros(snapshot, conversation, { maxBytes 
                 if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
                 const card = await snapshot.field(member, 'character');
                 if (card?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group character requires normalization');
-                const meta = await fields(member, ['order']), header = await fields(card, ['name']);
-                let depthPrompt = '';
-                for (const parent of [card, await snapshot.field(card, 'extensions')]) {
-                    if (parent?.kind !== 'object') continue;
-                    const data = await fields(await snapshot.field(parent, 'depth_prompt'), ['prompt', 'text', 'content']);
-                    depthPrompt = String(data.prompt || data.text || data.content || '').trim();
-                    if (depthPrompt) break;
-                }
-                members.push({ order: meta.order, name: header.name, depthPrompt });
+                const meta = await fields(member, ['order']), header = await fields(card, ['name']), depth = await depthSource(card);
+                members.push({ order: meta.order, name: header.name, depthPrompt: depthText(depth), depth });
             }
         }
         members.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
-    check(); return Object.freeze({ sources, authorsNote: authorsNote && Object.freeze(authorsNote), authorsNoteSource: source,
-        members: Object.freeze(members.map(row => Object.freeze({ name: row.name, depthPrompt: row.depthPrompt }))), bytesRead, scanned });
+    const primary = await snapshot.field(conversation, 'character');
+    const character = primary?.kind === 'object' ? await depthSource(primary) : null;
+    check(); return Object.freeze({ sources, authorsNote: authorsNote && Object.freeze(authorsNote), authorsNoteSource: source, character,
+        members: Object.freeze(members.map(row => Object.freeze({ name: row.name, depthPrompt: row.depthPrompt, depth: row.depth }))), bytesRead, scanned });
 }
 
 // getConversationMessageCount: user turns, excluding second-stage rows.

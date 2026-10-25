@@ -1297,3 +1297,13 @@ buildRecordPromptBase／prepareRecordPromptBase 复刻 buildMessagesForAPI 直�
 prepareRecordWorldInfoActivation 返回 result、commitTimed、timed 和 budgetWarning：非预览且有条目时，生成事务应提交 timed（对应旧代码写 conv._wiTimedEffects）并在裁剪时设置 _wiBudgetWarning；预览、无条目或 override=off 不提交。prepareRecordPromptBase 未显式提供 worldInfo 时自动执行激活，并与宏使用同一请求种子；结果在 activation 字段返回。来源默认 32 MiB、扫描消息 32 MiB，均可配置至 256 MiB，扫描行数／条目数另有上限；这是单次生成工作预算，不是存档大小限制。
 
 WORLD_INFO 正则格式化、深度插入、outlet、最终格式化／图片／预填与正式 buildMessagesForAPI 切换、定时状态与消息的事务提交仍待后续批次。见验证 96。
+
+## 111. 完整记录主阶段提示词与提示词阶段正则（2026-10-26）
+
+上一批提交 `7994c7f`。新增 prepareRecordPromptMessages(view, key, options)，作为 buildMessagesForAPI(generationType, {preview}) 的记录等价物：同一固定 view 上依次执行世界书激活、预设／角色／历史输入、宏来源、提示词正则上下文与规则读取，然后在 getwi 多轮会话中同步执行 buildRecordPromptMessages。后者包括基础组装、WORLD_INFO 正则格式化、深度世界书／预设 in-chat／作者注释深度项／当前发言者深度提示词插入、outlet 替换、user／assistant 消息的提示词阶段正则（按插入后的 prompt depth）与最终宏映射、外层环境持久化、群组当前发言者提示、预填和最近 4 张用户图片；返回消息带 _otWorldInfoDiagnostics。
+
+effects 返回生成事务需要提交的 stLocalVars、commitTimed／wiTimedEffects 与 wiBudgetWarning；预览不提交定时状态。记录路径不读写 state、活动会话、全局种子、旧活动预设或运行时 remote HTML 缓存：rewriteReplacement 必须由宿主显式提供（正式接线时为 rewriteRegexRemoteHtmlReplacement）。
+
+正则规则来自新的 display.promptContext／view.promptRegexContext：群组使用 getCurrentSpeakerCharacter 规则选出的当前发言者，单聊使用 conv.character，角色规则只在 regexScriptsPromptEnabled 时加入；全局与活动预设规则沿用既有 display.regex。frontendContext 的群组发言者选择抽为共用 currentSpeaker。applyRegexScripts 的显式环境新增 optionalDepth，允许世界书条目按旧规则传入 undefined／任意数字深度；显示路径仍要求非负整数深度。insertMessagesAtDepth 新增 explicit 适配器参数；会话 replace 支持 skipStMacros。宏来源新增当前角色与各群成员的深度提示词原始来源，用于 depthPromptToInjection。
+
+续写附加指令、第二阶段、实际生成请求／流式写入与 effects 的原子提交仍待接线；正式 buildMessagesForAPI 仍使用旧整库路径，直到正式记录启动接入。见验证 97。

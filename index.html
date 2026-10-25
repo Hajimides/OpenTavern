@@ -10977,6 +10977,22 @@ async function readRecordPromptMacros(snapshot, conversation, { maxBytes = 2 * 1
         const value = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
         bytesRead += value.bytesRead; return value.data;
     }
+    // Only the fields getCharacterDepthPrompt reads, as a stand-in card object.
+    async function depthSource(card) {
+        const source = { depth_prompt: (await fields(card, ['depth_prompt'])).depth_prompt };
+        const extensions = await snapshot.field(card, 'extensions');
+        if (extensions?.kind === 'array') source.extensions = [];
+        else if (extensions?.kind === 'object') source.extensions = { depth_prompt: (await fields(extensions, ['depth_prompt'])).depth_prompt };
+        return Object.freeze(source);
+    }
+    function depthText(source) {
+        for (const raw of [source.depth_prompt, source.extensions && !Array.isArray(source.extensions) ? source.extensions.depth_prompt : undefined]) {
+            if (!raw || typeof raw !== 'object') continue;
+            const prompt = String(raw.prompt || raw.text || raw.content || '').trim();
+            if (prompt) return prompt;
+        }
+        return '';
+    }
     if (owner?.kind === 'array') authorsNote = {};
     else if (owner) authorsNote = await fields(owner, noteFields);
     // Group card fields pass each member as replacePlaceholders' character.
@@ -10991,21 +11007,16 @@ async function readRecordPromptMacros(snapshot, conversation, { maxBytes = 2 * 1
                 if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
                 const card = await snapshot.field(member, 'character');
                 if (card?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group character requires normalization');
-                const meta = await fields(member, ['order']), header = await fields(card, ['name']);
-                let depthPrompt = '';
-                for (const parent of [card, await snapshot.field(card, 'extensions')]) {
-                    if (parent?.kind !== 'object') continue;
-                    const data = await fields(await snapshot.field(parent, 'depth_prompt'), ['prompt', 'text', 'content']);
-                    depthPrompt = String(data.prompt || data.text || data.content || '').trim();
-                    if (depthPrompt) break;
-                }
-                members.push({ order: meta.order, name: header.name, depthPrompt });
+                const meta = await fields(member, ['order']), header = await fields(card, ['name']), depth = await depthSource(card);
+                members.push({ order: meta.order, name: header.name, depthPrompt: depthText(depth), depth });
             }
         }
         members.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
-    check(); return Object.freeze({ sources, authorsNote: authorsNote && Object.freeze(authorsNote), authorsNoteSource: source,
-        members: Object.freeze(members.map(row => Object.freeze({ name: row.name, depthPrompt: row.depthPrompt }))), bytesRead, scanned });
+    const primary = await snapshot.field(conversation, 'character');
+    const character = primary?.kind === 'object' ? await depthSource(primary) : null;
+    check(); return Object.freeze({ sources, authorsNote: authorsNote && Object.freeze(authorsNote), authorsNoteSource: source, character,
+        members: Object.freeze(members.map(row => Object.freeze({ name: row.name, depthPrompt: row.depthPrompt, depth: row.depth }))), bytesRead, scanned });
 }
 
 // getConversationMessageCount: user turns, excluding second-stage rows.
@@ -11415,51 +11426,80 @@ function createRecordDisplayReader(snapshot) {
         let character = await snapshot.field(conversation, 'character'), scanned = 0;
         if (character?.kind === 'scalar' && !(await read.fields(conversation, ['character'])).data.character) character = null;
         if (!character) {
-            const group = await snapshot.field(conversation, 'group');
-            const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
-            const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0;
-            const available = [];
-            function scan() { check(signal); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Format speaker scan limit exceeded'); }
-            if (count >= 2) {
-                for (let offset = 0; offset < count; offset += 200) {
-                    for (const member of (await snapshot.arrayPage(members, { offset, limit: 200 })).items) {
-                        scan(); const { data } = await read.fields(member, ['muted', 'order']);
-                        const card = member.kind === 'object' ? await snapshot.field(member, 'character') : null;
-                        if (data.muted || !card) continue;
-                        if (card.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group card requires normalization');
-                        available.push({ handle: card, order: data.order, name: (await read.fields(card, ['name'])).data.name });
-                    }
-                }
-                available.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-                const find = value => {
-                    const key = String((typeof value === 'string' ? value : value?.name) || '').trim().toLowerCase();
-                    return key ? available.find(item => String(item.name || '').trim().toLowerCase() === key)?.handle : null;
-                };
-                const nextHandle = await snapshot.field(conversation, '_nextGroupSpeaker');
-                const next = nextHandle?.kind === 'object' ? (await read.fields(nextHandle, ['name'])).data
-                    : (await read.fields(conversation, ['_nextGroupSpeaker'])).data._nextGroupSpeaker;
-                const stored = String((await read.fields(group, ['activeSpeakerName'])).data.activeSpeakerName || '').trim();
-                character = find(next) || find(stored);
-                if (!character && !stored && available.length) {
-                    const history = await snapshot.field(conversation, 'messages');
-                    let before = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
-                    while (before && !character) {
-                        const start = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset: start, limit: before - start });
-                        for (let i = page.items.length - 1; i >= 0 && !character; i--) {
-                            scan(); const { data } = await read.fields(page.items[i], ['role', 'stage', 'speaker']);
-                            if (data.role === 'assistant' && data.stage !== 'second' && data.speaker) character = find(data.speaker);
-                        }
-                        before = start;
-                    }
-                }
-                character ||= available[0]?.handle;
-            }
+            const speaker = await currentSpeaker(conversation, read, signal, maxScan);
+            character = speaker.handle; scanned = speaker.scanned;
         }
         const header = await read.fields(character, ['name', 'regexScriptsEnabled']);
         if (header.data.name !== undefined && typeof header.data.name !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character name requires normalization');
         const result = Object.freeze({ settings: settingsProjection, character: Object.freeze({ header }), bytesRead: read.bytesRead, scanned });
         contexts.set(result, { settings, character, globalRegexEnabled: settingsProjection.data.regexScriptsEnabled === true,
             characterRegexEnabled: header.data.regexScriptsEnabled === true });
+        check(signal); return result;
+    }
+    // getCurrentSpeakerCharacter for a group: temporary, stored, last assistant
+    // speaker, then the first unmuted member. handle is undefined otherwise.
+    async function currentSpeaker(conversation, read, signal, maxScan) {
+        let character, scanned = 0;
+        const group = await snapshot.field(conversation, 'group');
+        const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
+        const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0;
+        const available = [];
+        function scan() { check(signal); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Format speaker scan limit exceeded'); }
+        if (count >= 2) {
+            for (let offset = 0; offset < count; offset += 200) {
+                for (const member of (await snapshot.arrayPage(members, { offset, limit: 200 })).items) {
+                    scan(); const { data } = await read.fields(member, ['muted', 'order']);
+                    const card = member.kind === 'object' ? await snapshot.field(member, 'character') : null;
+                    if (data.muted || !card) continue;
+                    if (card.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group card requires normalization');
+                    available.push({ handle: card, order: data.order, name: (await read.fields(card, ['name'])).data.name });
+                }
+            }
+            available.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            const find = value => {
+                const key = String((typeof value === 'string' ? value : value?.name) || '').trim().toLowerCase();
+                return key ? available.find(item => String(item.name || '').trim().toLowerCase() === key)?.handle : null;
+            };
+            const nextHandle = await snapshot.field(conversation, '_nextGroupSpeaker');
+            const next = nextHandle?.kind === 'object' ? (await read.fields(nextHandle, ['name'])).data
+                : (await read.fields(conversation, ['_nextGroupSpeaker'])).data._nextGroupSpeaker;
+            const stored = String((await read.fields(group, ['activeSpeakerName'])).data.activeSpeakerName || '').trim();
+            character = find(next) || find(stored);
+            if (!character && !stored && available.length) {
+                const history = await snapshot.field(conversation, 'messages');
+                let before = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
+                while (before && !character) {
+                    const start = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset: start, limit: before - start });
+                    for (let i = page.items.length - 1; i >= 0 && !character; i--) {
+                        scan(); const { data } = await read.fields(page.items[i], ['role', 'stage', 'speaker']);
+                        if (data.role === 'assistant' && data.stage !== 'second' && data.speaker) character = find(data.speaker);
+                    }
+                    before = start;
+                }
+            }
+            character ||= available[0]?.handle;
+        }
+        return { handle: character, scanned, isGroup: count >= 2 };
+    }
+    // Prompt-phase formatting uses the current speaker in a group, otherwise
+    // conv.character; character regex follows regexScriptsPromptEnabled.
+    async function promptContext(conversation, { maxBytes = 128 * 1024, maxScan = 10000, signal } = {}) {
+        check(signal);
+        if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid format context scan limit');
+        const read = budget(snapshot, maxBytes, signal), settings = await settingsHandle();
+        const settingsProjection = await read.fields(settings, ['userName', 'regexScriptsEnabled']);
+        const speaker = await currentSpeaker(conversation, read, signal, maxScan);
+        let character = speaker.handle;
+        if (!speaker.isGroup) {
+            character = await snapshot.field(conversation, 'character');
+            if (character?.kind === 'scalar' && !(await read.fields(conversation, ['character'])).data.character) character = null;
+            if (character && character.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character requires normalization');
+        }
+        const header = await read.fields(character, ['name', 'regexScriptsPromptEnabled']);
+        if (header.data.name !== undefined && typeof header.data.name !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character name requires normalization');
+        const result = Object.freeze({ settings: settingsProjection, character: Object.freeze({ header }), bytesRead: read.bytesRead, scanned: speaker.scanned });
+        contexts.set(result, { settings, character, globalRegexEnabled: settingsProjection.data.regexScriptsEnabled === true,
+            characterPromptRegexEnabled: header.data.regexScriptsPromptEnabled === true });
         check(signal); return result;
     }
     function owned(value) {
@@ -11571,7 +11611,7 @@ function createRecordDisplayReader(snapshot) {
     }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
     const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, frontendContext, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
+    return Object.freeze({ context, frontendContext, promptContext, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
 }
 return Object.freeze({ createRecordDisplayReader });
 })();
@@ -12430,6 +12470,10 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         const captured = { ...options };
         return run(captured.signal, async () => countRecordUserTurns(snapshot, await conversation(key), captured));
     };
+    const promptRegexContext = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => display.promptContext(await conversation(key), captured));
+    };
     const readWorldInfoSources = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => readRecordWorldInfoSources(snapshot, await conversation(key), captured));
@@ -12737,7 +12781,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -27619,7 +27663,10 @@ function applyRegexScripts(text, character, context) {
             typeof environment.renderEmptyMatch !== 'function') {
             throw new TypeError('Complete explicit regex environment required');
         }
-        if (!Number.isSafeInteger(context.depth) || context.depth < 0) throw new TypeError('Explicit message regex depth required');
+        // Prompt formatting may pass any number or no depth (world info entries);
+        // regexScriptMatchesDepth then applies its legacy finite-number rule.
+        if (environment.optionalDepth === true ? context.depth !== undefined && typeof context.depth !== 'number'
+            : !Number.isSafeInteger(context.depth) || context.depth < 0) throw new TypeError('Explicit message regex depth required');
         maxOutput = environment.maxOutputCodeUnits == null ? 8 * 1024 * 1024 : environment.maxOutputCodeUnits;
         var maxSteps = environment.maxReplacementSteps == null ? 200000 : environment.maxReplacementSteps;
         if (!Number.isSafeInteger(maxOutput) || maxOutput < 1 || maxOutput > 64 * 1024 * 1024 ||
@@ -30569,7 +30616,7 @@ function compareSillyTavernInChatEntries(a, b) {
     return ra - rb;
 }
 
-function insertMessagesAtDepth(apiMessages, entries, charName, userName, env) {
+function insertMessagesAtDepth(apiMessages, entries, charName, userName, env, explicit) {
     if (!entries || entries.length === 0) return apiMessages;
     entries = entries.slice().sort(compareSillyTavernInChatEntries);
     entries.forEach(function(e) {
@@ -30581,9 +30628,10 @@ function insertMessagesAtDepth(apiMessages, entries, charName, userName, env) {
         role = normalizePromptRole(role || 'system');
         var content;
         if (e._macrosApplied) {
-            content = replacePlaceholders(e.content || '', charName, userName, { skipStMacros: true });
+            content = explicit ? explicit.replace(e.content || '', charName, userName, undefined, { skipStMacros: true })
+                : replacePlaceholders(e.content || '', charName, userName, { skipStMacros: true });
         } else if (env) {
-            content = applySillyTavernPromptMacros(e.content || '', env);
+            content = explicit ? explicit.applyMacros(e.content || '', env) : applySillyTavernPromptMacros(e.content || '', env);
         } else {
             content = replacePlaceholders(e.content || '', charName, userName);
         }
@@ -37311,7 +37359,8 @@ async function prepareRecordPromptMacros(view, conversationKey, options) {
         userTurns = (await view.countUserTurns(conversationKey, Object.assign({}, options.turns, { signal: signal }))).turns;
     }
     if (signal && signal.aborted) throw new DOMException('Prompt macros cancelled', 'AbortError');
-    return Object.freeze({ revision: view.revision, sources: read.sources, members: read.members, note: Object.freeze(note), userTurns: userTurns, bytesRead: read.bytesRead });
+    return Object.freeze({ revision: view.revision, sources: read.sources, members: read.members, character: read.character,
+        note: Object.freeze(note), userTurns: userTurns, bytesRead: read.bytesRead });
 }
 
 // Request-local equivalent of conv.stLocalVars plus the legacy macro helpers.
@@ -37383,12 +37432,12 @@ function createRecordPromptMacroSession(prepared, options) {
             charJailbreak: String(settings.postHistoryInstructions || '').trim() || String(row.data.post_history_instructions || '').trim(),
             charDepthPrompt: member.depthPrompt };
     }
-    function replace(text, charName, userName, owner) {
+    function replace(text, charName, userName, owner, options) {
         check();
         // replacePlaceholders without extras (or with a group member as
         // extras.character): fresh read-only macro environment.
         var env = createEnv({ charName: charName, userName: userName });
-        var extras = { displayEnvironment: env }, card = character(owner);
+        var extras = { displayEnvironment: env, skipStMacros: !!(options && options.skipStMacros) }, card = character(owner);
         if (card) extras.displayCharacter = card;
         return charge(replacePlaceholders(text, charName, userName, extras));
     }
@@ -37494,6 +37543,102 @@ function buildRecordPromptBase(inputs, session, options) {
     return Object.freeze({ mode: ordered ? 'ordered' : 'native', messages: messages, inChat: inChat, anDepthEntry: anDepthEntry,
         macroEnv: assembly.macroEnv, wiByPos: wiByPos, wiOutlets: wiOutlets, charName: characters.charName, sharedCharName: shared,
         userName: userName, isGroup: characters.group.isGroup, postHistoryMessage: postHistory });
+}
+
+// Remaining buildMessagesForAPI stages after the base assembly: depth
+// insertion, outlets, prompt regex/macro mapping, group speaker, prefill and
+// user images. Everything runs inside one macro round (see runRecordPromptMacroRounds).
+function buildRecordPromptMessages(inputs, macros, regex, session, options) {
+    options = options || {};
+    var characters = inputs.characters, preset = inputs.preset.preset, lang = characters.settings.lang;
+    if (typeof options.rewriteReplacement !== 'function') throw new TypeError('Explicit regex replacement rewrite required');
+    var environment = { scripts: regex.scripts, characterName: regex.characterName, userName: regex.userName, optionalDepth: true,
+        rewriteReplacement: options.rewriteReplacement, renderEmptyMatch: function() { return ''; },
+        replacePlaceholders: function(text, charName, userName) { return session.replace(text, charName, userName); },
+        maxOutputCodeUnits: options.maxRegexOutputCodeUnits, maxReplacementSteps: options.maxRegexReplacementSteps };
+    function format(text, context) {
+        return formatMessage(text, Object.assign({ forPrompt: true, processingPhase: 'prompt', regexEnvironment: environment }, context));
+    }
+    var base = buildRecordPromptBase(inputs, session, Object.assign({}, options, { formatWorldInfo: function(entry) {
+        return format(entry.content || '', { sourcePlacement: 'WORLD_INFO', depth: Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : undefined });
+    } }));
+    var apiMessages = base.messages.slice(), macroEnv = base.macroEnv, charName = base.charName, userName = base.userName;
+    var explicit = { replace: session.replace, applyMacros: session.applyMacros };
+    insertMessagesAtDepth(apiMessages, base.wiByPos[WI_POS.AT_DEPTH] || [], charName, userName, macroEnv, explicit);
+    insertMessagesAtDepth(apiMessages, base.inChat, charName, userName, macroEnv, explicit);
+    if (base.anDepthEntry) insertMessagesAtDepth(apiMessages, [Object.assign({}, base.anDepthEntry, { _otSource: 'authorsNote' })], charName, userName, macroEnv, explicit);
+    // depthPromptToInjection(currentChar): group speaker row or conv.character.
+    var speaker = characters.currentCharacter, depthSource = null;
+    if (speaker && characters.group.isGroup) {
+        var member = macros.members[characters.currentCharacterIndex];
+        if (!member || member.name !== speaker.data.name) throw Object.assign(new Error('Prompt speaker sources do not match'), { code: 'RECORD_SNAPSHOT_FORMAT' });
+        depthSource = member.depth;
+    } else if (speaker) depthSource = macros.character;
+    var characterDepthPrompt = depthSource ? depthPromptToInjection(depthSource) : null;
+    if (characterDepthPrompt) insertMessagesAtDepth(apiMessages, [Object.assign({}, characterDepthPrompt, { _otSource: 'characterDepth' })], charName, userName, macroEnv, explicit);
+    if (Object.keys(base.wiOutlets).length > 0) {
+        apiMessages.forEach(function(message) {
+            if (message.content && typeof message.content === 'string' && message.content.includes('{{outlet::')) {
+                message.content = message.content.replace(/\{\{outlet::([^}]+)\}\}/gi, function(match, outletName) {
+                    var entries = base.wiOutlets[outletName.trim()];
+                    if (!entries || entries.length === 0) return '';
+                    return entries.map(function(entry) { return session.applyMacros(entry.content || '', macroEnv); }).join('\n\n');
+                });
+            }
+        });
+    }
+    var promptDepths = {}, promptDepth = 0;
+    for (var index = apiMessages.length - 1; index >= 0; index--) {
+        var role = String(apiMessages[index] && apiMessages[index].role || '').toLowerCase();
+        if (role === 'user' || role === 'assistant') promptDepths[index] = promptDepth++;
+    }
+    apiMessages = apiMessages.map(function(m, position) {
+        var content = m.content, role = String(m.role || '').toLowerCase();
+        if (typeof content !== 'string') content = getMessagePlainText(content);
+        if (Object.prototype.hasOwnProperty.call(promptDepths, position)) {
+            content = format(content, { sourcePlacement: role === 'user' ? 'USER_INPUT' : 'AI_OUTPUT', messageRole: m.role, depth: promptDepths[position] });
+        }
+        var message = { role: m.role, content: session.replace(content, charName, userName, undefined, { skipStMacros: role === 'user' || role === 'assistant' }) };
+        if (m._isDialogueExample) message._isDialogueExample = true;
+        message._otSource = m._otSource || (m._stSource ? String(m._stSource) : (m.role === 'system' ? 'system' : 'history'));
+        if (m._userImages && m._userImages.length) message._userImages = m._userImages;
+        return message;
+    });
+    session.persist(macroEnv);
+    if (characters.group.isGroup && speaker && speaker.data.name) {
+        var label = lang === 'en' ? 'Current primary speaker: ' : (lang === 'zh-TW' ? '當前主要發言者：' : '当前主要发言者：');
+        apiMessages.push({ role: 'system', content: label + speaker.data.name, _otSource: 'groupSpeaker' });
+    }
+    if ((options.generationType || 'normal') !== 'continue' && preset && String(preset.assistantPrefill || '').trim()) {
+        apiMessages.push({ role: 'assistant', content: session.applyMacros(preset.assistantPrefill, Object.assign({}, macroEnv, { charName: charName })), _otSource: 'assistantPrefill' });
+    }
+    var messages = applyUserImagesToApiMessages(apiMessages, 4);
+    Object.defineProperty(messages, '_otWorldInfoDiagnostics', { value: options.diagnostics || [] });
+    return messages;
+}
+
+// Record equivalent of buildMessagesForAPI(generationType, options). effects
+// are what the generation transaction commits with the generated message.
+async function prepareRecordPromptMessages(view, conversationKey, options) {
+    options = Object.assign({}, options);
+    var signal = options.signal, seed = options.session && options.session.promptSeed;
+    var activation = await prepareRecordWorldInfoActivation(view, conversationKey, Object.assign({}, options.activation,
+        { signal: signal, preview: options.preview === true, seed: seed }));
+    var inputs = await prepareRecordPresetInputs(view, conversationKey, Object.assign({}, options.inputs, { signal: signal }));
+    var macros = await prepareRecordPromptMacros(view, conversationKey, Object.assign({}, options.macros, { signal: signal }));
+    var context = await view.promptRegexContext(conversationKey, Object.assign({}, options.regexContext, { signal: signal }));
+    var rules = await view.readRegex(context, Object.assign({}, options.regex, { signal: signal, forPrompt: true, includeScript: function() { return true; } }));
+    var regex = { scripts: rules.scripts.filter(function(script) { return !Array.isArray(script); }),
+        characterName: context.character.header.data.name || '', userName: String(context.settings.data.userName || 'User') };
+    var build = Object.assign({}, options, { worldInfo: { byPosition: activation.result.byPosition, outlets: activation.result.outlets },
+        diagnostics: activation.result.diagnostics });
+    var run = await runRecordPromptMacroRounds(view, conversationKey, macros, function(session) {
+        return buildRecordPromptMessages(inputs, macros, regex, session, build);
+    }, options);
+    if (signal && signal.aborted) throw new DOMException('Prompt messages cancelled', 'AbortError');
+    return Object.freeze({ revision: view.revision, messages: run.result, rounds: run.rounds, worldInfoNames: run.worldInfoNames,
+        effects: Object.freeze({ stLocalVars: run.session.variables(), commitTimed: activation.commitTimed, wiTimedEffects: activation.timed,
+            wiBudgetWarning: activation.budgetWarning }) });
 }
 
 async function prepareRecordPromptBase(view, conversationKey, options) {

@@ -962,3 +962,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-prompt-macros、world-info-activation-override、prompt-phase2、prompt-phase2-acceptance、global-world-book-binding、record-conversation-view、message-edit 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-world-info-activation.log`、`/tmp/ot-record-world-info-activation-core.log`、`/tmp/ot-record-world-info-activation-regression.log`。完整请求 payload、事务提交和 APK 闭环不在本批范围。
+
+## 97. 完整记录主阶段提示词差分（2026-10-26）
+
+- 新增 record-prompt-messages-browser：Node vm 运行真实旧 buildMessagesForAPI（真实世界书激活、真实 formatMessage／applyRegexScripts、真实 ST／MVU 宏），仅以相同确定性替身提供活动预设读取和 remote HTML 改写；浏览器中真实记录库运行 prepareRecordPromptMessages，比较最终消息、_otWorldInfoDiagnostics、最终 stLocalVars、定时状态和预算警告。
+- 13 个场景 × 三语共 39 组通过：Prompt Manager 顺序、带种子、continue（无预填）、预览（不提交定时）、群组与静音发言者、原生模式与原生群组、关闭全部正则、无角色、多图片（仅保留最近 4 张）、预算警告、已有 sticky 状态。fixture 覆盖全局 WORLD_INFO promptOnly 规则、markdownOnly 规则不进入提示词、带 minDepth／maxDepth 的 user 规则、remote 改写＋$&＋{{match}}＋trimStrings、预设与角色 AI_OUTPUT 规则、群组发言者专属规则、outlet 替换与其中的 setvar、深度世界书、预设 in-chat、角色扩展深度提示词、getwi、图片附件和 <style> 删除。
+- 浏览器中 state、活动会话、旧预设／正则／世界书激活入口、remote HTML 改写和全局种子一访问即抛错；不产生存储修订或待保存批次，租约 0。缺少或异步的 rewriteReplacement 拒绝，正则输出预算、正则读取预算与预先取消分别失败。
+- 变异检查：发言者深度来源置空、提示词深度丢失、最终映射不跳过 user／assistant 的 ST 宏、删除最终持久化、删除群组发言者提示，5 处记录路径修改均被发现。（提示词深度与 ST 宏跳过两项在把深度规则调整为区分两条 user 消息、并在历史正文中加入仅 ST 宏可处理的 {{getvar}} 后才被发现，已并入最终专项。）
+- 核心 93 项通过；record-prompt-macros、record-world-info-activation、record-regex-preparation、record-display-reader、record-frontend-format、record-display-macros、record-conversation-view、prompt-phase2、prompt-phase2-acceptance 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-prompt-messages.log`、`/tmp/ot-record-prompt-messages-core.log`、`/tmp/ot-record-prompt-messages-regression.log`。实际模型请求、流式结果写入与 effects 提交、第二阶段和 APK 闭环不在本批范围。
