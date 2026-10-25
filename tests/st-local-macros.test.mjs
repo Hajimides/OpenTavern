@@ -126,6 +126,7 @@ vm.createContext(context);
     'sillyTavernPromptMatchesTrigger',
     'applySillyTavernOriginalMacro',
     'resolveSillyTavernOverridablePrompt',
+    'normalizeRuntimeSillyTavernPreset',
     'ensureSillyTavernPresetSettings',
     'getSillyTavernPresetPlacement',
     'parseSillyTavernDepth',

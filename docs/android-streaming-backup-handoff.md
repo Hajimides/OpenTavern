@@ -547,3 +547,13 @@ src/record-prompt-history.mjs 复用真实覆盖校验，保留所有选中摘�
 实现已提交 `9bbef2a`。84 组 Node 读取替身／模板差分通过，最终核心 93 项通过，语法、构建一致性与 CRLF 检查通过。Chromium 启动曾被自动审批服务用量限制拒绝；随后提交审批成功，通过相同审批流程重试专项，修复测试助手格式化 undefined 的错误后，39 组三语差分、快照／重开、预算／取消、无关大字段 0 读取通过。record-prompt-history、record-display-macros、record-conversation-view 和正式 prompt-phase2 浏览器回归也通过，见验证 92。
 
 验证记录与测试助手修正单独本地提交，实际提交号以 git log 为准。继续主阶段预设／宏／世界书、第二阶段及生成效果，再完成其他日常消费者、正式记录 initState、恢复合并、原生导出与 APK 原 1.125 GiB 闭环。目标仍 active；不推送／发布／升版。
+
+## 活动预设读取续作（2026-10-25，计划 107／验证 93）
+
+上一批最终提交 `cb32f17`。新增 src/record-prompt-preset.mjs、view.readPromptPreset(options)、宿主 prepareRecordPromptPreset(view, options)。宿主固定 preparePreset 回调，使用拆出的 normalizeRuntimeSillyTavernPreset；旧 ensureSillyTavernPresetSettings 继续做设置准备再调用该函数。单独提取旧函数的测试必须加载新 helper。
+
+读取返回 status／activeId／needsLibraryNormalization／preset 及字节／扫描／行数统计。preset 是完整活动预设的独立值，包含未知属性和正则；可作为请求内临时工作副本，不代表完整 settings，也不能保存为整个库。选择前检查全部库项目形状，所以坏的后续项目会使库整体 unsupported。unsupported 不覆盖原数据；缺活动项回退 builtin，缺 builtin 回退原生默认，重复身份保留旧首次匹配结果并提示未来库归一化。
+
+默认 maxMetadataBytes=512 KiB、maxPresetBytes=8 MiB、maxOutputBytes=16 MiB、maxScan=10000、maxRows=10000；单个活动预设仍需完整物化，超限显式失败，不裁剪。异常非字符串／空／特殊属性名 ID 及旧版数组预设需要正式迁移阶段处理；当前读取拒绝该形状，不生成丢失命名字段的数组序列化结果。不要把 needsLibraryNormalization 当作读取期间写库的授权。
+
+22 组真实算法差分、207 项跨页库、原值未变、固定快照／重开、预算／取消、未选中大字段实际块读取 0、预设 UI／显示正则／正式提示词页面回归通过，核心 93 项通过，见验证 93。下一步连接活动预设的实际 Prompt Manager／原生分桶消费者、可变宏与世界书、第二阶段及生成效果；继续其余日常读写、正式记录启动、恢复合并、原生导出和 APK 原 1.125 GiB 往返。整体目标保持 active，逐批本地提交。

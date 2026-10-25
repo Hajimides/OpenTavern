@@ -914,3 +914,15 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 已有 record-prompt-history（41 组）、record-display-macros（15 场景 × 11 模板）、record-conversation-view 和正式 prompt-phase2 浏览器回归均通过。世界书注入和简单占位符在新增专项中使用显式适配器验证契约及调用顺序，完整世界书激活与可变宏生成管线仍未接入，不能扩大为整条记录生成链路通过。
 
 日志：`/tmp/ot-record-prompt-characters-core.log`、`/tmp/ot-record-prompt-characters.log`、`/tmp/ot-record-prompt-characters-regression.log`。没有新增 APK 或原 1.125 GiB 往返验收。
+
+## 93. 活动预设选择、归一化和库隔离（2026-10-25）
+
+- 新增 record-prompt-preset-browser：22 组配置与真实 getActiveSillyTavernPreset／运行时归一化对照，包括空设置、false 库、空白／有效／仅未知字段旧对象预设、未来版本、数组库、坏项目／坏预设、active／builtin、缺活动 ID／缺 builtin、空库、重复 active／builtin、group-N 索引、未知顺序组回退、仅旧 promptOrder、未知字段保留和 207 项跨页库。
+- 提取 normalizeRuntimeSillyTavernPreset 后，既有预设兼容／对话示例／ST 本地宏测试明确加载该依赖；核心 93 项通过，旧行为未依赖测试替身覆盖掉。
+- 读取和归一化无修订变化或待保存批次；修改返回的活动预设副本不会影响下次读取，直接读取原预设仍保留未归一化的源值。未知字段和正则数据完整保留。
+- 非活动大提示词、非活动自定义大字段、被活动库遮蔽的旧预设、密钥和 persona 大字段实际块读取为 0。库尾部项目非法时，即使前面活动预设很大，也先返回 unsupported，不先读取活动正文。
+- 元信息、单预设读取、库扫描、归一化行数和最终输出预算分别拒绝；预先取消、读取期间取消、归一化回调触发取消、非法异步回调均检查，view 读取期间不可释放。异步开始后修改调用方选项不影响本次操作。
+- 后续保存替换活动预设后，旧 view 保持原值、新 view 看到新值；关闭重开保持新预设，活动租约 0。非标身份和旧数组预设明确返回需要归一化，源数据不变。
+- multi-preset-library、record-display-reader（21 组差分）和正式 prompt-phase2 浏览器回归通过；语法、build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-prompt-preset.log`（初版 21 组）、`/tmp/ot-record-prompt-preset-regression.log`（最终 22 组与回归）、`/tmp/ot-record-prompt-preset-core.log`。首次专项暴露旧数组预设无法作为独立对象安全归一化，已改为明确归一化错误并验证。正式记录生成入口、异常预设迁移与 APK 大样本闭环不在本批通过范围。

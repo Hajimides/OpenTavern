@@ -103,6 +103,7 @@ vm.createContext(context);
     'collectSillyTavernPromptOrderGroups',
     'pickSillyTavernPromptOrderGroup',
     'applySillyTavernPresetOrderGroup',
+    'normalizeRuntimeSillyTavernPreset',
     'ensureSillyTavernPresetSettings',
     'getSillyTavernPresetPlacement',
     'parseSillyTavernDepth',

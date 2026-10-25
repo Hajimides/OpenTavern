@@ -1245,3 +1245,15 @@ createRecordMessageMutationLifecycle 现在同时提供 planEdit／planSwitch／
 buildSystemPrompt／buildGroupSystemPrompt 增加可选显式 context，旧入口继续使用原 state 语义；新 prepareRecordCharacterPrompt 提供该 context，复用现有三语提示词模板与拼接顺序。必须提供同步 replacePlaceholders 适配器，使用世界书位置输入时还必须提供 injectWorldInfo 适配器；不会隐式回到旧全量会话。替换回调获得投影及必要的 characterIndex，保留群组卡提示词先按角色替换、再按群组／当前角色替换的旧顺序。原生系统提示词和历史后提示词的输出、累计宏展开都有字节预算。
 
 本批只准备主阶段角色部分；第二阶段、Prompt Manager 角色插槽、真实可变宏状态与世界书激活仍须接线。正式 buildMessagesForAPI 未切换。84 组 Node 契约差分和核心回归通过；新增浏览器专项曾被自动审批服务用量限制阻止启动，随后本地提交审批成功，经同一审批流程重试已完成 39 组差分、IndexedDB 固定快照／重开及无关大字段块读取 0 验证。既有历史、宏、会话视图和正式提示词页面回归通过。见验证 92。
+
+## 107. 活动预设固定快照与独立归一化（2026-10-25）
+
+上一批角色实现与验证提交 `9bbef2a`／`cb32f17`。新增 readRecordPromptPreset 和 view.readPromptPreset，先分页检查库格式与项目身份，只物化当前选中的完整预设。找不到活动项目时使用首个 builtin，缺失 builtin 则使用原生默认；不支持的库格式返回 unsupported 与只读默认输入，不改写原库。旧版对象预设通过真实 presetHasContent 判定是否启用。重复 ID、缺少 builtin／active 等情况返回 needsLibraryNormalization，读取期间不执行库修复或创建 ID。
+
+当前接口要求非空、非特殊属性名的字符串项目 ID；其他身份及旧版数组预设返回 RECORD_NORMALIZATION_REQUIRED。旧数组预设可以被旧函数附加命名属性，但 JSON 数组序列化不保存这些属性，因此不能将该结果无声当作完整对象。此类数据必须在正式迁移／编辑准备阶段明确归一化，原记录保持可导出。
+
+原 ensureSillyTavernPresetSettings 中预设自身的处理拆为 normalizeRuntimeSillyTavernPreset，旧页面继续原地调用；记录宿主 prepareRecordPromptPreset 仅对独立读取值调用，不触及旧 state、设置缺省填充或预设编辑草稿。活动预设保留未知字段、正则和顺序组，按实际旧规则处理 promptOrderCharacterId、顺序覆盖 enabled、角色、触发条件及默认格式。
+
+默认元信息预算 512 KiB、选中预设读取 8 MiB、归一化输出 16 MiB；前两项字节上限和输出上限均可配置至 64 MiB。库扫描默认 10000 项，归一化前另限制 prompts／promptOrder／groups／各组 items 的总行数，防止稀疏小输入在映射时过度膨胀。输出使用流式序列化计量，超限／取消不返回部分预设，也不改变修订。此处物化的是一个完整活动预设；超大单预设仍受单次生成资源预算限制，不能将它称为整份存档大小上限。
+
+验证 93 覆盖 22 组真实选择／归一化差分、跨页库、不可读格式、独立修改、固定快照与重开、取消和各预算，未选中大预设与无关设置块读取为 0。生成组装仍需接入预设消费者、真实宏／世界书和第二阶段，正式启动／恢复／导出及原 1.125 GiB APK 往返仍待完成。
