@@ -11073,6 +11073,50 @@ function createRecordConversationView(lease) {
         // an editor a preview that can overwrite the original full content.
         return snapshot.readFields(entry.handle, fields, { maxBytes });
     });
+    const readAttachments = (item, { maxBytes = 8 * 1024 * 1024, maxItems = 200, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 64 * 1024 * 1024, 'attachment budget'); positive(maxItems, 1000, 'attachment count');
+        if (!messages.has(item)) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        const handle = item.attachmentsHandle;
+        if (!handle || handle.kind === 'scalar') return Object.freeze({ attachments: Object.freeze([]), bytesRead: 0 });
+        if (handle.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachments require normalization');
+        const total = await snapshot.arrayLength(handle);
+        if (total > maxItems) throw fail('RECORD_READ_BUDGET', 'Message attachment count exceeds budget');
+        const attachments = []; let bytesRead = 0;
+        async function field(target, name) {
+            ensure(signal);
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Message attachments exceed budget');
+            const result = await snapshot.readFields(target, [name], { maxBytes: maxBytes - bytesRead });
+            bytesRead += result.bytesRead;
+            const value = result.data[name];
+            if (value != null && typeof value !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachment field requires normalized text');
+            return value;
+        }
+        for (let offset = 0; offset < total; offset += 100) {
+            for (const attachment of (await snapshot.arrayPage(handle, { offset, limit: Math.min(100, total - offset) })).items) {
+                ensure(signal); if (attachment.kind !== 'object') continue;
+                if (await field(attachment, 'type') !== 'image') continue;
+                const dataUrl = await field(attachment, 'dataUrl');
+                const url = dataUrl ? undefined : await field(attachment, 'url');
+                if (!dataUrl && !url) continue;
+                const source = await field(attachment, 'source');
+                const name = source === 'comfyui' ? undefined : await field(attachment, 'name');
+                const promptHandle = await snapshot.field(attachment, 'prompt');
+                let prompt = '';
+                if (promptHandle) {
+                    if (promptHandle.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachment prompt requires normalized text');
+                    if (await snapshot.scalarBytes(promptHandle) <= 1024) prompt = (await field(attachment, 'prompt') || '').slice(0, 180);
+                    else {
+                        const preview = await snapshot.textPreview(promptHandle, { maxCodeUnits: 181, signal });
+                        prompt = preview.text.slice(0, 180);
+                        bytesRead += new TextEncoder().encode(prompt).byteLength;
+                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Attachment captions exceed budget');
+                    }
+                }
+                attachments.push(Object.freeze({ type: 'image', dataUrl, url, source, name, prompt }));
+            }
+        }
+        return Object.freeze({ attachments: Object.freeze(attachments), bytesRead });
+    });
     const previewBody = (item, { field = 'content', maxCodeUnits = 4096, signal } = {}) => run(signal, async () => {
         if (!['content', 'cot'].includes(field)) throw new TypeError('Invalid body field');
         const entry = messages.get(item) || versions.get(item);
@@ -11197,7 +11241,7 @@ function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -16333,8 +16377,8 @@ var i18n = {
     }
 };
 
-function t(key) {
-    var lang = state.settings.lang || 'zh-CN';
+function t(key, language) {
+    var lang = (arguments.length > 1 ? language : state.settings.lang) || 'zh-CN';
     var dict = i18n[lang];
     if (!dict) dict = i18n['en'];
     return dict[key] !== undefined ? dict[key] : (i18n['en'][key] || key);
@@ -22685,8 +22729,8 @@ function getMessageSpeakerCharacter(msg, conv) {
  * Small avatar HTML matching the top-bar style (image, or first letter fallback).
  * Returns empty string when the setting is off.
  */
-function renderMsgAvatarHtml(displayName, imageSrc) {
-    if (!state.settings || !state.settings.showReplyAvatar) return '';
+function renderMsgAvatarHtml(displayName, imageSrc, options) {
+    if (!(options ? options.showReplyAvatar : state.settings && state.settings.showReplyAvatar)) return '';
     var name = displayName != null ? String(displayName) : '';
     var letter = name ? name.charAt(0).toUpperCase() : '?';
     var safeLetter = escapeHtml(letter);
@@ -22699,16 +22743,16 @@ function renderMsgAvatarHtml(displayName, imageSrc) {
 }
 
 /** Name + optional avatar (avatar left, name right) for assistant / streaming header. */
-function renderAssistantNameAndAvatarHtml(senderName, character) {
+function renderAssistantNameAndAvatarHtml(senderName, character, options) {
     var name = senderName != null ? String(senderName) : '';
     var nameHtml = '<p class="msg-sender-name">' + escapeHtml(name) + '</p>';
-    if (!state.settings || !state.settings.showReplyAvatar) {
+    if (!(options ? options.showReplyAvatar : state.settings && state.settings.showReplyAvatar)) {
         return '<div class="msg-sender-row msg-sender-row--name-only">' + nameHtml + '</div>';
     }
     var displayName = (character && character.name) || name || '?';
-    var src = character ? getLatestCharacterPreviewImage(character) : '';
+    var src = options ? options.imageSrc : character ? getLatestCharacterPreviewImage(character) : '';
     return '<div class="msg-sender-row">' +
-        renderMsgAvatarHtml(displayName, src) +
+        renderMsgAvatarHtml(displayName, src, options) +
         nameHtml +
         '</div>';
 }
@@ -24557,6 +24601,7 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     options = options || {};
     var signal = options.signal, budgets = options.budgets || {};
     var phase = options.processingPhase || 'display';
+    if (options.sourcePlacement !== undefined && !['USER_INPUT', 'AI_OUTPUT', 'REASONING'].includes(options.sourcePlacement)) throw new TypeError('Invalid record regex placement');
     var maximum = options.maxPreparedBytes == null ? 8 * 1024 * 1024 : options.maxPreparedBytes;
     var outputLimit = options.maxOutputCodeUnits == null ? 8 * 1024 * 1024 : options.maxOutputCodeUnits;
     var stepLimit = options.maxReplacementSteps == null ? 200000 : options.maxReplacementSteps;
@@ -24577,7 +24622,7 @@ async function prepareRecordMessageRegexContext(view, row, options) {
     var display = await view.displayContext(row, Object.assign({}, budgets.display, { signal: signal }));
     var depth = await view.readRegexDepth(row, Object.assign({}, budgets.depth, { signal: signal }));
     var context = { processingPhase: phase, forPrompt: phase === 'prompt', depth: depth.depth,
-        sourcePlacement: String(display.message.role || '').toLowerCase() === 'user' ? 'USER_INPUT' : 'AI_OUTPUT', isEdit: !!display.message.editedAt };
+        sourcePlacement: options.sourcePlacement || (String(display.message.role || '').toLowerCase() === 'user' ? 'USER_INPUT' : 'AI_OUTPUT'), isEdit: !!display.message.editedAt };
     var rules = await view.readRegex(display, Object.assign({}, budgets.regex, { signal: signal, forPrompt: context.forPrompt,
         includeScript: function(script) { return regexScriptHasPlacement(script, context.sourcePlacement) &&
             regexScriptMatchesProcessingPhase(script, phase) && (!context.isEdit || script.runOnEdit === true) && regexScriptMatchesDepth(script, context.depth); }
@@ -48442,9 +48487,33 @@ async function prepareRecordConversationDisplay(input, application, options) {
                     inner = renderAssistantContent(content, context);
                 }
             }
+            var isUser = row.metadata.data.role === 'user', settings = display.settings.data, headerHtml = '', cotHtml = '';
+            if (!isUser) {
+                var avatar = await view.readAvatar(display, { ...options.avatar, signal: signal }); charge(avatar.bytesRead);
+                var imageSrc = avatar.value || '';
+                if (avatar.needsPublicFallback) {
+                    var publicMeta = findPublicCardMetaByCharacter({ name: avatar.characterName });
+                    imageSrc = publicMeta && (publicMeta.avatar || publicMeta.previewImage) || '';
+                }
+                headerHtml = renderAssistantNameAndAvatarHtml(display.speakerName, display.character.header.data,
+                    { showReplyAvatar: avatar.enabled, imageSrc: resolvePublicCardAssetUrl(imageSrc) });
+                if (settings.showCotEnabled !== false && row.body.present.includes('cot') && row.body.data.cot) {
+                    var reasoningTags = await view.readMessageTagScripts(display, { ...options.widgets, signal: signal });
+                    var reasoningWidget = createExplicitMessageTagWidgetRenderer(collectMessageTagWidgetsFromScripts(reasoningTags.scripts), options.resources);
+                    var reasoningContext = await prepareRecordMessageRegexContext(view, row, { ...options.regex, signal: signal,
+                        sourcePlacement: 'REASONING', rewriteReplacement: rewrite, renderEmptyMatch: reasoningWidget });
+                    charge(reasoningTags.bytesRead + reasoningContext.preparation.bytes);
+                    cotHtml = renderCotBlock(row.body.data.cot, false, reasoningContext,
+                        { showCotEnabled: true, title: t('cot_block_title', settings.lang) });
+                }
+            }
+            if (row !== input.draftRow) {
+                var attachments = await view.readAttachments(row, { ...options.attachments, signal: signal }); charge(attachments.bytesRead);
+                inner += renderMessageAttachments(attachments, { imageLabel: t('composer_image_source_user', settings.lang) });
+            }
             var messageIdentity = await view.readFrontendIdentity(row, { signal: signal });
-            var parts = { messageDomId: messageIdentity.messageDomId, headerHtml: '<p class="msg-sender-name">' + escapeHtml(display.speakerName || '') + '</p>', bubbleHtml: renderMessageBubbleShell(inner) };
-            charge((parts.headerHtml.length + parts.bubbleHtml.length) * 2); fragments.set(row, Object.freeze(parts));
+            var parts = { messageDomId: messageIdentity.messageDomId, headerHtml: headerHtml, cotHtml: cotHtml, bubbleHtml: renderMessageBubbleShell(inner) };
+            charge((parts.headerHtml.length + parts.cotHtml.length + parts.bubbleHtml.length) * 2); fragments.set(row, Object.freeze(parts));
         }
         check();
         return Object.freeze({
@@ -49167,7 +49236,7 @@ function renderAssistantContent(text, context) {
     return html;
 }
 
-function renderMessageAttachments(msg) {
+function renderMessageAttachments(msg, options) {
     if (!msg || !Array.isArray(msg.attachments) || msg.attachments.length === 0) return '';
     var html = '<div class="msg-attachments">';
     msg.attachments.forEach(function(att) {
@@ -49176,7 +49245,7 @@ function renderMessageAttachments(msg) {
         if (!src) return;
         var label = att.source === 'comfyui'
             ? 'ComfyUI'
-            : (att.name || (typeof t === 'function' ? t('composer_image_source_user') : (att.source || 'Image')));
+            : (att.name || (options ? options.imageLabel : typeof t === 'function' ? t('composer_image_source_user') : (att.source || 'Image')));
         var prompt = att.prompt ? String(att.prompt) : '';
         html += '<figure>';
         html += '<img class="msg-attachment-image" src="' + escapeHtml(src) + '" alt="' + escapeHtml(label) + '" loading="lazy">';
@@ -49200,8 +49269,8 @@ function renderMessageBubbleContent(msg, isUser) {
     return content + renderMessageAttachments(msg);
 }
 
-function renderCotBlock(cot, streaming, context) {
-    if (!cot || !state || !state.settings || state.settings.showCotEnabled === false) return '';
+function renderCotBlock(cot, streaming, context, options) {
+    if (!cot || (options ? options.showCotEnabled === false : !state || !state.settings || state.settings.showCotEnabled === false)) return '';
     context = Object.assign({}, context || {}, {
         messageRole: 'assistant',
         processingPhase: 'display',
@@ -49209,7 +49278,7 @@ function renderCotBlock(cot, streaming, context) {
     });
     var formatted = formatMessage(cot, context);
     var cls = 'msg-cot' + (streaming ? ' streaming' : '');
-    return '<details class="' + cls + '"><summary>' + escapeHtml(t('cot_block_title') || 'Thinking') + '</summary><div class="msg-cot-content">' + escapeHtml(formatted) + '</div></details>';
+    return '<details class="' + cls + '"><summary>' + escapeHtml((options ? options.title : t('cot_block_title')) || 'Thinking') + '</summary><div class="msg-cot-content">' + escapeHtml(formatted) + '</div></details>';
 }
 
 function renderOptionsXml(raw) {

@@ -13,7 +13,7 @@ function extract(name) {
     const end = /\n(?:async )?function /.exec(html.slice(start + 10));
     return html.slice(start, start + 10 + end.index);
 }
-const functions = ['escapeHtml','highlightDialogue','highlightDialogueInRenderedHtml','normalizeRenderedMessageLayout','sanitizeRenderedMessageHtml','isAssistantHtmlFenceLanguage','isFrontendHtmlDocument','looksLikeHtmlFragment','htmlWidgetNeedsScript','extractHtmlWidgetBody','sanitizeInlineWidgetHtml','splitAssistantMessageSegments','extractFrontendSource','getMessageDomId','sanitizeCardCss','scopeCssText','extractAndScopeStyles','displayResourceLimit','createExplicitMessageHtmlBudget','renderOptionsXml','renderAssistantMarkdownHtml','renderAssistantHtmlWidget','renderAssistantContent','prepareRecordConversationDisplay','refreshFrontendEntryDisplay','renderMessageBubbleShell','requestFrontendFrameTrust','revokeFrontendFrameTrust','createFrontendCapabilitySet','setFrontendViewportCollapsed','frontendL3NetworkBootstrap','escapeFrontendInlineScript','loadFrontendL2HostGlobalSources','loadFrontendPinnedHostScripts','loadFrontendPinnedHostScriptsFromBase','listFrontendVendorBaseCandidates','getFrontendBundledCompatBaseUrl','describeFrontendFetchError','loadFrontendNetworkAuditLog','renderRecordFrontendFramePlaceholder','getFrontendFrameMountTrust','cancelRecordFrontendMount','mountRecordFrontendFrame','installFrontendFrame','mountFrontendFrames','buildFrontendFrameDocument','frontendRuntimeBootstrap','stripFrontendRemoteResources','rewriteFrontendParentDocumentCompat','isViewportFrontend','decorateFrontendFrameMount','frontendNeedsHostComposerBridge','getFrontendViewportFrameHeightPx','applyFrontendViewportFrameHeight','bindFrontendViewportResize','isPlainObject','escapeHtml','hashFrontendText','tavernHelperScriptDedupeKey','getCharacterTavernHelperScriptRecords','tavernHelperScriptHasRemoteImport','isHostProtocolTavernHelperScript','frontendScriptByteLength','selectFrontendPinnedCardScripts','getCharacterRegexScripts','getRegexScriptReplacement','extractRegexRemoteHtmlLoadUrl','collectRegexRemoteHtmlUrlsFromText','collectCharacterRegexRemoteHtmlUrls','rewriteRegexRemoteHtmlReplacement','getMessageDomId','normalizeFrontendPinnedUrl','extractFrontendNetworkDomains','collectFrontendL3TargetOrigins','isFrontendL3PlatformAllowed','isFrontendLoopbackHost','getConfiguredFrontendL3RuntimeUrl','frontendTrustKey','createFrontendFrameToken','displayResourceLimit','stringifyFrontendScriptsWithBudget','createExplicitRegexRemoteHtmlRewriter','prepareRecordFrontendFrameFactory','buildFrontendFrameEntry','getFrontendRpcContext','renderFrontendFramePlaceholder','renderPreparedFrontendFramePlaceholder','isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
+const functions = ['t', 'renderMsgAvatarHtml', 'renderAssistantNameAndAvatarHtml', 'renderCotBlock', 'renderMessageAttachments', 'resolvePublicCardAssetUrl', 'findPublicCardMetaByCharacter', 'escapeHtml','highlightDialogue','highlightDialogueInRenderedHtml','normalizeRenderedMessageLayout','sanitizeRenderedMessageHtml','isAssistantHtmlFenceLanguage','isFrontendHtmlDocument','looksLikeHtmlFragment','htmlWidgetNeedsScript','extractHtmlWidgetBody','sanitizeInlineWidgetHtml','splitAssistantMessageSegments','extractFrontendSource','getMessageDomId','sanitizeCardCss','scopeCssText','extractAndScopeStyles','displayResourceLimit','createExplicitMessageHtmlBudget','renderOptionsXml','renderAssistantMarkdownHtml','renderAssistantHtmlWidget','renderAssistantContent','prepareRecordConversationDisplay','refreshFrontendEntryDisplay','renderMessageBubbleShell','requestFrontendFrameTrust','revokeFrontendFrameTrust','createFrontendCapabilitySet','setFrontendViewportCollapsed','frontendL3NetworkBootstrap','escapeFrontendInlineScript','loadFrontendL2HostGlobalSources','loadFrontendPinnedHostScripts','loadFrontendPinnedHostScriptsFromBase','listFrontendVendorBaseCandidates','getFrontendBundledCompatBaseUrl','describeFrontendFetchError','loadFrontendNetworkAuditLog','renderRecordFrontendFramePlaceholder','getFrontendFrameMountTrust','cancelRecordFrontendMount','mountRecordFrontendFrame','installFrontendFrame','mountFrontendFrames','buildFrontendFrameDocument','frontendRuntimeBootstrap','stripFrontendRemoteResources','rewriteFrontendParentDocumentCompat','isViewportFrontend','decorateFrontendFrameMount','frontendNeedsHostComposerBridge','getFrontendViewportFrameHeightPx','applyFrontendViewportFrameHeight','bindFrontendViewportResize','isPlainObject','escapeHtml','hashFrontendText','tavernHelperScriptDedupeKey','getCharacterTavernHelperScriptRecords','tavernHelperScriptHasRemoteImport','isHostProtocolTavernHelperScript','frontendScriptByteLength','selectFrontendPinnedCardScripts','getCharacterRegexScripts','getRegexScriptReplacement','extractRegexRemoteHtmlLoadUrl','collectRegexRemoteHtmlUrlsFromText','collectCharacterRegexRemoteHtmlUrls','rewriteRegexRemoteHtmlReplacement','getMessageDomId','normalizeFrontendPinnedUrl','extractFrontendNetworkDomains','collectFrontendL3TargetOrigins','isFrontendL3PlatformAllowed','isFrontendLoopbackHost','getConfiguredFrontendL3RuntimeUrl','frontendTrustKey','createFrontendFrameToken','displayResourceLimit','stringifyFrontendScriptsWithBudget','createExplicitRegexRemoteHtmlRewriter','prepareRecordFrontendFrameFactory','buildFrontendFrameEntry','getFrontendRpcContext','renderFrontendFramePlaceholder','renderPreparedFrontendFramePlaceholder','isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
     'getMvuRuntimeState', 'getActiveMvuMessageContent', 'getActiveMvuManualData', 'getActiveMvuSwipeIndex',
     'calculateMvuSnapshotAt', 'prepareRecordMvuSnapshots', 'getMvuDataForMessage', 'ensureMvuConversation',
     'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendRpcVariableData', 'getMessageDomId', 'readRecordFrontendRpcVariables', 'getFrontendRpcMessages', 'handleFrontendRpc', 'handleRecordFrontendReadRpc',
@@ -64,6 +64,8 @@ try {
         window.renderMessagesOnly = () => { throw Error('Legacy render invoked'); };
         window.showGlassConfirm = async () => ({ accepted: true, checks: {} }); window.showGlassAlert = async () => {};
         window.frontendVariableWriters = Object.create(null);
+        window.i18n = { 'zh-CN': { cot_block_title: '思考过程', composer_image_source_user: '用户图片' }, en: { cot_block_title: 'Thinking', composer_image_source_user: 'User image' } };
+        window.PUBLIC_CARDS = [{ name: 'Public', avatar: 'cards/public.png' }];
         const source = '<script>OpenTavernFrontend.getTheme().then(function(v){parent.postMessage({paneReady:getScriptId(),language:v.language},"*");});</script>';
         const content = '**Hello**\n\n<style>p{color:red}</style>text\n\n```html\n' + source + '\n```';
         const data = { ...empty, activeConvId: 'chat', conversationOrder: ['chat', 'other'], conversations: {
@@ -148,7 +150,67 @@ try {
         check(raceContainer.querySelector('.msg-bubble').textContent === '<b>plain</b>' && !Object.keys(frontendFrameSources).length, 'Superseded display survived navigation');
         await rejects(() => staleDisplay.mount(raceContainer), 'AbortError');
         await racePane.close(); check(app.status().activeLeases === 0, 'Racing navigation leaked lease');
-        await app.close(); return { realMarkdown: true, grantAndRevokeRefresh: true, editAndNavigationCleanup: true, saves: effects.length, largeReads };
+        // Explicit display settings, actual header/reasoning/attachment renderers, and selected attachment fields.
+        const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+        const mediaData = { ...empty, activeConvId: 'media', settings: { lang: 'en', showReplyAvatar: true, showCotEnabled: true, regexScriptsEnabled: true,
+            regexScripts: [{ id: 'reasoning', findRegex: 'thought', replaceString: '<b>reasoned</b>', placement: [6], markdownOnly: true }] },
+            characters: { card: { name: 'Card', avatar: image } }, conversations: { media: { id: 'media', character: { name: 'Card', avatar: 'ignored.png' }, messages: [
+                { id: 'answer', role: 'assistant', content: 'thought', cot: 'thought', attachments: [
+                    { type: 'audio', dataUrl: 'u'.repeat(700000) },
+                    { type: 'image', dataUrl: image, url: 'u'.repeat(700000), source: 'comfyui', name: 'n'.repeat(700000), prompt: 'p'.repeat(700000) },
+                    { type: 'image', url: image, name: '<label>', prompt: null }
+                ] }, { id: 'user-media', role: 'user', content: 'user', attachments: [{ type: 'image', url: image }] }
+            ] } }, conversationOrder: ['media'] };
+        app.enqueue(Object.entries(mediaData).map(([key, value]) => ({ op: 'set', path: [key], value })), { expectedRevision: app.status().revision }); await app.flush();
+        const mediaView = await app.acquireConversationView(), mediaRows = (await mediaView.messagePage({ conversationKey: 'media' })).items;
+        const mediaDb = await idb(indexedDB.open('record-rich-pane'));
+        const mediaPayloads = await idb(mediaDb.transaction('payloads').objectStore('payloads').getAll());
+        const mediaKeys = await idb(mediaDb.transaction('payloads').objectStore('payloads').getAllKeys());
+        const forbiddenMedia = new Set(), promptKeys = new Set();
+        for (let i = 0; i < mediaKeys.length; i++) if (mediaPayloads[i].bytes > 65536) {
+            const chunk = await idb(mediaDb.transaction('chunks').objectStore('chunks').get([mediaKeys[i], 0]));
+            const prefix = new TextDecoder().decode(chunk.slice(0, 12));
+            if (/^["un]*[un]{4}/.test(prefix)) forbiddenMedia.add(mediaKeys[i]);
+            if (prefix.includes('pppp')) promptKeys.add(mediaKeys[i]);
+        }
+        let captionChunks = 0, mediaDisplay; const captionChunkIndexes = new Set();
+        IDBObjectStore.prototype.get = function(key) {
+            if (this.name === 'chunks' && forbiddenMedia.has(key[0])) throw Error('Unused attachment payload read');
+            if (this.name === 'chunks' && promptKeys.has(key[0])) { captionChunks++; captionChunkIndexes.add(key[1]); }
+            return get.call(this, key);
+        };
+        try { mediaDisplay = await prepareRecordConversationDisplay({ view: mediaView, rows: mediaRows }, app); }
+        finally { IDBObjectStore.prototype.get = get; mediaDb.close(); }
+        check(forbiddenMedia.size >= 2 && captionChunks === 2 && captionChunkIndexes.size === 1 && captionChunkIndexes.has(0), 'Attachment caption was not read as a bounded prefix: ' + JSON.stringify({ forbidden: forbiddenMedia.size, promptKeys: promptKeys.size, captionChunks }));
+        const parts = mediaDisplay.renderFragments({ row: mediaRows[0] }), host = document.createElement('div');
+        host.innerHTML = parts.headerHtml + parts.cotHtml + parts.bubbleHtml;
+        check(host.querySelector('.msg-avatar img')?.getAttribute('src') === image, 'Registered avatar priority lost');
+        check(host.querySelector('.msg-cot summary')?.textContent === 'Thinking', 'Explicit display language ignored');
+        check(host.querySelector('.msg-cot-content')?.textContent === '<b>reasoned</b>' && !host.querySelector('.msg-cot-content b'), 'Reasoning placement or escaping changed');
+        check(host.querySelector('.msg-bubble').textContent.startsWith('thought'), 'Reasoning regex applied to body');
+        check(host.querySelectorAll('.msg-attachment-image').length === 2, 'Image selection changed');
+        check(host.querySelector('.msg-attachment-caption').textContent === 'ComfyUI · ' + 'p'.repeat(180), 'Caption prefix changed');
+        const userParts = mediaDisplay.renderFragments({ row: mediaRows[1] });
+        check(userParts.headerHtml === '' && userParts.cotHtml === '' && userParts.bubbleHtml.includes('User image'), 'User media header or label changed');
+        await rejects(() => mediaView.readAttachments(mediaRows[0], { maxItems: 1 }), 'RECORD_READ_BUDGET');
+        await rejects(() => mediaView.readAttachments(mediaRows[0], { maxBytes: 5 }), 'RECORD_READ_BUDGET');
+        const another = await app.acquireConversationView();
+        await rejects(() => another.readAttachments(mediaRows[0]), 'RECORD_FOREIGN_HANDLE'); await another.release();
+        const abort = new AbortController(); abort.abort();
+        await rejects(() => mediaView.readAttachments(mediaRows[0], { signal: abort.signal }), 'AbortError');
+        await mediaDisplay.dispose(); await mediaView.release();
+        app.enqueue([{ op: 'set', path: ['conversations', 'media', 'character'], value: { name: 'Public' } }], { expectedRevision: app.status().revision }); await app.flush();
+        const publicView = await app.acquireConversationView(), publicRows = (await publicView.messagePage({ conversationKey: 'media' })).items;
+        const publicDisplay = await prepareRecordConversationDisplay({ view: publicView, rows: publicRows }, app);
+        check(publicDisplay.renderFragments({ row: publicRows[0] }).headerHtml.includes('cards/public.png'), 'Public avatar fallback missing');
+        await publicDisplay.dispose(); await publicView.release();
+        app.enqueue([{ op: 'set', path: ['settings', 'showReplyAvatar'], value: false }, { op: 'set', path: ['settings', 'showCotEnabled'], value: false }], { expectedRevision: app.status().revision }); await app.flush();
+        const hiddenView = await app.acquireConversationView(), hiddenRows = (await hiddenView.messagePage({ conversationKey: 'media' })).items;
+        const hiddenDisplay = await prepareRecordConversationDisplay({ view: hiddenView, rows: hiddenRows }, app);
+        const hiddenParts = hiddenDisplay.renderFragments({ row: hiddenRows[0] });
+        check(hiddenParts.headerHtml.includes('msg-sender-row--name-only') && !hiddenParts.headerHtml.includes('msg-avatar') && hiddenParts.cotHtml === '', 'Display switches ignored');
+        await hiddenDisplay.dispose(); await hiddenView.release();
+        await app.close(); return { mediaFragments: true, captionChunks, realMarkdown: true, grantAndRevokeRefresh: true, editAndNavigationCleanup: true, saves: effects.length, largeReads };
     }, `http://127.0.0.1:${broker.address().port}`);
     console.log('Record rich pane: actual renderer, scoped CSS, grant/revoke, edit/save identities, navigation and disposal passed', JSON.stringify(result));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => broker.close(resolve)); }

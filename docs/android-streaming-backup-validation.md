@@ -761,3 +761,13 @@ record-rich-pane-browser 使用实际记录应用、controller、pane、正则�
 初轮保存测试缺少规范化回复历史，补齐 fixture 后通过。新增故障注入初次错误地代理冻结 view 并替换不可配置方法，触发 Proxy invariant；改为独立代理转发实际 view 后重新验证。以上均保留真实业务函数，没有移除失败断言。
 
 核心 92 项、记录消息控制器、真实帧传输 11 次回复、L0／独立 origin L3 挂载，以及旧 L1／L2／L3 smoke 3/3 回归通过。build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-rich-pane-final.log`、`/tmp/ot-record-pane-controller-final.log`、`/tmp/ot-record-pane-transport.log`、`/tmp/ot-record-pane-mount.log`、`/tmp/ot-record-pane-core-final.log`、`/tmp/ot-record-pane-smoke.log`。正式记录启动、完整消息 UI、MVU 效果及 APK 超大存档验收尚未完成。
+
+## 80. 头像、思考过程与图片附件呈现（2026-10-25，计划 94）
+
+扩展 record-rich-pane-browser，使用实际记录应用和 prepareRecordConversationDisplay 验证角色库头像优先、公共卡片回退、头像／思考过程开关、显式语言、用户消息不显示助手头部、REASONING 正则与正文隔离、思考过程输出转义、图片来源优先级、ComfyUI／用户图片标签及 180 字符提示词前缀。旧 state 继续设置为访问即抛错。
+
+附件专项放入 700 KB 的非图片数据、未选中 URL、ComfyUI 无用名称和提示词。IDB 守卫确认前三类大字段没有读取；提示词的类型探测和前缀解码各读一次第 0 块，没有读取后续块。首轮把预期次数写成一次而失败，检查底层 recordStringWindows 的类型探测后改为精确验证两次且索引集合仅为 0，没有放宽为任意读取。附件数量／字节预算、外来 view 身份和取消断言通过。
+
+显示读取器原 21 组旧行为对照、正则准备 9 组、消息控制器完整专项、核心 92 项和旧 L1／L2／L3 smoke 3/3 通过；富文本原授权／编辑保存／导航／清理回归继续通过。build:check 和 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-media-pane-final.log`、`/tmp/ot-record-media-readers.log`、`/tmp/ot-record-media-regex.log`、`/tmp/ot-record-media-controller.log`、`/tmp/ot-record-media-core-final.log`、`/tmp/ot-record-media-smoke.log`。
+
+上述为本地浏览器证据，没有新增 Android 验收。超大单张内联图片仍受显示读取预算约束，尚未实现流式 Blob 展示；正式记录启动和原 APK 1.125 GiB 往返目标仍未完成。

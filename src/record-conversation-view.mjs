@@ -150,6 +150,50 @@ export function createRecordConversationView(lease) {
         // an editor a preview that can overwrite the original full content.
         return snapshot.readFields(entry.handle, fields, { maxBytes });
     });
+    const readAttachments = (item, { maxBytes = 8 * 1024 * 1024, maxItems = 200, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 64 * 1024 * 1024, 'attachment budget'); positive(maxItems, 1000, 'attachment count');
+        if (!messages.has(item)) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
+        const handle = item.attachmentsHandle;
+        if (!handle || handle.kind === 'scalar') return Object.freeze({ attachments: Object.freeze([]), bytesRead: 0 });
+        if (handle.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachments require normalization');
+        const total = await snapshot.arrayLength(handle);
+        if (total > maxItems) throw fail('RECORD_READ_BUDGET', 'Message attachment count exceeds budget');
+        const attachments = []; let bytesRead = 0;
+        async function field(target, name) {
+            ensure(signal);
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Message attachments exceed budget');
+            const result = await snapshot.readFields(target, [name], { maxBytes: maxBytes - bytesRead });
+            bytesRead += result.bytesRead;
+            const value = result.data[name];
+            if (value != null && typeof value !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachment field requires normalized text');
+            return value;
+        }
+        for (let offset = 0; offset < total; offset += 100) {
+            for (const attachment of (await snapshot.arrayPage(handle, { offset, limit: Math.min(100, total - offset) })).items) {
+                ensure(signal); if (attachment.kind !== 'object') continue;
+                if (await field(attachment, 'type') !== 'image') continue;
+                const dataUrl = await field(attachment, 'dataUrl');
+                const url = dataUrl ? undefined : await field(attachment, 'url');
+                if (!dataUrl && !url) continue;
+                const source = await field(attachment, 'source');
+                const name = source === 'comfyui' ? undefined : await field(attachment, 'name');
+                const promptHandle = await snapshot.field(attachment, 'prompt');
+                let prompt = '';
+                if (promptHandle) {
+                    if (promptHandle.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Attachment prompt requires normalized text');
+                    if (await snapshot.scalarBytes(promptHandle) <= 1024) prompt = (await field(attachment, 'prompt') || '').slice(0, 180);
+                    else {
+                        const preview = await snapshot.textPreview(promptHandle, { maxCodeUnits: 181, signal });
+                        prompt = preview.text.slice(0, 180);
+                        bytesRead += new TextEncoder().encode(prompt).byteLength;
+                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Attachment captions exceed budget');
+                    }
+                }
+                attachments.push(Object.freeze({ type: 'image', dataUrl, url, source, name, prompt }));
+            }
+        }
+        return Object.freeze({ attachments: Object.freeze(attachments), bytesRead });
+    });
     const previewBody = (item, { field = 'content', maxCodeUnits = 4096, signal } = {}) => run(signal, async () => {
         if (!['content', 'cot'].includes(field)) throw new TypeError('Invalid body field');
         const entry = messages.get(item) || versions.get(item);
@@ -274,7 +318,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

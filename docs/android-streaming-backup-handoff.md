@@ -421,3 +421,11 @@ readFrontendBootstrapVariables 专用语义是旧 DOM ID 首匹配后取 id || m
 专项覆盖实际 Markdown／CSS、授权握手、编辑保存身份、导航／关闭、异步准备取消、注册后异常和预算，旧 state 被禁止访问，无关大 payload 读取 0。核心 92、传输 11 次、挂载与控制器回归、旧 smoke 3/3 通过，见验证 79。完整授权弹窗由测试结果替代，MVU 变更回调仅记录 receipt；不要扩大验证结论。
 
 下一步继续记录消息 UI 的头像／cot／附件及其余动作，接 MVU 初始化／写入／事件和真实提交效果；随后其余消费者、正式启动、恢复和原生导出的记录来源，以及原 1.125 GiB APK 恢复／保存／重启／再导出。当前正式 initState 仍走旧整库路径，原 V8 OOM 尚未完成端到端修复。目标保持 active，逐批本地提交，不推送／发布／升版。
+
+## 记录消息媒体呈现续作（2026-10-25，计划 94／验证 80）
+
+上一批提交 `ba1072b`。prepareRecordConversationDisplay 已接真实头像、思考过程和附件渲染。renderAssistantNameAndAvatarHtml／renderMsgAvatarHtml／renderCotBlock／renderMessageAttachments 接受显式参数时不读旧 state；t 的第二参数是显式语言，旧单参数调用保留原行为。prepareRecordMessageRegexContext 支持验证后的 sourcePlacement，以 REASONING 单独准备思考过程规则。
+
+view.readAttachments 默认 8 MiB／200 项，逐字段读实际显示图片，跳过无用字段；长 prompt 用 textPreview 前缀，不读取完整文本。短 prompt 允许 null 并保持空字符串行为。大附件超预算明确失败，后续如需完整展示应接流式 Blob 生命周期，不能静默截断 dataUrl。
+
+本批富文本／媒体实际流程、附件大字段守卫、21 组显示读取器差分、9 组正则、消息控制器、核心 92 和旧 smoke 3/3 通过。详见验证 80。下一步继续消息元信息与动作，MVU 初始化／事务写入／事件和真实提交效果，之后正式启动、其余消费者与恢复／导出来源及 APK 大样本。目标 active，逐批本地提交，无推送／发布／升版。
