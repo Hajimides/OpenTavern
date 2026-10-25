@@ -1,10 +1,11 @@
+import { readRecordFrontendFormat } from './record-frontend-format.mjs';
 import { captureFrontendMessageQuery, selectRecordFrontendMessages, readRecordFrontendMessages } from './record-frontend-messages.mjs';
 import { captureFrontendVariableReference, readRecordFrontendVariables } from './record-frontend-variables.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
 import { prepareRecordWorldInfoLookup } from './record-world-info-lookup.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros']);
+const methods = new Set(['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros', 'formatAsDisplayedMessage']);
 
 export function captureRecordFrontendReadRpc(options) {
     const { method, argument, theme } = options;
@@ -22,7 +23,24 @@ export function captureRecordFrontendReadRpc(options) {
         if (text.length > maximum) throw fail('RECORD_READ_BUDGET', 'RPC macro input budget exceeded');
         if (typeof options.substituteMacros !== 'function') throw new TypeError('Record macro interpreter required');
     }
-    return { ...options, method, text, query, reference, macros: { ...options.macros }, worldInfo: { ...options.worldInfo }, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
+    let format;
+    if (method === 'formatAsDisplayedMessage') {
+        if (argument != null && !['string', 'number', 'boolean'].includes(typeof argument)) throw new TypeError('RPC format text required');
+        format = { ...options.format };
+        for (const key of ['context', 'regex', 'widgets', 'resources']) format[key] = { ...format[key] };
+        for (const [key, fallback, cap] of [['maxInputCodeUnits', 2 * 1024 * 1024, 16 * 1024 * 1024],
+            ['maxOutputCodeUnits', 8 * 1024 * 1024, 16 * 1024 * 1024], ['maxPreparedBytes', 8 * 1024 * 1024, 64 * 1024 * 1024],
+            ['maxReplacementSteps', 200000, 1000000]]) {
+            format[key] ??= fallback;
+            if (!Number.isSafeInteger(format[key]) || format[key] < 1 || format[key] > cap) throw new RangeError('Invalid format budget');
+        }
+        text = String(argument || '');
+        if (text.length > format.maxInputCodeUnits) throw fail('RECORD_READ_BUDGET', 'RPC format input budget exceeded');
+        for (const key of ['formatDisplayedMessage', 'includeFormatScript', 'rewriteFormatReplacement']) {
+            if (typeof options[key] !== 'function') throw new TypeError('Explicit format adapter required');
+        }
+    }
+    return { ...options, method, text, format, query, reference, macros: { ...options.macros }, worldInfo: { ...options.worldInfo }, theme: method === 'getTheme' ? { bodyClass: theme?.bodyClass, language: theme?.language } : undefined,
         messages: { ...options.messages, mvu: { ...options.messages?.mvu } }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } } };
 }
 
@@ -74,6 +92,7 @@ export async function readRecordFrontendRpc(snapshot, conversation, sourceIndex,
         case 'getCharacter': result = (await context(snapshot, conversation, true, maxContextBytes, signal)).character; break;
         case 'getVariables': result = (await readRecordFrontendVariables(snapshot, conversation, sourceIndex, { ...options.variables,
             reference, normalizeData, applyContent, signal })).data; break;
+        case 'formatAsDisplayedMessage': result = await readRecordFrontendFormat(snapshot, conversation, identity, options); break;
         case 'substituteMacros': {
             const header = await snapshot.readFields(snapshot.root, ['activeConvId'], { maxBytes: 8192 });
             const key = header.data.activeConvId;

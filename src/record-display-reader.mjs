@@ -79,6 +79,64 @@ export function createRecordDisplayReader(snapshot) {
             characterPromptRegexEnabled: characterHeader.data.regexScriptsPromptEnabled === true });
         check(signal); return result;
     }
+    // The formatting RPC uses conv.character, with the legacy current group
+    // speaker fallback only when that card is absent. Historical speaker cards
+    // and their avatars are deliberately not part of this projection.
+    async function frontendContext(conversation, { maxBytes = 128 * 1024, maxScan = 10000, signal } = {}) {
+        check(signal);
+        if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid format context scan limit');
+        const read = budget(snapshot, maxBytes, signal), settings = await settingsHandle();
+        const settingsProjection = await read.fields(settings, ['userName', 'regexScriptsEnabled']);
+        let character = await snapshot.field(conversation, 'character'), scanned = 0;
+        if (character?.kind === 'scalar' && !(await read.fields(conversation, ['character'])).data.character) character = null;
+        if (!character) {
+            const group = await snapshot.field(conversation, 'group');
+            const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
+            const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0;
+            const available = [];
+            function scan() { check(signal); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Format speaker scan limit exceeded'); }
+            if (count >= 2) {
+                for (let offset = 0; offset < count; offset += 200) {
+                    for (const member of (await snapshot.arrayPage(members, { offset, limit: 200 })).items) {
+                        scan(); const { data } = await read.fields(member, ['muted', 'order']);
+                        const card = member.kind === 'object' ? await snapshot.field(member, 'character') : null;
+                        if (data.muted || !card) continue;
+                        if (card.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group card requires normalization');
+                        available.push({ handle: card, order: data.order, name: (await read.fields(card, ['name'])).data.name });
+                    }
+                }
+                available.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+                const find = value => {
+                    const key = String((typeof value === 'string' ? value : value?.name) || '').trim().toLowerCase();
+                    return key ? available.find(item => String(item.name || '').trim().toLowerCase() === key)?.handle : null;
+                };
+                const nextHandle = await snapshot.field(conversation, '_nextGroupSpeaker');
+                const next = nextHandle?.kind === 'object' ? (await read.fields(nextHandle, ['name'])).data
+                    : (await read.fields(conversation, ['_nextGroupSpeaker'])).data._nextGroupSpeaker;
+                const stored = String((await read.fields(group, ['activeSpeakerName'])).data.activeSpeakerName || '').trim();
+                character = find(next) || find(stored);
+                if (!character && !stored && available.length) {
+                    const history = await snapshot.field(conversation, 'messages');
+                    let before = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
+                    while (before && !character) {
+                        const start = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset: start, limit: before - start });
+                        for (let i = page.items.length - 1; i >= 0 && !character; i--) {
+                            scan(); const { data } = await read.fields(page.items[i], ['role', 'stage', 'speaker']);
+                            if (data.role === 'assistant' && data.stage !== 'second' && data.speaker) character = find(data.speaker);
+                        }
+                        before = start;
+                    }
+                }
+                character ||= available[0]?.handle;
+            }
+        }
+        const header = await read.fields(character, ['name', 'regexScriptsEnabled']);
+        if (header.data.name !== undefined && typeof header.data.name !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character name requires normalization');
+        const result = Object.freeze({ settings: settingsProjection, character: Object.freeze({ header }), bytesRead: read.bytesRead, scanned });
+        contexts.set(result, { settings, character, globalRegexEnabled: settingsProjection.data.regexScriptsEnabled === true,
+            characterRegexEnabled: header.data.regexScriptsEnabled === true });
+        check(signal); return result;
+    }
     function owned(value) {
         const entry = contexts.get(value); if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Display context belongs to another view'); return entry;
     }
@@ -188,5 +246,5 @@ export function createRecordDisplayReader(snapshot) {
     }
     const messageTagScripts = (value, options) => readRecordMessageTagScripts(snapshot, owned(value).character, options);
     const frontendScripts = (value, options) => readRecordFrontendScripts(snapshot, owned(value).character, options);
-    return Object.freeze({ context, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
+    return Object.freeze({ context, frontendContext, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
 }

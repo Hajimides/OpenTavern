@@ -717,3 +717,15 @@ record-frontend-macros-browser 以实际旧 substituteFrontendMacros 为基准�
 大 payload 守卫覆盖两个会话的头像／描述、活动会话消息正文／历史、帧消息 cot／附件和不应读取的帧世界书；查询活动世界书并完成宏替换时，大 payload 读取 0。其余八方法 90 次对照回归、核心 92 项通过；共用显示宏资料回归另见日志。build:check 与 CRLF 感知 diff 检查通过。
 
 日志 `/tmp/ot-record-macro-rpc-final.log`、`/tmp/ot-record-macro-rpc-reads.log`、`/tmp/ot-record-macro-rpc-display.log`、`/tmp/ot-record-macro-rpc-core.log`。没有真实记录 iframe、显示格式化 RPC 或 Android 大存档验收证据。
+
+## 76. 显示格式化 RPC 差分（2026-10-25，计划 90）
+
+record-frontend-format-browser 提取实际旧 formatMessage、旧上下文／消息定位和宏／MVU 解释器，17 类状态 × 12 种文本共 204 次对照通过。覆盖不同活动会话、无活动会话、活动无 MVU、编辑消息、最新 user 消息仍用 AI_OUTPUT、DOM ID 冲突、system ID 冲突、群聊保留会话角色／活动／临时／最后发言者／静音／全部静音回退、无角色、无正则及活动预设库。文本覆盖全局→预设→角色处理顺序、宏／世界书、远程缓存、空替换组件、捕获组／trim／match、深度、阶段和控制块清理，随机调用次数与旧函数一致。
+
+首轮在权限错误文本大小写的测试断言处失败；已修正断言。复核发现选取测试消息时误用了分页 offset，已改用真实 before 游标并重新运行全部 204 次，因此最新消息／DOM 冲突／深度场景以最终日志为准。运行中没有重启仍存活的测试进程。
+
+输入／中间输出／准备文本／替换步数、消息扫描／字段、上下文／规则／组件／宏／世界书及最终 JSON 预算通过；无规则路径用 1 字节宏预算确认没有读取宏资料。精确输出边界、请求及缓存捕获、busy release、取消、读取中停止帧、关闭、陈旧身份与权限先于读取验证通过。大字段守卫覆盖头像／描述、消息正文／cot／附件／版本、帧 current、无关群聊成员及被放置过滤的规则正文；实际完成格式化，无关大 payload 读取 0。
+
+其余八方法 90 次、宏 RPC 99 次、显示读取器 21 组及核心 92 项回归通过。build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-format-rpc-final.log`、`/tmp/ot-record-format-reads.log`、`/tmp/ot-record-format-macros.log`、`/tmp/ot-record-format-display.log`、`/tmp/ot-record-format-core.log`。
+
+本批测试直接调用实际记录读取入口；没有真实 iframe 注册／来源窗口校验／完整授权 UI 或 Android 大存档往返的验收证据。原 1.125 GiB 恢复保存问题仍不能据此宣布已解决。

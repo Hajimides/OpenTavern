@@ -389,3 +389,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 9×11＝99 次实际旧函数对照通过，随机调用次数一致；世界书注入文本不重跑 ST，第二轮没有世界书会话。独立输入／输出预算、撤权／取消／固定版本与大 payload 读取 0 通过，其余八方法 90 次及核心 92 项回归通过。
 
 下一步实现 formatAsDisplayedMessage：旧入口显式 conv／character 来自帧会话，currentMessage 按旧 DOM ID 首匹配，sourcePlacement 固定 AI_OUTPUT；其正则替换中的 replacePlaceholders 仍可能使用活动会话。不能直接套当前消息显示准备器而忽略这些区别。之后仍需完整帧挂载、来源／manifest 授权、MVU 初始化／写入／事件、其余消费者和正式记录启动及原 APK 大样本往返。目标保持 active，按批本地提交，不推送／发布／升版。
+
+## 显示格式化 RPC 续作（2026-10-25，计划 90／验证 76）
+
+上一批提交 `698157d`。formatAsDisplayedMessage 已加入实际记录只读 RPC 入口。源文件 `src/record-frontend-format.mjs` 组合身份／深度、显示规则和活动会话宏资料；`createRecordDisplayReader.frontendContext` 负责会话角色及缺角色时的群聊当前发言者回退。宿主 `formatRecordFrontendMessage` 调用实际 formatMessage、远程 HTML 缓存适配器和组件解析器，不调用旧 state。sourcePlacement 固定 AI_OUTPUT，默认消息取 DOM ID 首匹配，宏没有帧变量第二轮。
+
+下一步接完整记录帧宿主与 dispatcher，验证 registry／消息源窗口／manifest 授权，并在存档 head 改变后重签身份与重挂载。已有读取入口只有能力标志与帧 token／identity 的前后检查，不能代替消息来源授权。还需 MVU 初始化／事务写入／事件、其余消费者、正式记录启动和原 1.125 GiB APK 恢复／保存／重启／再导出验收。目标保持 active，按批本地提交，不推送／发布／升版。
+
+本批验证：格式化 204 次旧行为对照、宏 99 次、其余八方法 90 次、显示读取器 21 组及核心 92 项通过；无关大 payload 读取 0。详见验证 76 与 `/tmp/ot-record-format-rpc-final.log`。
