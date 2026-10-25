@@ -14,7 +14,7 @@ function extract(name) {
 const runtime = vm.createContext({ TextEncoder, DOMException, console });
 for (const name of ['isGroupChat', 'getGroupMembers', 'findAvailableGroupSpeaker', 'getActiveGroupSpeaker', 'getCurrentSpeakerCharacter',
     'getCharacterCardText', 'joinGroupCharacterCardFields', 'getEffectiveSystemPrompt', 'getEffectiveSystemPromptForConversation',
-    'getEffectivePostHistoryInstructionsForConversation', 'buildSystemPrompt', 'buildGroupSystemPrompt', 'buildPostHistoryInstructionsMessage', 'getRecordCharacterPromptText', 'prepareRecordCharacterPrompt']) {
+    'getEffectivePostHistoryInstructionsForConversation', 'buildSystemPrompt', 'buildGroupSystemPrompt', 'buildPostHistoryInstructionsMessage', 'getRecordCharacterPromptText', 'validateRecordCharacterPromptOptions', 'prepareRecordCharacterPrompt', 'buildRecordCharacterPrompt']) {
     vm.runInContext(extract(name), runtime);
 }
 // A bounded in-memory read double checks projection/selection and adapter

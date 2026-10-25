@@ -1271,3 +1271,17 @@ buildSillyTavernOrderedPromptMessages 和 buildSillyTavernPresetMessageBuckets �
 默认输出累计 16 MiB、回调展开累计 16 MiB、宏变量 2 MiB、输出消息 10000 条；最大字节预算 64 MiB、消息 100000 条。每条消息或深度条目入列前计量，重复历史标记也计入预算；输入与输出变量均受预算约束。预算是生成工作量限制，不影响完整存档流式导出。当前返回排序后的深度条目，最终 API 消息深度插入、正则、图片及协议处理仍由后续完整生成消费者接线。
 
 验证 94 覆盖实际记录库读取后 36 组三语组装差分、两模式、回调顺序、变量副本与失败隔离及旧入口回归。正式 buildMessagesForAPI 尚未切换，正式启动／恢复／导出与原 1.125 GiB APK 闭环仍未完成。按用户本次要求，本批提交后更新交接文档并暂停，不继续下一批实现。
+
+## 109. 请求内 ST／MVU 宏会话、作者注释与 getwi 多轮准备（2026-10-26）
+
+上一批提交 `889ef93`。新增 src/record-prompt-macros.mjs 和 view.readPromptMacros／countUserTurns／prepareConversationWorldInfoLookup。宏来源复用 readRecordDisplayMacros 的当前 stLocalVars、mvu.current、角色提示词／作者注释／深度提示词规则；另读取有效作者注释的原始字段（会话对象优先，含数组；否则设置默认值），由宿主 normalizeAuthorsNote 归一化。群组额外按与角色投影相同的稳定 order 排序返回各成员名称与深度提示词。用户回合数只在注释启用、文本非空且 interval>1 时按 getConversationMessageCount 规则分页计数。
+
+宿主 createRecordPromptMacroSession 用请求内变量仓库替代 conv.stLocalVars：createEnv 在创建时浅复制仓库，persist 按旧 Object.assign(current, env.vars) 合并；因此作者注释或世界书环境写入既有键后，外层环境最终持久化仍会按旧行为覆盖。applyMacros 对应 applySillyTavernPromptMacros（可变 ST 宏，再执行显式简单宏和 MVU）；replace 对应无 extras 的 replacePlaceholders，每次新建只读环境。群组卡字段带 characterIndex 时，只在简单替换阶段使用该成员的 charPrompt／charJailbreak／charDepthPrompt，ST 宏阶段仍使用当前发言者，与 joinGroupCharacterCardFields 的 extras.character 语义一致。
+
+planAuthorsNoteInsertion／composeAuthorsNoteBlock／shouldInsertAuthorsNote／injectWorldInfoIntoSystem 新增 explicit 参数；旧调用不变。记录路径的作者注释使用预先归一化的注释和预先计数的回合，世界书注入与注释各自创建／持久化环境。prepareRecordCharacterPrompt 拆出同步 buildRecordCharacterPrompt，可对已固定投影组装并可跳过历史后提示词，以保持旧 buildMessagesForAPI 中历史后提示词先于系统提示词计算的顺序。
+
+runRecordPromptMacroRounds 解决同步宏中 getwi 名称只能在执行时发现的问题：每轮从相同的固定来源新建会话，未准备的名称返回空并记录；有新名称则在同一 view 上准备所有名称的并集并整轮重跑，默认最多 4 轮、名称最多 200 个，未收敛即预算错误。只有最后一轮结果被返回，前几轮的变量和输出全部丢弃。
+
+buildRecordPromptBase／prepareRecordPromptBase 复刻 buildMessagesForAPI 直到第一次深度插入：世界书条目先经显式 formatWorldInfo 适配器（对应 WORLD_INFO 正则格式化），再应用宏并持久化；随后 Prompt Manager 顺序组装（结束后持久化外层环境）或原生系统提示词＋预设分桶＋作者注释＋历史＋历史后提示词组合。返回 messages／inChat／anDepthEntry／macroEnv／wiByPos／wiOutlets 和仍可继续使用的会话；variables() 返回请求结束时应与消息一同提交的变量工作副本。
+
+本批不包含世界书激活与定时状态、实际 WORLD_INFO 正则适配、深度插入、outlet、最终格式化／图片／预填与正式 buildMessagesForAPI 切换。变量预算默认 2 MiB，会话累计展开 32 MiB，单次求值沿用显式宏 2 MiB（最大 16 MiB）输出单元预算；均为单次生成工作预算，不影响完整存档流式导出。正式启动／恢复／导出与原 1.125 GiB APK 闭环仍未完成。见验证 95。

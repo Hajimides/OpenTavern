@@ -1,22 +1,24 @@
 # Android 大存档流式备份交接
 
-更新时间：2026-10-24，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
+更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
+
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；已在 `889ef93` 之后完成计划 109／验证 95（请求内宏会话、作者注释、getwi 多轮准备），并连同此前留在工作区的交接更新一起本地提交。完整目标仍未完成。** 最新接续细节见文末“请求内宏会话续作”。
 
 ## 1. 用户目标与当前结论
 
-用户要求完成计划中全部必要阶段，每批修改验证后先在本地提交。用户曾要求交接后暂停，后已明确“继续实现”，当前目标仍在进行中。尚无推送、PR、正式发布或版本升级授权。
+用户要求完成计划中全部必要阶段，每批修改验证后先在本地提交。2026-10-26 曾在 `889ef93` 后暂停，随后用户要求继续。尚无推送、PR、正式发布或版本升级授权。
 
 **P1–P3 已接通，576 MiB 的真实 APK 完整导出 → 空库恢复 → 保存 → 重启已通过。** 同文件的本机优先合并、当前 APK 覆盖安装、旧 main APK 的 schema v1 → v2 升级也通过。1.125 GiB 正式恢复已在设置确认后的提交阶段触发 V8 OOM，P5 记录化存储成为必要阶段。P4 仍缺该样本修复后的完整往返、低内存配置和真机等剩余矩阵，不得将全目标标记完成。
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 72 节）、[验证记录](android-streaming-backup-validation.md)（最新第 58 节）。历史交接中的“尚未打包／按钮未接入／尚无 APK 往返”已被本文件取代，历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 109 节）、[验证记录](android-streaming-backup-validation.md)（最新第 95 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
 - 分支：`codex/android-streaming-full-backup`，共同基线 main `c210addaf8400206d350992fcafabfb624ce6762`（PR #27）。
-- 最近产品实现提交 `6823be2`（P3 按钮与进度）；最近验证提交 `79726ef`。本文在其后单独提交。
-- 近期提交：`c8709e4` 页面打包与来源；`6823be2` 按钮接入；`74a7ce0` APK 小样本往返；`38f626c` 576 MiB 往返；`79726ef` 合并、升级和重复性能。
+- `889ef93` 之后的最新本地提交为请求内宏会话批次（提交号以 `git log` 为准），同时包含此前未提交的交接更新。
+- 近期提交：`9a90064` 摘要历史读取；`9bbef2a`／`cb32f17` 角色提示词与集成验证；`44bef9e` 活动预设读取；`889ef93` 实际预设组装。早期 APK 结果对应 `6823be2`、`74a7ce0`、`38f626c`、`79726ef` 等历史提交。
 - 未推送／创建 PR／发布；版本仍 1.2.7 / 178。所构建 APK 是 `.backuptest` debug，不能作为正式用户发布包。
 - 保留所有无关未跟踪角色卡、图片、中文文档和旧方案。重新查看 `git status`，只暂存本任务文件，不 reset／clean。
 - `index.html` 必须保持 CRLF；生成区用 `npm run build` 更新，`npm run build:check` 与 `git -c core.whitespace=cr-at-eol diff --check` 检查。
@@ -557,3 +559,59 @@ src/record-prompt-history.mjs 复用真实覆盖校验，保留所有选中摘�
 默认 maxMetadataBytes=512 KiB、maxPresetBytes=8 MiB、maxOutputBytes=16 MiB、maxScan=10000、maxRows=10000；单个活动预设仍需完整物化，超限显式失败，不裁剪。异常非字符串／空／特殊属性名 ID 及旧版数组预设需要正式迁移阶段处理；当前读取拒绝该形状，不生成丢失命名字段的数组序列化结果。不要把 needsLibraryNormalization 当作读取期间写库的授权。
 
 22 组真实算法差分、207 项跨页库、原值未变、固定快照／重开、预算／取消、未选中大字段实际块读取 0、预设 UI／显示正则／正式提示词页面回归通过，核心 93 项通过，见验证 93。下一步连接活动预设的实际 Prompt Manager／原生分桶消费者、可变宏与世界书、第二阶段及生成效果；继续其余日常读写、正式记录启动、恢复合并、原生导出和 APK 原 1.125 GiB 往返。整体目标保持 active，逐批本地提交。
+
+## 预设组装提交后暂停交接（2026-10-26，计划 108／验证 94）
+
+### 本次提交和停止状态
+
+已完成本地提交 `889ef93401655a722f2ee1ef06cd6ca4b423dd0b`，标题 `feat(chat): assemble preset prompts from explicit record inputs`。提交包含 index.html、record-preset-assembly-browser 专项、两个角色测试的新增 helper 依赖，以及计划 108／验证 94。本交接文档按用户最新指示在提交后编写，留作唯一有意未提交的本任务跟踪文件修改；没有第二次代码提交，也不继续下一批。无关未跟踪卡片、图片和文档保持原样。没有推送、PR、版本升级或新 APK 构建。
+
+### 已实现的接口与使用顺序
+
+1. 取得 application 的 conversation view 并保持租约，调用 `prepareRecordPresetInputs(view, conversationKey, options)`。它依次读取活动预设、角色和摘要历史，返回 `{revision, preset, characters, history}`；三个来源使用同一个固定 view，不可中途改用新 view 或旧 state。
+2. 用 `createRecordCharacterSlotAdapters(characters, preset.preset, replace)` 准备角色系统／历史后提示词、persona／角色／scenario 插槽及对话示例。`replace` 必须同步返回字符串，并使用已准备的显式宏源；回调获得角色投影和必要的 characterIndex。
+3. 调用 `assembleRecordPresetMessages(preparedPreset, context, adapters, options)`。context 提供 charName／userName／generationType／wiByPos／historyMessages／summaryMessages／isGroup 和请求内 macroEnv；macroEnv 要求 conv 为空、persist=false、vars 为对象。adapters 至少提供 applyMacros；顺序模式还要求 systemPrompt、postHistory、characterSlot、dialogueExamples、authorsNote。角色适配器提供其中四项，宏与作者注释仍需后续真实实现。
+4. 返回 mode 为 ordered 或 buckets。ordered.result 包含 messages／inChat／macroEnv／anDepthEntry；buckets.result 包含 beforeHistory／afterHistory／inChat。外层 macroEnv 是独立工作副本，成功后由未来生成事务消费其 vars；不要保存为整个会话或立即调用旧 persistSillyTavernMacroEnv。失败后丢弃工作结果，调用方原 vars／计数不变。
+
+共享旧函数新增 prepared／explicit 参数，未传时仍保持原调用行为。角色覆盖文本抽为 getRecordCharacterPromptText，原生角色提示词与 Prompt Manager 共用；直接提取 prepareRecordCharacterPrompt 的测试需要同时加载该 helper。顺序、main 回退、禁用／触发条件、重复历史、群组 nudge、original、示例和深度排序复用实际旧逻辑。
+
+默认 maxOutputBytes=16 MiB、maxExpandedBytes=16 MiB、maxVariableBytes=2 MiB、maxMessages=10000。输出字节按每个消息／深度条目计量，包含重复插入；宏变量在输入复制前和结果返回前检查。其他环境嵌套源与回调要求只读，当前不是任意回调外部副作用的事务回滚器。返回深度条目尚未完成最终 API 深度插入、正则／图片和协议后处理接线。
+
+### 验证证据
+
+- 最新 `record-preset-assembly-browser`：36 组三语实际记录输入对照通过，涵盖 ordered／buckets、fallback main、禁用／触发条件、覆盖禁令、main／jailbreak 深度、重复历史、设置覆盖、无角色和空预设。输出、角色 owner、回调序列、计数变量与旧入口一致。
+- 传入 vars／计数及 anDepthEntry 不变；成功返回独立变量副本，输出变量超限／中途取消不污染原环境。不读取旧 state／旧预设入口，不调用旧持久化，无存储修订或待保存批次，结束租约 0。
+- 最终核心 93 项通过；角色专项 39 组、活动预设专项 22 组、prompt-phase2 与 prompt-phase2-acceptance 浏览器回归通过。build:check、测试语法与 CRLF diff 检查通过。
+- 最终证据：`/tmp/ot-record-preset-assembly-final.log`、`/tmp/ot-record-preset-assembly-final-core.log`、`/tmp/ot-record-preset-assembly-regression.log`。`/tmp/ot-record-preset-assembly.log` 是变量副本之前的初版，不能代替最终日志。此前审批用量错误已恢复，经相同审批流程完成复测；没有遗留审批阻塞或本批运行中的测试进程。
+- 测试使用确定性的宏／占位符和作者注释适配器来验证组装契约，不代表完整 ST／MVU 可变宏语义、真实世界书激活或完整模型请求已完成。正式入口回归只证明旧入口仍正常。
+
+### 用户明确恢复后再做
+
+先查看 git status／最新提交和本节，保留本交接更新及无关文件。不要重做已完成的预设、角色和历史读取，也不要把显式组装对照视为整体完成。后续顺序建议：
+
+1. 接入真实请求内 ST／MVU 宏环境、getwi 准备、作者注释计划和世界书激活／定时状态；保持旧回调顺序，并明确宏结果与消息保存的原子提交边界。
+2. 连接最终深度插入、正则、用户图片、第二阶段、请求参数与生成／续写／重新生成效果；切换正式 buildMessagesForAPI 前完成实际 payload 差分。
+3. 完成其余消息动作、搜索、角色／世界书／预设／设置日常消费者和写入；处理此前显式返回 RECORD_NORMALIZATION_REQUIRED 的异常旧预设形状。
+4. 接正式记录 initState、旧 OPFS／localStorage 迁移、恢复合并／设置确认、原生导出来源及空间／密钥策略。
+5. 原 1.125 GiB 样本必须完成 APK 正式恢复、保存、重启、合并、编辑和重新导出哈希验证，并补低内存／SAF／设备矩阵；按测量结果决定 P6。当前正式启动仍是旧整库路径，原恢复 OOM 尚不能声明已修复。
+
+用户最新要求为交接后停止。完整目标保持未完成并暂停，等待用户明确恢复。
+
+## 请求内宏会话续作（2026-10-26，计划 109／验证 95）
+
+新增 src/record-prompt-macros.mjs，以及 view.readPromptMacros／countUserTurns／prepareConversationWorldInfoLookup。宿主新增：
+
+- `prepareRecordPromptMacros(view, key, options)`：宏来源、归一化作者注释、群成员深度提示词；仅在需要 interval 时计数用户回合。
+- `createRecordPromptMacroSession(prepared, {lookupWorldInfo, promptSeed, maxVariableBytes, maxExpandedBytes, maxOutputCodeUnits, signal})`：请求内 stLocalVars 仓库；createEnv／persist／applyMacros／replace／authorsNote／injectWorldInfo／variables。persist 保留旧合并语义（外层环境最终会覆盖注释／世界书对既有键的修改）。
+- `runRecordPromptMacroRounds(view, key, prepared, build, options)`：同步 build 在每轮新会话中执行；发现未准备的 getwi 名称就准备并集后整轮重跑，默认 4 轮／200 个名称。整个同步生成组装（包括下一批的深度插入、outlet、最终格式化和预填）都应放进同一个 build，否则后续阶段新出现的 getwi 无法被准备。
+- `buildRecordPromptBase`／`prepareRecordPromptBase`：复刻 buildMessagesForAPI 到第一次深度插入；options.worldInfo 为已激活的 {byPosition, outlets}，options.formatWorldInfo 为同步 WORLD_INFO 格式化适配器。返回 base（messages／inChat／anDepthEntry／macroEnv／wiByPos／wiOutlets 等）和 session；最终变量由后续阶段在旧 buildMessagesForAPI 末尾的位置调用 `session.persist(macroEnv)` 后取 `session.variables()`。
+
+共享旧函数 planAuthorsNoteInsertion／composeAuthorsNoteBlock／shouldInsertAuthorsNote／injectWorldInfoIntoSystem／replaceExplicitDisplaySimpleMacros 新增可选显式参数；prepareRecordCharacterPrompt 拆出 buildRecordCharacterPrompt 与 validateRecordCharacterPromptOptions，直接提取它的测试需要加载这两个 helper。
+
+验证：58 组与真实旧 buildMessagesForAPI 的差分、8 处记录路径变异均被发现、核心与相关浏览器回归，见验证 95。测试中的世界书激活结果和 WORLD_INFO 格式化是两边相同的确定性替身。
+
+下一步：
+
+1. 记录世界书激活：条目来源（局部／全局／会话／角色内置）与身份、扫描文本（buildScanText）、键／次键／整词／大小写、角色过滤、概率（种子）、递归、sticky／cooldown／delay 定时状态、分组评分、预算裁剪与诊断；定时状态和 _wiBudgetWarning 需作为生成事务结果提交，preview 不提交。
+2. WORLD_INFO 与提示词阶段正则的实际适配（参考 prepareRecordMessageRegexContext），然后深度插入、outlet、最终 formatMessage／replacePlaceholders 映射、群组发言者、预填、图片，与 buildMessagesForAPI 完整 payload 差分后再切换正式入口。
+3. 之后按原顺序继续第二阶段、生成效果、其余日常消费者、正式记录 initState／迁移、恢复合并、原生导出和原 1.125 GiB APK 闭环。目标保持 active，逐批本地提交，不推送／发布／升版。

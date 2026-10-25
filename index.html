@@ -10836,6 +10836,202 @@ async function readRecordPromptPreset(snapshot, { maxMetadataBytes = 512 * 1024,
 }
 return Object.freeze({ readRecordPromptPreset });
 })();
+modules["record-display-macros.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+
+// Prepares macro inputs from one conversation in a pinned view. It never creates
+// a partial conversation for the legacy renderer or initializes MVU while reading.
+async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid macro read budget');
+    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid macro scan limit');
+    const check = () => { if (signal?.aborted) throw new DOMException('Macro context read cancelled', 'AbortError'); };
+    let bytesRead = 0, scanned = 0;
+    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Macro context scan limit exceeded'); }
+    async function fields(handle, names) {
+        check();
+        if (handle?.kind !== 'object' || !names.length) return {};
+        if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Macro context exceeds read budget');
+        const value = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
+        bytesRead += value.bytesRead; check(); return value.data;
+    }
+    const text = value => String(value || '');
+    async function note(handle) {
+        const data = await fields(handle, ['enabled', 'text', 'note_prompt', 'prompt']);
+        return data.enabled === false ? '' : text(data.text || data.note_prompt || data.prompt);
+    }
+    async function depthPrompt(handle) {
+        for (const parent of [handle, handle?.kind === 'object' ? await snapshot.field(handle, 'extensions') : null]) {
+            if (parent?.kind !== 'object') continue;
+            const value = await snapshot.field(parent, 'depth_prompt');
+            const data = await fields(value, ['prompt', 'text', 'content']);
+            const prompt = text(data.prompt || data.text || data.content).trim();
+            if (prompt) return prompt;
+        }
+        return '';
+    }
+    check();
+    const settings = await snapshot.field(snapshot.root, 'settings');
+    if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
+    const config = await fields(settings, ['userName', 'userDescription', 'systemPrompt', 'postHistoryInstructions']);
+    const header = await fields(conversation, ['id', '_nextGroupSpeaker']);
+    const character = (conversation ? await snapshot.field(conversation, 'character') : undefined);
+    let promptOwner = character;
+    const group = (conversation ? await snapshot.field(conversation, 'group') : undefined);
+    const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
+    if (members?.kind === 'array' && await snapshot.arrayLength(members) >= 2) {
+        const count = await snapshot.arrayLength(members), available = [];
+        for (let offset = 0; offset < count; offset += 200) {
+            const page = await snapshot.arrayPage(members, { offset, limit: Math.min(200, count - offset) });
+            for (const member of page.items) {
+                scan();
+                const data = await fields(member, ['muted', 'order']);
+                if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
+                const card = await snapshot.field(member, 'character');
+                if (!card || data.muted || card.kind !== 'object') continue;
+                const value = await fields(card, ['name']);
+                available.push({ handle: card, order: data.order, name: value.name });
+            }
+        }
+        available.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        const find = name => {
+            const key = text(typeof name === 'string' ? name : name?.name).trim().toLowerCase();
+            return key ? available.find(item => text(item.name).trim().toLowerCase() === key)?.handle : null;
+        };
+        const groupHeader = await fields(group, ['activeSpeakerName']);
+        const storedName = text(groupHeader.activeSpeakerName).trim();
+        let selected = find(header._nextGroupSpeaker) || find(storedName);
+        if (!selected && !storedName && available.length) {
+            const history = (conversation ? await snapshot.field(conversation, 'messages') : undefined);
+            if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+            let before = await snapshot.arrayLength(history);
+            while (before && !selected) {
+                const start = Math.max(0, before - 200);
+                const page = await snapshot.arrayPage(history, { offset: start, limit: before - start });
+                for (let i = page.items.length - 1; i >= 0 && !selected; i--) {
+                    scan(); const data = await fields(page.items[i], ['role', 'stage', 'speaker']);
+                    if (data.role === 'assistant' && data.stage !== 'second' && data.speaker) selected = find(data.speaker);
+                }
+                before = start;
+            }
+        }
+        // resolveSillyTavernCharacterFieldOwner falls back to conv.character.
+        promptOwner = selected || available[0]?.handle || character;
+    }
+    const customPrompt = text(config.systemPrompt).trim(), customJailbreak = text(config.postHistoryInstructions).trim();
+    // Do not read a large card prompt which is completely overridden by settings.
+    const card = await fields(promptOwner, [...(!customPrompt ? ['system_prompt'] : []), ...(!customJailbreak ? ['post_history_instructions'] : [])]);
+    const defaultNote = settings?.kind === 'object' ? await snapshot.field(settings, 'authorsNote') : null;
+    const chatNote = (conversation ? await snapshot.field(conversation, 'authorsNote') : undefined);
+    const defaultAuthorsNote = await note(defaultNote);
+    const authorsNote = chatNote && ['object', 'array'].includes(chatNote.kind) ? await note(chatNote) : defaultAuthorsNote;
+    const characterNote = await fields(character, ['authorsNote']);
+    const vars = (conversation ? await snapshot.field(conversation, 'stLocalVars') : undefined);
+    const localVars = vars?.kind === 'object' ? (await fields(conversation, ['stLocalVars'])).stLocalVars : {};
+    const mvu = (conversation ? await snapshot.field(conversation, 'mvu') : undefined);
+    let hasMvu = false, mvuData = null;
+    if (mvu) {
+        const value = await fields(mvu, ['version']);
+        const initial = mvu.kind === 'object' ? await snapshot.field(mvu, 'initial') : null;
+        const current = mvu.kind === 'object' ? await snapshot.field(mvu, 'current') : null;
+        if (mvu.kind === 'scalar' && !(await fields(conversation, ['mvu'])).mvu) {
+            // Legacy display does not initialize an absent/falsy MVU state.
+        } else {
+            if (value.version !== 1 || initial?.kind !== 'object' || current?.kind !== 'object') {
+                throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU must be prepared before display');
+            }
+            hasMvu = true; mvuData = (await fields(mvu, ['current'])).current;
+        }
+    }
+    const result = { conversationId: text(header.id) || 'chat', userName: text(config.userName) || 'User', persona: text(config.userDescription),
+        charPrompt: customPrompt || text(card.system_prompt).trim(), charJailbreak: customJailbreak || text(card.post_history_instructions).trim(),
+        authorsNote, defaultAuthorsNote, charAuthorsNote: text(characterNote.authorsNote), charDepthPrompt: await depthPrompt(character),
+        localVars, hasMvu, mvuData, bytesRead, scanned };
+    check(); return Object.freeze(result);
+}
+return Object.freeze({ readRecordDisplayMacros });
+})();
+modules["record-prompt-macros.mjs"] = (function() {
+const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const noteFields = ['text', 'note_prompt', 'prompt', 'position', 'note_position', 'depth', 'note_depth',
+    'role', 'note_role', 'interval', 'note_interval', 'enabled'];
+
+// Request macro sources for one conversation. The display sources describe the
+// current variable/MVU state; the raw author note is normalized by the host.
+async function readRecordPromptMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+    const sources = await readRecordDisplayMacros(snapshot, conversation, { maxBytes, maxScan, signal });
+    const check = () => { if (signal?.aborted) throw new DOMException('Prompt macro read cancelled', 'AbortError'); };
+    const chat = await snapshot.field(conversation, 'authorsNote');
+    // getChatAuthorsNote accepts any non-null object, including arrays.
+    let owner = chat && ['object', 'array'].includes(chat.kind) ? chat : null, source = 'chat';
+    if (!owner) {
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        const note = settings?.kind === 'object' ? await snapshot.field(settings, 'authorsNote') : null;
+        owner = note && ['object', 'array'].includes(note.kind) ? note : null; source = 'default';
+    }
+    let authorsNote = null, bytesRead = sources.bytesRead, scanned = sources.scanned;
+    async function fields(handle, names) {
+        check(); if (handle?.kind !== 'object') return {};
+        if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Prompt macro sources exceed read budget');
+        const value = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
+        bytesRead += value.bytesRead; return value.data;
+    }
+    if (owner?.kind === 'array') authorsNote = {};
+    else if (owner) authorsNote = await fields(owner, noteFields);
+    // Group card fields pass each member as replacePlaceholders' character.
+    // Rows follow readRecordPromptCharacters: all members, stable order sort.
+    const group = await snapshot.field(conversation, 'group');
+    const list = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
+    const count = list?.kind === 'array' ? await snapshot.arrayLength(list) : 0, members = [];
+    if (count >= 2) {
+        for (let offset = 0; offset < count; offset += 200) {
+            for (const member of (await snapshot.arrayPage(list, { offset, limit: Math.min(200, count - offset) })).items) {
+                check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Prompt macro scan limit exceeded');
+                if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
+                const card = await snapshot.field(member, 'character');
+                if (card?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group character requires normalization');
+                const meta = await fields(member, ['order']), header = await fields(card, ['name']);
+                let depthPrompt = '';
+                for (const parent of [card, await snapshot.field(card, 'extensions')]) {
+                    if (parent?.kind !== 'object') continue;
+                    const data = await fields(await snapshot.field(parent, 'depth_prompt'), ['prompt', 'text', 'content']);
+                    depthPrompt = String(data.prompt || data.text || data.content || '').trim();
+                    if (depthPrompt) break;
+                }
+                members.push({ order: meta.order, name: header.name, depthPrompt });
+            }
+        }
+        members.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    }
+    check(); return Object.freeze({ sources, authorsNote: authorsNote && Object.freeze(authorsNote), authorsNoteSource: source,
+        members: Object.freeze(members.map(row => Object.freeze({ name: row.name, depthPrompt: row.depthPrompt }))), bytesRead, scanned });
+}
+
+// getConversationMessageCount: user turns, excluding second-stage rows.
+async function countRecordUserTurns(snapshot, conversation, { maxScan = 100000, maxBytes = 8 * 1024 * 1024, signal } = {}) {
+    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 10000000) throw new RangeError('Invalid user turn scan limit');
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid user turn read budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('User turn count cancelled', 'AbortError'); };
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const count = await snapshot.arrayLength(history);
+    if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'User turn scan limit exceeded');
+    let turns = 0, bytesRead = 0;
+    for (let offset = 0; offset < count; offset += 200) {
+        check(); const page = await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) });
+        for (const item of page.items) {
+            check(); if (item.kind !== 'object') continue;
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'User turn metadata exceeds budget');
+            const value = await snapshot.readFields(item, ['role', 'stage'], { maxBytes: maxBytes - bytesRead });
+            bytesRead += value.bytesRead;
+            if (value.data.role === 'user' && value.data.stage !== 'second') turns++;
+        }
+    }
+    check(); return Object.freeze({ turns, scanned: count, bytesRead });
+}
+return Object.freeze({ readRecordPromptMacros, countRecordUserTurns });
+})();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -11261,121 +11457,6 @@ function createRecordDisplayReader(snapshot) {
     return Object.freeze({ context, frontendContext, avatar, regex, messageTagScripts, frontendScripts, frontendUrls });
 }
 return Object.freeze({ createRecordDisplayReader });
-})();
-modules["record-display-macros.mjs"] = (function() {
-
-const fail = (code, message) => Object.assign(new Error(message), { code });
-
-// Prepares macro inputs from one conversation in a pinned view. It never creates
-// a partial conversation for the legacy renderer or initializes MVU while reading.
-async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, signal } = {}) {
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid macro read budget');
-    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid macro scan limit');
-    const check = () => { if (signal?.aborted) throw new DOMException('Macro context read cancelled', 'AbortError'); };
-    let bytesRead = 0, scanned = 0;
-    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Macro context scan limit exceeded'); }
-    async function fields(handle, names) {
-        check();
-        if (handle?.kind !== 'object' || !names.length) return {};
-        if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Macro context exceeds read budget');
-        const value = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
-        bytesRead += value.bytesRead; check(); return value.data;
-    }
-    const text = value => String(value || '');
-    async function note(handle) {
-        const data = await fields(handle, ['enabled', 'text', 'note_prompt', 'prompt']);
-        return data.enabled === false ? '' : text(data.text || data.note_prompt || data.prompt);
-    }
-    async function depthPrompt(handle) {
-        for (const parent of [handle, handle?.kind === 'object' ? await snapshot.field(handle, 'extensions') : null]) {
-            if (parent?.kind !== 'object') continue;
-            const value = await snapshot.field(parent, 'depth_prompt');
-            const data = await fields(value, ['prompt', 'text', 'content']);
-            const prompt = text(data.prompt || data.text || data.content).trim();
-            if (prompt) return prompt;
-        }
-        return '';
-    }
-    check();
-    const settings = await snapshot.field(snapshot.root, 'settings');
-    if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
-    const config = await fields(settings, ['userName', 'userDescription', 'systemPrompt', 'postHistoryInstructions']);
-    const header = await fields(conversation, ['id', '_nextGroupSpeaker']);
-    const character = (conversation ? await snapshot.field(conversation, 'character') : undefined);
-    let promptOwner = character;
-    const group = (conversation ? await snapshot.field(conversation, 'group') : undefined);
-    const members = group?.kind === 'object' ? await snapshot.field(group, 'members') : null;
-    if (members?.kind === 'array' && await snapshot.arrayLength(members) >= 2) {
-        const count = await snapshot.arrayLength(members), available = [];
-        for (let offset = 0; offset < count; offset += 200) {
-            const page = await snapshot.arrayPage(members, { offset, limit: Math.min(200, count - offset) });
-            for (const member of page.items) {
-                scan();
-                const data = await fields(member, ['muted', 'order']);
-                if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
-                const card = await snapshot.field(member, 'character');
-                if (!card || data.muted || card.kind !== 'object') continue;
-                const value = await fields(card, ['name']);
-                available.push({ handle: card, order: data.order, name: value.name });
-            }
-        }
-        available.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        const find = name => {
-            const key = text(typeof name === 'string' ? name : name?.name).trim().toLowerCase();
-            return key ? available.find(item => text(item.name).trim().toLowerCase() === key)?.handle : null;
-        };
-        const groupHeader = await fields(group, ['activeSpeakerName']);
-        const storedName = text(groupHeader.activeSpeakerName).trim();
-        let selected = find(header._nextGroupSpeaker) || find(storedName);
-        if (!selected && !storedName && available.length) {
-            const history = (conversation ? await snapshot.field(conversation, 'messages') : undefined);
-            if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
-            let before = await snapshot.arrayLength(history);
-            while (before && !selected) {
-                const start = Math.max(0, before - 200);
-                const page = await snapshot.arrayPage(history, { offset: start, limit: before - start });
-                for (let i = page.items.length - 1; i >= 0 && !selected; i--) {
-                    scan(); const data = await fields(page.items[i], ['role', 'stage', 'speaker']);
-                    if (data.role === 'assistant' && data.stage !== 'second' && data.speaker) selected = find(data.speaker);
-                }
-                before = start;
-            }
-        }
-        // resolveSillyTavernCharacterFieldOwner falls back to conv.character.
-        promptOwner = selected || available[0]?.handle || character;
-    }
-    const customPrompt = text(config.systemPrompt).trim(), customJailbreak = text(config.postHistoryInstructions).trim();
-    // Do not read a large card prompt which is completely overridden by settings.
-    const card = await fields(promptOwner, [...(!customPrompt ? ['system_prompt'] : []), ...(!customJailbreak ? ['post_history_instructions'] : [])]);
-    const defaultNote = settings?.kind === 'object' ? await snapshot.field(settings, 'authorsNote') : null;
-    const chatNote = (conversation ? await snapshot.field(conversation, 'authorsNote') : undefined);
-    const defaultAuthorsNote = await note(defaultNote);
-    const authorsNote = chatNote && ['object', 'array'].includes(chatNote.kind) ? await note(chatNote) : defaultAuthorsNote;
-    const characterNote = await fields(character, ['authorsNote']);
-    const vars = (conversation ? await snapshot.field(conversation, 'stLocalVars') : undefined);
-    const localVars = vars?.kind === 'object' ? (await fields(conversation, ['stLocalVars'])).stLocalVars : {};
-    const mvu = (conversation ? await snapshot.field(conversation, 'mvu') : undefined);
-    let hasMvu = false, mvuData = null;
-    if (mvu) {
-        const value = await fields(mvu, ['version']);
-        const initial = mvu.kind === 'object' ? await snapshot.field(mvu, 'initial') : null;
-        const current = mvu.kind === 'object' ? await snapshot.field(mvu, 'current') : null;
-        if (mvu.kind === 'scalar' && !(await fields(conversation, ['mvu'])).mvu) {
-            // Legacy display does not initialize an absent/falsy MVU state.
-        } else {
-            if (value.version !== 1 || initial?.kind !== 'object' || current?.kind !== 'object') {
-                throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU must be prepared before display');
-            }
-            hasMvu = true; mvuData = (await fields(mvu, ['current'])).current;
-        }
-    }
-    const result = { conversationId: text(header.id) || 'chat', userName: text(config.userName) || 'User', persona: text(config.userDescription),
-        charPrompt: customPrompt || text(card.system_prompt).trim(), charJailbreak: customJailbreak || text(card.post_history_instructions).trim(),
-        authorsNote, defaultAuthorsNote, charAuthorsNote: text(characterNote.authorsNote), charDepthPrompt: await depthPrompt(character),
-        localVars, hasMvu, mvuData, bytesRead, scanned };
-    check(); return Object.freeze(result);
-}
-return Object.freeze({ readRecordDisplayMacros });
 })();
 modules["record-world-info-lookup.mjs"] = (function() {
 
@@ -12152,6 +12233,7 @@ modules["record-conversation-view.mjs"] = (function() {
 const { readRecordPromptHistory } = modules["record-prompt-history.mjs"];
 const { readRecordPromptCharacters } = modules["record-prompt-characters.mjs"];
 const { readRecordPromptPreset } = modules["record-prompt-preset.mjs"];
+const { countRecordUserTurns, readRecordPromptMacros } = modules["record-prompt-macros.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12221,6 +12303,18 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     const readPromptPreset = (options = {}) => {
         const captured = { ...options };
         return run(captured.signal, () => readRecordPromptPreset(snapshot, captured));
+    };
+    const readPromptMacros = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordPromptMacros(snapshot, await conversation(key), captured));
+    };
+    const countUserTurns = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => countRecordUserTurns(snapshot, await conversation(key), captured));
+    };
+    const prepareConversationWorldInfoLookup = (key, options = {}) => {
+        const captured = { ...options, names: Array.isArray(options.names) ? options.names.slice() : options.names };
+        return run(captured.signal, async () => prepareRecordWorldInfoLookup(snapshot, await conversation(key), captured));
     };
     const readSummaryCoverage = (key, options = {}) => {
         const captured = { ...options, excludedIndices: options.excludedIndices?.slice() };
@@ -12517,7 +12611,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -22043,11 +22137,12 @@ function getEffectiveAuthorsNote(conv) {
     return ensureAuthorsNoteSettings();
 }
 
-function shouldInsertAuthorsNote(conv, note) {
+function shouldInsertAuthorsNote(conv, note, userTurns) {
     if (!note || note.enabled === false) return false;
     var interval = parseInt(note.interval, 10);
     if (!Number.isFinite(interval) || interval <= 1) return true;
-    var count = typeof getConversationMessageCount === 'function' ? getConversationMessageCount(conv) : ((conv && conv.messages) || []).length;
+    if (arguments.length > 2 && !Number.isSafeInteger(userTurns)) throw new TypeError('Prepared user turn count required');
+    var count = arguments.length > 2 ? userTurns : typeof getConversationMessageCount === 'function' ? getConversationMessageCount(conv) : ((conv && conv.messages) || []).length;
     if (count <= 0) return true;
     return (count % interval) === 0;
 }
@@ -26549,14 +26644,16 @@ function removeDisplayTextOccurrences(text, trim, stepBudget) {
     return pieces.join('');
 }
 
-function replaceExplicitDisplaySimpleMacros(text, charName, userName, env) {
+function replaceExplicitDisplaySimpleMacros(text, charName, userName, env, character) {
     var sources = env.displaySources;
+    // replacePlaceholders' extras.character changes only this simple pass.
+    var owner = character || sources;
     var replacements = [
         [/\{\{\s*original\s*\}\}/gi, env.original], [/\{\{\s*persona\s*\}\}/gi, env.persona],
         [/\{\{\s*newline\s*\}\}/gi, '\n'], [/\{\{\s*noop\s*\}\}/gi, ''], [/\{\{\s*trim\s*\}\}/gi, ''],
-        [/\{\{\s*charPrompt\s*\}\}/gi, sources.charPrompt], [/\{\{\s*charJailbreak\s*\}\}/gi, sources.charJailbreak],
+        [/\{\{\s*charPrompt\s*\}\}/gi, owner.charPrompt], [/\{\{\s*charJailbreak\s*\}\}/gi, owner.charJailbreak],
         [/\{\{\s*authorsNote\s*\}\}/gi, sources.authorsNote], [/\{\{\s*defaultAuthorsNote\s*\}\}/gi, sources.defaultAuthorsNote],
-        [/\{\{\s*charDepthPrompt\s*\}\}/gi, sources.charDepthPrompt], [/\{\{char\}\}/gi, charName || ''], [/\{\{user\}\}/gi, userName || 'User']
+        [/\{\{\s*charDepthPrompt\s*\}\}/gi, owner.charDepthPrompt], [/\{\{char\}\}/gi, charName || ''], [/\{\{user\}\}/gi, userName || 'User']
     ];
     replacements.forEach(function(item) { text = replaceTextWithDisplayBudget(text, item[0], item[1], env.maxOutputCodeUnits); });
     return text;
@@ -26906,7 +27003,11 @@ function replacePlaceholders(text, charName, userName, extras) {
         macroEnv.userName = userName || macroEnv.userName;
         text = evaluateSillyTavernMacros(text, macroEnv, { mutate: extras.allowStVarMutations === true });
     }
-    var replaced = explicitDisplay ? replaceExplicitDisplaySimpleMacros(text, charName, userName, displayEnv) : text
+    var displayCharacter = explicitDisplay ? extras.displayCharacter : null;
+    if (displayCharacter && !['charPrompt', 'charJailbreak', 'charDepthPrompt'].every(function(key) { return typeof displayCharacter[key] === 'string'; })) {
+        throw new TypeError('Explicit character macro sources required');
+    }
+    var replaced = explicitDisplay ? replaceExplicitDisplaySimpleMacros(text, charName, userName, displayEnv, displayCharacter) : text
         .replace(/\{\{\s*original\s*\}\}/gi, original)
         .replace(/\{\{\s*persona\s*\}\}/gi, persona == null ? '' : String(persona))
         .replace(/\{\{\s*newline\s*\}\}/gi, '\n')
@@ -29849,11 +29950,16 @@ function normalizeWIEntry(raw) {
     return e;
 }
 
-function injectWorldInfoIntoSystem(systemParts, wiByPos, charName, userName) {
+function injectWorldInfoIntoSystem(systemParts, wiByPos, charName, userName, explicit) {
     if (!wiByPos) return systemParts;
 
     function joinEntries(list) {
         if (!list || !list.length) return '';
+        if (explicit) {
+            var local = explicit.createEnv({ charName: charName, userName: userName });
+            var text = list.map(function(e) { return explicit.applyMacros(e.content || '', local); }).join('\n\n');
+            explicit.persist(local); return text;
+        }
         var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
         var env = conv && typeof createSillyTavernMacroEnv === 'function'
             ? createSillyTavernMacroEnv(conv, { charName: charName, userName: userName, persist: true })
@@ -29998,14 +30104,20 @@ function joinSillyTavernWorldInfoEntries(entries, charName, userName) {
     }).filter(function(content) { return String(content || '').trim(); }).join('\n\n');
 }
 
-function composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv) {
+function composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv, explicit) {
     var top = joinSillyTavernWorldInfoEntries((wiByPos && wiByPos[WI_POS.TOP_AN]) || [], charName, userName);
     var bottom = joinSillyTavernWorldInfoEntries((wiByPos && wiByPos[WI_POS.BOTTOM_AN]) || [], charName, userName);
     var text = '';
-    if (note && note.enabled !== false && shouldInsertAuthorsNote(conv, note)) {
+    // Empty text never needs the interval count; records count turns only on demand.
+    if (note && note.enabled !== false && (!explicit || String(note.text || '').trim()) &&
+        (explicit ? shouldInsertAuthorsNote(null, note, explicit.userTurns) : shouldInsertAuthorsNote(conv, note))) {
         text = String(note.text || '').trim();
         if (text) {
-            if (typeof applySillyTavernPromptMacros === 'function') {
+            if (explicit) {
+                var local = explicit.createEnv({ charName: charName, userName: userName });
+                text = String(explicit.applyMacros(text, local) || '').trim();
+                explicit.persist(local);
+            } else if (typeof applySillyTavernPromptMacros === 'function') {
                 var env = createSillyTavernMacroEnv(conv, { charName: charName, userName: userName, persist: true });
                 text = String(applySillyTavernPromptMacros(text, env) || '').trim();
                 persistSillyTavernMacroEnv(env);
@@ -30021,9 +30133,9 @@ function composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv) {
     return parts.join('\n\n').trim();
 }
 
-function planAuthorsNoteInsertion(conv, wiByPos, charName, userName) {
-    var note = typeof getEffectiveAuthorsNote === 'function' ? getEffectiveAuthorsNote(conv) : null;
-    var block = composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv);
+function planAuthorsNoteInsertion(conv, wiByPos, charName, userName, explicit) {
+    var note = explicit ? explicit.note : typeof getEffectiveAuthorsNote === 'function' ? getEffectiveAuthorsNote(conv) : null;
+    var block = composeAuthorsNoteBlock(note, wiByPos, charName, userName, conv, explicit);
     var plan = { before: '', after: '', depth: null };
     if (!block) return plan;
     var position = note && note.enabled !== false ? (note.position || 'after') : 'after';
@@ -36987,6 +37099,215 @@ function assembleRecordPresetMessages(preparedPreset, context, adapters, options
         macroEnv: local.macroEnv, outputMessages: outputMessages, outputBytes: outputBytes, expandedBytes: expandedBytes });
 }
 
+async function prepareRecordPromptMacros(view, conversationKey, options) {
+    options = options || {};
+    var signal = options.signal;
+    var read = await view.readPromptMacros(conversationKey, Object.assign({}, options.read, { signal: signal }));
+    // Same normalization as getEffectiveAuthorsNote; null means no stored note.
+    var note = normalizeAuthorsNote(read.authorsNote);
+    var interval = parseInt(note.interval, 10), userTurns = null;
+    if (note.enabled !== false && String(note.text || '').trim() && Number.isFinite(interval) && interval > 1) {
+        userTurns = (await view.countUserTurns(conversationKey, Object.assign({}, options.turns, { signal: signal }))).turns;
+    }
+    if (signal && signal.aborted) throw new DOMException('Prompt macros cancelled', 'AbortError');
+    return Object.freeze({ revision: view.revision, sources: read.sources, members: read.members, note: Object.freeze(note), userTurns: userTurns, bytesRead: read.bytesRead });
+}
+
+// Request-local equivalent of conv.stLocalVars plus the legacy macro helpers.
+// Every legacy persistSillyTavernMacroEnv call merges into this working store;
+// the generation transaction later commits variables() with its messages.
+function createRecordPromptMacroSession(prepared, options) {
+    options = options || {};
+    var signal = options.signal;
+    var maxVariableBytes = options.maxVariableBytes == null ? 2 * 1024 * 1024 : options.maxVariableBytes;
+    var maxExpandedBytes = options.maxExpandedBytes == null ? 32 * 1024 * 1024 : options.maxExpandedBytes;
+    if (!prepared || !prepared.sources || !prepared.note || typeof options.lookupWorldInfo !== 'function') throw new TypeError('Prepared prompt macros and world info lookup required');
+    for (var value of [maxVariableBytes, maxExpandedBytes]) if (!Number.isSafeInteger(value) || value < 1 || value > 64 * 1024 * 1024) throw new RangeError('Invalid prompt macro budget');
+    var encoder = new TextEncoder(), expandedBytes = 0;
+    function check() { if (signal && signal.aborted) throw new DOMException('Prompt macros cancelled', 'AbortError'); }
+    function budget(message) { return Object.assign(new Error(message), { code: 'RECORD_READ_BUDGET' }); }
+    function charge(text) {
+        check(); if (typeof text !== 'string') throw new TypeError('Prompt macros must produce text');
+        expandedBytes += encoder.encode(text).byteLength;
+        if (expandedBytes > maxExpandedBytes) throw budget('Prompt macro expansion exceeds budget');
+        return text;
+    }
+    function measured(vars) {
+        var json = JSON.stringify(vars);
+        if (typeof json !== 'string' || encoder.encode(json).byteLength > maxVariableBytes) throw budget('Prompt variables exceed budget');
+        return json;
+    }
+    var base = createExplicitDisplayMacroEnv(prepared.sources, { charName: '', lookupWorldInfo: options.lookupWorldInfo,
+        promptSeed: options.promptSeed, maxOutputCodeUnits: options.maxOutputCodeUnits });
+    var store = Object.assign(Object.create(null), JSON.parse(measured(prepared.sources.localVars)));
+    function own(env) {
+        if (!env || env.displaySources !== base.displaySources || env.conv != null || env.persist !== false) throw new TypeError('Prompt macro environment belongs to another session');
+        return env;
+    }
+    function createEnv(extras) {
+        check(); extras = extras || {};
+        var history = extras.historyMessages || [], lastUser = '', lastAssistant = '', lastMessage = '';
+        history.forEach(function(message) {
+            if (!message) return;
+            var content = getMessagePlainText(message.content);
+            if (!content) return;
+            lastMessage = content;
+            var role = String(message.role || '').toLowerCase();
+            if (role === 'user') lastUser = content;
+            else if (role === 'assistant') lastAssistant = content;
+        });
+        // createSillyTavernMacroEnv copies the stored variables at creation time.
+        return Object.assign({}, base, { vars: Object.assign(Object.create(null), store), charName: extras.charName || '',
+            userName: extras.userName || base.userName, original: extras.original == null ? '' : String(extras.original),
+            historyMessages: history, lastUserMessage: lastUser, lastCharMessage: lastAssistant, lastMessage: lastMessage, pickCounter: 0 });
+    }
+    function persist(env) {
+        own(env); check();
+        var next = Object.assign(Object.create(null), store, env.vars || {});
+        measured(next); store = next;
+    }
+    function applyMacros(text, env) {
+        own(env); check();
+        var evaluated = evaluateSillyTavernMacros(text, env, { mutate: true });
+        return charge(replacePlaceholders(evaluated, env.charName, env.userName, { displayEnvironment: env, skipStMacros: true }));
+    }
+    function character(owner) {
+        if (!owner || owner.characterIndex === undefined) return null;
+        var row = owner.context && owner.context.characters && owner.context.characters[owner.characterIndex];
+        var member = prepared.members && prepared.members[owner.characterIndex];
+        if (!row || !member || member.name !== row.data.name) throw Object.assign(new Error('Prompt character sources do not match'), { code: 'RECORD_SNAPSHOT_FORMAT' });
+        var settings = owner.context.settings;
+        // getEffectiveSystemPrompt/getEffectivePostHistoryInstructions for that card.
+        return { charPrompt: String(settings.systemPrompt || '').trim() || String(row.data.system_prompt || '').trim(),
+            charJailbreak: String(settings.postHistoryInstructions || '').trim() || String(row.data.post_history_instructions || '').trim(),
+            charDepthPrompt: member.depthPrompt };
+    }
+    function replace(text, charName, userName, owner) {
+        check();
+        // replacePlaceholders without extras (or with a group member as
+        // extras.character): fresh read-only macro environment.
+        var env = createEnv({ charName: charName, userName: userName });
+        var extras = { displayEnvironment: env }, card = character(owner);
+        if (card) extras.displayCharacter = card;
+        return charge(replacePlaceholders(text, charName, userName, extras));
+    }
+    var explicit = { note: prepared.note, userTurns: prepared.userTurns, createEnv: createEnv, applyMacros: applyMacros, persist: persist };
+    return Object.freeze({
+        createEnv: createEnv, persist: persist, applyMacros: applyMacros, replace: replace,
+        authorsNote: function(wiByPos, charName, userName) { check(); return planAuthorsNoteInsertion(null, wiByPos, charName, userName, explicit); },
+        injectWorldInfo: function(parts, wiByPos, charName, userName) { check(); return injectWorldInfoIntoSystem(parts, wiByPos, charName, userName, explicit); },
+        expandedBytes: function() { return expandedBytes; },
+        variables: function() { check(); return JSON.parse(measured(store)); }
+    });
+}
+
+// getwi names are discovered while synchronous macros run. Each round starts
+// from the same prepared sources; a new name prepares the union and reruns.
+async function runRecordPromptMacroRounds(view, conversationKey, prepared, build, options) {
+    options = options || {};
+    var signal = options.signal, maxRounds = options.maxWorldInfoRounds == null ? 4 : options.maxWorldInfoRounds;
+    if (typeof build !== 'function' || !Number.isSafeInteger(maxRounds) || maxRounds < 1 || maxRounds > 16) throw new TypeError('Synchronous prompt build and round budget required');
+    var requested = new Set(), lookup = null;
+    for (var round = 1; ; round++) {
+        var missing = new Set();
+        var session = createRecordPromptMacroSession(prepared, Object.assign({}, options.session, { signal: signal, lookupWorldInfo: function(name) {
+            var key = String(name || '').trim();
+            if (!key) return '';
+            if (requested.has(key)) return lookup.lookup(key);
+            missing.add(key);
+            if (requested.size + missing.size > 200) throw Object.assign(new Error('Too many prompt world info dependencies'), { code: 'RECORD_READ_BUDGET' });
+            return '';
+        } }));
+        var result = build(session);
+        if (result && typeof result.then === 'function') throw new TypeError('Prompt build must be synchronous');
+        if (!missing.size) return Object.freeze({ result: result, session: session, rounds: round, worldInfoNames: Object.freeze(Array.from(requested)), worldInfo: lookup });
+        if (round >= maxRounds) throw Object.assign(new Error('Prompt world info dependencies did not settle'), { code: 'RECORD_READ_BUDGET' });
+        missing.forEach(function(name) { requested.add(name); });
+        lookup = await view.prepareConversationWorldInfoLookup(conversationKey, Object.assign({}, options.worldInfoLookup, { names: Array.from(requested), signal: signal }));
+    }
+}
+
+function formatRecordWorldInfoForPrompt(groups, session, charName, userName, format) {
+    var formatted = {};
+    Object.keys(groups || {}).forEach(function(key) {
+        var entries = Array.isArray(groups[key]) ? groups[key] : [];
+        formatted[key] = entries.map(function(entry) {
+            if (!isPlainObject(entry)) return entry;
+            var copy = Object.assign({}, entry);
+            // formatMessage's WORLD_INFO regex pass is an explicit adapter here.
+            copy.content = format(entry);
+            if (typeof copy.content !== 'string') throw new TypeError('World info formatter must return text synchronously');
+            var env = session.createEnv({ charName: charName, userName: userName });
+            copy.content = session.applyMacros(copy.content, env);
+            session.persist(env);
+            copy._macrosApplied = true;
+            return copy;
+        });
+    });
+    return formatted;
+}
+
+// buildMessagesForAPI up to depth insertion, from one pinned set of inputs.
+// The returned macroEnv/session continue into the remaining request stages.
+function buildRecordPromptBase(inputs, session, options) {
+    options = options || {};
+    var characters = inputs.characters, history = inputs.history, preset = inputs.preset.preset;
+    var settings = characters.settings, userName = settings.userName || 'User', shared = characters.sharedCharName;
+    var worldInfo = options.worldInfo || {}, format = options.formatWorldInfo;
+    if ((Object.keys(worldInfo.byPosition || {}).length || Object.keys(worldInfo.outlets || {}).length) && typeof format !== 'function') {
+        throw new TypeError('Explicit world info formatter required');
+    }
+    var wiByPos = formatRecordWorldInfoForPrompt(worldInfo.byPosition || {}, session, shared, settings.userName, format);
+    var wiOutlets = formatRecordWorldInfoForPrompt(worldInfo.outlets || {}, session, shared, settings.userName, format);
+    var ordered = preset.prompts.length > 0 && preset.promptOrder.length > 0;
+    var postHistory = null;
+    if (!ordered) {
+        var post = getRecordCharacterPromptText(characters, 'postHistoryInstructions', 'post_history_instructions', function(text, name, user) { return session.replace(text, name, user); });
+        var currentName = characters.currentCharacter && characters.currentCharacter.data.name || 'Assistant';
+        if (post) postHistory = { role: 'system', content: session.replace(post, currentName, userName) };
+    }
+    var macroEnv = session.createEnv({ charName: shared, userName: userName, historyMessages: history.macroHistoryMessages });
+    var context = { charName: shared, userName: userName, wiByPos: wiByPos, summaryMessages: [], historyMessages: history.historyMessages,
+        generationType: options.generationType || 'normal', isGroup: characters.group.isGroup, macroEnv: macroEnv };
+    var adapters = Object.assign({}, createRecordCharacterSlotAdapters(characters, preset, session.replace),
+        { applyMacros: session.applyMacros, authorsNote: session.authorsNote });
+    var messages = [], inChat, anDepthEntry, assembly;
+    if (ordered) {
+        assembly = assembleRecordPresetMessages(inputs.preset, context, adapters, options.assembly);
+        session.persist(assembly.macroEnv);
+        messages = assembly.result.messages; inChat = assembly.result.inChat; anDepthEntry = assembly.result.anDepthEntry || null;
+    } else {
+        var system = buildRecordCharacterPrompt(characters, Object.assign({}, options.characterPrompt, { signal: options.signal,
+            replacePlaceholders: session.replace, injectWorldInfo: session.injectWorldInfo, worldInfoByPos: wiByPos, includePostHistory: false })).systemPrompt;
+        assembly = assembleRecordPresetMessages(inputs.preset, context, adapters, options.assembly);
+        var plan = session.authorsNote(wiByPos, shared, userName), buckets = assembly.result;
+        if (system) messages.push({ role: 'system', content: system, _otSource: 'character/worldInfo' });
+        buckets.beforeHistory.forEach(function(message) { messages.push({ role: message.role, content: message.content, _otSource: 'preset' }); });
+        if (plan.before) messages.push({ role: 'system', content: plan.before, _otSource: 'authorsNote' });
+        history.historyMessages.forEach(function(message) { messages.push(Object.assign({}, message)); });
+        if (plan.after) messages.push({ role: 'system', content: plan.after, _otSource: 'authorsNote' });
+        if (postHistory && postHistory.content && String(postHistory.content).trim()) messages.push(Object.assign({}, postHistory, { _otSource: 'postHistory' }));
+        buckets.afterHistory.forEach(function(message) { messages.push({ role: message.role, content: message.content, _otSource: 'preset' }); });
+        inChat = buckets.inChat; anDepthEntry = plan.depth || null;
+    }
+    return Object.freeze({ mode: ordered ? 'ordered' : 'native', messages: messages, inChat: inChat, anDepthEntry: anDepthEntry,
+        macroEnv: assembly.macroEnv, wiByPos: wiByPos, wiOutlets: wiOutlets, charName: characters.charName, sharedCharName: shared,
+        userName: userName, isGroup: characters.group.isGroup, postHistoryMessage: postHistory });
+}
+
+async function prepareRecordPromptBase(view, conversationKey, options) {
+    options = Object.assign({}, options);
+    var signal = options.signal;
+    var inputs = await prepareRecordPresetInputs(view, conversationKey, Object.assign({}, options.inputs, { signal: signal }));
+    var macros = await prepareRecordPromptMacros(view, conversationKey, Object.assign({}, options.macros, { signal: signal }));
+    var run = await runRecordPromptMacroRounds(view, conversationKey, macros, function(session) {
+        return buildRecordPromptBase(inputs, session, options);
+    }, options);
+    if (signal && signal.aborted) throw new DOMException('Prompt base cancelled', 'AbortError');
+    return Object.freeze({ revision: view.revision, inputs: inputs, macros: macros, base: run.result, session: run.session,
+        rounds: run.rounds, worldInfoNames: run.worldInfoNames });
+}
+
 async function prepareRecordPromptPreset(view, options) {
     var captured = Object.assign({}, options);
     // Normalize only the independent active preset value; no settings or live
@@ -36999,16 +37320,29 @@ async function prepareRecordPromptPreset(view, options) {
     return view.readPromptPreset(captured);
 }
 
+function validateRecordCharacterPromptOptions(captured) {
+    var maximum = captured.maxOutputBytes == null ? 8 * 1024 * 1024 : captured.maxOutputBytes;
+    if (typeof captured.replacePlaceholders !== 'function' || captured.worldInfoByPos && typeof captured.injectWorldInfo !== 'function') throw new TypeError('Explicit record prompt macro/world-info adapters required');
+    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt output budget');
+    return maximum;
+}
+
 async function prepareRecordCharacterPrompt(view, conversationKey, options) {
     var captured = Object.assign({}, options), signal = captured.signal;
+    validateRecordCharacterPromptOptions(captured);
+    if (signal && signal.aborted) throw new DOMException('Character prompt cancelled', 'AbortError');
+    var projection = await view.readPromptCharacters(conversationKey, Object.assign({}, captured.read, { signal: signal }));
+    return buildRecordCharacterPrompt(projection, captured);
+}
+
+// Synchronous part of prepareRecordCharacterPrompt for an already pinned
+// projection. includePostHistory=false lets callers keep legacy call order.
+function buildRecordCharacterPrompt(projection, options) {
+    var captured = Object.assign({}, options), signal = captured.signal;
     var replace = captured.replacePlaceholders, inject = captured.injectWorldInfo;
-    var maximum = captured.maxOutputBytes == null ? 8 * 1024 * 1024 : captured.maxOutputBytes;
-    var readOptions = Object.assign({}, captured.read, { signal: signal });
-    if (typeof replace !== 'function' || captured.worldInfoByPos && typeof inject !== 'function') throw new TypeError('Explicit record prompt macro/world-info adapters required');
-    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt output budget');
+    var maximum = validateRecordCharacterPromptOptions(captured);
     function check() { if (signal && signal.aborted) throw new DOMException('Character prompt cancelled', 'AbortError'); }
     check();
-    var projection = await view.readPromptCharacters(conversationKey, readOptions);
     var settings = projection.settings, userName = settings.userName || 'User';
     var encoder = new TextEncoder(), expandedBytes = 0;
     function render(text, charName, user, owner) {
@@ -37032,7 +37366,7 @@ async function prepareRecordCharacterPrompt(view, conversationKey, options) {
         }
     });
     var systemPrompt = buildGroupSystemPrompt(null, captured.worldInfoByPos, context);
-    var post = effective('postHistoryInstructions', 'post_history_instructions');
+    var post = captured.includePostHistory === false ? '' : effective('postHistoryInstructions', 'post_history_instructions');
     var currentName = projection.currentCharacter && projection.currentCharacter.data.name || 'Assistant';
     var postHistoryMessage = post ? { role: 'system', content: render(post, currentName, userName) } : null;
     var outputBytes = encoder.encode(systemPrompt).byteLength + (postHistoryMessage ? encoder.encode(postHistoryMessage.content).byteLength : 0);

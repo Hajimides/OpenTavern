@@ -937,3 +937,16 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 最终核心 93 项、角色专项 39 组、活动预设专项 22 组、正式 prompt-phase2 和 prompt-phase2-acceptance 浏览器回归通过。语法、build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-preset-assembly.log`（初版），`/tmp/ot-record-preset-assembly-final.log`（含变量副本与合并输入），`/tmp/ot-record-preset-assembly-final-core.log`、`/tmp/ot-record-preset-assembly-regression.log`。仍未进行本批 APK 或原 1.125 GiB 往返验收；不能由显式组装差分推断正式启动或完整生成链路完成。
+
+## 95. 请求内宏会话、作者注释与 getwi 多轮准备（2026-10-26）
+
+- 新增 record-prompt-macros-browser：Node vm 中运行真实旧 buildMessagesForAPI（仅替换世界书激活结果、WORLD_INFO 格式化、预设读取和深度插入捕获），在第一次深度插入时记录消息、in-chat 条目、作者注释深度项、深度世界书、外层宏变量、pick 计数和当时的 stLocalVars，并读取最终 stLocalVars。浏览器中在真实记录库安装相同数据，通过 prepareRecordPromptBase 从固定 view 组装后逐项比对。
+- 20 个场景 × 三语（长文本群组 owner 场景仅英文）共 58 组通过：Prompt Manager 顺序／原生分桶／空预设、单聊／群组／临时发言者、设置覆盖、forbid_overrides、带种子与不带种子的 pick／random、setvar／addvar／incvar、lastUserMessage／lastCharMessage／lastMessage／lastMessageId、MVU 模板、会话／默认／数组／停用／空文本作者注释、before／after／depth、interval 命中与未命中、无角色、无世界书。超过 500000 字符的群成员卡字段验证了简单替换阶段使用该成员的 charPrompt／charJailbreak／charDepthPrompt。
+- getwi 通过记录世界书真实查找：普通情况 2 轮；世界书条目输出中再次出现 getwi 的嵌套情况 3 轮，结果与旧路径一致。round 上限 1 时明确预算失败。
+- 变异检查：关闭成员 owner 覆盖、颠倒 persist 合并顺序、删除顺序模式结束时的持久化、删除世界书注入／作者注释／世界书格式化的持久化、清空 lastMessage、伪造成员 charPrompt，共 8 处仅记录路径的修改均被专项发现（其中两处在补充“深度插入时 stLocalVars”对比和新键 setvar 后才被发现，已补入最终专项）。
+- 旧 state、活动 conv、旧预设入口、旧作者注释／回合数／宏环境／持久化、旧 getwi、全局种子和 formatMessage 在浏览器中一访问即抛错。组装不产生存储修订或待保存批次；后续保存后旧 view 保持原变量，新 view 看到新值。
+- 变量、会话累计展开、单次求值输出、宏来源读取、世界书查找扫描和 round 预算分别拒绝；缺少或异步的世界书格式化适配器、跨会话环境、可持久化环境均拒绝；预先取消和适配器中途取消返回 AbortError。interval 不需要时不计数用户回合；回合计数受扫描预算限制。结束租约 0。
+- 已有角色提示词专项与 Node 测试改为同时加载拆出的 buildRecordCharacterPrompt／validateRecordCharacterPromptOptions。
+- 核心 93 项通过；record-prompt-characters、record-preset-assembly、record-display-macros、record-prompt-history、record-prompt-preset、record-conversation-view、record-regex-preparation、record-mvu-initialize、prompt-phase2、prompt-phase2-acceptance、authors-note-dialog、world-info-activation-override 浏览器回归通过；build:check、语法与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-prompt-macros.log`、`/tmp/ot-record-prompt-macros-core.log`、`/tmp/ot-record-prompt-macros-regression.log`。世界书激活与定时状态、实际 WORLD_INFO 正则、深度插入后的完整请求、正式 buildMessagesForAPI 切换以及 APK／原 1.125 GiB 往返不在本批通过范围。
