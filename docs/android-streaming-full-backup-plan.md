@@ -1236,7 +1236,7 @@ createRecordMessageMutationLifecycle 现在同时提供 planEdit／planSwitch／
 
 宿主 prepareRecordPromptHistory 返回 historyMessages 和只包含 user／assistant 的 macroHistoryMessages，全程不读取旧 state。此投影不代表完整会话，不能用于持久化；后续会修改消息对象的提示词组装步骤需要创建自己的副本。正式 buildMessagesForAPI 尚未切换，仍需连接角色／群组、世界书、预设、宏状态及生成效果，之后完成正式启动、恢复、导出与 APK 原失败样本验收。
 
-## 106. 主阶段角色／群组提示词输入（2026-10-25，浏览器验证待补）
+## 106. 主阶段角色／群组提示词输入（2026-10-25）
 
 上一批提交 `9a90064`。新增 readRecordPromptCharacters 与 view.readPromptCharacters，只读取主阶段原生角色提示词需要的设置、角色文字和群组元信息。角色资料按原 order 稳定排序，静音成员仍出现在群组资料中；发言者只从未静音成员选择，按临时指定、有效 activeSpeakerName、未设置 activeSpeakerName 时的最后合格 assistant 发言者、首位可用成员回退。second／system 不参与历史发言者回退。临时发言者是整张角色对象时只读 name，避免复制头像或描述。
 
@@ -1244,4 +1244,4 @@ createRecordMessageMutationLifecycle 现在同时提供 planEdit／planSwitch／
 
 buildSystemPrompt／buildGroupSystemPrompt 增加可选显式 context，旧入口继续使用原 state 语义；新 prepareRecordCharacterPrompt 提供该 context，复用现有三语提示词模板与拼接顺序。必须提供同步 replacePlaceholders 适配器，使用世界书位置输入时还必须提供 injectWorldInfo 适配器；不会隐式回到旧全量会话。替换回调获得投影及必要的 characterIndex，保留群组卡提示词先按角色替换、再按群组／当前角色替换的旧顺序。原生系统提示词和历史后提示词的输出、累计宏展开都有字节预算。
 
-本批只准备主阶段角色部分；第二阶段、Prompt Manager 角色插槽、真实可变宏状态与世界书激活仍须接线。正式 buildMessagesForAPI 未切换。84 组 Node 契约差分和核心回归已通过；新增浏览器专项被自动审批服务用量限制阻止启动，尚无本批 IndexedDB／固定快照／重开与实际大字段块读取验证，不能把契约测试算作浏览器通过。见验证 92。
+本批只准备主阶段角色部分；第二阶段、Prompt Manager 角色插槽、真实可变宏状态与世界书激活仍须接线。正式 buildMessagesForAPI 未切换。84 组 Node 契约差分和核心回归通过；新增浏览器专项曾被自动审批服务用量限制阻止启动，随后本地提交审批成功，经同一审批流程重试已完成 39 组差分、IndexedDB 固定快照／重开及无关大字段块读取 0 验证。既有历史、宏、会话视图和正式提示词页面回归通过。见验证 92。

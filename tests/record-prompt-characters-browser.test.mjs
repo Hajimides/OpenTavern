@@ -23,7 +23,7 @@ try {
     const page = await browser.newPage(); await page.goto(`http://127.0.0.1:${server.address().port}`);
     const result = await page.evaluate(async () => {
         const check = (ok, message) => { if (!ok) throw Error(message); };
-        const equal = (a, b, message) => check(JSON.stringify(a) === JSON.stringify(b), message + '\n' + JSON.stringify(a).slice(0, 1800) + '\n' + JSON.stringify(b).slice(0, 1800));
+        const equal = (a, b, message) => check(JSON.stringify(a) === JSON.stringify(b), message + '\n' + String(JSON.stringify(a)).slice(0, 1800) + '\n' + String(JSON.stringify(b)).slice(0, 1800));
         async function rejects(work, code) { let error; try { await work(); } catch (e) { error = e; }
             check(error?.code === code || error?.name === code, 'Expected ' + code + ', got ' + error?.code + ': ' + error?.message); }
         const empty = { conversations: {}, conversationOrder: [], characters: {}, settings: {}, worldBooks: {}, worldBookOrder: [], activeConvId: null };

@@ -538,12 +538,12 @@ src/record-prompt-history.mjs 复用真实覆盖校验，保留所有选中摘�
 
 41 组实际旧逻辑差分、三语、跨页／代理项、图片、自定义元信息、选项捕获、固定设置／历史、重开、各预算／取消及无关大字段 0 读取通过；已有快照／视图／摘要／application 回归、核心 92 项通过，见验证 91。正式 buildMessagesForAPI 仍走旧全量路径，接下来需继续角色／群组、世界书、预设、宏状态和生成效果消费者，再完成其余消息动作与设置等读写、正式记录启动、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。
 
-## 角色／群组提示词续作（2026-10-25，计划 106／验证 92，浏览器待补）
+## 角色／群组提示词续作（2026-10-25，计划 106／验证 92）
 
 上一批提交 `9a90064`。新增 src/record-prompt-characters.mjs、view.readPromptCharacters(key, options)，主阶段角色设置与文字投影默认总字段预算 4 MiB、扫描 10000 次。所有群成员资料保留，静音只影响发言者选择；临时发言者对象只读 name，有设置覆盖时跳过对应卡字段。主会话角色仅在单聊或群组无可用发言者需要名称回退时读取。
 
 宿主 prepareRecordCharacterPrompt(view, key, options) 复用 buildSystemPrompt／buildGroupSystemPrompt 的可选 context，返回 systemPrompt／postHistoryMessage／context，默认输出和累计替换预算 8 MiB。options.replacePlaceholders 必须同步返回字符串；worldInfoByPos 非空时必须提供 injectWorldInfo，后者返回字符串数组。适配器需要使用记录读取准备的宏／世界书上下文，不能直接传会隐式访问旧 state 的旧函数。传入的世界书数据须在异步准备期间保持稳定。当前仅为显式适配契约，尚未完成真实可变宏、世界书或完整生成消费者。
 
-84 组 Node 读取替身／模板差分通过，最终核心 93 项通过，语法、构建一致性与 CRLF 检查通过。新增 record-prompt-characters-browser.test.mjs 尚未运行：Chromium 启动被自动审批服务用量限制拒绝，明确是审批服务无法执行，不是测试失败。恢复审批能力后先运行此专项，再运行 record-prompt-history、record-display-macros、record-conversation-view、prompt-phase2 浏览器回归；修复后更新验证 92，不能直接把本节状态改为全通过。
+实现已提交 `9bbef2a`。84 组 Node 读取替身／模板差分通过，最终核心 93 项通过，语法、构建一致性与 CRLF 检查通过。Chromium 启动曾被自动审批服务用量限制拒绝；随后提交审批成功，通过相同审批流程重试专项，修复测试助手格式化 undefined 的错误后，39 组三语差分、快照／重开、预算／取消、无关大字段 0 读取通过。record-prompt-history、record-display-macros、record-conversation-view 和正式 prompt-phase2 浏览器回归也通过，见验证 92。
 
-本批提交状态须用 git status／log 核对，不假定审批故障期间已完成本地提交。完成验证／提交后继续主阶段预设／宏／世界书、第二阶段及生成效果，再完成其他日常消费者、正式记录 initState、恢复合并、原生导出与 APK 原 1.125 GiB 闭环。目标仍 active；不推送／发布／升版。
+验证记录与测试助手修正单独本地提交，实际提交号以 git log 为准。继续主阶段预设／宏／世界书、第二阶段及生成效果，再完成其他日常消费者、正式记录 initState、恢复合并、原生导出与 APK 原 1.125 GiB 闭环。目标仍 active；不推送／发布／升版。
