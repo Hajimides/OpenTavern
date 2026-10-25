@@ -472,4 +472,14 @@ controller.current.opening 表示尚未完成打开；pending.kind=initializatio
 
 排队导航会在真正执行前再次 ensureSettled；已接受初始化完成保存后才响应原导航取消。close 等待 chain 后重新检查 pending，遇失败会解除 closing，让恢复操作仍可执行。真实 IndexedDB／DOM 故障测试及从无 mvu 开始的 L0／L3 写传输、现有控制器、富文本和核心回归通过，见验证 85。
 
-下一步处理无 MVU 标记会话的变量读取和首次变量写入：旧 ensure 返回无 mvu 时读空 MVU（普通 RPC 还合并 ST local），旧首次替换会强制初始化。现有记录只读／替换入口仍拒绝缺少 mvu；应使用显式已准备状态和原子初始化＋替换，不能重新引入读时隐式写入。之后继续其余消费者、正式 initState、恢复／原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，无推送／发布／升版。
+下一步处理无 MVU 标记会话的变量读取和首次变量写入：旧 ensure 返回无 mvu 时读空 MVU（普通 RPC 还合并 ST local），后续核对实际 replaceMvuDataForMessage 确认，旧首次替换仅保存消息手动变量，并不会强制创建 mvu。此处原“强制初始化”的判断已纠正。记录路径应通过显式已准备状态恢复这种读取／手动写入语义，不能重新引入读时隐式写入。之后继续其余消费者、正式 initState、恢复／原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，无推送／发布／升版。
+
+## 无标记变量兼容续作（2026-10-25，计划 100／验证 86）
+
+上一批提交 `aabb6a6`。先纠正旧语义：replaceMvuDataForMessage 不会强制初始化无标记会话，只写消息手动变量，getMvuDataForMessage 仍返回空 MVU；普通 RPC 合并 ST local，bootstrap 不合并。已通过真实旧 RPC 差分验证，不要为了让写后读取看见手动值而擅自创建 mvu。
+
+application.enqueueMvuInitialization 的无标记结果带 emptyMvu:true，在本 application／当前修订缓存最近 128 个会话。acquireConversationView 将该修订的准备状态复制给 view；view 覆盖各变量消费者的 allowEmpty，不能信任调用方传入的值。通用编辑、reload、重开或缓存淘汰后新 view 须重新准备，已有固定快照的确认仍有效。这个缓存不写入备份。
+
+enqueueMvuReplace 根据内部缓存设置 allowEmpty；手动变量分支不写 mvu.current、不读旧正文／手动值，保存后仅把本会话确认带到新修订。其他调用方不能靠传 allowEmpty 绕过缺失初始化检查。仍复用单卡写者、签发身份、接受后保存、重签和事件重试。以后真正出现初始化标记时，常规初始化回放会采用已保存的手动检查点。
+
+234 次变量差分、13 次 bootstrap、96 次写差分、准备状态隔离／伪造参数／重开／写满重试及后续初始化、真实卡片无标记读写和既有 MVU／核心回归通过，见验证 86。接下来继续记录消息剩余元信息与动作、生成上下文／摘要／搜索／角色／世界书／预设／设置消费者和写入，再完成正式启动、恢复合并、原生导出来源及 APK 原 1.125 GiB 完整往返。目标 active，逐批本地提交，无推送／发布／升版。

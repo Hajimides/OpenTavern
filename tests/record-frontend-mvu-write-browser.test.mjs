@@ -16,11 +16,11 @@ function extract(name) {
     const end = /\n(?:async )?function /.exec(html.slice(start + 10));
     return html.slice(start, start + 10 + end.index);
 }
-const functions = ['isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
+const functions = ['initializeMvuConversation','enqueueRecordMvuInitialization','getConversationCharacters','getGroupMembers','isGroupChat','normalizeWorldBookBindingIds','getEffectiveWorldBookIds','getGlobalWorldBookIds','isSafeStorageId','seedConversationTavernHelperVariables','getCharacterTavernHelperVariables','getCharacterTavernHelperScriptRecords','tavernHelperScriptDedupeKey','isHostProtocolTavernHelperScript','tavernHelperScriptHasRemoteImport', 'isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
     'getMvuRuntimeState', 'getActiveMvuMessageContent', 'getActiveMvuManualData', 'getActiveMvuSwipeIndex',
     'calculateMvuSnapshotAt', 'prepareRecordMvuSnapshots', 'ensureMvuConversation', 'replaceMvuDataForMessage', 'rebuildMvuSnapshots', 'invalidateMvuRuntime', 'emitMvuUpdateEvents', 'handleFrontendRpc', 'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendVariableWriteTarget', 'replaceFrontendCurrentMessageVariables', 'getFrontendRpcVariableData', 'getMvuDataForMessage', 'getMessageDomId', 'assertFrontendRpcCapability', 'getFrontendRpcCapabilities', 'hasFrontendCapability'].map(extract).join('\n');
 const capabilities = html.slice(html.indexOf('var frontendRpcCapabilityMap ='), html.indexOf('var frontendBaseCapabilityNames ='));
-const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.indexOf('function emitMvuUpdateEvents('));
+const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.indexOf('function emitMvuUpdateEvents(')) + '\n' + html.slice(html.indexOf('function mergeParsedMvuInit('), html.indexOf('var MVU_CHECKPOINT_INTERVAL ='));
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end('<!doctype html><script>' + bundle + '\n' + capabilities + '\n' + interpreter + '\n' + functions + '\nvar MVU_CHECKPOINT_INTERVAL = 100;</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -55,6 +55,11 @@ try {
         add('missing-id', c => delete c.messages[1].id);
         add('empty-id', c => c.messages[1].id = '');
         add('system-collision', c => { c.messages[0].id = 'b'; c.messages[0].role = 'system'; });
+        function unmarked(c) { delete c.mvu; c.messages.forEach(m => m.content = 'plain'); }
+        add('unmarked', unmarked);
+        add('unmarked-false-mvu', c => { unmarked(c); c.mvu = false; });
+        add('unmarked-manual', c => { unmarked(c); c.messages[1].mvuManualData = { stat_data: { score: 80 } }; });
+        add('unmarked-swipe', c => { unmarked(c); c.messages[1].swipes = ['one', 'two']; c.messages[1].swipe_id = '1'; });
         const requests = [
             ['replaceMvuData', { stat_data: { score: 10 }, custom: true }], ['replaceVariables', { stat_data: { score: 20 } }],
             ['updateVariablesWith', { score: 30 }], ['updateVariablesWith', { stat_data: { nested: { b: 2 } }, display_data: { label: 'new' } }],
@@ -69,7 +74,8 @@ try {
             let oldResult, oldError;
             try { oldResult = await handleFrontendRpc(null, entry, { method, args: [structuredClone(value)] }); } catch (error) { oldError = error; }
             window.state = new Proxy({}, { get() { throw Error('Old state accessed by record writer'); } });
-            await install(conv); const signed = await identity(index), revision = app.status().revision;
+            await install(conv); await enqueueRecordMvuInitialization(app, { conversationKey: 'chat', expectedRevision: app.status().revision });
+            const signed = await identity(index), revision = app.status().revision;
             let change, error;
             try { change = await app.enqueueFrontendMvu(options(signed, method, value)); } catch (caught) { error = caught; }
             check(!!error === !!oldError, 'Error mismatch ' + name + '/' + method + ': ' + error?.message + ' vs ' + oldError?.message);

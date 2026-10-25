@@ -89,9 +89,21 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         ensureWritable(); acquiring++;
         try { return ownLease(await run()); } finally { acquiring--; }
     }
+    // Bounded, session-local evidence from explicit initialization. It is valid
+    // only for one revision; generic edits/reload cannot inherit an empty state.
+    const emptyMvuKeys = new Set(); let emptyMvuRevision = -1;
+    function preparedEmpty(key, revision) { return emptyMvuRevision === revision?.revision && emptyMvuKeys.has(key); }
+    function rememberEmpty(key, revision) {
+        if (emptyMvuRevision !== revision.revision) { emptyMvuKeys.clear(); emptyMvuRevision = revision.revision; }
+        emptyMvuKeys.delete(key); emptyMvuKeys.add(key);
+        if (emptyMvuKeys.size > 128) emptyMvuKeys.delete(emptyMvuKeys.values().next().value);
+    }
     const acquireRead = options => acquire(() => session.acquireRead(options));
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
-    const acquireConversationView = async options => createRecordConversationView(await acquireRead(options));
+    const acquireConversationView = async options => {
+        const lease = await acquireRead(options);
+        return createRecordConversationView(lease, { emptyMvuKeys: emptyMvuRevision === lease.revision.revision ? [...emptyMvuKeys] : [] });
+    };
     async function enqueuePlannedChange(planner, { expectedRevision, ...options } = {}) {
         ensureWritable(); session.enqueue([], { expectedRevision }); acquiring++;
         let lease;
@@ -104,7 +116,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             ensureWritable(); check(options.signal);
             if (options.beforeEnqueue && options.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
             const revision = session.enqueue(plan.operations, { expectedRevision });
-            return { revision, changed: plan.changed, effects: plan.effects };
+            return { revision, changed: plan.changed, effects: plan.effects, ...(plan.emptyMvu ? { emptyMvu: true } : {}) };
         } catch (error) {
             if (lease) try { await lease.release(); } catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
             throw error;
@@ -112,10 +124,22 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
-    const enqueueMvuInitialization = options => enqueuePlannedChange(planRecordMvuInitialization, { ...options,
-        worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } });
-    const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
-        value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
+    const enqueueMvuInitialization = options => {
+        const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
+        return enqueuePlannedChange(planRecordMvuInitialization, captured).then(change => {
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
+    const enqueueMvuReplace = options => {
+        const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
+            allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
+        return enqueuePlannedChange(planRecordMvuReplace, captured).then(change => {
+            // Manual checkpoints/updated timestamps cannot introduce MVU markers.
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
     const enqueueFrontendMvu = options => {
         // Capture the wire payload and all options before opening any lease.
         const request = captureRecordFrontendMvuWrite(options), captured = { ...options,

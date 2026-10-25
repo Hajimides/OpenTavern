@@ -157,8 +157,31 @@ try {
         await mountFrontendFrames(l3Root); await waitFor(() => l3Reply != null || l3Error);
         check(!l3Error && l3Reply === 21 && l3Entry.l3Port && await currentScore() === 23, 'L3 write/read failed: ' + l3Error);
         await detachRecordFrontendRpc(l3Entry); l3Entry.l3Port.close(); l3Root.remove(); delete frontendMountedFrames[l3Entry.token]; delete frontendFrameSources[l3Entry.token]; recordFrontendWriteOwners.delete(l3Entry); recordFrontendMountOwners.delete(l3Entry);
+        // A marker-free card must mount/read successfully without creating MVU.
+        const unmarked = { id: 'unmarked', character: { name: 'Plain card' }, stLocalVars: { local: 'kept' },
+            messages: [{ id: 'plain-a', role: 'assistant', content }] };
+        app.enqueue([{ op: 'set', path: ['conversations', 'unmarked'], value: unmarked }], { expectedRevision: app.status().revision }); await app.flush();
+        await pane.open('unmarked');
+        await requestFrontendFrameTrust(Object.values(frontendFrameSources).find(entry => !entry.source.includes('competing')).token);
+        await requestFrontendFrameTrust(Object.values(frontendFrameSources).find(entry => entry.source.includes('competing')).token);
+        await waitFor(() => Object.keys(frontendMountedFrames).length === 2 && Object.keys(frontendMountedFrames).every(token => ready.has(token)));
+        const plainEntry = Object.values(frontendFrameSources).find(entry => !entry.source.includes('competing'));
+        const plainRead = await call(plainEntry, 'getVariables', 'plain-a');
+        check(plainRead.ok && !Object.keys(plainRead.value.stat_data).length && plainRead.value.local === 'kept', 'Unmarked card variable read failed');
+        const plainHistory = await call(plainEntry, 'getChatMessages', { limit: 5 });
+        check(plainHistory.ok && plainHistory.value.length === 1 && !Object.keys(plainHistory.value[0].data.stat_data).length, 'Unmarked history RPC failed');
+        const oldPlainFrame = frontendMountedFrames[plainEntry.token];
+        const plainWrite = await call(plainEntry, 'replaceVariables', { stat_data: { score: 12 } });
+        check(plainWrite.ok && frontendMountedFrames[plainEntry.token] === oldPlainFrame, 'Unmarked write failed or replaced frame');
+        const afterPlain = await call(plainEntry, 'getVariables', 'plain-a');
+        check(afterPlain.ok && !Object.keys(afterPlain.value.stat_data).length && afterPlain.value.local === 'kept', 'Unmarked write changed legacy read semantics');
+        const plainLease = await app.acquireRead();
+        const plainCollection = await plainLease.snapshot.field(plainLease.snapshot.root, 'conversations'), plainConv = await plainLease.snapshot.field(plainCollection, 'unmarked');
+        const storedPlain = await plainLease.snapshot.readFields(plainConv, ['mvu', 'messages'], { maxBytes: 65536 });
+        check(!storedPlain.data.mvu && storedPlain.data.messages[0].mvuManualData.stat_data.score === 12, 'Unmarked write forced MVU or lost manual checkpoint');
+        await plainLease.release();
         await pane.close(); check(app.status().activeLeases === 0, 'Close leaked lease'); await app.close();
-        return { wireWrite: true, events: true, sameFrameRebase: true, l3Write: true, retryWithoutDuplicateDelta: true, receipts: receipts.length, errors };
+        return { wireWrite: true, events: true, sameFrameRebase: true, l3Write: true, retryWithoutDuplicateDelta: true, receipts: receipts.length, unmarkedReadWrite: true, errors };
     }, `http://127.0.0.1:${broker.address().port}`);
     console.log('Record write transport: actual iframe writes, events, same-frame identity update, ownership and retry UI passed', JSON.stringify(result));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => broker.close(resolve)); }

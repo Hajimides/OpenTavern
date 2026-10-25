@@ -50,7 +50,7 @@ export function captureRecordMvuValue(value) {
 // Atomic storage change only. The caller owns authorization, single-card writer
 // arbitration, and delivery of these effects after durable flush.
 export async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, value, normalizeData, applyContent,
-    now = Date.now(), signal, replay = {} } = {}) {
+    now = Date.now(), signal, replay = {}, allowEmpty = false } = {}) {
     if (typeof conversationKey !== 'string' || !conversationKey || unsafe.has(conversationKey) ||
         !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isFinite(now) ||
         typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('Invalid MVU replacement');
@@ -73,7 +73,10 @@ export async function planRecordMvuReplace(snapshot, { conversationKey, messageI
     const swipes = await snapshot.field(message, 'swipes');
     const count = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
     const selected = Number(header.swipe_id), swipeIndex = count ? Number.isInteger(selected) && selected >= 0 && selected < count ? selected : 0 : null;
-    const result = await replayRecordMvuReplacement(snapshot, conv,
+    const mvu = await snapshot.field(conv, 'mvu');
+    const emptyMvu = allowEmpty === true && (!mvu || mvu.kind === 'scalar' &&
+        !(await snapshot.readFields(conv, ['mvu'], { maxBytes: 16384 })).data.mvu);
+    const result = emptyMvu ? null : await replayRecordMvuReplacement(snapshot, conv,
         { maxStateBytes: 8 * 1024 * 1024, ...limits, indices: [total - 1], includeCurrent: false, normalizeData, applyContent, signal },
         { index: messageIndex, data });
     check();
@@ -81,9 +84,9 @@ export async function planRecordMvuReplace(snapshot, { conversationKey, messageI
     const operations = [
         { op: 'set', path: [...target, 'mvuManualData'], value: data },
         swipeIndex === null ? { op: 'remove', path: [...target, 'mvuManualSwipeId'] } : { op: 'set', path: [...target, 'mvuManualSwipeId'], value: swipeIndex },
-        { op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data },
+        ...(result ? [{ op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data }] : []),
         { op: 'set', path: [...base, 'updated'], value: now }
     ];
-    return { changed: true, operations, effects: { conversationKey, messageIndex,
+    return { changed: true, operations, emptyMvu, effects: { conversationKey, messageIndex,
         mvuUpdate: { commands: [], variables: data, messageId: header.id ?? null, manual: true } } };
 }

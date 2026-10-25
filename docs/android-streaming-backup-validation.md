@@ -830,3 +830,16 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 原 controller／DOM pane 回归、富文本／媒体窗格回归、核心 92 项、build:check 和 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-mvu-opening.log`、`/tmp/ot-record-mvu-opening-wire.log`、`/tmp/ot-record-mvu-opening-controller.log`、`/tmp/ot-record-mvu-opening-rich.log`、`/tmp/ot-record-mvu-opening-core.log`。本批没有新增 APK 设备验收。无标记普通文本样本未调用变量 RPC，不能推导出无标记变量卡片兼容；该项保留为后续工作。
+
+## 86. 空 MVU 准备状态与首次手动写入（2026-10-25）
+
+旧实现核对更正：首次变量替换调用 ensure，不调用 force 初始化；无标记时只保存消息手动变量。新增实现以该实际行为为差分基准。
+
+- 扩充 record-frontend-variables-browser：13 组 × 18 个引用，共 234 次实际旧 RPC 比较；bootstrap 13 组。包含无 mvu、false mvu、已有手动变量但无标记的会话，普通读取合并既有 ST local，bootstrap 不合并，均通过。
+- 扩充 record-frontend-mvu-write-browser：四种写方法共 96 次旧 RPC 差分，包含无 mvu、false mvu、已有手动检查点、活动 swipe；返回／拒绝与持久化消息及 mvu 一致。未强制创建 mvu，原授权／撤权和输入捕获回归通过。
+- 新增 record-mvu-empty-state-browser：未准备 view、其他会话和伪造 allowEmpty 仍拒绝；通用修订、reload、重开失效，旧固定快照仍可读。失败／取消的准备不会授予空状态。大正文和旧手动变量读取为 0。
+- 手动变量首写注入 chunks 写满：active head 不变，待保存批次保留并可重试。重开后手动 score 12 保留且 mvu 仍缺失；随后加入真实初始标记 score 5 并初始化，历史手动检查点将当前值恢复为 12。
+- 真实 iframe 测试新增无标记会话：完成授权挂载、变量和聊天历史读取、首次手动写入、同帧身份更新及写后空变量读取；读取 ST local 保留，存储中存在手动变量而无 mvu。连同既有 L0／L3 和恢复测试，共 5 次变量写 receipt，错误列表为空。
+- MVU 历史 20 组／81 次、首次初始化 36 组、打开与恢复专项、核心 92 项，以及 build:check 和 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-mvu-empty-variables.log`、`/tmp/ot-record-mvu-empty-writes.log`、`/tmp/ot-record-mvu-empty-state-final.log`、`/tmp/ot-record-mvu-empty-wire.log`、`/tmp/ot-record-mvu-empty-snapshots.log`、`/tmp/ot-record-mvu-empty-init.log`、`/tmp/ot-record-mvu-empty-opening.log`、`/tmp/ot-record-mvu-empty-core.log`。证据为本机浏览器；没有新增 APK 大样本或正式启动接线验收。

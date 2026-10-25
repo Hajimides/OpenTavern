@@ -11,11 +11,11 @@ function extract(name) {
     const end = /\n(?:async )?function /.exec(html.slice(start + 10));
     return html.slice(start, start + 10 + end.index);
 }
-const functions = ['isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
+const functions = ['initializeMvuConversation','enqueueRecordMvuInitialization','getConversationCharacters','getGroupMembers','isGroupChat','normalizeWorldBookBindingIds','getEffectiveWorldBookIds','getGlobalWorldBookIds','isSafeStorageId','seedConversationTavernHelperVariables','getCharacterTavernHelperVariables','getCharacterTavernHelperScriptRecords','tavernHelperScriptDedupeKey','isHostProtocolTavernHelperScript','tavernHelperScriptHasRemoteImport', 'isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
     'getMvuRuntimeState', 'getActiveMvuMessageContent', 'getActiveMvuManualData', 'getActiveMvuSwipeIndex',
     'calculateMvuSnapshotAt', 'prepareRecordMvuSnapshots', 'getMvuDataForMessage', 'ensureMvuConversation',
     'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendRpcVariableData', 'getMessageDomId', 'readRecordFrontendRpcVariables'].map(extract).join('\n');
-const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.indexOf('function emitMvuUpdateEvents('));
+const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.indexOf('function emitMvuUpdateEvents(')) + '\n' + html.slice(html.indexOf('function mergeParsedMvuInit('), html.indexOf('var MVU_CHECKPOINT_INTERVAL ='));
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end('<!doctype html><script>' + bundle + '\n' + interpreter + '\n' + functions + '\nvar MVU_CHECKPOINT_INTERVAL = 100;</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -51,10 +51,15 @@ try {
         add('numeric-id', c => c.messages[4].id = 1); add('invalid-numeric-position', c => c.messages[4].id = 99);
         add('index-before-string-id', c => c.messages[4].id = '1');
         add('nonobject-local-vars', c => c.stLocalVars = ['ignored']);
+        function unmarked(c) { delete c.mvu; c.messages.forEach(m => m.content = 'plain'); }
+        add('unmarked', unmarked);
+        add('unmarked-false-mvu', c => { unmarked(c); c.mvu = false; });
+        add('unmarked-manual-ignored', c => { unmarked(c); c.messages[4].mvuManualData = { stat_data: { score: 123 } }; });
         const refs = [undefined, null, 'a', 'legacy-u', '1', 0, 2, 99, 1.5, false, true, '', 'missing', { id: 'a' }, { id: 0 }, {}, ['1'], []];
         let comparisons = 0, bootstrapComparisons = 0;
         for (const { name, conv } of cases) {
-            await install(conv); const { view, row, identity } = await open(); window.state = { conversations: { chat: structuredClone(conv) } };
+            await install(conv); await enqueueRecordMvuInitialization(app, { conversationKey: 'chat', expectedRevision: app.status().revision });
+            const { view, row, identity } = await open(); window.state = { conversations: { chat: structuredClone(conv) } };
             const entry = { convId: 'chat', messageId: getMessageDomId(conv.messages[4], 4) };
             for (const ref of refs) {
                 const expected = getFrontendRpcVariableData(entry, ref);

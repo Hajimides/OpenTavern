@@ -20,10 +20,11 @@ function positive(value, maximum, name) {
 
 // A render-facing view owns one application read lease. Projections carry raw
 // positions and revision identity; they never masquerade as whole conversations.
-export function createRecordConversationView(lease) {
+export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
     const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
-    const display = createRecordDisplayReader(snapshot);
+    const display = createRecordDisplayReader(snapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const mvuOptions = (key, options) => ({ ...options, allowEmpty: preparedEmpty.has(key) });
     let closed = false, closing, busy = 0;
     const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
     async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
@@ -222,7 +223,10 @@ export function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const row = await resolveFrontendIdentity(identity, { signal: captured.signal });
             const entry = messages.get(row);
-            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, captured);
+            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, {
+                ...captured, messages: { ...captured.messages, mvu: mvuOptions(entry.conversationKey, captured.messages.mvu) },
+                variables: { ...captured.variables, mvu: mvuOptions(entry.conversationKey, captured.variables.mvu) }
+            });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -232,7 +236,7 @@ export function createRecordConversationView(lease) {
             const target = resolveIdentity ? await resolveFrontendIdentity(item, { signal: captured.signal }) : item;
             const entry = messages.get(target);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordFrontendVariables(snapshot, await conversation(entry.conversationKey), entry.index, captured);
+            const result = await readRecordFrontendVariables(snapshot, await conversation(entry.conversationKey), entry.index, { ...captured, mvu: mvuOptions(entry.conversationKey, captured.mvu) });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -281,7 +285,7 @@ export function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const entry = messages.get(item);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordFrontendMessages(snapshot, await conversation(entry.conversationKey), captured);
+            const result = await readRecordFrontendMessages(snapshot, await conversation(entry.conversationKey), { ...captured, mvu: mvuOptions(entry.conversationKey, captured.mvu) });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -290,7 +294,7 @@ export function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const entry = messages.get(item);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordMvuSnapshots(snapshot, await conversation(entry.conversationKey), captured);
+            const result = await readRecordMvuSnapshots(snapshot, await conversation(entry.conversationKey), mvuOptions(entry.conversationKey, captured));
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };

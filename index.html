@@ -10434,10 +10434,11 @@ function replayRecordMvuInitialization(snapshot, conversation, options, initial)
     return readSnapshots(snapshot, conversation, options, undefined, { data: initial });
 }
 
-async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, normalizeData, applyContent,
+async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, allowEmpty = false, normalizeData, applyContent,
     maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
     maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization) {
     if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
+    if (typeof allowEmpty !== 'boolean') throw new TypeError('Invalid prepared MVU state');
     if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
     if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
     positive(maxScan, 1000000, 'MVU scan limit'); positive(maxReadBytes, 256 * 1024 * 1024, 'MVU read budget');
@@ -10490,7 +10491,6 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
     if (last >= count) throw new RangeError('MVU message index does not exist');
     if (replacement && (!Number.isSafeInteger(replacement.index) || replacement.index < 0 || replacement.index >= count || targets.some(index => index < replacement.index))) throw new RangeError('Invalid MVU replacement checkpoint');
     const startIndex = replacement ? replacement.index + 1 : 0;
-    if (last - startIndex >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
     if (!targets.length && !includeCurrent) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
     let currentData, current;
     if (initialization) {
@@ -10498,6 +10498,14 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
         if (includeCurrent) throw new TypeError('Initialization requires explicit historical targets');
     } else {
         const mvu = await snapshot.field(conversation, 'mvu');
+        if (allowEmpty && !replacement && (!mvu || mvu.kind === 'scalar' && !(await fields(conversation, ['mvu'])).mvu)) {
+            // Explicitly verified marker-free revision: legacy reads ignore
+            // manual checkpoints until MVU is actually initialized.
+            const empty = normalized(null);
+            for (const index of targets) states.push(Object.freeze({ index, data: await measure(empty, true) }));
+            const data = includeCurrent ? await measure(empty, true) : undefined;
+            return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: data } : {}), scanned, bytesRead, outputBytes });
+        }
         if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
         const version = await fields(mvu, ['version']);
         const initial = await snapshot.field(mvu, 'initial'), currentHandle = await snapshot.field(mvu, 'current');
@@ -10507,6 +10515,7 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
         currentData = includeCurrent ? await measure(normalized((await fields(mvu, ['current'])).current), true) : undefined;
         current = targets.length ? normalized(replacement ? replacement.data : (await fields(mvu, ['initial'])).initial) : undefined;
     }
+    if (last - startIndex >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
     if (targets.length) await measure(current, false);
     if (replacement && wanted.has(replacement.index)) states.push(Object.freeze({ index: replacement.index, data: await measure(current, true) }));
     for (let offset = startIndex; offset <= last; offset += 200) {
@@ -11020,7 +11029,7 @@ function captureRecordMvuValue(value) {
 // Atomic storage change only. The caller owns authorization, single-card writer
 // arbitration, and delivery of these effects after durable flush.
 async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, value, normalizeData, applyContent,
-    now = Date.now(), signal, replay = {} } = {}) {
+    now = Date.now(), signal, replay = {}, allowEmpty = false } = {}) {
     if (typeof conversationKey !== 'string' || !conversationKey || unsafe.has(conversationKey) ||
         !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isFinite(now) ||
         typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('Invalid MVU replacement');
@@ -11043,7 +11052,10 @@ async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, v
     const swipes = await snapshot.field(message, 'swipes');
     const count = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
     const selected = Number(header.swipe_id), swipeIndex = count ? Number.isInteger(selected) && selected >= 0 && selected < count ? selected : 0 : null;
-    const result = await replayRecordMvuReplacement(snapshot, conv,
+    const mvu = await snapshot.field(conv, 'mvu');
+    const emptyMvu = allowEmpty === true && (!mvu || mvu.kind === 'scalar' &&
+        !(await snapshot.readFields(conv, ['mvu'], { maxBytes: 16384 })).data.mvu);
+    const result = emptyMvu ? null : await replayRecordMvuReplacement(snapshot, conv,
         { maxStateBytes: 8 * 1024 * 1024, ...limits, indices: [total - 1], includeCurrent: false, normalizeData, applyContent, signal },
         { index: messageIndex, data });
     check();
@@ -11051,10 +11063,10 @@ async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, v
     const operations = [
         { op: 'set', path: [...target, 'mvuManualData'], value: data },
         swipeIndex === null ? { op: 'remove', path: [...target, 'mvuManualSwipeId'] } : { op: 'set', path: [...target, 'mvuManualSwipeId'], value: swipeIndex },
-        { op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data },
+        ...(result ? [{ op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data }] : []),
         { op: 'set', path: [...base, 'updated'], value: now }
     ];
-    return { changed: true, operations, effects: { conversationKey, messageIndex,
+    return { changed: true, operations, emptyMvu, effects: { conversationKey, messageIndex,
         mvuUpdate: { commands: [], variables: data, messageId: header.id ?? null, manual: true } } };
 }
 return Object.freeze({ captureRecordMvuValue, planRecordMvuReplace });
@@ -11158,10 +11170,11 @@ function positive(value, maximum, name) {
 
 // A render-facing view owns one application read lease. Projections carry raw
 // positions and revision identity; they never masquerade as whole conversations.
-function createRecordConversationView(lease) {
+function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
     const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
-    const display = createRecordDisplayReader(snapshot);
+    const display = createRecordDisplayReader(snapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const mvuOptions = (key, options) => ({ ...options, allowEmpty: preparedEmpty.has(key) });
     let closed = false, closing, busy = 0;
     const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
     async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
@@ -11360,7 +11373,10 @@ function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const row = await resolveFrontendIdentity(identity, { signal: captured.signal });
             const entry = messages.get(row);
-            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, captured);
+            const result = await readRecordFrontendRpc(snapshot, await conversation(entry.conversationKey), entry.index, identity, {
+                ...captured, messages: { ...captured.messages, mvu: mvuOptions(entry.conversationKey, captured.messages.mvu) },
+                variables: { ...captured.variables, mvu: mvuOptions(entry.conversationKey, captured.variables.mvu) }
+            });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -11370,7 +11386,7 @@ function createRecordConversationView(lease) {
             const target = resolveIdentity ? await resolveFrontendIdentity(item, { signal: captured.signal }) : item;
             const entry = messages.get(target);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordFrontendVariables(snapshot, await conversation(entry.conversationKey), entry.index, captured);
+            const result = await readRecordFrontendVariables(snapshot, await conversation(entry.conversationKey), entry.index, { ...captured, mvu: mvuOptions(entry.conversationKey, captured.mvu) });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -11419,7 +11435,7 @@ function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const entry = messages.get(item);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordFrontendMessages(snapshot, await conversation(entry.conversationKey), captured);
+            const result = await readRecordFrontendMessages(snapshot, await conversation(entry.conversationKey), { ...captured, mvu: mvuOptions(entry.conversationKey, captured.mvu) });
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -11428,7 +11444,7 @@ function createRecordConversationView(lease) {
         return run(captured.signal, async () => {
             const entry = messages.get(item);
             if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-            const result = await readRecordMvuSnapshots(snapshot, await conversation(entry.conversationKey), captured);
+            const result = await readRecordMvuSnapshots(snapshot, await conversation(entry.conversationKey), mvuOptions(entry.conversationKey, captured));
             return Object.freeze({ ...result, revision, conversationKey: entry.conversationKey });
         });
     };
@@ -12555,7 +12571,7 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
         }
         check(); return value;
     }
-    const noChange = () => ({ changed: false, operations: [], effects: {} });
+    const noChange = (emptyMvu = false) => ({ changed: false, operations: [], effects: {}, emptyMvu });
     check();
     const conv = await field(await field(snapshot.root, 'conversations'), conversationKey);
     if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
@@ -12637,7 +12653,7 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
             }
             if (hasMarker) break;
         }
-        if (!hasMarker) return noChange();
+        if (!hasMarker) return noChange(true);
     }
     const seeds = {};
     for (const bag of bags) {
@@ -12809,9 +12825,21 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         ensureWritable(); acquiring++;
         try { return ownLease(await run()); } finally { acquiring--; }
     }
+    // Bounded, session-local evidence from explicit initialization. It is valid
+    // only for one revision; generic edits/reload cannot inherit an empty state.
+    const emptyMvuKeys = new Set(); let emptyMvuRevision = -1;
+    function preparedEmpty(key, revision) { return emptyMvuRevision === revision?.revision && emptyMvuKeys.has(key); }
+    function rememberEmpty(key, revision) {
+        if (emptyMvuRevision !== revision.revision) { emptyMvuKeys.clear(); emptyMvuRevision = revision.revision; }
+        emptyMvuKeys.delete(key); emptyMvuKeys.add(key);
+        if (emptyMvuKeys.size > 128) emptyMvuKeys.delete(emptyMvuKeys.values().next().value);
+    }
     const acquireRead = options => acquire(() => session.acquireRead(options));
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
-    const acquireConversationView = async options => createRecordConversationView(await acquireRead(options));
+    const acquireConversationView = async options => {
+        const lease = await acquireRead(options);
+        return createRecordConversationView(lease, { emptyMvuKeys: emptyMvuRevision === lease.revision.revision ? [...emptyMvuKeys] : [] });
+    };
     async function enqueuePlannedChange(planner, { expectedRevision, ...options } = {}) {
         ensureWritable(); session.enqueue([], { expectedRevision }); acquiring++;
         let lease;
@@ -12824,7 +12852,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             ensureWritable(); check(options.signal);
             if (options.beforeEnqueue && options.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
             const revision = session.enqueue(plan.operations, { expectedRevision });
-            return { revision, changed: plan.changed, effects: plan.effects };
+            return { revision, changed: plan.changed, effects: plan.effects, ...(plan.emptyMvu ? { emptyMvu: true } : {}) };
         } catch (error) {
             if (lease) try { await lease.release(); } catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
             throw error;
@@ -12832,10 +12860,22 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
-    const enqueueMvuInitialization = options => enqueuePlannedChange(planRecordMvuInitialization, { ...options,
-        worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } });
-    const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
-        value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
+    const enqueueMvuInitialization = options => {
+        const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
+        return enqueuePlannedChange(planRecordMvuInitialization, captured).then(change => {
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
+    const enqueueMvuReplace = options => {
+        const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
+            allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
+        return enqueuePlannedChange(planRecordMvuReplace, captured).then(change => {
+            // Manual checkpoints/updated timestamps cannot introduce MVU markers.
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
     const enqueueFrontendMvu = options => {
         // Capture the wire payload and all options before opening any lease.
         const request = captureRecordFrontendMvuWrite(options), captured = { ...options,

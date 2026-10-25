@@ -65,7 +65,7 @@ export async function planRecordMvuInitialization(snapshot, { conversationKey, f
         }
         check(); return value;
     }
-    const noChange = () => ({ changed: false, operations: [], effects: {} });
+    const noChange = (emptyMvu = false) => ({ changed: false, operations: [], effects: {}, emptyMvu });
     check();
     const conv = await field(await field(snapshot.root, 'conversations'), conversationKey);
     if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
@@ -147,7 +147,7 @@ export async function planRecordMvuInitialization(snapshot, { conversationKey, f
             }
             if (hasMarker) break;
         }
-        if (!hasMarker) return noChange();
+        if (!hasMarker) return noChange(true);
     }
     const seeds = {};
     for (const bag of bags) {
