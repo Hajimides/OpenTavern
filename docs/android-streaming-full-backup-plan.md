@@ -1129,3 +1129,13 @@ view.readAttachments 增加真实消息身份校验和逐字段图片投影。�
 复用 MVU 历史读取器的真实解释器，新 replayRecordMvuReplacement 从完整手动检查点之后重放，保持后续 assistant／user／system 手动数据及 swipe 语义，不读更早正文、目标旧正文、旧 manual/current 或附件。事务返回与旧手动更新相同的事件资料，由调用方在持久化成功后消费。
 
 当前要求 MVU 已初始化；缺失或旧结构仍拒绝，不能伪造空状态。本批还没有开放实际卡片写 RPC：后续须接身份／权限／单卡写者仲裁、队列中撤销检查、合并／JSON Patch、提交后事件和帧刷新，再实现世界书／扩展／问候语／schema 的初始化来源。正式启动和 APK 大样本验收仍待完成。
+
+## 96. 卡片变量四方法与两阶段写目标适配（2026-10-25）
+
+底层 MVU 替换提交 `922b423` 后，接入前确认旧卡片写目标有两阶段定位：先按帧 DOM ID 首匹配消息，再把其 id（没有 id 时用位置）传入手动变量接口。不能直接拿 recordIdentity.index 写入；数字 ID、重复 ID、清洗碰撞、messageId-only 的行为各有差异。
+
+新增 readFrontendWriteTarget，在签发身份／当前存储 head 校验后仅扫描消息头，返回实际目标位置和旧写者仲裁 key。数字 ID 若把助手帧重定向到 user／system，记录路径明确要求先规范化，避免扩大助手消息写权限。空 ID 等旧接口拒绝的情况继续拒绝。
+
+application.enqueueFrontendMvu 支持 replaceMvuData、replaceVariables、updateVariablesWith、patchMvuData，复用实际 normalize／merge／JSON Patch 解释器和已有变量读取语义（含局部变量）。补丁全部无效时失败，部分成功保留旧 applied/errors 结果，空或纯 test 补丁不写盘。输入在异步前捕获，替换保留旧 1 Mi UTF-16 序列化边界；资料读取后和底层计划释放租约后、正式入队前均同步重新授权。
+
+本批是实际应用事务 API，未开放 iframe dispatcher 的写方法。调用方仍须登记单卡写者，flush 后投递效果，并为失败保存提供复用同一已接受变更的重试；还须处理变量提交后存储 head 更新、帧身份重签和 pane 当前 view 更新的顺序。不得先打开 transport 白名单再补这些生命周期约束。完成这些接线后，继续 MVU 首次初始化、其余消费者和正式启动／恢复／导出及 APK 大样本。

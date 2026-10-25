@@ -437,3 +437,11 @@ view.readAttachments 默认 8 MiB／200 项，逐字段读实际显示图片，�
 record-mvu-snapshots 将原读取主体抽为内部 readSnapshots，常规 readRecordMvuSnapshots 语义不变；replayRecordMvuReplacement 以替换值为完整检查点，仅扫描目标之后的历史。写入精确 messageIndex，swipe owner 与后续 manual 行为保持旧语义；生产 RPC 仍需按旧 ID／DOM 定位规则解析目标，不能直接假定 entry 的原始位置就是旧写目标。
 
 13 组旧实现差分、磁盘满与释放故障重试、请求捕获／陈旧版本／旧快照隔离、关闭重开均通过；旧 MVU 81、变量 180、bootstrap 10、核心 92 与富文本回归通过，见验证 81。未读无关大字段。后续接实际写 dispatcher 的权限／身份／单卡写者和提交后事件，再补 MVU 初始化资料；随后其余消费者、正式启动、恢复／导出与原 1.125 GiB APK 往返。目标保持 active，逐批本地提交，不推送／发布／升版。
+
+## 卡片变量事务适配续作（2026-10-25，计划 96／验证 82）
+
+上一批提交 `922b423`。src/record-frontend-mvu-write.mjs 负责同步输入捕获、四种方法的纯计算和两阶段消息头定位。view.readFrontendWriteTarget 先验证精确签发身份和存储 head，再读目标。application.enqueueFrontendMvu 需要显式同步 authorize(target) 返回 true；读取前、读取后、释放后以及 planRecordMvuReplace 释放后正式入队前再次调用。返回 changed／result／target／effects，只有入队，没有隐式 flush 或事件。
+
+64 次实际旧 RPC 差分通过；数字 ID 跳到非 assistant 明确拒绝。target.writerKey 是旧算法的 key，但本批没有登记 frontendVariableWriters，调用方必须在入队接受后维护单卡写者。空或纯 test 补丁不写；部分成功返回 applied/errors。捕获 variables.mvu／target／replay 预算，替换精确 1 Mi UTF-16 边界有断言。
+
+下一步实际 dispatcher 接线必须先解决保存失败与帧生命周期：不能在 commit 后继续用旧 head 身份；不能在 RPC 仍活跃时 await 一个会等该 RPC 卸载的 pane 刷新；不能把已接受但 flush 失败的变更当成未执行而重算 delta。应结合 controller 的 pending receipt／retrySave／retryEffects，安排成功回复、事件、view 更新及帧重签。然后接首次 MVU 初始化与完整消费者／正式启动／恢复导出。目标 active，逐批本地提交，尚无新增 APK 验收。

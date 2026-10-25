@@ -10936,6 +10936,176 @@ async function readRecordFrontendRpc(snapshot, conversation, sourceIndex, identi
 }
 return Object.freeze({ captureRecordFrontendReadRpc, readRecordFrontendRpc });
 })();
+modules["record-mvu-replace.mjs"] = (function() {
+const { replayRecordMvuReplacement } = modules["record-mvu-snapshots.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const unsafe = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+
+// Capture before the application's first await, with the legacy serialized
+// UTF-16 limit. Reject accessors/cycles rather than executing caller code.
+function captureRecordMvuValue(value) {
+    if (!plain(value)) throw new TypeError('Variable update must be an object');
+    let size = 0, nodes = 0; const ancestors = new Set(), maximum = 1024 * 1024;
+    function charge(n) { size += n; if (size > maximum) throw fail('RECORD_READ_BUDGET', 'Variable update exceeds serialized limit'); }
+    function text(value) { if (value.length > maximum) throw fail('RECORD_READ_BUDGET', 'Variable text exceeds limit'); charge(JSON.stringify(value).length); return value; }
+    function copy(value, depth = 0) {
+        if (++nodes > 200000 || depth > 128) throw fail('RECORD_READ_BUDGET', 'Variable structure exceeds limit');
+        if (typeof value === 'string') return text(value);
+        if (value === null || typeof value === 'boolean' || typeof value === 'number') {
+            const result = typeof value === 'number' && !Number.isFinite(value) ? null : value;
+            charge(JSON.stringify(result).length); return result;
+        }
+        if ((!plain(value) && !Array.isArray(value)) || ancestors.has(value)) throw new TypeError('Variables require acyclic JSON data');
+        ancestors.add(value); charge(2);
+        try {
+            if (Array.isArray(value)) {
+                if (value.length > 200000) throw fail('RECORD_READ_BUDGET', 'Variable array exceeds limit');
+                const result = [];
+                for (let i = 0; i < value.length; i++) {
+                    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+                    if (descriptor && !('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
+                    if (i) charge(1); result.push(copy(descriptor?.value ?? null, depth + 1));
+                }
+                return result;
+            }
+            const result = {}; let count = 0;
+            for (const key of Object.keys(value)) {
+                if (unsafe.has(key)) throw new TypeError('Reserved variable field');
+                const descriptor = Object.getOwnPropertyDescriptor(value, key);
+                if (!('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
+                if (descriptor.value === undefined) continue;
+                if (count++) charge(1); text(key); charge(1);
+                result[key] = copy(descriptor.value, depth + 1);
+            }
+            return result;
+        } finally { ancestors.delete(value); }
+    }
+    return copy(value);
+}
+
+// Atomic storage change only. The caller owns authorization, single-card writer
+// arbitration, and delivery of these effects after durable flush.
+async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, value, normalizeData, applyContent,
+    now = Date.now(), signal, replay = {} } = {}) {
+    if (typeof conversationKey !== 'string' || !conversationKey || unsafe.has(conversationKey) ||
+        !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isFinite(now) ||
+        typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('Invalid MVU replacement');
+    const captured = captureRecordMvuValue(value), limits = { ...replay };
+    const check = () => { if (signal?.aborted) throw new DOMException('Variable replacement cancelled', 'AbortError'); };
+    check();
+    const collection = await snapshot.field(snapshot.root, 'conversations');
+    const conv = collection && await snapshot.field(collection, conversationKey);
+    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+    const history = await snapshot.field(conv, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const total = await snapshot.arrayLength(history);
+    if (messageIndex >= total) throw fail('RECORD_MISSING', 'Message not found');
+    const message = (await snapshot.arrayPage(history, { offset: messageIndex, limit: 1 })).items[0];
+    if (message.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+    const { data: header } = await snapshot.readFields(message, ['id', 'role', 'swipe_id'], { maxBytes: 16384 });
+    if (header.role !== 'assistant') throw new TypeError('Variable writes require an assistant message');
+    const data = normalizeData(captured);
+    if (!plain(data) || typeof data.then === 'function') throw new TypeError('Synchronous MVU normalization required');
+    const swipes = await snapshot.field(message, 'swipes');
+    const count = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
+    const selected = Number(header.swipe_id), swipeIndex = count ? Number.isInteger(selected) && selected >= 0 && selected < count ? selected : 0 : null;
+    const result = await replayRecordMvuReplacement(snapshot, conv,
+        { maxStateBytes: 8 * 1024 * 1024, ...limits, indices: [total - 1], includeCurrent: false, normalizeData, applyContent, signal },
+        { index: messageIndex, data });
+    check();
+    const base = ['conversations', conversationKey], target = [...base, 'messages', messageIndex];
+    const operations = [
+        { op: 'set', path: [...target, 'mvuManualData'], value: data },
+        swipeIndex === null ? { op: 'remove', path: [...target, 'mvuManualSwipeId'] } : { op: 'set', path: [...target, 'mvuManualSwipeId'], value: swipeIndex },
+        { op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data },
+        { op: 'set', path: [...base, 'updated'], value: now }
+    ];
+    return { changed: true, operations, effects: { conversationKey, messageIndex,
+        mvuUpdate: { commands: [], variables: data, messageId: header.id ?? null, manual: true } } };
+}
+return Object.freeze({ captureRecordMvuValue, planRecordMvuReplace });
+})();
+modules["record-frontend-mvu-write.mjs"] = (function() {
+const { frontendRecordDomId } = modules["record-frontend-variables.mjs"];
+const { captureRecordMvuValue } = modules["record-mvu-replace.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const methods = new Set(['replaceMvuData', 'replaceVariables', 'updateVariablesWith', 'patchMvuData']);
+function captureRecordFrontendMvuWrite({ method, value } = {}) {
+    if (!methods.has(method)) throw fail('RECORD_RPC_UNSUPPORTED', 'Unknown variable write method');
+    if (method === 'patchMvuData' ? !Array.isArray(value) : !plain(value)) throw new TypeError('Invalid variable write argument');
+    return { method, value: method === 'patchMvuData' ? captureRecordMvuValue({ value }).value : captureRecordMvuValue(value) };
+}
+
+function computeRecordFrontendMvuWrite(request, current, { normalizeData, mergeData, applyPatch } = {}) {
+    if (request.method === 'replaceMvuData' || request.method === 'replaceVariables') return { changed: true, value: request.value, result: true };
+    if (request.method === 'updateVariablesWith') {
+        if (typeof normalizeData !== 'function' || typeof mergeData !== 'function') throw new TypeError('MVU merge interpreter required');
+        let next = normalizeData(current), updates = request.value;
+        if (!plain(next) || typeof next.then === 'function') throw new TypeError('Synchronous MVU data required');
+        if (plain(updates.stat_data) || plain(updates.display_data) || plain(updates.schema)) next = mergeData(next, updates);
+        else next.stat_data = mergeData(next.stat_data, updates);
+        return { changed: true, value: captureRecordMvuValue(next), result: true };
+    }
+    if (typeof applyPatch !== 'function') throw new TypeError('MVU patch interpreter required');
+    const patched = applyPatch(current, request.value);
+    if (!plain(patched) || !Array.isArray(patched.commands) || !Array.isArray(patched.errors)) throw new TypeError('Synchronous MVU patch result required');
+    const errors = patched.errors.map(error => ({ index: error.index, reason: error.reason }));
+    if (!patched.commands.some(command => command.op !== 'test')) {
+        if (errors.length) throw new Error('Mvu.patch rejected all operations: ' + JSON.stringify(errors));
+        return { changed: false, result: true };
+    }
+    return { changed: true, value: captureRecordMvuValue(patched.data), result: errors.length ? { applied: patched.commands.length, errors } : true };
+}
+
+// The legacy frame locator and manual-variable locator have different rules.
+// Resolve both against headers, never assume the frame's raw row is the target.
+async function readRecordFrontendWriteTarget(snapshot, conversation, sourceIndex,
+    { maxScan = 10000, maxBytes = 2 * 1024 * 1024, signal } = {}) {
+    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000 ||
+        !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid write target budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Write target resolution cancelled', 'AbortError'); };
+    let bytesRead = 0; const rows = [];
+    async function fields(handle, names) {
+        check(); if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Write target metadata exceeds budget');
+        const result = await snapshot.readFields(handle, names, { maxBytes: Math.min(16384, maxBytes - bytesRead) });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    const conv = await fields(conversation, ['id']);
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const total = await snapshot.arrayLength(history);
+    if (total > maxScan) throw fail('RECORD_READ_BUDGET', 'Write target scan exceeds budget');
+    for (let offset = 0; offset < total; offset += 200) {
+        for (const handle of (await snapshot.arrayPage(history, { offset, limit: Math.min(200, total - offset) })).items) {
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+            const row = await fields(handle, ['id', 'messageId', 'role']);
+            if ([row.id, row.messageId, conv.id].some(value => value != null && !['string', 'number', 'boolean'].includes(typeof value))) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message identity requires scalar fields');
+            rows.push(row);
+        }
+    }
+    const source = rows[sourceIndex];
+    if (!source) throw fail('RECORD_MISSING', 'Frame message not found');
+    const domId = frontendRecordDomId(source, sourceIndex);
+    const matchedIndex = rows.findIndex((row, index) => String(row.id || row.messageId || '') === domId || frontendRecordDomId(row, index) === domId);
+    const matched = rows[matchedIndex];
+    if (matched?.role !== 'assistant') throw new Error('Variable writes are limited to the current assistant message');
+    const ref = matched.id != null ? matched.id : matchedIndex;
+    if (ref === '') throw new Error('Variable update was rejected');
+    const messageIndex = typeof ref === 'number' ? Number.isInteger(ref) && ref >= 0 && ref < rows.length ? ref : -1
+        : rows.findIndex((row, index) => row.id != null && row.id === ref || String(index) === String(ref));
+    if (messageIndex < 0) throw new Error('Variable update was rejected');
+    // Numeric legacy IDs can redirect to a user row. Do not grant a card an
+    // assistant-only write capability for that malformed target.
+    if (rows[messageIndex].role !== 'assistant') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Variable write reference redirects to a non-assistant message');
+    check(); return Object.freeze({ messageIndex, matchedIndex, messageId: rows[messageIndex].id ?? null,
+        writerKey: String(conv.id || '') + ':' + String(matched.id || matched.messageId || matchedIndex), bytesRead, scanned: rows.length });
+}
+return Object.freeze({ captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite, readRecordFrontendWriteTarget });
+})();
 modules["record-conversation-view.mjs"] = (function() {
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -10944,6 +11114,7 @@ const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
 const { captureFrontendMessageQuery, readRecordFrontendMessages } = modules["record-frontend-messages.mjs"];
 const { captureFrontendVariableReference, readRecordFrontendVariables } = modules["record-frontend-variables.mjs"];
 const { captureRecordFrontendReadRpc, readRecordFrontendRpc } = modules["record-frontend-read-rpc.mjs"];
+const { readRecordFrontendWriteTarget } = modules["record-frontend-mvu-write.mjs"];
 const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
@@ -11191,6 +11362,14 @@ function createRecordConversationView(lease) {
         messages.set(item, { conversationKey: saved.conversationKey, index: saved.index, handle });
         return item;
     });
+    const readFrontendWriteTarget = (identity, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => {
+            const row = await resolveFrontendIdentity(identity, { signal: captured.signal }), entry = messages.get(row);
+            const target = await readRecordFrontendWriteTarget(snapshot, await conversation(entry.conversationKey), entry.index, captured);
+            return Object.freeze({ ...target, conversationKey: entry.conversationKey, revision });
+        });
+    };
     const readFrontendMessages = (item, options = {}) => {
         const captured = { ...options, query: captureFrontendMessageQuery(options.query), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -11254,7 +11433,7 @@ function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -12135,97 +12314,6 @@ async function planRecordResponseSwitch(snapshot, { conversationKey, messageInde
 }
 return Object.freeze({ planRecordResponseSwitch });
 })();
-modules["record-mvu-replace.mjs"] = (function() {
-const { replayRecordMvuReplacement } = modules["record-mvu-snapshots.mjs"];
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value));
-const unsafe = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
-
-// Capture before the application's first await, with the legacy serialized
-// UTF-16 limit. Reject accessors/cycles rather than executing caller code.
-function captureRecordMvuValue(value) {
-    if (!plain(value)) throw new TypeError('Variable update must be an object');
-    let size = 0, nodes = 0; const ancestors = new Set(), maximum = 1024 * 1024;
-    function charge(n) { size += n; if (size > maximum) throw fail('RECORD_READ_BUDGET', 'Variable update exceeds serialized limit'); }
-    function text(value) { if (value.length > maximum) throw fail('RECORD_READ_BUDGET', 'Variable text exceeds limit'); charge(JSON.stringify(value).length); return value; }
-    function copy(value, depth = 0) {
-        if (++nodes > 200000 || depth > 128) throw fail('RECORD_READ_BUDGET', 'Variable structure exceeds limit');
-        if (typeof value === 'string') return text(value);
-        if (value === null || typeof value === 'boolean' || typeof value === 'number') {
-            const result = typeof value === 'number' && !Number.isFinite(value) ? null : value;
-            charge(JSON.stringify(result).length); return result;
-        }
-        if ((!plain(value) && !Array.isArray(value)) || ancestors.has(value)) throw new TypeError('Variables require acyclic JSON data');
-        ancestors.add(value); charge(2);
-        try {
-            if (Array.isArray(value)) {
-                if (value.length > 200000) throw fail('RECORD_READ_BUDGET', 'Variable array exceeds limit');
-                const result = [];
-                for (let i = 0; i < value.length; i++) {
-                    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
-                    if (descriptor && !('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
-                    if (i) charge(1); result.push(copy(descriptor?.value ?? null, depth + 1));
-                }
-                return result;
-            }
-            const result = {}; let count = 0;
-            for (const key of Object.keys(value)) {
-                if (unsafe.has(key)) throw new TypeError('Reserved variable field');
-                const descriptor = Object.getOwnPropertyDescriptor(value, key);
-                if (!('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
-                if (descriptor.value === undefined) continue;
-                if (count++) charge(1); text(key); charge(1);
-                result[key] = copy(descriptor.value, depth + 1);
-            }
-            return result;
-        } finally { ancestors.delete(value); }
-    }
-    return copy(value);
-}
-
-// Atomic storage change only. The caller owns authorization, single-card writer
-// arbitration, and delivery of these effects after durable flush.
-async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, value, normalizeData, applyContent,
-    now = Date.now(), signal, replay = {} } = {}) {
-    if (typeof conversationKey !== 'string' || !conversationKey || unsafe.has(conversationKey) ||
-        !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isFinite(now) ||
-        typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('Invalid MVU replacement');
-    const captured = captureRecordMvuValue(value), limits = { ...replay };
-    const check = () => { if (signal?.aborted) throw new DOMException('Variable replacement cancelled', 'AbortError'); };
-    check();
-    const collection = await snapshot.field(snapshot.root, 'conversations');
-    const conv = collection && await snapshot.field(collection, conversationKey);
-    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
-    const history = await snapshot.field(conv, 'messages');
-    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
-    const total = await snapshot.arrayLength(history);
-    if (messageIndex >= total) throw fail('RECORD_MISSING', 'Message not found');
-    const message = (await snapshot.arrayPage(history, { offset: messageIndex, limit: 1 })).items[0];
-    if (message.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
-    const { data: header } = await snapshot.readFields(message, ['id', 'role', 'swipe_id'], { maxBytes: 16384 });
-    if (header.role !== 'assistant') throw new TypeError('Variable writes require an assistant message');
-    const data = normalizeData(captured);
-    if (!plain(data) || typeof data.then === 'function') throw new TypeError('Synchronous MVU normalization required');
-    const swipes = await snapshot.field(message, 'swipes');
-    const count = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
-    const selected = Number(header.swipe_id), swipeIndex = count ? Number.isInteger(selected) && selected >= 0 && selected < count ? selected : 0 : null;
-    const result = await replayRecordMvuReplacement(snapshot, conv,
-        { maxStateBytes: 8 * 1024 * 1024, ...limits, indices: [total - 1], includeCurrent: false, normalizeData, applyContent, signal },
-        { index: messageIndex, data });
-    check();
-    const base = ['conversations', conversationKey], target = [...base, 'messages', messageIndex];
-    const operations = [
-        { op: 'set', path: [...target, 'mvuManualData'], value: data },
-        swipeIndex === null ? { op: 'remove', path: [...target, 'mvuManualSwipeId'] } : { op: 'set', path: [...target, 'mvuManualSwipeId'], value: swipeIndex },
-        { op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data },
-        { op: 'set', path: [...base, 'updated'], value: now }
-    ];
-    return { changed: true, operations, effects: { conversationKey, messageIndex,
-        mvuUpdate: { commands: [], variables: data, messageId: header.id ?? null, manual: true } } };
-}
-return Object.freeze({ captureRecordMvuValue, planRecordMvuReplace });
-})();
 modules["record-application.mjs"] = (function() {
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
@@ -12239,6 +12327,7 @@ const { mountRecordConversationPane: mountConversationPane } = modules["record-c
 const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 const { planRecordMvuReplace, captureRecordMvuValue } = modules["record-mvu-replace.mjs"];
+const { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } = modules["record-frontend-mvu-write.mjs"];
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 function createRecordConversationController(options) { return createConversationController(options); }
@@ -12326,6 +12415,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             // a failed edit and cause the same version insertion to be retried.
             await lease.release(); lease = null;
             ensureWritable(); check(options.signal);
+            if (options.beforeEnqueue && options.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
             const revision = session.enqueue(plan.operations, { expectedRevision });
             return { revision, changed: plan.changed, effects: plan.effects };
         } catch (error) {
@@ -12337,6 +12427,37 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
     const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
         value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
+    const enqueueFrontendMvu = options => {
+        // Capture the wire payload and all options before opening any lease.
+        const request = captureRecordFrontendMvuWrite(options), captured = { ...options,
+            target: { ...options.target }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } }, replay: { ...options.replay } };
+        return performFrontendMvu(request, captured);
+    };
+    async function performFrontendMvu(request, options) {
+        const { identity, expectedRevision, normalizeData, applyContent, mergeData, applyPatch, authorize, signal } = options;
+        if (typeof authorize !== 'function') throw new TypeError('Explicit write authorization required');
+        const verify = target => { check(signal); if (authorize(target) !== true) throw new Error('Record variable write authorization denied'); };
+        ensureWritable(); session.enqueue([], { expectedRevision }); verify();
+        let view, target, computed;
+        try {
+            view = await acquireConversationView({ signal });
+            await view.resolveFrontendIdentity(identity, { signal }); verify();
+            let current;
+            if (request.method === 'updateVariablesWith' || request.method === 'patchMvuData') {
+                current = (await view.readFrontendVariablesForIdentity(identity,
+                    { ...options.variables, normalizeData, applyContent, signal })).data;
+            }
+            computed = computeRecordFrontendMvuWrite(request, current, { normalizeData, mergeData, applyPatch });
+            if (computed.changed) { target = await view.readFrontendWriteTarget(identity, { ...options.target, signal }); verify(target); }
+            await view.release(); view = null;
+            verify(target); session.enqueue([], { expectedRevision });
+            if (!computed.changed) return { changed: false, result: computed.result, effects: {}, revision: session.status().revision };
+            const change = await enqueueMvuReplace({ conversationKey: target.conversationKey, messageIndex: target.messageIndex,
+                value: computed.value, expectedRevision, normalizeData, applyContent, signal, replay: options.replay,
+                beforeEnqueue: () => verify(target) });
+            return { ...change, result: computed.result, target };
+        } finally { if (view) await view.release(); }
+    }
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -12384,7 +12505,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

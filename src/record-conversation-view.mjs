@@ -7,6 +7,7 @@ import { captureFrontendMessageQuery, readRecordFrontendMessages } from './recor
 import { captureFrontendVariableReference, readRecordFrontendVariables } from './record-frontend-variables.mjs';
 
 import { captureRecordFrontendReadRpc, readRecordFrontendRpc } from './record-frontend-read-rpc.mjs';
+import { readRecordFrontendWriteTarget } from './record-frontend-mvu-write.mjs';
 
 const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -255,6 +256,14 @@ export function createRecordConversationView(lease) {
         messages.set(item, { conversationKey: saved.conversationKey, index: saved.index, handle });
         return item;
     });
+    const readFrontendWriteTarget = (identity, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => {
+            const row = await resolveFrontendIdentity(identity, { signal: captured.signal }), entry = messages.get(row);
+            const target = await readRecordFrontendWriteTarget(snapshot, await conversation(entry.conversationKey), entry.index, captured);
+            return Object.freeze({ ...target, conversationKey: entry.conversationKey, revision });
+        });
+    };
     const readFrontendMessages = (item, options = {}) => {
         const captured = { ...options, query: captureFrontendMessageQuery(options.query), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -318,7 +327,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

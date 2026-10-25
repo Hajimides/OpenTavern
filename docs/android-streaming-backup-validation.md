@@ -781,3 +781,13 @@ record-mvu-replace-browser 使用实际 IDB 记录应用、normalizeMvuData／ap
 故障注入验证 chunks 写满时 active head 不变、待提交批次保留、恢复后重试成功；持有的旧快照不受新提交影响。readers 释放失败时不接受写入，application 保留失败租约，retryCleanup 清零。核心 92 项、原 MVU 20 场景／81 次对照、变量 RPC 180 次及 bootstrap 10 组对照、富文本／媒体窗格回归通过，build:check 与 CRLF 感知差异检查通过。
 
 日志 `/tmp/ot-record-mvu-replace-final.log`、`/tmp/ot-record-mvu-replace-snapshots.log`、`/tmp/ot-record-mvu-replace-variables.log`、`/tmp/ot-record-mvu-replace-pane.log`、`/tmp/ot-record-mvu-replace-core.log`。没有实际卡片写 RPC、首次 MVU 初始化、完整事件投递或新增 Android 大备份验收证据。
+
+## 82. 卡片变量方法与写目标差分（2026-10-25，计划 96）
+
+record-frontend-mvu-write-browser 对照实际旧 handleFrontendRpc、变量定位／读取／合并／补丁／替换函数，共 8 类消息身份 × 8 种请求 = 64 次。覆盖普通、重复 ID、清洗碰撞、数字 ID、messageId-only、无 ID、空 ID、system 冲突；请求含两种替换别名、stat_data 合并、结构化合并、有效／部分无效／全部无效／空 JSON Patch。返回值、错误有无、持久化消息和 mvu、写者 key 与旧行为一致。
+
+额外验证签发身份不可伪造、旧 head 身份拒绝、异步前参数捕获、元信息扫描预算、立即撤权及第 5 次（计划读取与释放完成后）撤权均不入队，取消释放全部租约。数字 ID 重定向到 user 的畸形数据单独验证为 RECORD_NORMALIZATION_REQUIRED，这是记录路径保留助手写权限边界的明确限制。700 KB 旧正文／附件／current 守卫读取 0；替换参数恰好 1 Mi UTF-16 JSON 长度可捕获，多一字符拒绝。
+
+底层 MVU 替换 13 组及故障重试／重开、变量读取 180 次与 bootstrap 10 组、核心 92 项通过；build:check 和 CRLF 感知检查通过。日志 `/tmp/ot-record-frontend-mvu-write-final.log`、`/tmp/ot-record-frontend-mvu-write-replace.log`、`/tmp/ot-record-frontend-mvu-write-variables.log`、`/tmp/ot-record-frontend-mvu-write-core.log`。
+
+测试旧分支使用立即执行的写协调器以隔离方法语义；记录分支走真实 application／IDB 事务，但没有真实 iframe 写入传输、生产单卡写者登记、提交后事件／帧重签或 Android 大备份验收证据。原 transport 仍拒绝这四个写方法。

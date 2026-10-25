@@ -10,6 +10,7 @@ import { mountRecordConversationPane as mountConversationPane } from './record-c
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
+import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './record-frontend-mvu-write.mjs';
 
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 export function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
@@ -98,6 +99,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             // a failed edit and cause the same version insertion to be retried.
             await lease.release(); lease = null;
             ensureWritable(); check(options.signal);
+            if (options.beforeEnqueue && options.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
             const revision = session.enqueue(plan.operations, { expectedRevision });
             return { revision, changed: plan.changed, effects: plan.effects };
         } catch (error) {
@@ -109,6 +111,37 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
     const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
         value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
+    const enqueueFrontendMvu = options => {
+        // Capture the wire payload and all options before opening any lease.
+        const request = captureRecordFrontendMvuWrite(options), captured = { ...options,
+            target: { ...options.target }, variables: { ...options.variables, mvu: { ...options.variables?.mvu } }, replay: { ...options.replay } };
+        return performFrontendMvu(request, captured);
+    };
+    async function performFrontendMvu(request, options) {
+        const { identity, expectedRevision, normalizeData, applyContent, mergeData, applyPatch, authorize, signal } = options;
+        if (typeof authorize !== 'function') throw new TypeError('Explicit write authorization required');
+        const verify = target => { check(signal); if (authorize(target) !== true) throw new Error('Record variable write authorization denied'); };
+        ensureWritable(); session.enqueue([], { expectedRevision }); verify();
+        let view, target, computed;
+        try {
+            view = await acquireConversationView({ signal });
+            await view.resolveFrontendIdentity(identity, { signal }); verify();
+            let current;
+            if (request.method === 'updateVariablesWith' || request.method === 'patchMvuData') {
+                current = (await view.readFrontendVariablesForIdentity(identity,
+                    { ...options.variables, normalizeData, applyContent, signal })).data;
+            }
+            computed = computeRecordFrontendMvuWrite(request, current, { normalizeData, mergeData, applyPatch });
+            if (computed.changed) { target = await view.readFrontendWriteTarget(identity, { ...options.target, signal }); verify(target); }
+            await view.release(); view = null;
+            verify(target); session.enqueue([], { expectedRevision });
+            if (!computed.changed) return { changed: false, result: computed.result, effects: {}, revision: session.status().revision };
+            const change = await enqueueMvuReplace({ conversationKey: target.conversationKey, messageIndex: target.messageIndex,
+                value: computed.value, expectedRevision, normalizeData, applyContent, signal, replay: options.replay,
+                beforeEnqueue: () => verify(target) });
+            return { ...change, result: computed.result, target };
+        } finally { if (view) await view.release(); }
+    }
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -156,7 +189,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
