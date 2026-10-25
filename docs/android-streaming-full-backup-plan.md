@@ -1333,3 +1333,13 @@ effects 返回生成事务需要提交的 stLocalVars、commitTimed／wiTimedEff
 @ 解析按 parseGroupMention：第一个 @name，先精确后不区分大小写，含静音成员；匹配到静音成员时随后选择失败并回退到既有发言者。id 与时间由调用方提供，保存重试使用同一行；所有写入作为一个批次按 expectedRevision 入队。MESSAGE_SENT 在持久提交后由 emitRecordMessageSent 发出，携带消息副本。
 
 生成请求与回复写入仍待下一批（finishAssistantMessage：回复行、待重新生成的版本合并、版本记录与用户版本关联、第二阶段对父回复的同步、MVU 增量更新与事件）。见验证 100。
+
+## 115. 记录保存助手回复（2026-10-26）
+
+上一批提交 `f47a8ff`。新增 src/record-assistant-message.mjs（planRecordAssistantMessage）、application.enqueueAssistantMessage、宿主 enqueueRecordAssistantMessage／completeRecordAssistantMessage，对应 finishAssistantMessage 的持久化改变与随后事件。一个批次内写入：回复行（role／content／id／createdAt，可选 cot／speaker／stage／parentId／_streamGenerationId／usage／incomplete，键顺序同旧代码）；存在 MVU 时 seedConversationTavernHelperVariables（新导出的 planRecordTavernHelperSeed，只补 undefined 键）、version／initial 归一化与 updateMvuForAppendedMessage 的增量 current（基于已存 current，不重放）；同阶段的 _pendingResponseRegeneration 采用其 targetId 与版本历史（copy）并删除，否则新建单一版本；新版本记录含回复快照、该回复已有第二阶段子回复的链接快照（copy 后去掉私有键与版本字段，再按旧顺序追加 responseVersions／activeResponseVersion）以及回合用户版本链接；第二阶段回复同步父回复的当前版本快照与子回复链接（含本次新行）；updated。
+
+getResponseUserVersionLink 调用的 ensureUserVersions 会改写回合 user 行：记录路径重现其内容同步（user 正文为空时取当前版本正文、二者不同则以正文为准），其他修复（缺 id、旧 editHistory、非规范版本记录等）返回 RECORD_NORMALIZATION_REQUIRED，交由迁移归一化。stage 必须为 main／second（正式调用均传入）。
+
+会话没有 MVU 但回复含标记时，旧代码在同一步完成初始化；记录路径先提交回复，再在 completeRecordAssistantMessage 中走既有 enqueueRecordMvuInitialization（同样补种变量并重放到新行），然后按旧顺序发出 mag_variable_initialized、MVU 更新事件（基准为前一行快照）与 MESSAGE_RECEIVED。两次提交之间若中断，下次打开会话的初始化会补完；回复本身已持久化。MESSAGE_RECEIVED 读取已提交的消息（新导出 readRecordMessageEvent，带身份检查与预算）。
+
+流式请求本身、草稿／中断恢复与第二阶段的调度仍是现有运行时代码；正式聊天入口切换前还需把发送→计划→提交 effects→请求→保存回复→第二阶段串成记录控制流程。见验证 101。

@@ -13,12 +13,15 @@ import { mountRecordConversationPane as mountConversationPane } from './record-c
 import { planRecordMessageDelete } from './record-message-delete.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordUserMessage } from './record-user-send.mjs';
+import { planRecordAssistantMessage } from './record-assistant-message.mjs';
+import { readRecordMessageEvent as readMessageEvent } from './record-message-event.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
 import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
 import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './record-frontend-mvu-write.mjs';
 
 export function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
+export function readRecordMessageEvent(snapshot, target, options) { return readMessageEvent(snapshot, target, options); }
 
 export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 
@@ -160,6 +163,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     };
     const enqueueUserMessage = options => enqueuePlannedChange(planRecordUserMessage, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview },
         attachments: Array.isArray(options?.attachments) ? options.attachments.slice() : options?.attachments });
+    const enqueueAssistantMessage = options => enqueuePlannedChange(planRecordAssistantMessage, { ...options, seed: { ...options?.seed } });
     const enqueueMvuReplace = options => {
         const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -247,7 +251,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

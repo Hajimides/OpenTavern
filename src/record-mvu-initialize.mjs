@@ -226,3 +226,41 @@ export async function planRecordMvuInitialization(snapshot, { conversationKey, f
     return { changed: true, operations, effects: { conversationKey,
         ...(newly ? { mvuInitialized: { chatId: (await fields(conv, ['id'])).id || '', variables: current } } : {}) } };
 }
+
+// seedConversationTavernHelperVariables for an already initialized MVU state:
+// first-wins TavernHelper variables of getConversationCharacters, added to
+// stLocalVars only where undefined. Returns the set operation, if any.
+export async function planRecordTavernHelperSeed(snapshot, conversation, base, { maxScan = 10000, maxReadBytes = 16 * 1024 * 1024,
+    maxStateBytes = 2 * 1024 * 1024, worldInfo = {}, signal } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('MVU seeding cancelled', 'AbortError'); };
+    let bytesRead = 0;
+    async function field(handle, key) { check(); return handle?.kind === 'object' ? snapshot.field(handle, key) : undefined; }
+    async function fields(handle, keys) {
+        check(); if (handle?.kind !== 'object') return {};
+        if (bytesRead >= maxReadBytes) throw fail('RECORD_READ_BUDGET', 'MVU seed read budget exceeded');
+        const result = await snapshot.readFields(handle, keys, { maxBytes: maxReadBytes - bytesRead });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    const size = value => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const sources = await visitRecordWorldInfoEntries(snapshot, conversation, { maxScan, ...worldInfo, charactersOnly: true, signal }, async () => {});
+    const seeds = {};
+    for (const character of sources.characters) {
+        const raw = await field(character, 'rawCard'), rawData = await field(raw, 'data');
+        for (const bag of [await field(character, 'extensions'), await field(rawData?.kind === 'object' ? rawData : raw, 'extensions')]) {
+            if (bag?.kind !== 'object') continue;
+            const lower = await field(bag, 'tavern_helper'), helper = lower?.kind === 'object' ? lower : await field(bag, 'TavernHelper');
+            const variables = (await fields(helper, ['variables'])).variables;
+            if (plain(variables)) for (const key of Object.keys(variables)) {
+                if (['__proto__', 'prototype', 'constructor'].includes(key)) continue;
+                if (typeof seeds[key] === 'undefined') seeds[key] = variables[key];
+            }
+            if (size(seeds) > maxStateBytes) throw fail('RECORD_READ_BUDGET', 'MVU seed state budget exceeded');
+        }
+    }
+    if (!Object.keys(seeds).length) return null;
+    const old = (await fields(conversation, ['stLocalVars'])).stLocalVars, local = plain(old) ? old : {};
+    let changed = !plain(old);
+    for (const key of Object.keys(seeds)) if (typeof local[key] === 'undefined') { local[key] = seeds[key]; changed = true; }
+    if (size(local) > maxStateBytes) throw fail('RECORD_READ_BUDGET', 'MVU seed state budget exceeded');
+    check(); return changed ? { op: 'set', path: [...base, 'stLocalVars'], value: local } : null;
+}

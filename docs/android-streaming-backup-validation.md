@@ -1002,3 +1002,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-application、record-message-mvu、record-message-edit、record-conversation-controller、record-mvu-snapshots 浏览器回归通过。
 
 日志：`/tmp/ot-record-user-send.log`、`/tmp/ot-record-user-send-core.log`、`/tmp/ot-record-user-send-regression.log`。
+
+## 101. 记录保存助手回复差分（2026-10-26）
+
+- 新增 record-assistant-message-browser：Node vm 运行真实 finishAssistantMessage（真实 MVU 解释器与初始化、用户／回复版本函数、syncActiveResponseVersion，仅替换流 UI、id 与时钟），浏览器中真实记录库执行 enqueueRecordAssistantMessage＋completeRecordAssistantMessage，按完整 JSON（含键顺序）比较会话并比较事件序列。
+- 15 个场景通过：带 MVU 补丁的主回复（含种子变量补入）、cot／用量／生成 id／未完成、只有思维链的未完成回复、群组发言者、待重新生成主回复（合并旧版本历史）、待重新生成且已有第二阶段子回复、阶段不匹配的待重新生成保持不动、第二阶段回复同步父回复、待重新生成的第二阶段（非数组旧历史）、父回复不存在、user 正文为空、无 user、无 MVU、无 MVU 但含标记（两步初始化与事件顺序）、无需补种。
+- 过期修订、空回复、缺 stage、扫描预算、MVU 状态预算与预先取消分别拒绝且不写入；租约 0。浏览器中旧 state、活动会话、makeId、persistState、旧 finishAssistantMessage／版本函数一访问即抛错。
+- 变异检查：链接快照不追加版本历史、待重新生成不删除、MVU 基准改用 initial、跳过补种，4 处均被发现；userContent 改从 user 正文复制属于等价变异（同步后两者相同）。
+- 核心 93 项通过；record-user-send、record-mvu-initialize、record-mvu-opening、record-response-switch、record-message-event、record-application、record-message-mvu 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-assistant-message.log`、`/tmp/ot-record-assistant-message-core.log`、`/tmp/ot-record-assistant-message-regression.log`。
