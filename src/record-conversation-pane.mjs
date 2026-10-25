@@ -3,7 +3,7 @@ import { renderConversationMessageRow } from './conversation-message-row.mjs';
 const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
     regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
     preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
-    retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
+    retryOpen: 'Retry opening conversation', retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
     failed: 'The operation could not be completed.', editorLabel: 'Message text', empty: 'No messages.', noVisible: 'No visible messages in this page.' };
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
@@ -104,6 +104,20 @@ export function mountRecordConversationPane({ controller, container, historyCont
         const requested = ++paintEpoch; paints++;
         busy(true); let prepared;
         try {
+            if (controller.current().opening) {
+                await releaseDisplay();
+                if (disposed || requested !== paintEpoch) return;
+                toolbar.replaceChildren(); thread.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+                const state = controller.current();
+                if (state.pending) {
+                    const effects = state.pending.phase === 'effects-failed';
+                    const retry = button(effects ? text.retryEffects : text.retrySave, retryPending);
+                    retry.dataset.recordRetry = 'true'; toolbar.appendChild(retry);
+                } else if (state.opening.phase === 'failed') {
+                    toolbar.appendChild(button(text.retryOpen, () => act(() => openConversation(state.opening.key), { paint: false })));
+                }
+                return;
+            }
             if (prepareDisplay) prepared = await controller.prepareDisplay(prepareDisplay);
             if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
             if (display) await releaseDisplay();
@@ -112,7 +126,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
             if (display && (typeof display.renderFragments !== 'function' || typeof display.dispose !== 'function')) throw new TypeError('Prepared display renderer and disposer required');
             const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
             const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
-            const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
+            const latest = button(text.latest, () => act(() => openConversation(state.conversation.key), { paint: false }));
             earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
             latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
             toolbar.append(earlier, latest);
@@ -179,15 +193,25 @@ export function mountRecordConversationPane({ controller, container, historyCont
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
         if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
     }
+    async function openConversation(key) {
+        if (disposed) throw new Error('Conversation pane is closed');
+        const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+        try {
+            await controller.open(key, { beforeOpen: async () => {
+                await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+            } });
+            if (request === navigationEpoch) { historyVisible = false; await draw(); }
+        } catch (error) {
+            if (request === navigationEpoch) {
+                report(error);
+                if (!controller.current().busy && controller.current().opening) try { await draw(); } catch (drawError) { report(drawError); }
+            }
+            throw error;
+        } finally { busy(actionBusy || controller.current().busy); }
+    }
     thread.addEventListener('click', delegate);
     return Object.freeze({
-        async open(key) {
-            if (disposed) throw new Error('Conversation pane is closed');
-            const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
-            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; await draw(); } }
-            catch (error) { if (request === navigationEpoch) report(error); throw error; }
-            finally { busy(actionBusy || controller.current().busy); }
-        },
+        open: openConversation,
         refresh: draw, synchronize,
         async close() {
             paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();

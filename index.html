@@ -11545,11 +11545,12 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate,
+function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
+    if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
     }
@@ -11559,18 +11560,18 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     options.maxMetadataBytes = Math.min(options.maxMetadataBytes ?? 256 * 1024, maxMetadataBytes);
     // Cursor, identity and cancellation belong to the controller, not overrides.
     for (const name of ['before', 'conversationKey', 'signal']) delete options[name];
-    let view, info, window, rows = [], draft = null, history = null, pendingCommit = null;
+    let view, info, window, opening = null, rows = [], draft = null, history = null, pendingCommit = null;
     let epoch = 0, jobs = 0, writing = false, closed = false, closing = false, activeAbort, chain = Promise.resolve();
     const failedViews = new Set();
     const ensureOpen = () => { if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation controller is closed'); };
-    const ensureView = () => { if (!view) throw fail('RECORD_MISSING', 'Open a conversation first'); };
+    const ensureView = () => { if (opening) throw fail('RECORD_INITIALIZATION_PENDING', 'Finish opening the conversation first'); if (!view) throw fail('RECORD_MISSING', 'Open a conversation first'); };
     const ensureSettled = () => { if (draft || pendingCommit || writing) throw fail('RECORD_DRAFT_ACTIVE', 'Finish or cancel the editor and pending save first'); };
     const guard = () => { if (canMutate() !== true) throw fail('RECORD_MUTATION_BLOCKED', 'Editing is unavailable during the current application operation'); };
     const knownRow = row => { if (!rows.includes(row)) throw fail('RECORD_STALE_VIEW', 'Message is no longer in this display window'); return row; };
     function current() {
-        return Object.freeze({ conversation: info, window, rows: Object.freeze(rows.slice()), history,
+        return Object.freeze({ conversation: info, opening: opening && Object.freeze({ ...opening }), window, rows: Object.freeze(rows.slice()), history,
             draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
-            pending: pendingCommit && Object.freeze({ kind: pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            pending: pendingCommit && Object.freeze({ kind: pendingCommit.initialization ? 'initialization' : pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
             busy: jobs > 0, cleanupPending: failedViews.size, closed });
     }
     function perform(work, { navigate = false, write = false } = {}) {
@@ -11582,6 +11583,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         const requestedEpoch = epoch; jobs++; if (write) writing = true;
         const result = chain.then(async () => {
             if (requestedEpoch !== epoch) throw aborted();
+            if (navigate) ensureSettled();
             const controller = new AbortController(); activeAbort = controller;
             try { return await work(controller.signal); }
             finally { if (activeAbort === controller) activeAbort = null; }
@@ -11623,7 +11625,34 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
             throw error;
         }
     }
-    const open = key => perform(signal => replaceView(key, signal), { navigate: true });
+    const open = (key, { beforeOpen } = {}) => perform(async signal => {
+        if (beforeOpen !== undefined && typeof beforeOpen !== 'function') throw new TypeError('Invalid opening lifecycle');
+        const attempt = opening = { key, phase: 'opening', error: null };
+        try {
+            if (beforeOpen) await beforeOpen({ signal });
+            check(signal);
+            if (initializeConversation) {
+                await runMutation(async () => {
+                    check(signal); guard();
+                    const change = await initializeConversation({ conversationKey: key, expectedRevision: app.status().revision, signal,
+                        beforeEnqueue: () => { check(signal); guard(); } });
+                    if (!change.changed) { check(signal); return; }
+                    // Once admitted, a navigation cancellation cannot discard an
+                    // accepted initialization. Persist and expose its recovery
+                    // state before servicing any queued navigation/close.
+                    pendingCommit = { phase: 'save', key, change, receipt: null, error: null, initialization: true };
+                    await finishCommit(new AbortController().signal);
+                });
+                check(signal);
+                if (opening !== attempt) return current(); // Commit already refreshed the window.
+            }
+            await replaceView(key, signal);
+            opening = null; return current();
+        } catch (error) {
+            if (opening === attempt) { attempt.phase = 'failed'; attempt.error = error; }
+            throw error;
+        }
+    }, { navigate: true });
     const loadEarlier = () => perform(async signal => {
         ensureView(); ensureSettled();
         if (!window.hasEarlier) return current();
@@ -11702,6 +11731,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 // Explicit retryEffects uses this same receipt ID; the host must
                 // deduplicate non-idempotent events or generation starts.
                 pending.phase = 'effects-failed';
+                if (pending.initialization) await onInitialized(pending.receipt);
                 if (pending.mvu) await pending.mvu.committed(pending.receipt);
                 await onCommitted(pending.receipt);
                 if (pending.mvu) { pendingCommit = null; return current(); }
@@ -11714,6 +11744,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                     if (row) history = Object.freeze({ row, ...await view.versionPage(row, { signal }) });
                 }
                 pendingCommit = null; draft = null;
+                if (pending.initialization) opening = null;
             }
             return current();
         } catch (error) { pending.error = error; throw error; }
@@ -11782,10 +11813,16 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     const retryCleanup = () => perform(async () => { for (const target of [...failedViews]) await release(target); return failedViews.size === 0; });
     async function close() {
         if (closed) return;
-        ensureSettled(); closing = true; epoch++; activeAbort?.abort(); await chain;
-        if (view) { await release(view); view = null; }
-        for (const target of [...failedViews]) await release(target);
-        rows = []; info = null; window = null; history = null; closed = true;
+        ensureSettled(); closing = true; epoch++; activeAbort?.abort();
+        try {
+            await chain;
+            // An opening callback may have admitted a change just before close
+            // cancelled it. Failed durability/effects must stay recoverable.
+            ensureSettled();
+            if (view) { await release(view); view = null; }
+            for (const target of [...failedViews]) await release(target);
+            rows = []; info = null; window = null; history = null; opening = null; closed = true;
+        } finally { if (!closed) closing = false; }
     }
     return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
         openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
@@ -11797,7 +11834,7 @@ const { renderConversationMessageRow } = modules["conversation-message-row.mjs"]
 const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
     regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
     preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
-    retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
+    retryOpen: 'Retry opening conversation', retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
     failed: 'The operation could not be completed.', editorLabel: 'Message text', empty: 'No messages.', noVisible: 'No visible messages in this page.' };
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
@@ -11898,6 +11935,20 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         const requested = ++paintEpoch; paints++;
         busy(true); let prepared;
         try {
+            if (controller.current().opening) {
+                await releaseDisplay();
+                if (disposed || requested !== paintEpoch) return;
+                toolbar.replaceChildren(); thread.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+                const state = controller.current();
+                if (state.pending) {
+                    const effects = state.pending.phase === 'effects-failed';
+                    const retry = button(effects ? text.retryEffects : text.retrySave, retryPending);
+                    retry.dataset.recordRetry = 'true'; toolbar.appendChild(retry);
+                } else if (state.opening.phase === 'failed') {
+                    toolbar.appendChild(button(text.retryOpen, () => act(() => openConversation(state.opening.key), { paint: false })));
+                }
+                return;
+            }
             if (prepareDisplay) prepared = await controller.prepareDisplay(prepareDisplay);
             if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
             if (display) await releaseDisplay();
@@ -11906,7 +11957,7 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             if (display && (typeof display.renderFragments !== 'function' || typeof display.dispose !== 'function')) throw new TypeError('Prepared display renderer and disposer required');
             const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
             const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
-            const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
+            const latest = button(text.latest, () => act(() => openConversation(state.conversation.key), { paint: false }));
             earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
             latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
             toolbar.append(earlier, latest);
@@ -11973,15 +12024,25 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
         if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
     }
+    async function openConversation(key) {
+        if (disposed) throw new Error('Conversation pane is closed');
+        const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+        try {
+            await controller.open(key, { beforeOpen: async () => {
+                await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+            } });
+            if (request === navigationEpoch) { historyVisible = false; await draw(); }
+        } catch (error) {
+            if (request === navigationEpoch) {
+                report(error);
+                if (!controller.current().busy && controller.current().opening) try { await draw(); } catch (drawError) { report(drawError); }
+            }
+            throw error;
+        } finally { busy(actionBusy || controller.current().busy); }
+    }
     thread.addEventListener('click', delegate);
     return Object.freeze({
-        async open(key) {
-            if (disposed) throw new Error('Conversation pane is closed');
-            const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
-            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; await draw(); } }
-            catch (error) { if (request === navigationEpoch) report(error); throw error; }
-            finally { busy(actionBusy || controller.current().busy); }
-        },
+        open: openConversation,
         refresh: draw, synchronize,
         async close() {
             paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();
@@ -28297,6 +28358,24 @@ function enqueueRecordMvuInitialization(application, options) {
         mergeInit: mergeParsedMvuInit,
         extractDefaults: extractMvuDefaultsFromZodSchema
     }));
+}
+
+// Create once per controller. Post-commit retries reuse the same receipt and
+// must not emit mag_variable_initialized twice after another effect fails.
+function createRecordMvuInitializationLifecycle(application, options) {
+    var deliveredReceipt = null;
+    var limits = Object.assign({}, options, { worldInfo: Object.assign({}, options && options.worldInfo), replay: Object.assign({}, options && options.replay) });
+    return {
+        initializeConversation: function(request) {
+            return enqueueRecordMvuInitialization(application, Object.assign({}, limits, request, { force: false }));
+        },
+        onInitialized: function(receipt) {
+            if (deliveredReceipt === receipt.id) return;
+            var event = receipt.effects && receipt.effects.mvuInitialized;
+            if (event) emitTavernEvent('mag_variable_initialized', event);
+            deliveredReceipt = receipt.id;
+        }
+    };
 }
 
 function ensureMvuConversation(conv) {

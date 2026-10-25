@@ -463,3 +463,13 @@ controller.writeFrontendMvu 的 pending.kind 为 variables。保存后进入 reb
 36 组旧实现差分、写满／租约释放故障重试、旧快照隔离、关闭重开、无关大字段读取守卫、流式标记扫描和现有 MVU／世界书／实际写传输回归通过，详见验证 84。测试使用实际宿主解释器，但还没有把初始化接进会话打开 UI。
 
 下一步在记录 controller 的显式打开／恢复流程安排初始化、持久化与事件重试，完成后再准备显示和挂载变量卡片，避免读 RPC 隐式写入或无标记会话反复初始化。继续其余消费者、正式启动／恢复／原生导出来源和原 1.125 GiB APK 完整往返。当前正式 initState 仍走旧整库路径；目标保持 active，逐批本地提交，不推送／发布／升版。
+
+## 会话打开初始化续作（2026-10-25，计划 99／验证 85）
+
+上一批提交 `d2cbd38`。创建 controller 时展开一次 createRecordMvuInitializationLifecycle(application, limits)，得到 initializeConversation／onInitialized；保留原 runMutation／canMutate／onCommitted。初始化事件在 flush 后通过 onInitialized 投递，再调用通用 onCommitted；后者须识别 effects.mvuInitialized，不能当作消息编辑触发生成。通用效果失败的显式重试使用同一 receipt，宿主生命周期仅保存最近投递 receipt 去重。
+
+controller.current.opening 表示尚未完成打开；pending.kind=initialization 与 variables／message 分开。pane.open 使用 controller.open 的 beforeOpen 回调等待旧显示 dispose，再开始初始化。规划失败点击“Retry opening conversation”，已接受变更按 save／effects-failed／refresh 阶段恢复。不要在 pending 阶段重新执行初始化或重新挂载卡片。
+
+排队导航会在真正执行前再次 ensureSettled；已接受初始化完成保存后才响应原导航取消。close 等待 chain 后重新检查 pending，遇失败会解除 closing，让恢复操作仍可执行。真实 IndexedDB／DOM 故障测试及从无 mvu 开始的 L0／L3 写传输、现有控制器、富文本和核心回归通过，见验证 85。
+
+下一步处理无 MVU 标记会话的变量读取和首次变量写入：旧 ensure 返回无 mvu 时读空 MVU（普通 RPC 还合并 ST local），旧首次替换会强制初始化。现有记录只读／替换入口仍拒绝缺少 mvu；应使用显式已准备状态和原子初始化＋替换，不能重新引入读时隐式写入。之后继续其余消费者、正式 initState、恢复／原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，无推送／发布／升版。

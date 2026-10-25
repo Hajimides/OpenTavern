@@ -816,3 +816,17 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - npm run build、npm run build:check、git diff --check（CRLF 配置）通过。
 
 日志：`/tmp/ot-record-mvu-init-final.log`、`/tmp/ot-record-mvu-init-core.log`、`/tmp/ot-record-mvu-init-world.log`、`/tmp/ot-record-mvu-init-snapshots.log`、`/tmp/ot-record-mvu-init-replace.log`、`/tmp/ot-record-mvu-init-transport.log`。本批证据为本机浏览器，未新增 Android 大样本验收；正式会话打开流程尚未调用该初始化事务。
+
+## 85. MVU 打开流程、恢复 UI 和并发导航（2026-10-25）
+
+新增 `tests/record-mvu-opening-browser.test.mjs`，使用真实记录 application／controller／DOM pane、MVU 事务与宿主生命周期。显示准备通过真实签发 view 读取初始化后的历史变量；事件接收器记录载荷，旧 state 被禁止访问。
+
+- 初次打开时注入真实 IndexedDB chunks 写满：active head 未发布，pending.kind 为 initialization，未投递初始化事件且未挂载显示。点击保存重试复用原规划；后续通用效果失败时点击效果重试，receipt 不变、初始化事件不重复，恢复后变量 score 为 9。
+- 重复打开有效 MVU 不新增修订或事件；无标记普通文本会话不创建 mvu。规划失败及排队后 guard 撤销显示打开重试入口，恢复后正常显示。
+- 接受入队前切换会话取消旧初始化；接受后切换仍完成持久化。已接受操作写满失败时，先前排队的新导航被拒绝且保留旧初始化的恢复状态。
+- 关闭与初始化接受竞争时，失败保存不会被关闭丢弃；close 返回失败后仍可点击保存重试。持久化及事件后窗口刷新失败，仅重试刷新，不重复事件。
+- 专项完成 7 次初始化事件和 10 次显示挂载，关闭后活动租约 0。导航前旧显示资源已释放，未完成初始化时不准备显示。
+- 修改 `tests/record-frontend-write-transport-browser.test.mjs`：样本删除预制 mvu，改用角色扩展初始值并配置真实打开生命周期；实际 L0／L3 写后读取、同帧身份重签、单卡写者、保存与效果重试继续通过，4 次变量写 receipt 不变。
+- 原 controller／DOM pane 回归、富文本／媒体窗格回归、核心 92 项、build:check 和 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-mvu-opening.log`、`/tmp/ot-record-mvu-opening-wire.log`、`/tmp/ot-record-mvu-opening-controller.log`、`/tmp/ot-record-mvu-opening-rich.log`、`/tmp/ot-record-mvu-opening-core.log`。本批没有新增 APK 设备验收。无标记普通文本样本未调用变量 RPC，不能推导出无标记变量卡片兼容；该项保留为后续工作。

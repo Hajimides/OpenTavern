@@ -1159,3 +1159,13 @@ application.enqueueFrontendMvu 支持 replaceMvuData、replaceVariables、update
 共用世界书遍历器通过 visitor 提供已过滤和去重的记录；普通 getwi 查找保持原接口。初始化不会物化整段对话：按页发现标记／问候语，流式扫描未选中的世界书和脚本文本，使用新初始化回放入口逐条计算当前变量，处理活动 swipe、手动检查点和空消息槽。读取预算分别约束来源、世界书和历史回放；默认来源读取 16 MiB、来源扫描 256 MiB、单个变量状态 2 MiB，世界书／历史沿用各自预算。它们是操作内存边界，不是备份文件大小上限；超限整批拒绝，不截断变量或部分提交。不能持久化的保留字段明确报错。
 
 初始／当前变量、问候语索引和 ST 种子作为一批入队，释放读取租约后才接受；仍需 flush 才落盘。仅返回 effects.mvuInitialized，不在规划／读取中投递事件。后续须将该显式事务接入记录会话控制器的打开／恢复流程，沿用保存及效果重试后再挂载变量卡片；本批没有把初始化重新藏进读取 RPC。正式 initState、其余消费者、恢复／原生导出来源和原 1.125 GiB APK 往返仍待完成。
+
+## 99. 会话打开时的初始化与恢复（2026-10-25）
+
+上一批初始化事务提交 `d2cbd38`。记录 controller 接受显式 initializeConversation／onInitialized 生命周期，由宿主 createRecordMvuInitializationLifecycle(application, options) 配对创建。open 先进入 mutation coordinator 并检查 guard，规划时及接受入队前再次检查取消／guard；初始化变更保存成功后投递初始化效果和通用提交效果，再取得新的消息窗口供显示。无变更不保存、不发事件。宿主生命周期只记录最近一次已投递 receipt，通用效果失败后重试不会重复初始化事件。
+
+controller.current 新增 opening；pending.kind 新增 initialization。规划／读取失败可重试打开，已接受变更的保存、效果与窗口刷新分别沿用 retrySave／retryEffects。初始化未完成时 prepareDisplay 和旧窗口读取明确拒绝。pane 在 beforeOpen 阶段等待旧显示资源清理，然后显示打开状态；失败时显示对应重试按钮，不挂载尚未初始化的变量卡片。
+
+导航在队列执行时再次检查 pending，避免旧打开操作已入队但保存失败后，先前排队的新导航覆盖恢复状态。已接受初始化使用独立保存信号完成持久化；随后响应被替换的导航取消。close 等待在途操作后再次检查待保存／待效果状态，失败会恢复可操作状态，不关闭仍需重试的 controller。
+
+实际 L0／L3 写入测试现在从没有 mvu 的会话开始，通过该打开流程初始化后再授权和读写；初始化恢复专项覆盖真实 IndexedDB 写满、事件去重、导航及关闭竞争。仍需在正式启动时配置该生命周期；无 MVU 标记会话的纯变量读取／首次卡片写入兼容，以及其余消费者、恢复／原生导出和 APK 大样本仍待接续。当前普通变量读取器仍将缺少 MVU 视为未准备，不能据本批普通文本会话可打开就宣称无标记变量卡片已完全兼容。
