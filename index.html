@@ -11370,6 +11370,18 @@ function createRecordConversationView(lease) {
             return Object.freeze({ ...target, conversationKey: entry.conversationKey, revision });
         });
     };
+    const messageAt = ({ conversationKey, index, maxBodyBytes = 0, signal } = {}) => run(signal, async () => {
+        if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0 || maxBodyBytes > 64 * 1024 * 1024) throw new RangeError('Invalid message position or budget');
+        const history = await snapshot.field(await conversation(conversationKey), 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+        const handle = (await snapshot.arrayPage(history, { offset: index, limit: 1 })).items[0];
+        if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Message not found');
+        const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
+        const item = Object.freeze({ index, handle, revision, metadata, body: await body(handle, maxBodyBytes, signal),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
+        messages.set(item, { conversationKey, index, handle }); return item;
+    });
     const readFrontendMessages = (item, options = {}) => {
         const captured = { ...options, query: captureFrontendMessageQuery(options.query), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -11433,7 +11445,7 @@ function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -11493,7 +11505,7 @@ function renderConversationMessageRow({ index, id, isUser, headerHtml = '', cotH
 return Object.freeze({ renderConversationMessageRow });
 })();
 modules["record-conversation-controller.mjs"] = (function() {
-
+const { captureRecordFrontendMvuWrite } = modules["record-frontend-mvu-write.mjs"];
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const aborted = () => new DOMException('Conversation navigation superseded', 'AbortError');
 const check = signal => { if (signal.aborted) throw aborted(); };
@@ -11526,7 +11538,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     function current() {
         return Object.freeze({ conversation: info, window, rows: Object.freeze(rows.slice()), history,
             draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
-            pending: pendingCommit && Object.freeze({ phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            pending: pendingCommit && Object.freeze({ kind: pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
             busy: jobs > 0, cleanupPending: failedViews.size, closed });
     }
     function perform(work, { navigate = false, write = false } = {}) {
@@ -11620,6 +11632,23 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         ensureOpen(); if (jobs || pendingCommit) throw fail('RECORD_BUSY', 'Finish the accepted edit before closing it');
         draft = null; return current();
     }
+    async function refreshVariableWindow(signal, expectedRevision) {
+        let next;
+        try {
+            next = await app.acquireConversationView(); check(signal);
+            if (next.revision.revision !== expectedRevision.revision) throw fail('RECORD_STALE_VIEW', 'Storage changed before variable identity refresh');
+            const nextInfo = await next.conversationInfo(info.key, { signal }), nextRows = [], identities = [];
+            if (nextInfo.messageCount !== info.messageCount) throw fail('RECORD_STALE_VIEW', 'History changed during variable commit');
+            for (const row of rows) {
+                const fresh = await next.messageAt({ conversationKey: info.key, index: row.index, maxBodyBytes: row.body.bytesRead, signal });
+                nextRows.push(fresh); identities.push(await next.readFrontendIdentity(fresh, { signal }));
+            }
+            const previous = view; view = next; next = null; info = nextInfo; rows = nextRows; history = null;
+            window = Object.freeze({ ...window, revision: view.revision });
+            if (previous) try { await release(previous); } catch { /* retryCleanup owns failed releases */ }
+            return identities;
+        } finally { if (next) await release(next); }
+    }
     async function finishCommit(signal, retryEffects = false) {
         const pending = pendingCommit;
         if (!pending) return current();
@@ -11628,6 +11657,11 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 const saved = await app.flush();
                 pending.receipt = Object.freeze({ id: saved.head.commitId + ':' + pending.change.revision.revision,
                     head: saved.head, revision: pending.change.revision, effects: pending.change.effects });
+                pending.phase = pending.mvu ? 'rebase' : 'effects';
+            }
+            if (pending.phase === 'rebase') {
+                pending.identities ||= await refreshVariableWindow(signal, pending.change.revision);
+                await pending.mvu.rebased(pending.identities, pending.receipt);
                 pending.phase = 'effects';
             }
             if (pending.phase === 'effects-failed' && !retryEffects) throw fail('RECORD_EFFECTS_PENDING', 'Saved changes require explicit post-commit recovery');
@@ -11636,7 +11670,9 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 // Explicit retryEffects uses this same receipt ID; the host must
                 // deduplicate non-idempotent events or generation starts.
                 pending.phase = 'effects-failed';
+                if (pending.mvu) await pending.mvu.committed(pending.receipt);
                 await onCommitted(pending.receipt);
+                if (pending.mvu) { pendingCommit = null; return current(); }
                 pending.phase = 'refresh';
             }
             if (pending.phase === 'refresh') {
@@ -11655,6 +11691,29 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null };
         return finishCommit(signal);
     }
+    const writeFrontendMvu = request => {
+        const captured = { ...request, ...captureRecordFrontendMvuWrite(request) };
+        if (['authorize', 'accepted', 'rebased', 'committed'].some(name => typeof captured[name] !== 'function')) throw new TypeError('Explicit card write lifecycle required');
+        return perform(signal => runMutation(async () => {
+            ensureView(); ensureSettledForWrite(); guard();
+            const combined = new AbortController(), cancel = () => combined.abort();
+            signal.addEventListener('abort', cancel, { once: true }); captured.signal?.addEventListener('abort', cancel, { once: true });
+            if (signal.aborted || captured.signal?.aborted) cancel();
+            try {
+                const change = await app.enqueueFrontendMvu({ ...captured, expectedRevision: view.revision, signal: combined.signal,
+                    authorize: target => { guard(); check(combined.signal); return captured.authorize(target); } });
+                if (!change.changed) return change.result;
+                // Accepted writes survive caller timeout. Retrying saves reuses
+                // this exact change and never recomputes a delta/patch.
+                pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null, mvu: captured };
+                captured.accepted(change.target);
+                await finishCommit(signal);
+                return change.result;
+            } finally {
+                signal.removeEventListener('abort', cancel); captured.signal?.removeEventListener('abort', cancel);
+            }
+        }), { write: true });
+    };
     const saveEdit = ({ mode } = {}) => perform(signal => runMutation(async () => {
         ensureView(); guard();
         if (!draft || pendingCommit) throw fail('RECORD_BUSY', 'No editable draft or an accepted save is pending');
@@ -11696,7 +11755,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         for (const target of [...failedViews]) await release(target);
         rows = []; info = null; window = null; history = null; closed = true;
     }
-    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit,
+    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
         openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }
 return Object.freeze({ createRecordConversationController });
@@ -11753,6 +11812,10 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             actionBusy = false; busy(controller.current().busy);
             if (!disposed && paint && !controller.current().busy) try { await draw(); } catch (error) { report(error); }
         }
+    }
+    function retryPending() {
+        const pending = controller.current().pending, effects = pending?.phase === 'effects-failed';
+        act(() => (effects ? controller.retryEffects() : controller.retrySave()).finally(synchronize), { paint: pending?.kind !== 'variables' });
     }
     function showBody(body, row) {
         bodyHost.replaceChildren(button(text.close, () => { bodyHost.hidden = true; bodyHost.replaceChildren(); }));
@@ -11817,7 +11880,7 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             toolbar.append(earlier, latest);
             if (state.pending) {
                 const effects = state.pending.phase === 'effects-failed';
-                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
+                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, retryPending));
             }
             if (!state.rows.length) {
                 const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
@@ -11830,13 +11893,13 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
                 if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
                 if (row.body.deferred.length) {
                     const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
-                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
+                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(bindings.get(node)), bindings.get(node)), { paint: false })));
                     node.querySelector('.msg-bubble').appendChild(notice);
                 }
-                const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
+                const edit = button(text.edit, () => act(() => controller.beginEdit(bindings.get(node))), 'msg-action-btn edit-btn');
                 edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
                 if (row.metadata.data.role === 'assistant') {
-                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
+                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }), 'msg-action-btn history-btn');
                     history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
                 }
                 thread.appendChild(node);
@@ -11849,6 +11912,24 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             else if (prepared?.dispose) await prepared.dispose();
             throw error;
         } finally { paints--; busy(actionBusy || controller.current().busy); }
+    }
+    function synchronize() {
+        if (disposed) return;
+        const state = controller.current(), byIndex = new Map(state.rows.map(row => [row.index, row]));
+        for (const node of thread.querySelectorAll('.ot-message')) {
+            const row = byIndex.get(Number(node.dataset.mesid));
+            if (row) bindings.set(node, row);
+            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"]')) action.disabled = !row || !!state.pending || !!state.draft;
+        }
+        drawHistory(state);
+        toolbar.querySelector('[data-record-retry]')?.remove();
+        if (state.pending) {
+            const effects = state.pending.phase === 'effects-failed';
+            const retry = button(effects ? text.retryEffects : text.retrySave, retryPending);
+            retry.dataset.recordRetry = 'true'; toolbar.appendChild(retry);
+            status.textContent = effects ? text.savedEffectsFailed : text.failed;
+        } else status.textContent = '';
+        busy(actionBusy || state.busy);
     }
     function delegate(event) {
         const target = event.target.closest('button[data-action]');
@@ -11869,7 +11950,7 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             catch (error) { if (request === navigationEpoch) report(error); throw error; }
             finally { busy(actionBusy || controller.current().busy); }
         },
-        refresh: draw,
+        refresh: draw, synchronize,
         async close() {
             paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();
             thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
@@ -12328,6 +12409,8 @@ const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 const { planRecordMvuReplace, captureRecordMvuValue } = modules["record-mvu-replace.mjs"];
 const { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } = modules["record-frontend-mvu-write.mjs"];
+function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
+
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 function createRecordConversationController(options) { return createConversationController(options); }
@@ -12525,7 +12608,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         }
     });
 }
-return Object.freeze({ renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
+return Object.freeze({ captureFrontendMvuWrite, renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
 })();
 window.OpenTavernRecords = modules["record-application.mjs"];
 })();
@@ -48330,8 +48413,50 @@ function runFrontendTriggerSlash(entry, raw) {
 var recordFrontendRpcBindings = new WeakMap();
 var recordFrontendRpcDrains = new WeakMap();
 
+var recordFrontendWriteOwners = new WeakMap();
+var recordFrontendWriteReady = new WeakMap();
+
+function createRecordFrontendMvuWriter(application, controller, synchronize) {
+    if (!controller || typeof controller.writeFrontendMvu !== 'function' || typeof synchronize !== 'function') throw new TypeError('Record write controller and display synchronization required');
+    var delivered = null;
+    function writer(entry, request, authorize, signal) {
+        var priorRevision = entry.recordIdentity.revision.revision, writerId = String(entry.trustKey || entry.token || 'unknown');
+        var writing = controller.writeFrontendMvu({ identity: entry.recordIdentity, method: request.method, value: request.args[0], signal: signal,
+            normalizeData: normalizeMvuData, applyContent: applyMvuContent, mergeData: deepMergeMvuObject, applyPatch: applyMvuJsonPatchToMvuData,
+            authorize: function(target) {
+                authorize();
+                if (target && frontendVariableWriters[target.writerKey] && frontendVariableWriters[target.writerKey] !== writerId) throw new Error('Current message variables already have another card writer');
+                return true;
+            },
+            accepted: function(target) { frontendVariableWriters[target.writerKey] = writerId; },
+            rebased: function(identities) {
+                var byIndex = new Map(identities.map(function(identity) { return [identity.index, identity]; }));
+                Object.keys(frontendFrameSources).forEach(function(token) {
+                    var source = frontendFrameSources[token], old = source.recordIdentity;
+                    if (recordFrontendWriteOwners.get(source) !== writer || !old || old.revision.revision !== priorRevision) return;
+                    var identity = byIndex.get(old.index);
+                    if (!identity || identity.conversationKey !== old.conversationKey || identity.messageDomId !== old.messageDomId || identity.messageId !== old.messageId || identity.legacyMessageId !== old.legacyMessageId) return;
+                    source.recordIdentity = identity;
+                    var binding = recordFrontendRpcBindings.get(source);
+                    if (binding && binding.application === application && binding.identity === old) binding.identity = identity;
+                });
+                synchronize();
+            },
+            committed: function(receipt) {
+                if (delivered === receipt.id) return;
+                var effect = receipt.effects.mvuUpdate;
+                emitMvuUpdateEvents(effect.commands, effect.variables, { messageId: effect.messageId, manual: effect.manual });
+                delivered = receipt.id;
+            }
+        });
+        synchronize();
+        return writing.finally(synchronize);
+    }
+    return writer;
+}
+
 function captureRecordFrontendTransportRequest(data) {
-    var methods = ['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros', 'formatAsDisplayedMessage'];
+    var methods = ['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros', 'formatAsDisplayedMessage', 'replaceMvuData', 'replaceVariables', 'updateVariablesWith', 'patchMvuData', 'eventOn', 'eventOnce'];
     if (!data || methods.indexOf(data.method) < 0) throw Object.assign(new Error('Record RPC method is not implemented'), { code: 'RECORD_RPC_UNSUPPORTED' });
     var scalar = function(value) { return value == null || ['string', 'number', 'boolean'].indexOf(typeof value) >= 0; };
     function value(input) {
@@ -48341,6 +48466,8 @@ function captureRecordFrontendTransportRequest(data) {
     }
     if (!['string', 'number'].includes(typeof data.id) || String(data.id).length > 256) throw new TypeError('Bounded RPC request ID required');
     var raw = data.args && data.args[0], argument;
+    if (['replaceMvuData', 'replaceVariables', 'updateVariablesWith', 'patchMvuData'].includes(data.method)) argument = OpenTavernRecords.captureFrontendMvuWrite({ method: data.method, value: raw }).value;
+    if (data.method === 'eventOn' || data.method === 'eventOnce') { argument = value(raw); if (typeof argument !== 'string' || argument.length > 256) throw new TypeError('Bounded event name required'); }
     if (data.method === 'substituteMacros' || data.method === 'formatAsDisplayedMessage') argument = value(raw);
     if (data.method === 'getChatMessages') {
         if (Array.isArray(raw) && raw.length >= 2) {
@@ -48430,6 +48557,23 @@ async function dispatchRecordFrontendRpc(entry, data, transport) {
     binding.active.add(operation);
     var timer = setTimeout(function() { operation.abort.abort(); }, 5000);
     try {
+        if (['replaceMvuData', 'replaceVariables', 'updateVariablesWith', 'patchMvuData'].includes(request.method)) {
+            var writer = recordFrontendWriteOwners.get(entry);
+            if (!writer) throw Object.assign(new Error('Record write lifecycle is not configured'), { code: 'RECORD_RPC_UNSUPPORTED' });
+            var ready = recordFrontendWriteReady.get(entry);
+            if (ready && !(await ready)) throw new DOMException('Record display closed before write admission', 'AbortError');
+            authorize();
+            if (operation.abort.signal.aborted) throw new DOMException('Card write cancelled before admission', 'AbortError');
+            var written = await writer(entry, request, authorize, operation.abort.signal);
+            authorize(); return written;
+        }
+        if (request.method === 'eventOn' || request.method === 'eventOnce') {
+            var eventName = normalizeFrontendEventName(request.args[0]);
+            if (!eventName) throw new Error('Invalid event name');
+            entry.eventSubscriptions[eventName] = true;
+            if (request.method === 'eventOnce') entry.eventOnce[eventName] = true;
+            return true;
+        }
         view = await binding.application.acquireConversationView({ signal: operation.abort.signal });
         authorize();
         var result = await handleRecordFrontendReadRpc(view, entry, request, { signal: operation.abort.signal });
@@ -48657,16 +48801,19 @@ async function prepareRecordConversationDisplay(input, application, options) {
     options = options || {};
     var view = input.view, rows = input.rows, signal = input.signal, entries = [], fragments = new Map();
     var disposed = false, disposal = null, mounting = null, maximum = displayResourceLimit(options.maxPreparedBytes, 32 * 1024 * 1024, 128 * 1024 * 1024);
-    var maxFrames = displayResourceLimit(options.maxFrames, 64, 1000), preparedBytes = 0;
+    var maxFrames = displayResourceLimit(options.maxFrames, 64, 1000), preparedBytes = 0, markReady;
+    var writeReady = new Promise(function(resolve) { markReady = resolve; });
     var rewrite = createExplicitRegexRemoteHtmlRewriter(frontendRegexRemoteHtmlCache, options.resources);
     function check() { if (disposed || signal && signal.aborted) throw new DOMException('Record display cancelled', 'AbortError'); }
     function charge(bytes) { preparedBytes += bytes; if (preparedBytes > maximum) throw Object.assign(new Error('Message window display exceeds budget'), { code: 'RECORD_READ_BUDGET' }); }
     function dispose() {
         if (disposal) return disposal;
-        disposed = true;
+        disposed = true; markReady(false);
         disposal = (async function() {
         var reads = entries.map(function(entry) {
             recordFrontendDisplayRefresh.delete(entry);
+            recordFrontendWriteOwners.delete(entry);
+            recordFrontendWriteReady.delete(entry);
             var done = detachRecordFrontendRpc(entry), frame = frontendMountedFrames[entry.token];
             if (entry.l3Port) { try { entry.l3Port.close(); } catch (_) {} entry.l3Port = null; }
             if (frame) {
@@ -48709,6 +48856,7 @@ async function prepareRecordConversationDisplay(input, application, options) {
                             charge(entry.source.length * 2 + entry.pinnedCardScriptsCanonical.length * 2);
                             recordFrontendMountOwners.set(entry, application); frontendFrameSources[entry.token] = entry; entries.push(entry);
                             if (typeof options.onRefresh === 'function') recordFrontendDisplayRefresh.set(entry, options.onRefresh);
+                            if (typeof options.writeVariables === 'function') { recordFrontendWriteOwners.set(entry, options.writeVariables); recordFrontendWriteReady.set(entry, writeReady); }
                             return renderPreparedFrontendFramePlaceholder(entry);
                         }
                     } });
@@ -48749,7 +48897,8 @@ async function prepareRecordConversationDisplay(input, application, options) {
             mount: function(root) {
                 check(); mounting = mountFrontendFrames(root).then(function(results) {
                     var failed = results.find(function(item) { return item && item.error; }); if (failed) throw failed.error;
-                });
+                    markReady(true);
+                }).catch(function(error) { markReady(false); throw error; });
                 return mounting;
             },
             handlesAction: function(action) { return ['frontend-trust', 'frontend-revoke', 'frontend-network-audit', 'frontend-viewport-toggle'].includes(action); },

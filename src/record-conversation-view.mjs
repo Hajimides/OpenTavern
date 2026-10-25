@@ -264,6 +264,18 @@ export function createRecordConversationView(lease) {
             return Object.freeze({ ...target, conversationKey: entry.conversationKey, revision });
         });
     };
+    const messageAt = ({ conversationKey, index, maxBodyBytes = 0, signal } = {}) => run(signal, async () => {
+        if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0 || maxBodyBytes > 64 * 1024 * 1024) throw new RangeError('Invalid message position or budget');
+        const history = await snapshot.field(await conversation(conversationKey), 'messages');
+        if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+        const handle = (await snapshot.arrayPage(history, { offset: index, limit: 1 })).items[0];
+        if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Message not found');
+        const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
+        const item = Object.freeze({ index, handle, revision, metadata, body: await body(handle, maxBodyBytes, signal),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
+        messages.set(item, { conversationKey, index, handle }); return item;
+    });
     const readFrontendMessages = (item, options = {}) => {
         const captured = { ...options, query: captureFrontendMessageQuery(options.query), mvu: { ...options.mvu } };
         return run(captured.signal, async () => {
@@ -327,7 +339,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

@@ -1139,3 +1139,13 @@ view.readAttachments 增加真实消息身份校验和逐字段图片投影。�
 application.enqueueFrontendMvu 支持 replaceMvuData、replaceVariables、updateVariablesWith、patchMvuData，复用实际 normalize／merge／JSON Patch 解释器和已有变量读取语义（含局部变量）。补丁全部无效时失败，部分成功保留旧 applied/errors 结果，空或纯 test 补丁不写盘。输入在异步前捕获，替换保留旧 1 Mi UTF-16 序列化边界；资料读取后和底层计划释放租约后、正式入队前均同步重新授权。
 
 本批是实际应用事务 API，未开放 iframe dispatcher 的写方法。调用方仍须登记单卡写者，flush 后投递效果，并为失败保存提供复用同一已接受变更的重试；还须处理变量提交后存储 head 更新、帧身份重签和 pane 当前 view 更新的顺序。不得先打开 transport 白名单再补这些生命周期约束。完成这些接线后，继续 MVU 首次初始化、其余消费者和正式启动／恢复／导出及 APK 大样本。
+
+## 97. 真实卡片写入、提交后身份与恢复 UI（2026-10-25）
+
+上一批事务适配提交 `d36ac34`。记录 dispatcher 现可在配置完整写生命周期时受理四种 MVU 写方法，以及 eventOn／eventOnce 订阅。未配置写控制器的 entry 仍以 RECORD_RPC_UNSUPPORTED 拒绝写入。prepareRecordConversationDisplay 接收稳定的 writeVariables 适配器，由 createRecordFrontendMvuWriter(application, controller, synchronize) 创建。
+
+控制器 writeFrontendMvu 复用 runMutation／canMutate、pending receipt、retrySave／retryEffects。输入和授权沿用已验证的应用事务；变更被接受后登记旧规则的单卡写者。保存失败保留同一变更，不能把再次发来的 patch 当成保存重试。已接受写入会完成持久化，调用方超时／撤销不回滚已接受操作；尚未入队的取消与撤销仍拒绝。
+
+变量提交先更新控制器保留窗口，再为同一适配器持有的帧重新签发身份；复核存储修订和消息身份，不替换正在等待回复的 iframe。pane.synchronize 更新 DOM 行绑定、历史面板及恢复按钮。之后投递实际 MVU 事件，成功返回；效果失败使用同一 receipt 重试，适配器只记录当前已投递 receipt，避免无界去重集合。变量保存／效果重试保留现有 iframe，避免事件因立即重渲染而丢失。
+
+显示准备阶段的帧共享写入就绪门，等整个窗口挂载结束才受理启动脚本的写操作；销毁或挂载失败会关闭门，超时／撤销请求不会随后落盘。正式记录启动尚未启用；MVU 首次初始化和其他消费者仍待实现，原 1.125 GiB APK 完整往返仍是最终验收门槛。

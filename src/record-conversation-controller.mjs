@@ -1,3 +1,4 @@
+import { captureRecordFrontendMvuWrite } from './record-frontend-mvu-write.mjs';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const aborted = () => new DOMException('Conversation navigation superseded', 'AbortError');
 const check = signal => { if (signal.aborted) throw aborted(); };
@@ -30,7 +31,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
     function current() {
         return Object.freeze({ conversation: info, window, rows: Object.freeze(rows.slice()), history,
             draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
-            pending: pendingCommit && Object.freeze({ phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            pending: pendingCommit && Object.freeze({ kind: pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
             busy: jobs > 0, cleanupPending: failedViews.size, closed });
     }
     function perform(work, { navigate = false, write = false } = {}) {
@@ -124,6 +125,23 @@ export function createRecordConversationController({ app, runMutation, canMutate
         ensureOpen(); if (jobs || pendingCommit) throw fail('RECORD_BUSY', 'Finish the accepted edit before closing it');
         draft = null; return current();
     }
+    async function refreshVariableWindow(signal, expectedRevision) {
+        let next;
+        try {
+            next = await app.acquireConversationView(); check(signal);
+            if (next.revision.revision !== expectedRevision.revision) throw fail('RECORD_STALE_VIEW', 'Storage changed before variable identity refresh');
+            const nextInfo = await next.conversationInfo(info.key, { signal }), nextRows = [], identities = [];
+            if (nextInfo.messageCount !== info.messageCount) throw fail('RECORD_STALE_VIEW', 'History changed during variable commit');
+            for (const row of rows) {
+                const fresh = await next.messageAt({ conversationKey: info.key, index: row.index, maxBodyBytes: row.body.bytesRead, signal });
+                nextRows.push(fresh); identities.push(await next.readFrontendIdentity(fresh, { signal }));
+            }
+            const previous = view; view = next; next = null; info = nextInfo; rows = nextRows; history = null;
+            window = Object.freeze({ ...window, revision: view.revision });
+            if (previous) try { await release(previous); } catch { /* retryCleanup owns failed releases */ }
+            return identities;
+        } finally { if (next) await release(next); }
+    }
     async function finishCommit(signal, retryEffects = false) {
         const pending = pendingCommit;
         if (!pending) return current();
@@ -132,6 +150,11 @@ export function createRecordConversationController({ app, runMutation, canMutate
                 const saved = await app.flush();
                 pending.receipt = Object.freeze({ id: saved.head.commitId + ':' + pending.change.revision.revision,
                     head: saved.head, revision: pending.change.revision, effects: pending.change.effects });
+                pending.phase = pending.mvu ? 'rebase' : 'effects';
+            }
+            if (pending.phase === 'rebase') {
+                pending.identities ||= await refreshVariableWindow(signal, pending.change.revision);
+                await pending.mvu.rebased(pending.identities, pending.receipt);
                 pending.phase = 'effects';
             }
             if (pending.phase === 'effects-failed' && !retryEffects) throw fail('RECORD_EFFECTS_PENDING', 'Saved changes require explicit post-commit recovery');
@@ -140,7 +163,9 @@ export function createRecordConversationController({ app, runMutation, canMutate
                 // Explicit retryEffects uses this same receipt ID; the host must
                 // deduplicate non-idempotent events or generation starts.
                 pending.phase = 'effects-failed';
+                if (pending.mvu) await pending.mvu.committed(pending.receipt);
                 await onCommitted(pending.receipt);
+                if (pending.mvu) { pendingCommit = null; return current(); }
                 pending.phase = 'refresh';
             }
             if (pending.phase === 'refresh') {
@@ -159,6 +184,29 @@ export function createRecordConversationController({ app, runMutation, canMutate
         pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null };
         return finishCommit(signal);
     }
+    const writeFrontendMvu = request => {
+        const captured = { ...request, ...captureRecordFrontendMvuWrite(request) };
+        if (['authorize', 'accepted', 'rebased', 'committed'].some(name => typeof captured[name] !== 'function')) throw new TypeError('Explicit card write lifecycle required');
+        return perform(signal => runMutation(async () => {
+            ensureView(); ensureSettledForWrite(); guard();
+            const combined = new AbortController(), cancel = () => combined.abort();
+            signal.addEventListener('abort', cancel, { once: true }); captured.signal?.addEventListener('abort', cancel, { once: true });
+            if (signal.aborted || captured.signal?.aborted) cancel();
+            try {
+                const change = await app.enqueueFrontendMvu({ ...captured, expectedRevision: view.revision, signal: combined.signal,
+                    authorize: target => { guard(); check(combined.signal); return captured.authorize(target); } });
+                if (!change.changed) return change.result;
+                // Accepted writes survive caller timeout. Retrying saves reuses
+                // this exact change and never recomputes a delta/patch.
+                pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null, mvu: captured };
+                captured.accepted(change.target);
+                await finishCommit(signal);
+                return change.result;
+            } finally {
+                signal.removeEventListener('abort', cancel); captured.signal?.removeEventListener('abort', cancel);
+            }
+        }), { write: true });
+    };
     const saveEdit = ({ mode } = {}) => perform(signal => runMutation(async () => {
         ensureView(); guard();
         if (!draft || pendingCommit) throw fail('RECORD_BUSY', 'No editable draft or an accepted save is pending');
@@ -200,6 +248,6 @@ export function createRecordConversationController({ app, runMutation, canMutate
         for (const target of [...failedViews]) await release(target);
         rows = []; info = null; window = null; history = null; closed = true;
     }
-    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit,
+    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
         openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }

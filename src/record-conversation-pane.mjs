@@ -51,6 +51,10 @@ export function mountRecordConversationPane({ controller, container, historyCont
             if (!disposed && paint && !controller.current().busy) try { await draw(); } catch (error) { report(error); }
         }
     }
+    function retryPending() {
+        const pending = controller.current().pending, effects = pending?.phase === 'effects-failed';
+        act(() => (effects ? controller.retryEffects() : controller.retrySave()).finally(synchronize), { paint: pending?.kind !== 'variables' });
+    }
     function showBody(body, row) {
         bodyHost.replaceChildren(button(text.close, () => { bodyHost.hidden = true; bodyHost.replaceChildren(); }));
         const article = doc.createElement('article'); article.innerHTML = renderBody({ row, body });
@@ -114,7 +118,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
             toolbar.append(earlier, latest);
             if (state.pending) {
                 const effects = state.pending.phase === 'effects-failed';
-                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
+                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, retryPending));
             }
             if (!state.rows.length) {
                 const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
@@ -127,13 +131,13 @@ export function mountRecordConversationPane({ controller, container, historyCont
                 if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
                 if (row.body.deferred.length) {
                     const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
-                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
+                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(bindings.get(node)), bindings.get(node)), { paint: false })));
                     node.querySelector('.msg-bubble').appendChild(notice);
                 }
-                const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
+                const edit = button(text.edit, () => act(() => controller.beginEdit(bindings.get(node))), 'msg-action-btn edit-btn');
                 edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
                 if (row.metadata.data.role === 'assistant') {
-                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
+                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }), 'msg-action-btn history-btn');
                     history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
                 }
                 thread.appendChild(node);
@@ -146,6 +150,24 @@ export function mountRecordConversationPane({ controller, container, historyCont
             else if (prepared?.dispose) await prepared.dispose();
             throw error;
         } finally { paints--; busy(actionBusy || controller.current().busy); }
+    }
+    function synchronize() {
+        if (disposed) return;
+        const state = controller.current(), byIndex = new Map(state.rows.map(row => [row.index, row]));
+        for (const node of thread.querySelectorAll('.ot-message')) {
+            const row = byIndex.get(Number(node.dataset.mesid));
+            if (row) bindings.set(node, row);
+            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"]')) action.disabled = !row || !!state.pending || !!state.draft;
+        }
+        drawHistory(state);
+        toolbar.querySelector('[data-record-retry]')?.remove();
+        if (state.pending) {
+            const effects = state.pending.phase === 'effects-failed';
+            const retry = button(effects ? text.retryEffects : text.retrySave, retryPending);
+            retry.dataset.recordRetry = 'true'; toolbar.appendChild(retry);
+            status.textContent = effects ? text.savedEffectsFailed : text.failed;
+        } else status.textContent = '';
+        busy(actionBusy || state.busy);
     }
     function delegate(event) {
         const target = event.target.closest('button[data-action]');
@@ -166,7 +188,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
             catch (error) { if (request === navigationEpoch) report(error); throw error; }
             finally { busy(actionBusy || controller.current().busy); }
         },
-        refresh: draw,
+        refresh: draw, synchronize,
         async close() {
             paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();
             thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();

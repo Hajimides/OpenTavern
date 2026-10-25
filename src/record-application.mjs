@@ -12,6 +12,8 @@ import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
 import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './record-frontend-mvu-write.mjs';
 
+export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
+
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 export function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 export function createRecordConversationController(options) { return createConversationController(options); }

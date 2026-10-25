@@ -791,3 +791,15 @@ record-frontend-mvu-write-browser 对照实际旧 handleFrontendRpc、变量定�
 底层 MVU 替换 13 组及故障重试／重开、变量读取 180 次与 bootstrap 10 组、核心 92 项通过；build:check 和 CRLF 感知检查通过。日志 `/tmp/ot-record-frontend-mvu-write-final.log`、`/tmp/ot-record-frontend-mvu-write-replace.log`、`/tmp/ot-record-frontend-mvu-write-variables.log`、`/tmp/ot-record-frontend-mvu-write-core.log`。
 
 测试旧分支使用立即执行的写协调器以隔离方法语义；记录分支走真实 application／IDB 事务，但没有真实 iframe 写入传输、生产单卡写者登记、提交后事件／帧重签或 Android 大备份验收证据。原 transport 仍拒绝这四个写方法。
+
+## 83. iframe／L3 真实变量写入及恢复（2026-10-25，计划 97）
+
+record-frontend-write-transport-browser 通过真实记录 pane、实际授权函数、sandbox iframe、bootstrap 和 dispatcher 完成 patchMvuData／updateVariablesWith 写入，再由同一 iframe 调用 getVariables 验证新身份。另经真实独立 origin L3 broker 的专用端口完成增量写入和随后读取；测试 broker 只调整允许父 origin 为本次本地端口。
+
+验证两个不同源码卡片在同一消息上竞争写者，第二张被拒；宿主 canMutate 拒绝时不保存；排队期间删除授权后不入队。以真实卡片请求和受控就绪 Promise 验证显示未准备时没有进入控制器／改变变量，开放后正常提交。等待加载的取消沿用实际 dispatcher 的 deadline 与授权复核；未做低内存 Android 时序验收。
+
+chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出现重试按钮；重复 patch 被拒，点击重试只提交原 delta 一次。提交后注入效果失败，保留 effects-failed；点击重试不再次写入或重复投递变量事件。两张 iframe 收到三次提交的六条 ended 事件，重试保留原帧；重新签发身份后消息编辑按钮读取新 view 行，关闭后租约清零。测试授权确认框仍用接受结果替代，实际授权清单／源码绑定和调用链未替代。
+
+核心 92 项、普通消息控制器完整专项、原读取传输 11 次回复、富文本／媒体窗格回归、L0／L3 挂载以及旧 L1／L2／L3 smoke 3/3 通过，build:check 和 CRLF 感知检查通过。最后补充历史面板同步后，真实写入专项再次通过。日志 `/tmp/ot-record-write-transport-final.log`、`/tmp/ot-record-write-core-final.log`、`/tmp/ot-record-write-controller-final.log`、`/tmp/ot-record-write-read-transport.log`、`/tmp/ot-record-write-rich-pane.log`、`/tmp/ot-record-write-mount.log`、`/tmp/ot-record-write-smoke.log`。
+
+以上证明显式记录宿主的真实写路径，不能表述为正式 initState 已切换、MVU 首次初始化已支持或 APK 大备份问题已通过验收。

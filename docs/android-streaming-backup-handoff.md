@@ -445,3 +445,11 @@ record-mvu-snapshots 将原读取主体抽为内部 readSnapshots，常规 readR
 64 次实际旧 RPC 差分通过；数字 ID 跳到非 assistant 明确拒绝。target.writerKey 是旧算法的 key，但本批没有登记 frontendVariableWriters，调用方必须在入队接受后维护单卡写者。空或纯 test 补丁不写；部分成功返回 applied/errors。捕获 variables.mvu／target／replay 预算，替换精确 1 Mi UTF-16 边界有断言。
 
 下一步实际 dispatcher 接线必须先解决保存失败与帧生命周期：不能在 commit 后继续用旧 head 身份；不能在 RPC 仍活跃时 await 一个会等该 RPC 卸载的 pane 刷新；不能把已接受但 flush 失败的变更当成未执行而重算 delta。应结合 controller 的 pending receipt／retrySave／retryEffects，安排成功回复、事件、view 更新及帧重签。然后接首次 MVU 初始化与完整消费者／正式启动／恢复导出。目标 active，逐批本地提交，尚无新增 APK 验收。
+
+## 记录卡片实际写入续作（2026-10-25，计划 97／验证 83）
+
+上一批提交 `d36ac34`。为每个记录 controller 创建一次 createRecordFrontendMvuWriter(app, controller, () => pane.synchronize())，把返回函数作为 prepareRecordConversationDisplay 的 writeVariables；不要每次重绘新建适配器。记录 entry 的私有 owner／ready 映射由显示资源 dispose 清理。dispatcher 对写方法复用来源、manifest、capability、绑定、deadline 检查，未配置 owner 仍拒绝。
+
+controller.writeFrontendMvu 的 pending.kind 为 variables。保存后进入 rebase，按原窗口位置和原正文预算取得新行／身份，不移除原帧；重签后发事件，再调用通用 onCommitted。通用消费者须识别 effects.mvuUpdate，不能误触发生成。变量重试使用同一接受变更／receipt，pane 的恢复按钮不全量重绘，避免丢掉旧帧待接收的结果和事件。messageAt 仅按明确位置取得单条有界行；重签阶段要求 revision 与接受变更一致，遇到额外存储变更明确失败而非给变更过的源码续权。
+
+真实 L0 iframe 和 L3 broker 写后读取、双卡写者、队列撤权、加载就绪门、写满重试与效果重试通过；核心 92、旧读取 11、控制器、富文本、挂载和旧 smoke 3/3 通过。详见验证 83。正式记录 initState 尚未接通，接下来实现 MVU 首次初始化（世界书／扩展／问候语／schema 来源和 ST 变量种子），再补其余消费者与启动／恢复／导出，并完成 APK 原 1.125 GiB 大样本。目标 active，逐批本地提交，无推送／发布／升版。
