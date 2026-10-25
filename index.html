@@ -12118,7 +12118,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
                 if (releasing) return releasing;
                 releasing = Promise.resolve().then(() => lease.release()).then(() => {
                     released = true; leases.delete(owned); failedReleases.delete(owned);
-                }).finally(() => { releasing = null; });
+                }).catch(error => { failedReleases.add(owned); throw error; }).finally(() => { releasing = null; });
                 return releasing;
             }
         });
@@ -48018,7 +48018,124 @@ function runFrontendTriggerSlash(entry, raw) {
     return true;
 }
 
+var recordFrontendRpcBindings = new WeakMap();
+
+function captureRecordFrontendTransportRequest(data) {
+    var methods = ['getChatMessages', 'getCurrentMessageId', 'getLastMessageId', 'getLastMessageIndex', 'getCharacter', 'getTheme', 'getVariables', 'getContext', 'substituteMacros', 'formatAsDisplayedMessage'];
+    if (!data || methods.indexOf(data.method) < 0) throw Object.assign(new Error('Record RPC method is not implemented'), { code: 'RECORD_RPC_UNSUPPORTED' });
+    var scalar = function(value) { return value == null || ['string', 'number', 'boolean'].indexOf(typeof value) >= 0; };
+    function value(input) {
+        if (!scalar(input)) throw new TypeError('Scalar RPC argument required');
+        if (typeof input === 'string' && input.length > 2 * 1024 * 1024) throw Object.assign(new Error('RPC argument exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        return input;
+    }
+    if (!['string', 'number'].includes(typeof data.id) || String(data.id).length > 256) throw new TypeError('Bounded RPC request ID required');
+    var raw = data.args && data.args[0], argument;
+    if (data.method === 'substituteMacros' || data.method === 'formatAsDisplayedMessage') argument = value(raw);
+    if (data.method === 'getChatMessages') {
+        if (Array.isArray(raw) && raw.length >= 2) {
+            argument = [value(raw[0]), value(raw[1])];
+            if (raw.limit !== undefined) argument.limit = value(raw.limit);
+        } else if (raw && typeof raw === 'object') {
+            argument = {};
+            ['limit', 'before', 'after'].forEach(function(key) { if (raw[key] !== undefined) argument[key] = value(raw[key]); });
+        } else argument = value(raw);
+    }
+    if (data.method === 'getVariables') {
+        raw = raw && raw.id ? raw.id : raw;
+        if (Array.isArray(raw)) {
+            if (raw.length > 200) throw new TypeError('Bounded RPC variable reference required');
+            argument = raw.map(value);
+        } else argument = raw && typeof raw === 'object' ? {} : value(raw);
+    }
+    return { type: 'ot-frontend-rpc', method: data.method, token: data.token, id: data.id, args: [argument] };
+}
+
+// A binding owns the application, never a long-lived snapshot or hydrated state.
+// The mounting host attaches after the initial document load, in the real
+// registries. Authorization is checked again for every incoming request.
+function attachRecordFrontendRpc(entry, frame, application) {
+    if (!entry || !entry.recordIdentity || !frame || !frame.contentWindow || !application ||
+        typeof application.acquireConversationView !== 'function' || typeof application.status !== 'function') throw new TypeError('Record frame, application and identity required');
+    if (frontendFrameSources[entry.token] !== entry || frontendMountedFrames[entry.token] !== frame || !frame.isConnected) {
+        throw new Error('Record frame is not registered and mounted');
+    }
+    if (recordFrontendRpcBindings.has(entry)) throw new Error('Record frame is already attached');
+    var binding = { application: application, frame: frame, identity: entry.recordIdentity, token: entry.token,
+        source: entry.source, scripts: entry.pinnedCardScriptsCanonical, trustKey: entry.trustKey,
+        active: new Set(), closed: false };
+    recordFrontendRpcBindings.set(entry, binding);
+    binding.onNavigation = function() { if (recordFrontendRpcBindings.get(entry) === binding) detachRecordFrontendRpc(entry); };
+    frame.addEventListener('load', binding.onNavigation);
+    return function() { if (recordFrontendRpcBindings.get(entry) === binding) detachRecordFrontendRpc(entry); };
+}
+
+function detachRecordFrontendRpc(entry) {
+    var binding = recordFrontendRpcBindings.get(entry);
+    if (!binding) return;
+    binding.closed = true;
+    binding.frame.removeEventListener('load', binding.onNavigation);
+    binding.active.forEach(function(operation) { operation.abort.abort(); });
+    recordFrontendRpcBindings.delete(entry);
+}
+
+async function dispatchRecordFrontendRpc(entry, data, transport) {
+    var binding = recordFrontendRpcBindings.get(entry), trust, request;
+    transport = transport && { source: transport.source, origin: transport.origin, port: transport.port };
+    function authorize() {
+        if (!binding || binding.closed || recordFrontendRpcBindings.get(entry) !== binding || entry.runtimeStopped ||
+            entry.recordIdentity !== binding.identity || entry.token !== binding.token || data.token !== binding.token ||
+            entry.source !== binding.source || entry.pinnedCardScriptsCanonical !== binding.scripts || entry.trustKey !== binding.trustKey ||
+            frontendFrameSources[binding.token] !== entry || frontendMountedFrames[binding.token] !== binding.frame || !binding.frame.isConnected) {
+            throw Object.assign(new Error('Record frame is detached or changed'), { code: 'RECORD_STALE_VIEW' });
+        }
+        if (entry.runtimeLevel === 'L3') {
+            if (!transport || !transport.port || transport.port !== entry.l3Port) throw new Error('Record RPC source port mismatch');
+        } else if (!transport || transport.source !== binding.frame.contentWindow || transport.origin !== 'null') {
+            throw new Error('Record RPC source window mismatch');
+        }
+        var current = frontendFrameTrust[binding.trustKey];
+        if (!current || (trust && trust !== current) || frontendAuthorizationRecords[current.authKey] !== current ||
+            current.executableSource !== binding.source || current.executableScriptsCanonical !== binding.scripts ||
+            current.capabilities !== entry.capabilities || !current.manifest || !Array.isArray(current.manifest.permissionSet) ||
+            !current.manifest.runtime || current.manifest.runtime.level !== entry.runtimeLevel) throw new Error('Record RPC authorization revoked or changed');
+        trust = current;
+        var required = getFrontendRpcCapabilities(data.method);
+        if (!required || required.some(function(name) { return current.manifest.permissionSet.indexOf(name) < 0; })) throw new Error('Record RPC manifest capability denied');
+        assertFrontendRpcCapability(entry, data.method);
+    }
+    authorize(); request = captureRecordFrontendTransportRequest(data);
+    // Only immutable captured request data is used after admission.
+    data = request;
+    if (binding.active.size >= 8) throw Object.assign(new Error('Too many pending card requests'), { code: 'RECORD_BUSY' });
+    if (Array.from(binding.active).some(function(item) { return item.id === request.id; })) throw new Error('Duplicate card request ID');
+    var operation = { id: request.id, abort: new AbortController() }, view;
+    binding.active.add(operation);
+    var timer = setTimeout(function() { operation.abort.abort(); }, 5000);
+    try {
+        view = await binding.application.acquireConversationView({ signal: operation.abort.signal });
+        authorize();
+        var result = await handleRecordFrontendReadRpc(view, entry, request, { signal: operation.abort.signal });
+        authorize();
+        var readRevision = view.revision.revision;
+        if (binding.application.status().revision.revision !== readRevision) throw Object.assign(new Error('Record storage changed during card request'), { code: 'RECORD_STALE_VIEW' });
+        // Finish cleanup before exposing a reply. A failed release is a failure,
+        // not a successful result with an invisible pinned storage lease.
+        await view.release(); view = null;
+        authorize();
+        if (binding.application.status().revision.revision !== readRevision) throw Object.assign(new Error('Record storage changed while releasing card request'), { code: 'RECORD_STALE_VIEW' });
+        if (operation.abort.signal.aborted) throw new DOMException('Card request cancelled', 'AbortError');
+        return result;
+    } finally {
+        clearTimeout(timer);
+        try { if (view) await view.release(); }
+        finally { binding.active.delete(operation); }
+    }
+}
+
 function handleFrontendRpc(event, entry, data) {
+    if (entry && entry.recordIdentity) return dispatchRecordFrontendRpc(entry, data, event);
+
     // Reads may initialize MVU state; admit every RPC before resolving its context.
     // The card-side RPC deadline is 6 s. Expire queued admission before that;
     // a request that timed out in the card must never mutate the chat later.
@@ -48139,6 +48256,7 @@ function handleFrontendRpc(event, entry, data) {
 
 function stopFrontendRuntime(entry, error) {
     if (!entry || entry.runtimeStopped) return;
+    if (entry.recordIdentity) detachRecordFrontendRpc(entry);
     entry.runtimeStopped = true;
     entry.capabilities = Object.create(null);
     var trust = frontendFrameTrust[entry.trustKey];
@@ -48161,7 +48279,7 @@ function stopFrontendRuntime(entry, error) {
     );
 }
 
-function handleFrontendRuntimeData(entry, data, reply) {
+function handleFrontendRuntimeData(entry, data, reply, transport) {
     if (!entry || !data || data.token !== entry.token) return;
     if (data.type === 'ot-frontend-runtime-failure') {
         stopFrontendRuntime(entry, data.error);
@@ -48178,12 +48296,17 @@ function handleFrontendRuntimeData(entry, data, reply) {
         return;
     }
     if (data.type !== 'ot-frontend-rpc') return;
+    var request = data, requestError, replyId = data.id, replyToken = entry.token;
+    if (entry.recordIdentity) {
+        try { request = captureRecordFrontendTransportRequest(data); } catch (error) { requestError = error; }
+    }
     Promise.resolve().then(function() {
-        return handleFrontendRpc(null, entry, data);
+        if (requestError) throw requestError;
+        return handleFrontendRpc(transport || null, entry, request);
     }).then(function(result) {
-        reply({ type: 'ot-frontend-rpc-result', token: entry.token, id: data.id, ok: true, result: result });
+        reply({ type: 'ot-frontend-rpc-result', token: replyToken, id: replyId, ok: true, result: result });
     }).catch(function(error) {
-        reply({ type: 'ot-frontend-rpc-result', token: entry.token, id: data.id, ok: false, error: error && error.message || String(error) });
+        reply({ type: 'ot-frontend-rpc-result', token: replyToken, id: replyId, ok: false, error: error && error.message || String(error) });
     });
 }
 
@@ -48201,7 +48324,7 @@ function handleFrontendRuntimeMessage(event) {
     }
     handleFrontendRuntimeData(entry, data, function(message) {
         event.source.postMessage(message, '*');
-    });
+    }, { source: event.source, origin: event.origin });
 }
 
 function mountFrontendFrames(root) {
@@ -48211,7 +48334,11 @@ function mountFrontendFrames(root) {
         frontendRuntimeListenerBound = true;
     }
     Object.keys(frontendMountedFrames).forEach(function(token) {
-        if (!frontendMountedFrames[token] || !frontendMountedFrames[token].isConnected) delete frontendMountedFrames[token];
+        if (!frontendMountedFrames[token] || !frontendMountedFrames[token].isConnected) {
+            var staleEntry = frontendFrameSources[token];
+            if (staleEntry && staleEntry.recordIdentity) detachRecordFrontendRpc(staleEntry);
+            delete frontendMountedFrames[token];
+        }
     });
     root.querySelectorAll('.ot-frontend-frame-placeholder[data-ot-frontend-token]').forEach(function(placeholder) {
         var token = placeholder.getAttribute('data-ot-frontend-token');
@@ -48253,8 +48380,9 @@ function mountFrontendFrames(root) {
             entry.runtimeOrigin = runtimeUrl.origin;
             var channel = new MessageChannel();
             entry.l3Port = channel.port1;
+            var rpcPort = channel.port1;
             entry.l3Port.onmessage = function(portEvent) {
-                handleFrontendRuntimeData(entry, portEvent.data, function(message) { entry.l3Port.postMessage(message); });
+                handleFrontendRuntimeData(entry, portEvent.data, function(message) { rpcPort.postMessage(message); }, { port: rpcPort });
             };
             entry.l3Port.start();
             frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
@@ -48331,6 +48459,7 @@ function mountFrontendFrames(root) {
 async function revokeFrontendFrameTrust(token) {
     var entry = frontendFrameSources[String(token || '')];
     if (!entry) return;
+    if (entry.recordIdentity) detachRecordFrontendRpc(entry);
     var trust = frontendFrameTrust[entry.trustKey];
     if (trust) {
         delete frontendAuthorizationRecords[trust.authKey];

@@ -729,3 +729,15 @@ record-frontend-format-browser 提取实际旧 formatMessage、旧上下文／�
 其余八方法 90 次、宏 RPC 99 次、显示读取器 21 组及核心 92 项回归通过。build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-format-rpc-final.log`、`/tmp/ot-record-format-reads.log`、`/tmp/ot-record-format-macros.log`、`/tmp/ot-record-format-display.log`、`/tmp/ot-record-format-core.log`。
 
 本批测试直接调用实际记录读取入口；没有真实 iframe 注册／来源窗口校验／完整授权 UI 或 Android 大存档往返的验收证据。原 1.125 GiB 恢复保存问题仍不能据此宣布已解决。
+
+## 77. 记录 RPC 的真实 iframe／端口传输（2026-10-25，计划 91）
+
+record-frontend-transport-browser 使用真实 sandbox allow-scripts iframe，经实际 window message listener、registry 定位、handleFrontendRuntimeData 和 handleFrontendRpc，完成十种记录读取方法的协议回复；另通过真实 MessageChannel 完成一项读取，共 11 次传输回复。旧 state 与旧写协调器设为访问即抛错，记录请求均未触碰。L0 授权清单由实际 createFrontendAuthorization 生成；L3 测试只覆盖专用端口分发，不代表联网 broker 的完整集成验收。
+
+验证错误窗口、错误 opaque origin、错误 token、未注册 iframe、manifest 缺权限、授权删除、源码变化和未实现写方法在取得存储 view 前拒绝。另覆盖请求与 transport 捕获、8 个在途上限、重复 ID、非法参数／超长文本、5 秒截止、读取期间撤权、解除绑定取消、陈旧存档、旧 disposer 和新文档导航解除绑定。每次成功回复前 activeLeases 为 0。
+
+真实 IDB readers 删除故障注入验证：释放失败不返回成功，公开租约保留在 application.pendingLeaseReleases，恢复后 retryCleanup 将租约清零；释放期间注入新的编辑／提交时拒绝旧结果。最初专项暴露修订令牌对象每次分配导致引用比较错误，已改为比较令牌内修订值并验证。
+
+记录应用回归（120 个会话、5 个大字段、无关大字段读取 0）、核心 92 项和原 Phase 3 L2 isolation 浏览器 smoke 1/1 通过。Phase 3 首次自动审批超时，未启动进程；按工具允许重试一次后通过。build:check 与 CRLF 感知差异检查通过。日志 `/tmp/ot-record-rpc-transport-final.log`、`/tmp/ot-record-rpc-transport-app.log`、`/tmp/ot-record-rpc-transport-core.log`、`/tmp/ot-record-rpc-transport-phase3.log`。
+
+本专项由测试宿主创建 iframe、登记 registry 并调用真实绑定 API；正式记录挂载、完整 L3 broker、MVU 写入／事件、正式记录启动和 APK 大存档往返仍待实现／验收。

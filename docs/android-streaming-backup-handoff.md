@@ -397,3 +397,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 下一步接完整记录帧宿主与 dispatcher，验证 registry／消息源窗口／manifest 授权，并在存档 head 改变后重签身份与重挂载。已有读取入口只有能力标志与帧 token／identity 的前后检查，不能代替消息来源授权。还需 MVU 初始化／事务写入／事件、其余消费者、正式记录启动和原 1.125 GiB APK 恢复／保存／重启／再导出验收。目标保持 active，按批本地提交，不推送／发布／升版。
 
 本批验证：格式化 204 次旧行为对照、宏 99 次、其余八方法 90 次、显示读取器 21 组及核心 92 项通过；无关大 payload 读取 0。详见验证 76 与 `/tmp/ot-record-format-rpc-final.log`。
+
+## 记录帧传输续作（2026-10-25，计划 91／验证 77）
+
+上一批提交 `a6b49b1`。新增 attachRecordFrontendRpc／detachRecordFrontendRpc／dispatchRecordFrontendRpc，私有 WeakMap 保存 application 和真实 iframe 绑定，不持有长期 view。handleFrontendRpc 对记录帧直接分流；window listener 传递真实 source／origin，L3 传递固定专用 port。每次请求在授权检查后取得当前 view，完成并释放后回复；参数、并发、截止、撤销、导航与版本变化均有边界。application 公开租约释放失败现在可经 retryCleanup 回收。
+
+下一步须完成异步记录挂载器。attachRecordFrontendRpc 的契约是 iframe 首次文档加载完成后绑定，后续 load 会自动解除；挂载器还须协调首次消息握手。初始变量应复现旧 getMvuDataForMessage(conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId))，不能直接套入补充局部变量的 getVariables。已有 prepareRecordFrontendFrameFactory 仍只生成 entry，正式 mountFrontendFrames 仍会取旧上下文，不能直接将记录 entry 塞进去启动。需复用现有授权 UI、frame document、L3 broker 与 mount chrome，并接入变更后的重签身份／重挂载。
+
+验证：真实 sandbox iframe 十方法及 MessagePort 一方法共 11 次回复，来源／manifest／撤权、租约故障重试、释放期间版本变化、导航解除及预算通过；应用、核心 92 项和原 L2 smoke 1/1 回归通过。完整计划保持 active，逐批本地提交；无推送／发布／升版。其余消费者、MVU 初始化／写入／事件、正式启动与原 1.125 GiB APK 往返仍未完成。

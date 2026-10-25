@@ -74,7 +74,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
                 if (releasing) return releasing;
                 releasing = Promise.resolve().then(() => lease.release()).then(() => {
                     released = true; leases.delete(owned); failedReleases.delete(owned);
-                }).finally(() => { releasing = null; });
+                }).catch(error => { failedReleases.add(owned); throw error; }).finally(() => { releasing = null; });
                 return releasing;
             }
         });
