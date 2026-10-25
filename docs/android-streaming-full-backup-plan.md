@@ -1191,3 +1191,15 @@ readSummaryCoverage 是可复用的只读入口。摘要来源正文、分段文
 宿主创建一次 createRecordMessageDeletionLifecycle(application, options)，将 planDeletion／confirmDelete／onDeleted 配给 controller。显式语言用于现有玻璃确认弹窗，stopSpeech 由宿主提供；保存成功后投递 MESSAGE_DELETED，通用 onCommitted 继续消费目录／收藏更新。pending.kind=deletion 复用保存、效果、刷新恢复阶段；已接受操作重试不重复规划或确认。pane 根据是否配置生命周期显示删除按钮，待保存／编辑中禁用按钮。
 
 本机差分、真实 IndexedDB 与 DOM 弹窗故障恢复已验证，见验证 87。正式 initState 仍未接通记录路径；仍需接完其余消息动作、生成／摘要／搜索及设置等消费者、恢复合并、原生导出来源，再跑原 1.125 GiB APK 完整往返与设备故障矩阵。
+
+## 102. 消息编辑／版本切换的事务内 MVU 回算（2026-10-25）
+
+上一批删除提交 `6f415fd`。现有消息编辑与版本切换 planner 只返回 rebuildMvu 效果，尚未把新的 mvu.current 写入记录事务；本批在 application 的入队前补齐该更新。没有 MVU 的会话不隐式初始化；有 MVU 时必须提供真实解释器，缺少解释器、回算预算超限或取消均不接受消息变更。
+
+createRecordSnapshotDraft 从原快照与显式操作建立共享的修改树，stageRecordSnapshotPatch 和新的 createRecordSnapshotPreview 使用同一份 copy／splice 语义。预览只提供私有句柄及有界字段／数组读取，未修改正文继续引用原记录；复制在其操作位置保留值，后续修改不能回写历史副本。预览限制节点数量、累计来源元信息字节以及每次物化的字节／深度，不创建临时存储代、不发布 active head。
+
+completeRecordMessageMvu 在修改后预览上回放剩余历史，并把 mvu.current 写操作追加到原批次。编辑主／第二阶段回复、用户编辑、活动 swipe、手动检查点和版本切换恢复的子回复均使用同一真实解释器。重新生成前的截断也先把当前变量回算到保留历史，避免后续生成消费已删除回复的变量状态；实际生成调用仍属于后续消费者接线。
+
+宿主 createRecordMessageMutationLifecycle(application, limits) 提供 planEdit／planSwitch，配置给记录 controller。application 返回 mvuRebuilt:true 表示回算已在批次内完成，rebuildMvu:false 避免保存后再做第二次写入。controller 在异步规划完成、实际入队前重新检查取消和写权限，失败保留编辑草稿。无内容变化的操作仍不创建修订。
+
+验证 88 覆盖真实解释器、控制器、写满重试、旧快照、重开和无关大字段守卫。此批只补齐变量关联写入；编辑／切换的完整摘要复核、通知／生成效果消费者、正式启动和 APK 大样本闭环仍未完成。

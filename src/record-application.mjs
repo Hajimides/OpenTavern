@@ -1,3 +1,4 @@
+import { completeRecordMessageMvu } from './record-message-mvu.mjs';
 import { openOwnedRecordStore } from './record-store-owner.mjs';
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
@@ -123,7 +124,11 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             throw error;
         } finally { acquiring--; }
     }
-    const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
+    const enqueueMessageMutation = (planner, options) => {
+        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
+        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMvu(snapshot, await planner(snapshot, request), request), captured);
+    };
+    const enqueueMessageEdit = options => enqueueMessageMutation(planRecordMessageEdit, options);
     const enqueueMessageDelete = options => {
         const captured = { ...options, summaries: { ...options?.summaries }, replay: { ...options?.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -132,7 +137,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             return change;
         });
     };
-    const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
+    const enqueueResponseSwitch = options => enqueueMessageMutation(planRecordResponseSwitch, options);
     const enqueueMvuInitialization = options => {
         const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
         return enqueuePlannedChange(planRecordMvuInitialization, captured).then(change => {

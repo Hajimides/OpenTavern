@@ -65,6 +65,10 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         byteBudget(maxBytes);
         return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
     }
+    const readWithStats = (value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) => {
+        byteBudget(maxBytes);
+        return operation(() => tree.materializeWithStats(reference(value), { ...options, maxBytes }));
+    };
     async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
         byteBudget(maxBytes);
         if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
@@ -324,6 +328,6 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         })();
         return closing;
     }
-    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
         arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

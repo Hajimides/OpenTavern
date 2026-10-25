@@ -6,12 +6,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted,
+export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
+    if ([planEdit, planSwitch].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
     if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
@@ -245,13 +246,13 @@ export function createRecordConversationController({ app, runMutation, canMutate
         if (!draft || pendingCommit) throw fail('RECORD_BUSY', 'No editable draft or an accepted save is pending');
         const selectedMode = mode ?? (draft.row.metadata.data.role === 'user' ? 'regenerate' : 'save-only');
         const options = { expectedRevision: view.revision, conversationKey: info.key, messageIndex: draft.row.index,
-            content: draft.content, mode: selectedMode, signal };
+            content: draft.content, mode: selectedMode, signal, beforeEnqueue: () => { check(signal); guard(); } };
         let change;
-        try { change = await app.enqueueMessageEdit(options); }
+        try { change = await (planEdit || app.enqueueMessageEdit)(options); }
         catch (error) {
             if (error.code !== 'RECORD_CONFIRM_REQUIRED' || typeof confirmTruncate !== 'function') throw error;
             if (await confirmTruncate({ count: error.removedMessages, conversationKey: info.key, messageIndex: draft.row.index }) !== true) return current();
-            check(signal); guard(); change = await app.enqueueMessageEdit({ ...options, confirmTruncate: true });
+            check(signal); guard(); change = await (planEdit || app.enqueueMessageEdit)({ ...options, confirmTruncate: true });
         }
         return accept(change, signal);
     }), { write: true });
@@ -278,8 +279,8 @@ export function createRecordConversationController({ app, runMutation, canMutate
     const switchVersion = version => perform(signal => runMutation(async () => {
         ensureView(); ensureSettledForWrite(); guard();
         if (!history?.items.includes(version)) throw fail('RECORD_STALE_VIEW', 'Version belongs to an older history page');
-        const change = await app.enqueueResponseSwitch({ expectedRevision: view.revision, conversationKey: info.key,
-            messageIndex: history.row.index, versionIndex: version.index, signal });
+        const change = await (planSwitch || app.enqueueResponseSwitch)({ expectedRevision: view.revision, conversationKey: info.key,
+            messageIndex: history.row.index, versionIndex: version.index, signal, beforeEnqueue: () => { check(signal); guard(); } });
         return accept(change, signal);
     }), { write: true });
     function ensureSettledForWrite() { if (draft || pendingCommit) throw fail('RECORD_DRAFT_ACTIVE', 'Finish the editor or pending save first'); }

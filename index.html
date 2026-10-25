@@ -7129,6 +7129,1257 @@ window.OpenTavernBackupStream = Object.freeze({ createFullBackupByteStream, writ
 (function() {
 'use strict';
 const modules = Object.create(null);
+modules["json-record-reader.mjs"] = (function() {
+
+// Strict asynchronous JSON traversal for record sinks. Containers are sink handles,
+// never assembled here. Scalar streams are bounded and must be consumed by the sink.
+const DEFAULT_SCALAR_BYTES = 256 * 1024 * 1024;
+const CHUNK_BYTES = 240 * 1024;
+const WHITE = new Set([0x20, 0x09, 0x0a, 0x0d]);
+const STOP = new Set([0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d]);
+const HEX = c => c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102;
+const DIGIT = c => c >= 48 && c <= 57;
+function readError(code, offset, details = {}) {
+    return Object.assign(new Error(code), { backupReadCode: code, backupReadDetails: { offset, ...details } });
+}
+
+/**
+ * sink.beginContainer(kind) -> handle; append(handle, key, child) is ordered and
+ * may see duplicate object keys. A sink must implement JSON's last-value-wins
+ * semantics when reading that sequence. endContainer(handle, count) -> reference.
+ * sink.scalar(asyncBytes) -> reference, after consuming all validated JSON bytes.
+ * Keys are decoded strings; ancestor keys remain on the depth-bounded stack.
+ * Scalar values are never assembled here; only key tokens are buffered.
+ * Nothing may publish a staging generation until this function resolves.
+ */
+async function readJsonRecords(source, sink, {
+    maxScalarBytes = DEFAULT_SCALAR_BYTES, maxDepth = 256, maxInputBytes = 4 * 1024 * 1024,
+    signal, yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
+} = {}) {
+    for (const value of [maxScalarBytes, maxDepth, maxInputBytes]) {
+        if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid JSON reader budget');
+    }
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid yield budget');
+    const iterator = source[Symbol.asyncIterator]?.() || source[Symbol.iterator]?.();
+    if (!iterator) throw new TypeError('JSON byte source must be iterable');
+    let bytes = new Uint8Array(), at = 0, offset = 0, eof = false;
+    let deadline = performance.now() + yieldAfterMs;
+    const abort = () => { if (signal?.aborted) throw new DOMException('JSON read cancelled', 'AbortError'); };
+    async function available() {
+        abort();
+        if (performance.now() >= deadline) {
+            await yieldToHost(); abort(); deadline = performance.now() + yieldAfterMs;
+        }
+        while (at === bytes.length && !eof) {
+            offset += bytes.length; at = 0;
+            const next = await iterator.next(); abort();
+            if (next.done) { eof = true; bytes = new Uint8Array(); break; }
+            if (!(next.value instanceof Uint8Array) || next.value.length > maxInputBytes) throw readError('BACKUP_READ_FAILED', offset);
+            // Keep the producer's buffer until asking for the next one. No view is
+            // handed to the sink: yielded scalar bytes are independently owned.
+            bytes = next.value;
+            if (!bytes.length) throw readError('BACKUP_READ_FAILED', offset);
+        }
+        return !eof;
+    }
+    const syntax = () => readError('BACKUP_SYNTAX', offset + at);
+    async function whitespace() {
+        while (await available()) {
+            while (at < bytes.length && WHITE.has(bytes[at])) at++;
+            if (at < bytes.length) return true;
+        }
+        return false;
+    }
+    // Number validation is a finite state machine; even a huge numeric token
+    // never becomes a JS string in the traversal layer.
+    function numberStep(state, c) {
+        switch (state) {
+        case 'start': return c === 45 ? 'sign' : c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
+        case 'sign': return c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
+        case 'zero': return c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
+        case 'int': return DIGIT(c) ? 'int' : c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
+        case 'dot': return DIGIT(c) ? 'frac' : null;
+        case 'frac': return DIGIT(c) ? 'frac' : c === 101 || c === 69 ? 'exp' : null;
+        case 'exp': return c === 43 || c === 45 ? 'exp-sign' : DIGIT(c) ? 'exp-int' : null;
+        case 'exp-sign': case 'exp-int': return DIGIT(c) ? 'exp-int' : null;
+        }
+        return null;
+    }
+    function scalarStream() {
+        let consumed = false;
+        async function* chunks() {
+            const isString = bytes[at] === 34;
+            const literal = bytes[at] === 116 ? 'true' : bytes[at] === 102 ? 'false' : bytes[at] === 110 ? 'null' : null;
+            let first = true, escape = false, unicode = 0, ended = false, total = 0, encoded = 0, literalAt = 0, number = 'start';
+            // Match the existing file reader's UTF-8 replacement behavior. This
+            // also ensures stored raw fragments are valid UTF-8 for later export.
+            const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+            const encoder = new TextEncoder();
+            while (!ended && await available()) {
+                const start = at, limit = Math.min(bytes.length, at + CHUNK_BYTES);
+                while (at < limit) {
+                    const c = bytes[at];
+                    if (isString) {
+                        if (first) { first = false; at++; continue; }
+                        if (unicode) { if (!HEX(c)) throw syntax(); unicode--; }
+                        else if (escape) {
+                            escape = false;
+                            if (c === 117) unicode = 4;
+                            else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(c)) throw syntax();
+                        } else if (c === 92) escape = true;
+                        else if (c === 34) { at++; ended = true; break; }
+                        else if (c < 32) throw syntax();
+                    } else {
+                        if (STOP.has(c)) { ended = true; break; }
+                        if (literal) { if (c !== literal.charCodeAt(literalAt++)) throw syntax(); }
+                        else { number = numberStep(number, c); if (!number) throw syntax(); }
+                    }
+                    at++;
+                }
+                total += at - start;
+                if (total > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+                const normalized = encoder.encode(decoder.decode(bytes.subarray(start, at), { stream: true }));
+                encoded += normalized.length;
+                if (encoded > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+                for (let i = 0; i < normalized.length; i += CHUNK_BYTES) yield normalized.slice(i, i + CHUNK_BYTES);
+            }
+            if (isString ? !ended : literal ? literalAt !== literal.length : !['zero', 'int', 'frac', 'exp-int'].includes(number)) throw syntax();
+            const last = encoder.encode(decoder.decode());
+            if (encoded + last.length > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+            if (last.length) yield last;
+            consumed = true;
+        }
+        return { chunks: chunks(), complete: () => consumed };
+    }
+    async function scalar(key) {
+        const stream = scalarStream();
+        try {
+            let value;
+            if (key) {
+                const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+                const parts = [];
+                for await (const chunk of stream.chunks) parts.push(decoder.decode(chunk, { stream: true }));
+                parts.push(decoder.decode());
+                value = JSON.parse(parts.join(''));
+            } else value = await sink.scalar(stream.chunks);
+            if (!stream.complete()) throw readError('BACKUP_SINK_INCOMPLETE', offset + at);
+            return value;
+        } finally { await stream.chunks.return(); }
+    }
+    async function value(depth) {
+        if (!await whitespace()) throw syntax();
+        const c = bytes[at];
+        if (c !== 123 && c !== 91) return scalar(false);
+        if (depth >= maxDepth) throw readError('BACKUP_DEPTH_TOO_LARGE', offset + at, { limit: maxDepth });
+        at++;
+        const array = c === 91, close = array ? 93 : 125;
+        const handle = await sink.beginContainer(array ? 'array' : 'object');
+        let count = 0;
+        if (!await whitespace()) throw syntax();
+        if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
+        for (;;) {
+            let key = count;
+            if (!array) {
+                if (bytes[at] !== 34) throw syntax();
+                key = await scalar(true);
+                if (!await whitespace() || bytes[at] !== 58) throw syntax();
+                at++;
+            }
+            const child = await value(depth + 1);
+            await sink.append(handle, key, child);
+            count++;
+            if (!Number.isSafeInteger(count)) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
+            if (!await whitespace()) throw syntax();
+            if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
+            if (bytes[at] !== 44) throw syntax();
+            at++;
+            if (!await whitespace()) throw syntax();
+            // A close here is deliberately sent to value/key and rejected.
+        }
+    }
+    try {
+        if (!await available()) throw syntax();
+        // Accept exactly one leading UTF-8 BOM, including across source windows.
+        if (bytes[at] === 0xef) {
+            for (const expected of [0xef, 0xbb, 0xbf]) {
+                if (!await available() || bytes[at] !== expected) throw syntax(); at++;
+            }
+        }
+        const root = await value(0);
+        if (await whitespace()) throw syntax();
+        abort(); return root;
+    } finally { if (iterator.return) await iterator.return(); }
+}
+return Object.freeze({ readJsonRecords });
+})();
+modules["full-backup-stream.mjs"] = (function() {
+
+// The caller must keep the input stable for the entire iteration. This module does
+// not lock application state and must not be connected to live state without that lock.
+const STRING_WINDOW = 4096;
+const MAX_CHUNK_BYTES = 240 * 1024;
+const SCALAR_END = Symbol('scalar-end');
+
+function checkAbort(signal) {
+    if (!signal || !signal.aborted) return;
+    const error = new Error('Backup cancelled');
+    error.name = 'AbortError';
+    throw error;
+}
+
+// Let JSON.stringify handle escaping, but never give it the whole large string.
+// Keep a surrogate pair together: stringify deliberately escapes lone surrogates.
+function* stringTokens(value, path) {
+    yield { scalarPath: path };
+    yield '"';
+    for (let start = 0; start < value.length;) {
+        let end = Math.min(start + STRING_WINDOW, value.length);
+        const last = value.charCodeAt(end - 1);
+        const next = value.charCodeAt(end);
+        if (end < value.length && last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+        yield JSON.stringify(value.slice(start, end)).slice(1, -1);
+        start = end;
+    }
+    yield '"';
+    yield SCALAR_END;
+}
+
+function prepare(holder, key, replacer) {
+    let value = holder[key];
+    if (value && typeof value === 'object' && typeof value.toJSON === 'function') value = value.toJSON(key);
+    if (replacer) value = replacer.call(holder, key, value);
+    // Persisted backup data contains JSON values. Match the boxed primitives that
+    // JSON.stringify accepts too; BigInt still fails rather than losing precision.
+    if (value instanceof Number || value instanceof String || value instanceof Boolean) value = value.valueOf();
+    if (typeof value === 'bigint' || Object.prototype.toString.call(value) === '[object BigInt]') {
+        throw new TypeError('BigInt is not supported in backups');
+    }
+    return value;
+}
+
+function omitted(value) {
+    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function* valueTokens(value, replacer, ancestors, depth, maxDepth, path) {
+    if (typeof value === 'string') { yield* stringTokens(value, path); return; }
+    if (value === null || typeof value !== 'object') {
+        yield { scalarPath: path };
+        yield JSON.stringify(value);
+        yield SCALAR_END;
+        return;
+    }
+    if (ancestors.has(value)) throw new TypeError('Circular reference in backup');
+    if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            yield '[';
+            const length = value.length;
+            for (let i = 0; i < length; i++) {
+                if (i) yield ',';
+                const item = prepare(value, String(i), replacer);
+                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth, path + '[' + i + ']');
+            }
+            yield ']';
+        } else {
+            yield '{';
+            let first = true;
+            for (const key of Object.keys(value)) {
+                const item = prepare(value, key, replacer);
+                // Empty tokens are scheduling checkpoints even for a large object
+                // whose properties are all removed by the backup replacer.
+                if (omitted(item)) { yield ''; continue; }
+                if (!first) yield ',';
+                first = false;
+                yield* stringTokens(key, path + '.<key>');
+                yield ':';
+                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth,
+                    (path ? path + '.' : '') + key.slice(0, 80));
+            }
+            yield '}';
+        }
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
+ * Produce independently owned UTF-8 chunks with pull-based backpressure.
+ * No whole-backup string, Blob, ArrayBuffer, or token list is constructed.
+ * The caller supplies the application's backupJsonReplacer and immutable view.
+ * Object key lists and the ancestor stack are additional, data-shaped overhead.
+ */
+async function* createFullBackupByteStream(value, options = {}) {
+    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256, maxScalarBytes = 256 * 1024 * 1024,
+        yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = options;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
+        throw new RangeError('Invalid backup chunk size');
+    }
+    if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid backup depth');
+    if (!Number.isSafeInteger(maxScalarBytes) || maxScalarBytes < 1) throw new RangeError('Invalid backup scalar budget');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid backup time budget');
+    if (replacer != null && typeof replacer !== 'function') throw new TypeError('Invalid backup replacer');
+    checkAbort(signal);
+    const root = prepare({ '': value }, '', replacer);
+    if (omitted(root)) throw new TypeError('Backup root must be serializable');
+    const encoder = new TextEncoder();
+    let buffer = new Uint8Array(chunkBytes);
+    let used = 0;
+    let deadline = performance.now() + yieldAfterMs;
+    let scalarPath = null, scalarBytes = 0;
+    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth, '')) {
+        checkAbort(signal);
+        if (token === SCALAR_END) { scalarPath = null; continue; }
+        if (typeof token === 'object') { scalarPath = token.scalarPath; scalarBytes = 0; continue; }
+        if (performance.now() >= deadline) {
+            await yieldToHost();
+            checkAbort(signal);
+            deadline = performance.now() + yieldAfterMs;
+        }
+        const bytes = encoder.encode(token);
+        if (scalarPath !== null) {
+            scalarBytes += bytes.length;
+            if (scalarBytes > maxScalarBytes) {
+                const error = new Error('Backup field exceeds the restore budget');
+                error.exportCode = 'EXPORT_ENTRY_TOO_LARGE';
+                error.exportDetails = { path: scalarPath, limitBytes: maxScalarBytes };
+                throw error;
+            }
+        }
+        for (let offset = 0; offset < bytes.length;) {
+            checkAbort(signal);
+            const count = Math.min(chunkBytes - used, bytes.length - offset);
+            buffer.set(bytes.subarray(offset, offset + count), used);
+            used += count;
+            offset += count;
+            if (used === chunkBytes) {
+                yield buffer;
+                checkAbort(signal);
+                buffer = new Uint8Array(chunkBytes);
+                used = 0;
+            }
+            if (performance.now() >= deadline) {
+                await yieldToHost();
+                checkAbort(signal);
+                deadline = performance.now() + yieldAfterMs;
+            }
+        }
+    }
+    checkAbort(signal);
+    if (used) yield buffer.slice(0, used);
+}
+
+/** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
+async function writeFullBackupStream(value, append, options = {}) {
+    return writeBackupByteStream(createFullBackupByteStream(value, options), append, options);
+}
+
+/** Consume an already serialized source with the same acknowledgement contract. */
+async function writeBackupByteStream(source, append, options = {}) {
+    let written = 0;
+    const chunkBytes = options.chunkBytes ?? MAX_CHUNK_BYTES;
+    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) throw new RangeError('Invalid backup chunk size');
+    checkAbort(options.signal);
+    for await (const bytes of source) {
+        checkAbort(options.signal);
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > chunkBytes) throw new TypeError('Invalid serialized backup chunk');
+        const next = written + bytes.byteLength;
+        if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
+        const result = await append(bytes, written);
+        checkAbort(options.signal);
+        if (!result || result.success !== true || result.writtenBytes !== next) {
+            const error = new Error('Backup append acknowledgement mismatch');
+            error.exportCode = 'EXPORT_SIZE_MISMATCH';
+            throw error;
+        }
+        written = next;
+        if (options.onProgress) options.onProgress(written);
+    }
+    return written;
+}
+return Object.freeze({ createFullBackupByteStream, writeFullBackupStream, writeBackupByteStream });
+})();
+modules["json-record-tree.mjs"] = (function() {
+const { readJsonRecords } = modules["json-record-reader.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const ROOT = 'json:root';
+const OMITTED_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
+    'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const indexKey = n => String(n).padStart(16, '0');
+const nodeKey = n => `json:${indexKey(n)}`;
+const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
+const error = code => Object.assign(new Error(code), { code });
+function reference(ref) {
+    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
+    return ref;
+}
+
+// An intermediate JSON record tree: messages and their nested versions/large
+// scalar fields are independent nodes. It preserves duplicate-key event order;
+// the application migration layer will project these nodes into typed records.
+// Completion seals staging but deliberately does not publish unvalidated data.
+async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...options } = {}) {
+    const stage = await store.createStaging({ expectedHead, writerId });
+    let sequence = 0, records = 0, bytes = 0;
+    const nextNode = () => {
+        if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
+        return nodeKey(sequence);
+    };
+    async function write(key, chunks) {
+        const info = await stage.putRecord(key, chunks, { signal: options.signal });
+        records++; bytes += info.bytes;
+        if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+    }
+    const json = value => createFullBackupByteStream(value, { signal: options.signal });
+    try {
+        const root = await readJsonRecords(source, {
+            beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; },
+            async append(handle, key, child) {
+                await write(edgeKey(handle.node, handle.entries), json({ key, child }));
+                handle.entries++;
+            },
+            async endContainer(handle, count) {
+                if (count !== handle.entries) throw error('RECORD_CORRUPT');
+                await write(handle.node, json({ kind: handle.kind, count }));
+                return { node: handle.node, kind: handle.kind };
+            },
+            async scalar(chunks) {
+                const node = nextNode(); await write(node, chunks);
+                return { node, kind: 'scalar' };
+            }
+        }, options);
+        await write(ROOT, json({ format: 1, root }));
+        await stage.seal({ records, bytes });
+        return Object.freeze({ stage, root: Object.freeze(root), records, bytes });
+    } catch (failure) {
+        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+        throw failure;
+    }
+}
+
+// A caller chooses which node to load. All reconstruction has an explicit byte
+// budget (8 MiB by default), preventing accidental whole-archive materialization.
+function createJsonRecordTreeReader(reader) {
+    const metadataCache = new Map(), rangeCache = new Map();
+    async function decode(key, budget) {
+        const info = await reader.recordInfo(key);
+        if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
+        budget.remaining -= info.bytes;
+        const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+        const parts = [];
+        for await (const chunk of reader.readRecord(key)) parts.push(decoder.decode(chunk, { stream: true }));
+        parts.push(decoder.decode());
+        try { return JSON.parse(parts.join('')); } catch (_) { throw error('RECORD_CORRUPT'); }
+    }
+    function budget(maxBytes) {
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid record read budget');
+        return { remaining: maxBytes };
+    }
+    // Immutable readers can reuse small routing records across a page/full walk.
+    // Bound both caches; never cache scalar payloads or an entire array index.
+    async function smallRecord(key, cache, limit, remaining = budget(4096)) {
+        let cached = cache.get(key);
+        if (!cached) {
+            if (remaining.remaining < 1) throw error('RECORD_READ_BUDGET');
+            const allowance = Math.min(4096, remaining.remaining), local = budget(allowance);
+            const value = await decode(key, local);
+            cached = { value, bytes: allowance - local.remaining };
+            if (cache.size >= limit) cache.delete(cache.keys().next().value);
+            cache.set(key, cached);
+        }
+        if (cached.bytes > remaining.remaining) throw error('RECORD_READ_BUDGET');
+        remaining.remaining -= cached.bytes;
+        return cached.value;
+    }
+    function keyBudget(maxKeyBytes) {
+        // The scalar/key limit excludes the fixed edge envelope and reference.
+        budget(maxKeyBytes);
+        if (!Number.isSafeInteger(maxKeyBytes + 4096)) throw new RangeError('Invalid record key budget');
+        return budget(maxKeyBytes + 4096);
+    }
+    async function rootDescriptor() {
+        const value = await decode(ROOT, budget(4096));
+        if (value.format !== 1) throw error('RECORD_CORRUPT');
+        reference(value.root); return value;
+    }
+    async function root() { return (await rootDescriptor()).root; }
+    const isSanitized = async () => (await rootDescriptor()).sanitized === true;
+    async function metadata(ref) {
+        reference(ref);
+        if (ref.kind === 'scalar') return { kind: ref.kind };
+        const value = await smallRecord(ref.node, metadataCache, 128);
+        if (value.kind !== ref.kind || !Number.isSafeInteger(value.count) || value.count < 0) throw error('RECORD_CORRUPT');
+        if (value.layout !== undefined && (value.kind !== 'array' || value.layout !== 'ranges' || !Number.isSafeInteger(value.ranges)
+            || value.ranges < 0 || value.ranges > value.count || (value.count === 0) !== (value.ranges === 0))) throw error('RECORD_CORRUPT');
+        return Object.freeze(value);
+    }
+    async function edge(ref, n, remaining) {
+        const value = await decode(edgeKey(ref.node, n), remaining);
+        if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
+        reference(value.child); return value;
+    }
+    async function arrayEdge(ref, key, remaining, depth = 0, meta) {
+        if (depth > 256) throw error('RECORD_READ_DEPTH');
+        meta ||= await metadata(ref);
+        if (!meta.layout) return edge(ref, key, remaining || budget(4096));
+        let low = 0, high = meta.ranges - 1;
+        while (low <= high) {
+            const mid = Math.floor((low + high) / 2), part = await smallRecord(edgeKey(ref.node, mid), rangeCache, 256, remaining);
+            reference(part.source);
+            if (part.source.kind !== 'array' || !Number.isSafeInteger(part.start) || part.start < 0
+                || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.start + part.count)
+                || part.start + part.count > meta.count || !Number.isSafeInteger(part.offset) || part.offset < 0
+                || !Number.isSafeInteger(part.offset + part.count)) throw error('RECORD_CORRUPT');
+            if (key < part.start) high = mid - 1;
+            else if (key >= part.start + part.count) low = mid + 1;
+            else {
+                const sourceMeta = await metadata(part.source);
+                if (part.offset + part.count > sourceMeta.count) throw error('RECORD_CORRUPT');
+                const entry = await arrayEdge(part.source, part.offset + key - part.start, remaining, depth + 1, sourceMeta);
+                return { key, child: entry.child };
+            }
+        }
+        throw error('RECORD_CORRUPT');
+    }
+    async function* members(ref, { maxKeyBytes = 256 * 1024 * 1024 } = {}) {
+        const meta = await metadata(ref);
+        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
+        for (let n = 0; n < meta.count; n++) yield meta.kind === 'array' ? await arrayEdge(ref, n, undefined, 0, meta)
+            : await edge(ref, n, keyBudget(maxKeyBytes));
+    }
+    async function* properties(ref, options) {
+        if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
+        // Match Object.keys: last duplicate value, first insertion position;
+        // canonical integer-index properties precede other string properties.
+        const values = new Map();
+        for await (const entry of members(ref, options)) values.set(entry.key, entry.child);
+        const indexes = [], names = [];
+        for (const key of values.keys()) {
+            const n = Number(key);
+            if (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key) indexes.push(key);
+            else names.push(key);
+        }
+        indexes.sort((a, b) => Number(a) - Number(b));
+        for (const key of indexes.concat(names)) yield { key, child: values.get(key) };
+    }
+    async function get(ref, key, options) {
+        const meta = await metadata(ref);
+        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
+        if (meta.kind === 'array') {
+            if (!Number.isSafeInteger(key) || key < 0 || key >= meta.count) return undefined;
+            return (await arrayEdge(ref, key, undefined, 0, meta)).child;
+        }
+        // Objects use last-value-wins even for nested duplicate collections. Only
+        // edge metadata is read; overwritten messages/body text are never loaded.
+        for (let n = meta.count - 1; n >= 0; n--) {
+            const entry = await edge(ref, n, keyBudget(options?.maxKeyBytes ?? 256 * 1024 * 1024));
+            if (entry.key === key) return entry.child;
+        }
+        return undefined;
+    }
+    async function materializeWithStats(ref, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) {
+        const remaining = budget(maxBytes);
+        if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new RangeError('Invalid tree read depth');
+        async function visit(current, depth) {
+            reference(current);
+            if (current.kind === 'scalar') return decode(current.node, remaining);
+            if (depth >= maxDepth) throw error('RECORD_READ_DEPTH');
+            const meta = await metadata(current);
+            const result = meta.kind === 'array' ? [] : {};
+            for (let n = 0; n < meta.count; n++) {
+                const entry = meta.kind === 'array' ? await arrayEdge(current, n, remaining, 0, meta) : await edge(current, n, remaining);
+                const value = await visit(entry.child, depth + 1);
+                Object.defineProperty(result, entry.key, { value, enumerable: true, writable: true, configurable: true });
+            }
+            return result;
+        }
+        const value = await visit(ref, 0);
+        return { value, bytesRead: maxBytes - remaining.remaining };
+    }
+    async function materialize(ref, options) { return (await materializeWithStats(ref, options)).value; }
+    function scalarChunks(ref, options) {
+        reference(ref);
+        if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
+        return reader.readRecord(ref.node, options);
+    }
+    return Object.freeze({ root, isSanitized, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
+}
+
+
+// Creates a projected/merged tree from selected references. Scalar payloads are
+// shared, never decoded. All destination nodes receive a generation namespace,
+// so two imports whose local node counters coincide cannot alias each other.
+function createJsonRecordTreeWriter(stage, { signal } = {}) {
+    let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
+    const copies = new Map(), owned = new Map(), sanitizedSources = new Set(), arrayCounts = new Map();
+    let operations = 0;
+    const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
+    const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
+    const check = () => {
+        if (signal?.aborted) throw new DOMException('Tree write cancelled', 'AbortError');
+        if (finished || poisoned) throw error('RECORD_STATE');
+    };
+    const nextNode = () => {
+        check(); if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
+        return `json:${stage.generationId}:${indexKey(sequence)}`;
+    };
+    async function account(operation) {
+        check();
+        try {
+            const result = await operation(); records++; bytes += result.bytes;
+            if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const write = (key, value) => account(() => stage.putRecord(key,
+        createFullBackupByteStream(value, { signal }), { signal }));
+    function beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; }
+    async function append(handle, key, child) {
+        requireOwned(child);
+        await write(edgeKey(handle.node, handle.entries), { key, child }); handle.entries++;
+    }
+    async function endContainer(handle) {
+        await write(handle.node, { kind: handle.kind, count: handle.entries });
+        if (handle.kind === 'array') arrayCounts.set(handle.node, handle.entries);
+        return own({ node: handle.node, kind: handle.kind });
+    }
+    async function value(input) {
+        check();
+        try {
+            return await readJsonRecords(createFullBackupByteStream(input, { signal,
+                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
+                beginContainer,
+                append,
+                endContainer,
+                async scalar(chunks) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function scalar(chunks) {
+        check();
+        try {
+            return await readJsonRecords(chunks, {
+                beginContainer() { throw new TypeError('Expected scalar JSON'); },
+                async scalar(bytes) {
+                    const node = nextNode(); await account(() => stage.putRecord(node, bytes, { signal }));
+                    return own({ node, kind: 'scalar' });
+                }
+            }, { signal });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function object(entries) {
+        check();
+        try {
+            const handle = beginContainer('object');
+            for await (const { key, child } of entries) {
+                if (typeof key !== 'string') throw new TypeError('Object key must be a string');
+                if (OMITTED_KEYS.has(key)) continue;
+                await append(handle, key, child);
+            }
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function array(children) {
+        check();
+        try {
+            const handle = beginContainer('array');
+            for await (const child of children) await append(handle, handle.entries, child);
+            return await endContainer(handle);
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function arrayRanges(parts) {
+        check();
+        try {
+            const node = nextNode(); let count = 0, ranges = 0;
+            for await (const part of parts) {
+                requireOwned(part.source);
+                if (part.source.kind !== 'array' || !Number.isSafeInteger(part.offset) || part.offset < 0
+                    || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.offset + part.count)
+                    || part.offset + part.count > arrayCounts.get(part.source.node)) throw error('RECORD_ARRAY_RANGE');
+                if (!Number.isSafeInteger(count + part.count)) throw error('RECORD_SIZE');
+                await write(edgeKey(node, ranges++), { start: count, count: part.count, source: part.source, offset: part.offset });
+                count += part.count;
+            }
+            await write(node, { kind: 'array', count, layout: 'ranges', ranges });
+            arrayCounts.set(node, count); return own({ node, kind: 'array' });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function copy(reader, ref) {
+        check(); reference(ref);
+        const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
+        if (copies.has(key)) return copies.get(key);
+        const tree = createJsonRecordTreeReader(reader);
+        // Publish memo entries only on completion. Recursion is depth guarded by
+        // source metadata; cycles/corruption cannot silently produce dangling refs.
+        async function visit(current, depth) {
+            check(); reference(current);
+            if (depth > 256) throw error('RECORD_READ_DEPTH');
+            const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
+            if (copies.has(memoKey)) return copies.get(memoKey);
+            let result;
+            if (current.kind === 'scalar') {
+                const node = nextNode();
+                await account(() => stage.copyRecord(reader, current.node, node));
+                result = own({ node, kind: 'scalar' });
+            } else {
+                const handle = beginContainer(current.kind);
+                const entries = current.kind === 'object' ? tree.properties(current) : tree.members(current);
+                for await (const entry of entries) {
+                    if (current.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
+                    await append(handle, entry.key, await visit(entry.child, depth + 1));
+                }
+                result = await endContainer(handle);
+            }
+            copies.set(memoKey, result); return result;
+        }
+        try { return await visit(ref, 0); }
+        catch (e) { poisoned = true; throw e; }
+    }
+    // Explicitly inherit a subtree from a sanitized, pinned snapshot. Unlike
+    // copy(), this does not visit its descendants or duplicate their indexes.
+    async function inherit(reader, ref) {
+        check(); reference(ref);
+        try {
+            if (!stage.baseGenerationId || stage.baseGenerationId !== reader.generationId) throw error('RECORD_FOREIGN_REFERENCE');
+            const tree = createJsonRecordTreeReader(reader);
+            if (!sanitizedSources.has(reader.generationId)) {
+                if (!await tree.isSanitized()) throw error('RECORD_UNSANITIZED');
+                sanitizedSources.add(reader.generationId);
+            }
+            await stage.inheritRecord(reader, ref.node);
+            const meta = await tree.metadata(ref);
+            if (ref.kind === 'array') arrayCounts.set(ref.node, meta.count);
+            return own({ ...ref });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    async function finish(root) {
+        check(); requireOwned(root);
+        if (operations) throw error('RECORD_BUSY');
+        try {
+            await write(ROOT, { format: 1, root, sanitized: true });
+            await stage.seal({ records, bytes }); finished = true;
+            return Object.freeze({ root, records, bytes });
+        } catch (e) { poisoned = true; throw e; }
+    }
+    const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
+}
+return Object.freeze({ stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
+})();
+modules["record-array-draft.mjs"] = (function() {
+
+// A mutable edit list over immutable array ranges. Only touched items become
+// nodes in memory; insertion/deletion splits ranges instead of loading the tail.
+class RecordArrayDraft {
+    constructor(parts = []) { this.parts = parts; this.length = parts.reduce((total, part) => total + this.size(part), 0); }
+    size(part) { return part.items ? part.items.length : part.count; }
+    check(index, count = 1) {
+        if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(count) || count < 0 || index > this.length || count > this.length - index) throw new RangeError('Array range does not exist');
+    }
+    slice(start, end) {
+        const result = []; let cursor = 0;
+        for (const part of this.parts) {
+            const size = this.size(part), left = Math.max(start - cursor, 0), right = Math.min(end - cursor, size);
+            if (left < right) result.push(part.items ? { items: part.items.slice(left, right) }
+                : { source: part.source, offset: part.offset + left, count: right - left });
+            cursor += size; if (cursor >= end) break;
+        }
+        return result;
+    }
+    splice(index, count, items) {
+        this.check(index, count);
+        const length = this.length - count + items.length;
+        if (!Number.isSafeInteger(length)) throw new RangeError('Array is too large');
+        const parts = this.slice(0, index).concat(items.length ? [{ items: items.slice() }] : [], this.slice(index + count, this.length));
+        this.parts = [];
+        for (const part of parts) {
+            const previous = this.parts.at(-1);
+            if (previous && !previous.items && !part.items && previous.source === part.source && previous.offset + previous.count === part.offset) previous.count += part.count;
+            else this.parts.push(part);
+        }
+        this.length = length;
+    }
+    async get(index, load) {
+        this.check(index); let cursor = 0;
+        for (const part of this.parts) {
+            const size = this.size(part);
+            if (index < cursor + size) {
+                if (part.items) return part.items[index - cursor];
+                const node = await load(part.source, part.offset + index - cursor);
+                this.splice(index, 1, [node]); return node;
+            }
+            cursor += size;
+        }
+    }
+    clone(cloneItem) { return new RecordArrayDraft(this.parts.map(part => part.items ? { items: part.items.map(cloneItem) } : { ...part })); }
+    async *values(load) {
+        for (const part of this.parts) {
+            if (part.items) yield* part.items;
+            else for (let i = 0; i < part.count; i++) yield await load(part.source, part.offset + i);
+        }
+    }
+}
+return Object.freeze({ RecordArrayDraft });
+})();
+modules["record-snapshot-patch.mjs"] = (function() {
+const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { RecordArrayDraft } = modules["record-array-draft.mjs"];
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const fail = message => Object.assign(new Error(message), { code: 'RECORD_PATCH_INVALID' });
+const kind = value => value === null || typeof value !== 'object' ? 'scalar' : Array.isArray(value) ? 'array' : 'object';
+
+// Capture JSON containers before any asynchronous IO. Text is immutable and is
+// shared; structuredClone would duplicate large changed fields needlessly.
+function capture(value, ancestors = new Set(), depth = 0, arrayItem = false) {
+    if (value === undefined) { if (arrayItem) return null; throw fail('Use remove to delete a field'); }
+    if (value === null || ['string', 'boolean'].includes(typeof value)) return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value !== 'object' || depth >= 256 || ancestors.has(value)) throw fail('Patch values must be acyclic JSON data');
+    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw fail('Patch values must be plain JSON containers');
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const result = [];
+            for (let i = 0; i < value.length; i++) {
+                const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+                if (descriptor && !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+                result.push(capture(descriptor?.value, ancestors, depth + 1, true));
+            }
+            return result;
+        }
+        const result = {};
+        for (const key of Object.keys(value)) {
+            if (omitted.has(key)) continue;
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (!descriptor || !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
+            if (descriptor.value === undefined) continue;
+            Object.defineProperty(result, key, { value: capture(descriptor.value, ancestors, depth + 1), enumerable: true });
+        }
+        return result;
+    } finally { ancestors.delete(value); }
+}
+function path(value) {
+    if (!Array.isArray(value) || !value.length || value.length > 256 || value.some(key =>
+        typeof key !== 'string' && !(Number.isSafeInteger(key) && key >= 0) || typeof key === 'string' && omitted.has(key))) {
+        throw fail('Expected a nonempty safe field/index path');
+    }
+    return value.slice();
+}
+
+function captureRecordSnapshotValue(value) { return capture(value); }
+
+function captureRecordSnapshotEdits(operations) {
+    if (!Array.isArray(operations)) throw fail('Expected patch operations');
+    return operations.map(edit => {
+        if (!edit || !['set', 'remove', 'splice', 'copy'].includes(edit.op)) throw fail('Unknown patch operation');
+        const result = { op: edit.op, path: path(edit.path) };
+        if (edit.op === 'set') result.value = capture(edit.value);
+        if (edit.op === 'copy') result.from = path(edit.from);
+        if (edit.op === 'splice') {
+            if (!Number.isSafeInteger(edit.index) || edit.index < 0 || !Number.isSafeInteger(edit.deleteCount) || edit.deleteCount < 0 || !Array.isArray(edit.items)) throw fail('Invalid array splice');
+            result.index = edit.index; result.deleteCount = edit.deleteCount; result.items = capture(edit.items);
+        }
+        return result;
+    });
+}
+
+// Shared sequential copy/splice semantics for persistence and precommit reads.
+async function createRecordSnapshotDraft(snapshot, operations, { signal, maxNodes = Infinity, maxMetadataBytes = 1024 * 1024 } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot draft cancelled', 'AbortError'); };
+    check();
+    if (maxNodes !== Infinity && (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000)) throw new RangeError('Invalid draft node budget');
+    const edits = captureRecordSnapshotEdits(operations);
+    let nodes = 0, metadataRemaining = maxMetadataBytes;
+    function own(node) { if (++nodes > maxNodes) throw Object.assign(fail('Draft node budget exceeded'), { code: 'RECORD_READ_BUDGET' }); return node; }
+    const sourced = handle => own({ handle, kind: handle.kind, dirty: false, children: null });
+    const literal = value => own({ value, kind: kind(value), dirty: true, children: null });
+    const loadItem = async (source, index) => { check(); return sourced(await snapshot.field(source, index)); };
+    const root = sourced(snapshot.root);
+    async function expand(node) {
+        check();
+        if (node.kind === 'scalar') throw fail('Cannot traverse a scalar');
+        if (node.children) return;
+        if (node.kind === 'object') {
+            const children = new Map();
+            if (node.handle) {
+                if (Number.isFinite(maxNodes)) {
+                    if (metadataRemaining < 1) throw Object.assign(fail('Draft metadata budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+                    const entries = await snapshot.objectEntries(node.handle, { maxEntries: maxNodes - nodes, maxBytes: metadataRemaining, signal });
+                    metadataRemaining -= entries.bytesRead;
+                    for (const { key, handle } of entries.items) children.set(key, sourced(handle));
+                } else for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
+            } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
+            node.children = children;
+        } else if (node.handle) {
+            const count = await snapshot.arrayLength(node.handle);
+            node.children = new RecordArrayDraft(count ? [{ source: node.handle, offset: 0, count }] : []);
+        } else node.children = new RecordArrayDraft([{ items: node.value.map(literal) }]);
+    }
+    async function child(node, key) {
+        if (node.kind === 'array') {
+            if (!Number.isSafeInteger(key) || key < 0 || key >= node.children.length) throw fail('Array index does not exist; use splice to append');
+            return node.children.get(key, loadItem);
+        }
+        if (typeof key !== 'string') throw fail('Object paths require string keys');
+        return node.children.get(key);
+    }
+    async function locate(parts, dirty) {
+        let node = root;
+        for (const key of parts) {
+            await expand(node); if (dirty) node.dirty = true;
+            node = await child(node, key);
+            if (!node) throw fail('Patch parent does not exist');
+        }
+        return node;
+    }
+    function clone(node) {
+        return own({ ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
+            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) });
+    }
+    for (const edit of edits) {
+        check();
+        // Capture the source at this operation's point in time. Later edits must
+        // not mutate a response-history snapshot copied from the current message.
+        const copied = edit.op === 'copy' ? clone(await locate(edit.from, false)) : null;
+        if (edit.op === 'splice') {
+            const node = await locate(edit.path, true); await expand(node);
+            if (node.kind !== 'array' || edit.index > node.children.length || edit.deleteCount > node.children.length - edit.index) throw fail('Splice range does not exist');
+            node.children.splice(edit.index, edit.deleteCount, edit.items.map(literal));
+            node.dirty = true; continue;
+        }
+        const parent = await locate(edit.path.slice(0, -1), true); await expand(parent); parent.dirty = true;
+        const key = edit.path.at(-1);
+        await child(parent, key); // Validate object key / existing array index.
+        if (edit.op === 'remove') {
+            if (parent.kind !== 'object') throw fail('Use splice to remove array items');
+            parent.children.delete(key);
+        } else if (parent.kind === 'array') parent.children.splice(key, 1, [copied || literal(edit.value)]);
+        else parent.children.set(key, copied || literal(edit.value));
+    }
+    return { root, expand, child, loadItem, literal, check };
+}
+
+// Sequential explicit operations, like editing a JSON document. They never infer
+// deletion from fields omitted by readFields or from a page not currently loaded.
+// The result is sealed only; caller publishes and then replaces its pinned view.
+async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+    check();
+    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    const edits = captureRecordSnapshotEdits(operations);
+    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
+    const { root, expand, loadItem, literal } = await createRecordSnapshotDraft(snapshot, edits, { signal });
+    await expand(root);
+    if (root.children.get('conversations')?.kind !== 'object') throw fail('Snapshot requires a conversation dictionary');
+    root.dirty = true;
+    root.children.set('lastSaved', literal(now));
+    // The control head is authoritative; do not perpetuate a legacy main's tuple.
+    root.children.delete('storageCommit');
+    check();
+    const stage = await snapshot.fork(store, { inherit, writerId });
+    const writer = createJsonRecordTreeWriter(stage, { signal });
+    async function emit(node) {
+        check();
+        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle, { inherit: !!stage.baseGenerationId });
+        if (node.kind === 'scalar') return writer.value(node.value);
+        await expand(node);
+        if (node.kind === 'array') {
+            if (!stage.baseGenerationId) return writer.array((async function* () {
+                for await (const item of node.children.values(loadItem)) yield await emit(item);
+            })());
+            return writer.arrayRanges((async function* () {
+                for (const part of node.children.parts) {
+                    if (part.items) {
+                        if (!part.items.length) continue;
+                        const source = await writer.array((async function* () { for (const item of part.items) yield await emit(item); })());
+                        yield { source, offset: 0, count: part.items.length };
+                    } else yield { source: await snapshot.project(writer, part.source, { inherit: true }), offset: part.offset, count: part.count };
+                }
+            })());
+        }
+        return writer.object((async function* () {
+            for (const [key, value] of node.children) { if (!omitted.has(key)) yield { key, child: await emit(value) }; }
+        })());
+    }
+    try {
+        const ref = await emit(root), result = await writer.finish(ref); check();
+        return { stage, ...result, unchanged: false };
+    } catch (failure) {
+        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+        throw failure;
+    }
+}
+return Object.freeze({ captureRecordSnapshotValue, captureRecordSnapshotEdits, createRecordSnapshotDraft, stageRecordSnapshotPatch });
+})();
+modules["record-snapshot-preview.mjs"] = (function() {
+const { createRecordSnapshotDraft } = modules["record-snapshot-patch.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const budget = max => { if (!Number.isSafeInteger(max) || max < 1) throw new RangeError('Invalid preview read budget'); };
+
+// Read-only handles over the exact patch draft used by persistence. Unchanged
+// scalars stay in the pinned source; copies retain their operation-time values.
+// The caller owns the original snapshot lease for the preview's entire lifetime.
+async function createRecordSnapshotPreview(snapshot, operations, { signal, maxNodes = 100000, maxMetadataBytes = 2 * 1024 * 1024 } = {}) {
+    budget(maxMetadataBytes);
+    if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000) throw new RangeError('Invalid preview node budget');
+    const draft = await createRecordSnapshotDraft(snapshot, operations, { signal, maxNodes, maxMetadataBytes });
+    const references = new WeakMap();
+    function handle(node) { if (!node) return undefined; const value = Object.freeze({ kind: node.kind }); references.set(value, node); return value; }
+    function node(value) { draft.check(); const result = references.get(value); if (!result) throw fail('RECORD_FOREIGN_HANDLE', 'Handle does not belong to this preview'); return result; }
+    async function field(value, key) {
+        const target = node(value); await draft.expand(target);
+        if (target.kind === 'array' && (!Number.isSafeInteger(key) || key < 0 || key >= target.children.length)) return undefined;
+        return handle(await draft.child(target, key));
+    }
+    async function arrayLength(value) { const target = node(value); if (target.kind !== 'array') throw new TypeError('Array required'); await draft.expand(target); return target.children.length; }
+    async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new RangeError('Invalid preview page');
+        const target = node(value), total = await arrayLength(value), items = [];
+        for (let i = offset; i < Math.min(total, offset + limit); i++) items.push(handle(await draft.child(target, i)));
+        draft.check(); return { items, total, offset };
+    }
+    async function literalSize(value, maximum) {
+        let bytes = 0;
+        for await (const chunk of createFullBackupByteStream(value, { signal, chunkBytes: 4096 })) {
+            bytes += chunk.byteLength; if (bytes > maximum) throw fail('RECORD_READ_BUDGET', 'Preview value exceeds budget');
+        }
+        draft.check(); return bytes;
+    }
+    async function materialize(target, maximum, maxDepth) {
+        budget(maximum); draft.check();
+        if (!target.dirty && target.handle) return snapshot.readWithStats(target.handle, { maxBytes: maximum, maxDepth });
+        if (target.kind === 'scalar') return { value: target.value, bytesRead: await literalSize(target.value, maximum) };
+        if (maxDepth < 1) throw fail('RECORD_READ_DEPTH', 'Preview nesting exceeds budget');
+        await draft.expand(target);
+        let bytesRead = 2;
+        if (bytesRead > maximum) throw fail('RECORD_READ_BUDGET', 'Preview container exceeds budget');
+        const array = target.kind === 'array', value = array ? [] : {};
+        const entries = array ? (async function* () { let index = 0; for await (const child of target.children.values(draft.loadItem)) yield [index++, child]; })() : target.children;
+        for await (const [key, child] of entries) {
+            bytesRead += array ? 1 : await literalSize(key, maximum - bytesRead) + 2;
+            if (bytesRead >= maximum) throw fail('RECORD_READ_BUDGET', 'Preview container exceeds budget');
+            const item = await materialize(child, maximum - bytesRead, maxDepth - 1); bytesRead += item.bytesRead;
+            Object.defineProperty(value, key, { value: item.value, writable: true, configurable: true, enumerable: true });
+        }
+        return { value, bytesRead };
+    }
+    const readWithStats = (value, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) => {
+        budget(maxBytes); if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 256) throw new RangeError('Invalid preview depth');
+        return materialize(node(value), maxBytes, maxDepth);
+    };
+    const read = async (value, options) => (await readWithStats(value, options)).value;
+    async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
+        budget(maxBytes);
+        if (node(value).kind !== 'object' || !Array.isArray(names) || names.length > 200 || names.some(name => typeof name !== 'string')) throw new TypeError('Object and field names required');
+        const data = {}, present = []; let bytesRead = 0;
+        for (const name of new Set(names)) {
+            const selected = await field(value, name); if (!selected) continue;
+            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Preview fields exceed budget');
+            const result = await readWithStats(selected, { maxBytes: maxBytes - bytesRead, maxDepth }); bytesRead += result.bytesRead;
+            Object.defineProperty(data, name, { value: result.value, enumerable: true, writable: true, configurable: true }); present.push(name);
+        }
+        draft.check(); return { data, present: Object.freeze(present), bytesRead };
+    }
+    async function scalarBytes(value) {
+        const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Scalar required');
+        return target.handle && !target.dirty ? snapshot.scalarBytes(target.handle) : literalSize(target.value, Number.MAX_SAFE_INTEGER);
+    }
+    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes });
+}
+return Object.freeze({ createRecordSnapshotPreview });
+})();
+modules["record-mvu-snapshots.mjs"] = (function() {
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+function positive(value, maximum, name) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
+}
+
+// Replay prepared MVU state from a pinned record snapshot. Never initialize MVU
+// during a read or materialize an entire conversation/swipe array. The callbacks
+// are the application's real pure MVU interpreter, not a partial legacy conv.
+function readRecordMvuSnapshots(snapshot, conversation, options) {
+    return readSnapshots(snapshot, conversation, options);
+}
+
+// A replacement is a complete manual checkpoint. Its earlier history cannot
+// affect subsequent snapshots, so the write planner replays only its suffix.
+function replayRecordMvuReplacement(snapshot, conversation, options, replacement) {
+    return readSnapshots(snapshot, conversation, options, replacement);
+}
+
+// Explicit initialization replays from a supplied seed without requiring an
+// existing MVU record. Ordinary reads still reject uninitialized conversations.
+function replayRecordMvuInitialization(snapshot, conversation, options, initial) {
+    return readSnapshots(snapshot, conversation, options, undefined, { data: initial });
+}
+
+function replayRecordMvuDeletion(snapshot, conversation, options, excludedIndices) {
+    if (!Array.isArray(excludedIndices) || excludedIndices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Invalid MVU deletion indices');
+    return readSnapshots(snapshot, conversation, options, undefined, undefined, new Set(excludedIndices));
+}
+
+async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, allowEmpty = false, normalizeData, applyContent,
+    maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
+    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization, deletion) {
+    if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
+    if (typeof allowEmpty !== 'boolean') throw new TypeError('Invalid prepared MVU state');
+    if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
+    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
+    positive(maxScan, 1000000, 'MVU scan limit'); positive(maxReadBytes, 256 * 1024 * 1024, 'MVU read budget');
+    positive(maxFieldBytes, 64 * 1024 * 1024, 'MVU field budget'); positive(maxStateBytes, 64 * 1024 * 1024, 'MVU state budget');
+    positive(maxOutputBytes, 64 * 1024 * 1024, 'MVU output budget');
+    // Capture the request before awaiting; caller mutation cannot expand work.
+    const targets = [...new Set(indices)].sort((a, b) => a - b), wanted = new Set(targets);
+    const check = () => { if (signal?.aborted) throw new DOMException('MVU read cancelled', 'AbortError'); };
+    let bytesRead = 0, outputBytes = 0, scanned = 0;
+    const states = [];
+    const budget = () => {
+        check(); if (bytesRead >= maxReadBytes) throw fail('RECORD_READ_BUDGET', 'MVU read budget exceeded');
+        return Math.min(maxFieldBytes, maxReadBytes - bytesRead);
+    };
+    async function fields(handle, names) {
+        const result = await snapshot.readFields(handle, names, { maxBytes: budget() });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    async function scalar(handle) {
+        if (handle?.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU swipe requires a scalar');
+        const maximum = budget(), size = await snapshot.scalarBytes(handle);
+        if (size > maximum) throw fail('RECORD_READ_BUDGET', 'MVU scalar exceeds read budget');
+        const value = await snapshot.read(handle, { maxBytes: maximum }); bytesRead += size; check(); return value;
+    }
+    function normalized(value) {
+        const result = normalizeData(value);
+        if (!plain(result) || typeof result.then === 'function') throw new TypeError('Synchronous MVU data required');
+        return result;
+    }
+    async function measure(value, retain) {
+        let size = 0; const pieces = [], decoder = retain ? new TextDecoder() : null;
+        // Streaming JSON measures escaping, Unicode and nested containers without
+        // first allocating a complete serialized state. Selected states are cloned.
+        for await (const chunk of createFullBackupByteStream(value, { signal, chunkBytes: 4096 })) {
+            size += chunk.byteLength;
+            if (size > maxStateBytes || retain && size > maxOutputBytes - outputBytes) {
+                throw fail('RECORD_READ_BUDGET', 'MVU state/output budget exceeded');
+            }
+            if (retain) pieces.push(decoder.decode(chunk, { stream: true }));
+        }
+        check();
+        if (!retain) return;
+        outputBytes += size; pieces.push(decoder.decode());
+        return JSON.parse(pieces.join(''));
+    }
+    check();
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const count = await snapshot.arrayLength(history), last = targets.at(-1);
+    if (last >= count) throw new RangeError('MVU message index does not exist');
+    if (replacement && (!Number.isSafeInteger(replacement.index) || replacement.index < 0 || replacement.index >= count || targets.some(index => index < replacement.index))) throw new RangeError('Invalid MVU replacement checkpoint');
+    const startIndex = replacement ? replacement.index + 1 : 0;
+    if (!targets.length && !includeCurrent) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
+    let currentData, current;
+    if (initialization) {
+        current = normalized(initialization.data);
+        if (includeCurrent) throw new TypeError('Initialization requires explicit historical targets');
+    } else {
+        const mvu = await snapshot.field(conversation, 'mvu');
+        if (allowEmpty && !replacement && (!mvu || mvu.kind === 'scalar' && !(await fields(conversation, ['mvu'])).mvu)) {
+            // Explicitly verified marker-free revision: legacy reads ignore
+            // manual checkpoints until MVU is actually initialized.
+            const empty = normalized(null);
+            for (const index of targets) states.push(Object.freeze({ index, data: await measure(empty, true) }));
+            const data = includeCurrent ? await measure(empty, true) : undefined;
+            return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: data } : {}), scanned, bytesRead, outputBytes });
+        }
+        if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
+        const version = await fields(mvu, ['version']);
+        const initial = await snapshot.field(mvu, 'initial'), currentHandle = await snapshot.field(mvu, 'current');
+        if (version.version !== 1 || initial?.kind !== 'object' || currentHandle?.kind !== 'object') {
+            throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
+        }
+        currentData = includeCurrent ? await measure(normalized((await fields(mvu, ['current'])).current), true) : undefined;
+        current = targets.length ? normalized(replacement ? replacement.data : (await fields(mvu, ['initial'])).initial) : undefined;
+    }
+    if (last - startIndex >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
+    if (targets.length) await measure(current, false);
+    if (replacement && wanted.has(replacement.index)) states.push(Object.freeze({ index: replacement.index, data: await measure(current, true) }));
+    for (let offset = startIndex; offset <= last; offset += 200) {
+        check();
+        const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
+        for (let n = 0; n < block.items.length; n++) {
+            check(); const handle = block.items[n], index = offset + n; scanned++;
+            if (deletion?.has(index)) {
+                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+                continue;
+            }
+            if ((initialization || deletion) && handle.kind === 'scalar' && !await scalar(handle)) {
+                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+                continue;
+            }
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU message requires normalization');
+            const header = await fields(handle, ['role']);
+            const manual = await snapshot.field(handle, 'mvuManualData');
+            let swipeIndex = null, swipes;
+            if (header.role === 'assistant' || manual) {
+                swipes = await snapshot.field(handle, 'swipes');
+                const length = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
+                if (length) {
+                    const rawIndex = Number((await fields(handle, ['swipe_id'])).swipe_id);
+                    swipeIndex = Number.isInteger(rawIndex) && rawIndex >= 0 && rawIndex < length ? rawIndex : 0;
+                }
+            }
+            if (header.role === 'assistant') {
+                const content = swipeIndex === null ? (await fields(handle, ['content'])).content
+                    : await scalar((await snapshot.arrayPage(swipes, { offset: swipeIndex, limit: 1 })).items[0]);
+                const applied = applyContent(current, content);
+                if (!plain(applied) || typeof applied.then === 'function' || !plain(applied.data)) throw new TypeError('Synchronous MVU result required');
+                current = applied.data;
+                // Bound intermediate growth even when a manual override follows.
+                await measure(current, false);
+            }
+            if (manual) {
+                const owner = swipeIndex === null ? undefined : (await fields(handle, ['mvuManualSwipeId'])).mvuManualSwipeId;
+                if (swipeIndex === null || !Number.isInteger(owner) || owner === swipeIndex) {
+                    const value = (await fields(handle, ['mvuManualData'])).mvuManualData;
+                    if (value) { current = normalized(value); await measure(current, false); }
+                }
+            }
+            if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+        }
+    }
+    check(); return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: currentData } : {}), scanned, bytesRead, outputBytes });
+}
+return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement, replayRecordMvuInitialization, replayRecordMvuDeletion });
+})();
+modules["record-message-mvu.mjs"] = (function() {
+const { createRecordSnapshotPreview } = modules["record-snapshot-preview.mjs"];
+const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
+// Complete dependent variable state before admitting one atomic message batch.
+// No preview is published and no follow-up save is needed after an edit/switch.
+async function completeRecordMessageMvu(snapshot, plan, { conversationKey, normalizeData, applyContent, replay = {}, preview = {}, signal } = {}) {
+    if (!plan.changed) return plan;
+    replay = { ...replay }; preview = { ...preview };
+    const collection = await snapshot.field(snapshot.root, 'conversations'), conversation = await snapshot.field(collection, conversationKey);
+    const mvu = await snapshot.field(conversation, 'mvu');
+    const present = mvu && (mvu.kind !== 'scalar' || (await snapshot.readFields(conversation, ['mvu'], { maxBytes: 16384 })).data.mvu);
+    if (!present) return { ...plan, effects: { ...plan.effects, rebuildMvu: false } };
+    const view = await createRecordSnapshotPreview(snapshot, plan.operations, { ...preview, signal });
+    const conv = await view.field(await view.field(view.root, 'conversations'), conversationKey);
+    const history = await view.field(conv, 'messages'), count = await view.arrayLength(history);
+    // An edit/switch always retains its target message.
+    if (!count) throw new TypeError('Message mutation must retain its target');
+    const result = await readRecordMvuSnapshots(view, conv, { ...replay, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal });
+    return { ...plan, operations: [...plan.operations, { op: 'set', path: ['conversations', conversationKey, 'mvu', 'current'], value: result.states[0].data }],
+        effects: { ...plan.effects, rebuildMvu: false, mvuRebuilt: true } };
+}
+return Object.freeze({ completeRecordMessageMvu });
+})();
 modules["record-generation-store.mjs"] = (function() {
 
 // P5 storage primitive. Explicit database name: importing this module never
@@ -7678,746 +8929,6 @@ function connectRecordGenerationStore(db, { owner } = {}) {
 }
 return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
 })();
-modules["full-backup-stream.mjs"] = (function() {
-
-// The caller must keep the input stable for the entire iteration. This module does
-// not lock application state and must not be connected to live state without that lock.
-const STRING_WINDOW = 4096;
-const MAX_CHUNK_BYTES = 240 * 1024;
-const SCALAR_END = Symbol('scalar-end');
-
-function checkAbort(signal) {
-    if (!signal || !signal.aborted) return;
-    const error = new Error('Backup cancelled');
-    error.name = 'AbortError';
-    throw error;
-}
-
-// Let JSON.stringify handle escaping, but never give it the whole large string.
-// Keep a surrogate pair together: stringify deliberately escapes lone surrogates.
-function* stringTokens(value, path) {
-    yield { scalarPath: path };
-    yield '"';
-    for (let start = 0; start < value.length;) {
-        let end = Math.min(start + STRING_WINDOW, value.length);
-        const last = value.charCodeAt(end - 1);
-        const next = value.charCodeAt(end);
-        if (end < value.length && last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
-        yield JSON.stringify(value.slice(start, end)).slice(1, -1);
-        start = end;
-    }
-    yield '"';
-    yield SCALAR_END;
-}
-
-function prepare(holder, key, replacer) {
-    let value = holder[key];
-    if (value && typeof value === 'object' && typeof value.toJSON === 'function') value = value.toJSON(key);
-    if (replacer) value = replacer.call(holder, key, value);
-    // Persisted backup data contains JSON values. Match the boxed primitives that
-    // JSON.stringify accepts too; BigInt still fails rather than losing precision.
-    if (value instanceof Number || value instanceof String || value instanceof Boolean) value = value.valueOf();
-    if (typeof value === 'bigint' || Object.prototype.toString.call(value) === '[object BigInt]') {
-        throw new TypeError('BigInt is not supported in backups');
-    }
-    return value;
-}
-
-function omitted(value) {
-    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
-}
-
-function* valueTokens(value, replacer, ancestors, depth, maxDepth, path) {
-    if (typeof value === 'string') { yield* stringTokens(value, path); return; }
-    if (value === null || typeof value !== 'object') {
-        yield { scalarPath: path };
-        yield JSON.stringify(value);
-        yield SCALAR_END;
-        return;
-    }
-    if (ancestors.has(value)) throw new TypeError('Circular reference in backup');
-    if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
-    ancestors.add(value);
-    try {
-        if (Array.isArray(value)) {
-            yield '[';
-            const length = value.length;
-            for (let i = 0; i < length; i++) {
-                if (i) yield ',';
-                const item = prepare(value, String(i), replacer);
-                yield* valueTokens(omitted(item) ? null : item, replacer, ancestors, depth + 1, maxDepth, path + '[' + i + ']');
-            }
-            yield ']';
-        } else {
-            yield '{';
-            let first = true;
-            for (const key of Object.keys(value)) {
-                const item = prepare(value, key, replacer);
-                // Empty tokens are scheduling checkpoints even for a large object
-                // whose properties are all removed by the backup replacer.
-                if (omitted(item)) { yield ''; continue; }
-                if (!first) yield ',';
-                first = false;
-                yield* stringTokens(key, path + '.<key>');
-                yield ':';
-                yield* valueTokens(item, replacer, ancestors, depth + 1, maxDepth,
-                    (path ? path + '.' : '') + key.slice(0, 80));
-            }
-            yield '}';
-        }
-    } finally {
-        ancestors.delete(value);
-    }
-}
-
-/**
- * Produce independently owned UTF-8 chunks with pull-based backpressure.
- * No whole-backup string, Blob, ArrayBuffer, or token list is constructed.
- * The caller supplies the application's backupJsonReplacer and immutable view.
- * Object key lists and the ancestor stack are additional, data-shaped overhead.
- */
-async function* createFullBackupByteStream(value, options = {}) {
-    const { signal, replacer, chunkBytes = MAX_CHUNK_BYTES, maxDepth = 256, maxScalarBytes = 256 * 1024 * 1024,
-        yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = options;
-    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) {
-        throw new RangeError('Invalid backup chunk size');
-    }
-    if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid backup depth');
-    if (!Number.isSafeInteger(maxScalarBytes) || maxScalarBytes < 1) throw new RangeError('Invalid backup scalar budget');
-    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid backup time budget');
-    if (replacer != null && typeof replacer !== 'function') throw new TypeError('Invalid backup replacer');
-    checkAbort(signal);
-    const root = prepare({ '': value }, '', replacer);
-    if (omitted(root)) throw new TypeError('Backup root must be serializable');
-    const encoder = new TextEncoder();
-    let buffer = new Uint8Array(chunkBytes);
-    let used = 0;
-    let deadline = performance.now() + yieldAfterMs;
-    let scalarPath = null, scalarBytes = 0;
-    for (const token of valueTokens(root, replacer, new WeakSet(), 0, maxDepth, '')) {
-        checkAbort(signal);
-        if (token === SCALAR_END) { scalarPath = null; continue; }
-        if (typeof token === 'object') { scalarPath = token.scalarPath; scalarBytes = 0; continue; }
-        if (performance.now() >= deadline) {
-            await yieldToHost();
-            checkAbort(signal);
-            deadline = performance.now() + yieldAfterMs;
-        }
-        const bytes = encoder.encode(token);
-        if (scalarPath !== null) {
-            scalarBytes += bytes.length;
-            if (scalarBytes > maxScalarBytes) {
-                const error = new Error('Backup field exceeds the restore budget');
-                error.exportCode = 'EXPORT_ENTRY_TOO_LARGE';
-                error.exportDetails = { path: scalarPath, limitBytes: maxScalarBytes };
-                throw error;
-            }
-        }
-        for (let offset = 0; offset < bytes.length;) {
-            checkAbort(signal);
-            const count = Math.min(chunkBytes - used, bytes.length - offset);
-            buffer.set(bytes.subarray(offset, offset + count), used);
-            used += count;
-            offset += count;
-            if (used === chunkBytes) {
-                yield buffer;
-                checkAbort(signal);
-                buffer = new Uint8Array(chunkBytes);
-                used = 0;
-            }
-            if (performance.now() >= deadline) {
-                await yieldToHost();
-                checkAbort(signal);
-                deadline = performance.now() + yieldAfterMs;
-            }
-        }
-    }
-    checkAbort(signal);
-    if (used) yield buffer.slice(0, used);
-}
-
-/** Await each append before pulling more data. Lifecycle/finish belongs to caller. */
-async function writeFullBackupStream(value, append, options = {}) {
-    return writeBackupByteStream(createFullBackupByteStream(value, options), append, options);
-}
-
-/** Consume an already serialized source with the same acknowledgement contract. */
-async function writeBackupByteStream(source, append, options = {}) {
-    let written = 0;
-    const chunkBytes = options.chunkBytes ?? MAX_CHUNK_BYTES;
-    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > MAX_CHUNK_BYTES) throw new RangeError('Invalid backup chunk size');
-    checkAbort(options.signal);
-    for await (const bytes of source) {
-        checkAbort(options.signal);
-        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > chunkBytes) throw new TypeError('Invalid serialized backup chunk');
-        const next = written + bytes.byteLength;
-        if (!Number.isSafeInteger(next)) throw new RangeError('Backup byte count exceeds safe integer range');
-        const result = await append(bytes, written);
-        checkAbort(options.signal);
-        if (!result || result.success !== true || result.writtenBytes !== next) {
-            const error = new Error('Backup append acknowledgement mismatch');
-            error.exportCode = 'EXPORT_SIZE_MISMATCH';
-            throw error;
-        }
-        written = next;
-        if (options.onProgress) options.onProgress(written);
-    }
-    return written;
-}
-return Object.freeze({ createFullBackupByteStream, writeFullBackupStream, writeBackupByteStream });
-})();
-modules["json-record-reader.mjs"] = (function() {
-
-// Strict asynchronous JSON traversal for record sinks. Containers are sink handles,
-// never assembled here. Scalar streams are bounded and must be consumed by the sink.
-const DEFAULT_SCALAR_BYTES = 256 * 1024 * 1024;
-const CHUNK_BYTES = 240 * 1024;
-const WHITE = new Set([0x20, 0x09, 0x0a, 0x0d]);
-const STOP = new Set([0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d]);
-const HEX = c => c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102;
-const DIGIT = c => c >= 48 && c <= 57;
-function readError(code, offset, details = {}) {
-    return Object.assign(new Error(code), { backupReadCode: code, backupReadDetails: { offset, ...details } });
-}
-
-/**
- * sink.beginContainer(kind) -> handle; append(handle, key, child) is ordered and
- * may see duplicate object keys. A sink must implement JSON's last-value-wins
- * semantics when reading that sequence. endContainer(handle, count) -> reference.
- * sink.scalar(asyncBytes) -> reference, after consuming all validated JSON bytes.
- * Keys are decoded strings; ancestor keys remain on the depth-bounded stack.
- * Scalar values are never assembled here; only key tokens are buffered.
- * Nothing may publish a staging generation until this function resolves.
- */
-async function readJsonRecords(source, sink, {
-    maxScalarBytes = DEFAULT_SCALAR_BYTES, maxDepth = 256, maxInputBytes = 4 * 1024 * 1024,
-    signal, yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
-} = {}) {
-    for (const value of [maxScalarBytes, maxDepth, maxInputBytes]) {
-        if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid JSON reader budget');
-    }
-    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid yield budget');
-    const iterator = source[Symbol.asyncIterator]?.() || source[Symbol.iterator]?.();
-    if (!iterator) throw new TypeError('JSON byte source must be iterable');
-    let bytes = new Uint8Array(), at = 0, offset = 0, eof = false;
-    let deadline = performance.now() + yieldAfterMs;
-    const abort = () => { if (signal?.aborted) throw new DOMException('JSON read cancelled', 'AbortError'); };
-    async function available() {
-        abort();
-        if (performance.now() >= deadline) {
-            await yieldToHost(); abort(); deadline = performance.now() + yieldAfterMs;
-        }
-        while (at === bytes.length && !eof) {
-            offset += bytes.length; at = 0;
-            const next = await iterator.next(); abort();
-            if (next.done) { eof = true; bytes = new Uint8Array(); break; }
-            if (!(next.value instanceof Uint8Array) || next.value.length > maxInputBytes) throw readError('BACKUP_READ_FAILED', offset);
-            // Keep the producer's buffer until asking for the next one. No view is
-            // handed to the sink: yielded scalar bytes are independently owned.
-            bytes = next.value;
-            if (!bytes.length) throw readError('BACKUP_READ_FAILED', offset);
-        }
-        return !eof;
-    }
-    const syntax = () => readError('BACKUP_SYNTAX', offset + at);
-    async function whitespace() {
-        while (await available()) {
-            while (at < bytes.length && WHITE.has(bytes[at])) at++;
-            if (at < bytes.length) return true;
-        }
-        return false;
-    }
-    // Number validation is a finite state machine; even a huge numeric token
-    // never becomes a JS string in the traversal layer.
-    function numberStep(state, c) {
-        switch (state) {
-        case 'start': return c === 45 ? 'sign' : c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
-        case 'sign': return c === 48 ? 'zero' : c >= 49 && c <= 57 ? 'int' : null;
-        case 'zero': return c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
-        case 'int': return DIGIT(c) ? 'int' : c === 46 ? 'dot' : c === 101 || c === 69 ? 'exp' : null;
-        case 'dot': return DIGIT(c) ? 'frac' : null;
-        case 'frac': return DIGIT(c) ? 'frac' : c === 101 || c === 69 ? 'exp' : null;
-        case 'exp': return c === 43 || c === 45 ? 'exp-sign' : DIGIT(c) ? 'exp-int' : null;
-        case 'exp-sign': case 'exp-int': return DIGIT(c) ? 'exp-int' : null;
-        }
-        return null;
-    }
-    function scalarStream() {
-        let consumed = false;
-        async function* chunks() {
-            const isString = bytes[at] === 34;
-            const literal = bytes[at] === 116 ? 'true' : bytes[at] === 102 ? 'false' : bytes[at] === 110 ? 'null' : null;
-            let first = true, escape = false, unicode = 0, ended = false, total = 0, encoded = 0, literalAt = 0, number = 'start';
-            // Match the existing file reader's UTF-8 replacement behavior. This
-            // also ensures stored raw fragments are valid UTF-8 for later export.
-            const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-            const encoder = new TextEncoder();
-            while (!ended && await available()) {
-                const start = at, limit = Math.min(bytes.length, at + CHUNK_BYTES);
-                while (at < limit) {
-                    const c = bytes[at];
-                    if (isString) {
-                        if (first) { first = false; at++; continue; }
-                        if (unicode) { if (!HEX(c)) throw syntax(); unicode--; }
-                        else if (escape) {
-                            escape = false;
-                            if (c === 117) unicode = 4;
-                            else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(c)) throw syntax();
-                        } else if (c === 92) escape = true;
-                        else if (c === 34) { at++; ended = true; break; }
-                        else if (c < 32) throw syntax();
-                    } else {
-                        if (STOP.has(c)) { ended = true; break; }
-                        if (literal) { if (c !== literal.charCodeAt(literalAt++)) throw syntax(); }
-                        else { number = numberStep(number, c); if (!number) throw syntax(); }
-                    }
-                    at++;
-                }
-                total += at - start;
-                if (total > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
-                const normalized = encoder.encode(decoder.decode(bytes.subarray(start, at), { stream: true }));
-                encoded += normalized.length;
-                if (encoded > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
-                for (let i = 0; i < normalized.length; i += CHUNK_BYTES) yield normalized.slice(i, i + CHUNK_BYTES);
-            }
-            if (isString ? !ended : literal ? literalAt !== literal.length : !['zero', 'int', 'frac', 'exp-int'].includes(number)) throw syntax();
-            const last = encoder.encode(decoder.decode());
-            if (encoded + last.length > maxScalarBytes) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
-            if (last.length) yield last;
-            consumed = true;
-        }
-        return { chunks: chunks(), complete: () => consumed };
-    }
-    async function scalar(key) {
-        const stream = scalarStream();
-        try {
-            let value;
-            if (key) {
-                const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-                const parts = [];
-                for await (const chunk of stream.chunks) parts.push(decoder.decode(chunk, { stream: true }));
-                parts.push(decoder.decode());
-                value = JSON.parse(parts.join(''));
-            } else value = await sink.scalar(stream.chunks);
-            if (!stream.complete()) throw readError('BACKUP_SINK_INCOMPLETE', offset + at);
-            return value;
-        } finally { await stream.chunks.return(); }
-    }
-    async function value(depth) {
-        if (!await whitespace()) throw syntax();
-        const c = bytes[at];
-        if (c !== 123 && c !== 91) return scalar(false);
-        if (depth >= maxDepth) throw readError('BACKUP_DEPTH_TOO_LARGE', offset + at, { limit: maxDepth });
-        at++;
-        const array = c === 91, close = array ? 93 : 125;
-        const handle = await sink.beginContainer(array ? 'array' : 'object');
-        let count = 0;
-        if (!await whitespace()) throw syntax();
-        if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
-        for (;;) {
-            let key = count;
-            if (!array) {
-                if (bytes[at] !== 34) throw syntax();
-                key = await scalar(true);
-                if (!await whitespace() || bytes[at] !== 58) throw syntax();
-                at++;
-            }
-            const child = await value(depth + 1);
-            await sink.append(handle, key, child);
-            count++;
-            if (!Number.isSafeInteger(count)) throw readError('BACKUP_ENTRY_TOO_LARGE', offset + at, { limitBytes: maxScalarBytes });
-            if (!await whitespace()) throw syntax();
-            if (bytes[at] === close) { at++; return sink.endContainer(handle, count); }
-            if (bytes[at] !== 44) throw syntax();
-            at++;
-            if (!await whitespace()) throw syntax();
-            // A close here is deliberately sent to value/key and rejected.
-        }
-    }
-    try {
-        if (!await available()) throw syntax();
-        // Accept exactly one leading UTF-8 BOM, including across source windows.
-        if (bytes[at] === 0xef) {
-            for (const expected of [0xef, 0xbb, 0xbf]) {
-                if (!await available() || bytes[at] !== expected) throw syntax(); at++;
-            }
-        }
-        const root = await value(0);
-        if (await whitespace()) throw syntax();
-        abort(); return root;
-    } finally { if (iterator.return) await iterator.return(); }
-}
-return Object.freeze({ readJsonRecords });
-})();
-modules["json-record-tree.mjs"] = (function() {
-const { readJsonRecords } = modules["json-record-reader.mjs"];
-const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
-const ROOT = 'json:root';
-const OMITTED_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
-    'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
-const indexKey = n => String(n).padStart(16, '0');
-const nodeKey = n => `json:${indexKey(n)}`;
-const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
-const error = code => Object.assign(new Error(code), { code });
-function reference(ref) {
-    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
-    return ref;
-}
-
-// An intermediate JSON record tree: messages and their nested versions/large
-// scalar fields are independent nodes. It preserves duplicate-key event order;
-// the application migration layer will project these nodes into typed records.
-// Completion seals staging but deliberately does not publish unvalidated data.
-async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...options } = {}) {
-    const stage = await store.createStaging({ expectedHead, writerId });
-    let sequence = 0, records = 0, bytes = 0;
-    const nextNode = () => {
-        if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
-        return nodeKey(sequence);
-    };
-    async function write(key, chunks) {
-        const info = await stage.putRecord(key, chunks, { signal: options.signal });
-        records++; bytes += info.bytes;
-        if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
-    }
-    const json = value => createFullBackupByteStream(value, { signal: options.signal });
-    try {
-        const root = await readJsonRecords(source, {
-            beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; },
-            async append(handle, key, child) {
-                await write(edgeKey(handle.node, handle.entries), json({ key, child }));
-                handle.entries++;
-            },
-            async endContainer(handle, count) {
-                if (count !== handle.entries) throw error('RECORD_CORRUPT');
-                await write(handle.node, json({ kind: handle.kind, count }));
-                return { node: handle.node, kind: handle.kind };
-            },
-            async scalar(chunks) {
-                const node = nextNode(); await write(node, chunks);
-                return { node, kind: 'scalar' };
-            }
-        }, options);
-        await write(ROOT, json({ format: 1, root }));
-        await stage.seal({ records, bytes });
-        return Object.freeze({ stage, root: Object.freeze(root), records, bytes });
-    } catch (failure) {
-        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
-        throw failure;
-    }
-}
-
-// A caller chooses which node to load. All reconstruction has an explicit byte
-// budget (8 MiB by default), preventing accidental whole-archive materialization.
-function createJsonRecordTreeReader(reader) {
-    const metadataCache = new Map(), rangeCache = new Map();
-    async function decode(key, budget) {
-        const info = await reader.recordInfo(key);
-        if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
-        budget.remaining -= info.bytes;
-        const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-        const parts = [];
-        for await (const chunk of reader.readRecord(key)) parts.push(decoder.decode(chunk, { stream: true }));
-        parts.push(decoder.decode());
-        try { return JSON.parse(parts.join('')); } catch (_) { throw error('RECORD_CORRUPT'); }
-    }
-    function budget(maxBytes) {
-        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid record read budget');
-        return { remaining: maxBytes };
-    }
-    // Immutable readers can reuse small routing records across a page/full walk.
-    // Bound both caches; never cache scalar payloads or an entire array index.
-    async function smallRecord(key, cache, limit, remaining = budget(4096)) {
-        let cached = cache.get(key);
-        if (!cached) {
-            if (remaining.remaining < 1) throw error('RECORD_READ_BUDGET');
-            const allowance = Math.min(4096, remaining.remaining), local = budget(allowance);
-            const value = await decode(key, local);
-            cached = { value, bytes: allowance - local.remaining };
-            if (cache.size >= limit) cache.delete(cache.keys().next().value);
-            cache.set(key, cached);
-        }
-        if (cached.bytes > remaining.remaining) throw error('RECORD_READ_BUDGET');
-        remaining.remaining -= cached.bytes;
-        return cached.value;
-    }
-    function keyBudget(maxKeyBytes) {
-        // The scalar/key limit excludes the fixed edge envelope and reference.
-        budget(maxKeyBytes);
-        if (!Number.isSafeInteger(maxKeyBytes + 4096)) throw new RangeError('Invalid record key budget');
-        return budget(maxKeyBytes + 4096);
-    }
-    async function rootDescriptor() {
-        const value = await decode(ROOT, budget(4096));
-        if (value.format !== 1) throw error('RECORD_CORRUPT');
-        reference(value.root); return value;
-    }
-    async function root() { return (await rootDescriptor()).root; }
-    const isSanitized = async () => (await rootDescriptor()).sanitized === true;
-    async function metadata(ref) {
-        reference(ref);
-        if (ref.kind === 'scalar') return { kind: ref.kind };
-        const value = await smallRecord(ref.node, metadataCache, 128);
-        if (value.kind !== ref.kind || !Number.isSafeInteger(value.count) || value.count < 0) throw error('RECORD_CORRUPT');
-        if (value.layout !== undefined && (value.kind !== 'array' || value.layout !== 'ranges' || !Number.isSafeInteger(value.ranges)
-            || value.ranges < 0 || value.ranges > value.count || (value.count === 0) !== (value.ranges === 0))) throw error('RECORD_CORRUPT');
-        return Object.freeze(value);
-    }
-    async function edge(ref, n, remaining) {
-        const value = await decode(edgeKey(ref.node, n), remaining);
-        if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
-        reference(value.child); return value;
-    }
-    async function arrayEdge(ref, key, remaining, depth = 0, meta) {
-        if (depth > 256) throw error('RECORD_READ_DEPTH');
-        meta ||= await metadata(ref);
-        if (!meta.layout) return edge(ref, key, remaining || budget(4096));
-        let low = 0, high = meta.ranges - 1;
-        while (low <= high) {
-            const mid = Math.floor((low + high) / 2), part = await smallRecord(edgeKey(ref.node, mid), rangeCache, 256, remaining);
-            reference(part.source);
-            if (part.source.kind !== 'array' || !Number.isSafeInteger(part.start) || part.start < 0
-                || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.start + part.count)
-                || part.start + part.count > meta.count || !Number.isSafeInteger(part.offset) || part.offset < 0
-                || !Number.isSafeInteger(part.offset + part.count)) throw error('RECORD_CORRUPT');
-            if (key < part.start) high = mid - 1;
-            else if (key >= part.start + part.count) low = mid + 1;
-            else {
-                const sourceMeta = await metadata(part.source);
-                if (part.offset + part.count > sourceMeta.count) throw error('RECORD_CORRUPT');
-                const entry = await arrayEdge(part.source, part.offset + key - part.start, remaining, depth + 1, sourceMeta);
-                return { key, child: entry.child };
-            }
-        }
-        throw error('RECORD_CORRUPT');
-    }
-    async function* members(ref, { maxKeyBytes = 256 * 1024 * 1024 } = {}) {
-        const meta = await metadata(ref);
-        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
-        for (let n = 0; n < meta.count; n++) yield meta.kind === 'array' ? await arrayEdge(ref, n, undefined, 0, meta)
-            : await edge(ref, n, keyBudget(maxKeyBytes));
-    }
-    async function* properties(ref, options) {
-        if (reference(ref).kind !== 'object') throw new TypeError('Expected object');
-        // Match Object.keys: last duplicate value, first insertion position;
-        // canonical integer-index properties precede other string properties.
-        const values = new Map();
-        for await (const entry of members(ref, options)) values.set(entry.key, entry.child);
-        const indexes = [], names = [];
-        for (const key of values.keys()) {
-            const n = Number(key);
-            if (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key) indexes.push(key);
-            else names.push(key);
-        }
-        indexes.sort((a, b) => Number(a) - Number(b));
-        for (const key of indexes.concat(names)) yield { key, child: values.get(key) };
-    }
-    async function get(ref, key, options) {
-        const meta = await metadata(ref);
-        if (meta.kind === 'scalar') throw new TypeError('Scalar has no members');
-        if (meta.kind === 'array') {
-            if (!Number.isSafeInteger(key) || key < 0 || key >= meta.count) return undefined;
-            return (await arrayEdge(ref, key, undefined, 0, meta)).child;
-        }
-        // Objects use last-value-wins even for nested duplicate collections. Only
-        // edge metadata is read; overwritten messages/body text are never loaded.
-        for (let n = meta.count - 1; n >= 0; n--) {
-            const entry = await edge(ref, n, keyBudget(options?.maxKeyBytes ?? 256 * 1024 * 1024));
-            if (entry.key === key) return entry.child;
-        }
-        return undefined;
-    }
-    async function materializeWithStats(ref, { maxBytes = 8 * 1024 * 1024, maxDepth = 256 } = {}) {
-        const remaining = budget(maxBytes);
-        if (!Number.isSafeInteger(maxDepth) || maxDepth < 1) throw new RangeError('Invalid tree read depth');
-        async function visit(current, depth) {
-            reference(current);
-            if (current.kind === 'scalar') return decode(current.node, remaining);
-            if (depth >= maxDepth) throw error('RECORD_READ_DEPTH');
-            const meta = await metadata(current);
-            const result = meta.kind === 'array' ? [] : {};
-            for (let n = 0; n < meta.count; n++) {
-                const entry = meta.kind === 'array' ? await arrayEdge(current, n, remaining, 0, meta) : await edge(current, n, remaining);
-                const value = await visit(entry.child, depth + 1);
-                Object.defineProperty(result, entry.key, { value, enumerable: true, writable: true, configurable: true });
-            }
-            return result;
-        }
-        const value = await visit(ref, 0);
-        return { value, bytesRead: maxBytes - remaining.remaining };
-    }
-    async function materialize(ref, options) { return (await materializeWithStats(ref, options)).value; }
-    function scalarChunks(ref, options) {
-        reference(ref);
-        if (ref.kind !== 'scalar') throw new TypeError('Container is not a scalar');
-        return reader.readRecord(ref.node, options);
-    }
-    return Object.freeze({ root, isSanitized, metadata, members, properties, get, materialize, materializeWithStats, scalarChunks });
-}
-
-
-// Creates a projected/merged tree from selected references. Scalar payloads are
-// shared, never decoded. All destination nodes receive a generation namespace,
-// so two imports whose local node counters coincide cannot alias each other.
-function createJsonRecordTreeWriter(stage, { signal } = {}) {
-    let sequence = 0, records = 0, bytes = 0, finished = false, poisoned = false;
-    const copies = new Map(), owned = new Map(), sanitizedSources = new Set(), arrayCounts = new Map();
-    let operations = 0;
-    const own = ref => { owned.set(ref.node, ref.kind); return Object.freeze(ref); };
-    const requireOwned = ref => { reference(ref); if (owned.get(ref.node) !== ref.kind) throw error('RECORD_FOREIGN_REFERENCE'); };
-    const check = () => {
-        if (signal?.aborted) throw new DOMException('Tree write cancelled', 'AbortError');
-        if (finished || poisoned) throw error('RECORD_STATE');
-    };
-    const nextNode = () => {
-        check(); if (!Number.isSafeInteger(++sequence)) throw error('RECORD_SIZE');
-        return `json:${stage.generationId}:${indexKey(sequence)}`;
-    };
-    async function account(operation) {
-        check();
-        try {
-            const result = await operation(); records++; bytes += result.bytes;
-            if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
-        } catch (e) { poisoned = true; throw e; }
-    }
-    const write = (key, value) => account(() => stage.putRecord(key,
-        createFullBackupByteStream(value, { signal }), { signal }));
-    function beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; }
-    async function append(handle, key, child) {
-        requireOwned(child);
-        await write(edgeKey(handle.node, handle.entries), { key, child }); handle.entries++;
-    }
-    async function endContainer(handle) {
-        await write(handle.node, { kind: handle.kind, count: handle.entries });
-        if (handle.kind === 'array') arrayCounts.set(handle.node, handle.entries);
-        return own({ node: handle.node, kind: handle.kind });
-    }
-    async function value(input) {
-        check();
-        try {
-            return await readJsonRecords(createFullBackupByteStream(input, { signal,
-                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
-                beginContainer,
-                append,
-                endContainer,
-                async scalar(chunks) {
-                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
-                    return own({ node, kind: 'scalar' });
-                }
-            }, { signal });
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function scalar(chunks) {
-        check();
-        try {
-            return await readJsonRecords(chunks, {
-                beginContainer() { throw new TypeError('Expected scalar JSON'); },
-                async scalar(bytes) {
-                    const node = nextNode(); await account(() => stage.putRecord(node, bytes, { signal }));
-                    return own({ node, kind: 'scalar' });
-                }
-            }, { signal });
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function object(entries) {
-        check();
-        try {
-            const handle = beginContainer('object');
-            for await (const { key, child } of entries) {
-                if (typeof key !== 'string') throw new TypeError('Object key must be a string');
-                if (OMITTED_KEYS.has(key)) continue;
-                await append(handle, key, child);
-            }
-            return await endContainer(handle);
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function array(children) {
-        check();
-        try {
-            const handle = beginContainer('array');
-            for await (const child of children) await append(handle, handle.entries, child);
-            return await endContainer(handle);
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function arrayRanges(parts) {
-        check();
-        try {
-            const node = nextNode(); let count = 0, ranges = 0;
-            for await (const part of parts) {
-                requireOwned(part.source);
-                if (part.source.kind !== 'array' || !Number.isSafeInteger(part.offset) || part.offset < 0
-                    || !Number.isSafeInteger(part.count) || part.count < 1 || !Number.isSafeInteger(part.offset + part.count)
-                    || part.offset + part.count > arrayCounts.get(part.source.node)) throw error('RECORD_ARRAY_RANGE');
-                if (!Number.isSafeInteger(count + part.count)) throw error('RECORD_SIZE');
-                await write(edgeKey(node, ranges++), { start: count, count: part.count, source: part.source, offset: part.offset });
-                count += part.count;
-            }
-            await write(node, { kind: 'array', count, layout: 'ranges', ranges });
-            arrayCounts.set(node, count); return own({ node, kind: 'array' });
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function copy(reader, ref) {
-        check(); reference(ref);
-        const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
-        if (copies.has(key)) return copies.get(key);
-        const tree = createJsonRecordTreeReader(reader);
-        // Publish memo entries only on completion. Recursion is depth guarded by
-        // source metadata; cycles/corruption cannot silently produce dangling refs.
-        async function visit(current, depth) {
-            check(); reference(current);
-            if (depth > 256) throw error('RECORD_READ_DEPTH');
-            const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
-            if (copies.has(memoKey)) return copies.get(memoKey);
-            let result;
-            if (current.kind === 'scalar') {
-                const node = nextNode();
-                await account(() => stage.copyRecord(reader, current.node, node));
-                result = own({ node, kind: 'scalar' });
-            } else {
-                const handle = beginContainer(current.kind);
-                const entries = current.kind === 'object' ? tree.properties(current) : tree.members(current);
-                for await (const entry of entries) {
-                    if (current.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
-                    await append(handle, entry.key, await visit(entry.child, depth + 1));
-                }
-                result = await endContainer(handle);
-            }
-            copies.set(memoKey, result); return result;
-        }
-        try { return await visit(ref, 0); }
-        catch (e) { poisoned = true; throw e; }
-    }
-    // Explicitly inherit a subtree from a sanitized, pinned snapshot. Unlike
-    // copy(), this does not visit its descendants or duplicate their indexes.
-    async function inherit(reader, ref) {
-        check(); reference(ref);
-        try {
-            if (!stage.baseGenerationId || stage.baseGenerationId !== reader.generationId) throw error('RECORD_FOREIGN_REFERENCE');
-            const tree = createJsonRecordTreeReader(reader);
-            if (!sanitizedSources.has(reader.generationId)) {
-                if (!await tree.isSanitized()) throw error('RECORD_UNSANITIZED');
-                sanitizedSources.add(reader.generationId);
-            }
-            await stage.inheritRecord(reader, ref.node);
-            const meta = await tree.metadata(ref);
-            if (ref.kind === 'array') arrayCounts.set(ref.node, meta.count);
-            return own({ ...ref });
-        } catch (e) { poisoned = true; throw e; }
-    }
-    async function finish(root) {
-        check(); requireOwned(root);
-        if (operations) throw error('RECORD_BUSY');
-        try {
-            await write(ROOT, { format: 1, root, sanitized: true });
-            await stage.seal({ records, bytes }); finished = true;
-            return Object.freeze({ root, records, bytes });
-        } catch (e) { poisoned = true; throw e; }
-    }
-    const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
-}
-return Object.freeze({ stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
-})();
 modules["snapshot-record-migration.mjs"] = (function() {
 const { createRecordGenerationTables, connectRecordGenerationStore } = modules["record-generation-store.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
@@ -8625,234 +9136,6 @@ async function openOwnedRecordStore({ databaseName, openStore = openSnapshotReco
     });
 }
 return Object.freeze({ openOwnedRecordStore });
-})();
-modules["record-array-draft.mjs"] = (function() {
-
-// A mutable edit list over immutable array ranges. Only touched items become
-// nodes in memory; insertion/deletion splits ranges instead of loading the tail.
-class RecordArrayDraft {
-    constructor(parts = []) { this.parts = parts; this.length = parts.reduce((total, part) => total + this.size(part), 0); }
-    size(part) { return part.items ? part.items.length : part.count; }
-    check(index, count = 1) {
-        if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(count) || count < 0 || index > this.length || count > this.length - index) throw new RangeError('Array range does not exist');
-    }
-    slice(start, end) {
-        const result = []; let cursor = 0;
-        for (const part of this.parts) {
-            const size = this.size(part), left = Math.max(start - cursor, 0), right = Math.min(end - cursor, size);
-            if (left < right) result.push(part.items ? { items: part.items.slice(left, right) }
-                : { source: part.source, offset: part.offset + left, count: right - left });
-            cursor += size; if (cursor >= end) break;
-        }
-        return result;
-    }
-    splice(index, count, items) {
-        this.check(index, count);
-        const length = this.length - count + items.length;
-        if (!Number.isSafeInteger(length)) throw new RangeError('Array is too large');
-        const parts = this.slice(0, index).concat(items.length ? [{ items: items.slice() }] : [], this.slice(index + count, this.length));
-        this.parts = [];
-        for (const part of parts) {
-            const previous = this.parts.at(-1);
-            if (previous && !previous.items && !part.items && previous.source === part.source && previous.offset + previous.count === part.offset) previous.count += part.count;
-            else this.parts.push(part);
-        }
-        this.length = length;
-    }
-    async get(index, load) {
-        this.check(index); let cursor = 0;
-        for (const part of this.parts) {
-            const size = this.size(part);
-            if (index < cursor + size) {
-                if (part.items) return part.items[index - cursor];
-                const node = await load(part.source, part.offset + index - cursor);
-                this.splice(index, 1, [node]); return node;
-            }
-            cursor += size;
-        }
-    }
-    clone(cloneItem) { return new RecordArrayDraft(this.parts.map(part => part.items ? { items: part.items.map(cloneItem) } : { ...part })); }
-    async *values(load) {
-        for (const part of this.parts) {
-            if (part.items) yield* part.items;
-            else for (let i = 0; i < part.count; i++) yield await load(part.source, part.offset + i);
-        }
-    }
-}
-return Object.freeze({ RecordArrayDraft });
-})();
-modules["record-snapshot-patch.mjs"] = (function() {
-const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
-const { RecordArrayDraft } = modules["record-array-draft.mjs"];
-const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
-const fail = message => Object.assign(new Error(message), { code: 'RECORD_PATCH_INVALID' });
-const kind = value => value === null || typeof value !== 'object' ? 'scalar' : Array.isArray(value) ? 'array' : 'object';
-
-// Capture JSON containers before any asynchronous IO. Text is immutable and is
-// shared; structuredClone would duplicate large changed fields needlessly.
-function capture(value, ancestors = new Set(), depth = 0, arrayItem = false) {
-    if (value === undefined) { if (arrayItem) return null; throw fail('Use remove to delete a field'); }
-    if (value === null || ['string', 'boolean'].includes(typeof value)) return value;
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'object' || depth >= 256 || ancestors.has(value)) throw fail('Patch values must be acyclic JSON data');
-    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw fail('Patch values must be plain JSON containers');
-    ancestors.add(value);
-    try {
-        if (Array.isArray(value)) {
-            const result = [];
-            for (let i = 0; i < value.length; i++) {
-                const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
-                if (descriptor && !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
-                result.push(capture(descriptor?.value, ancestors, depth + 1, true));
-            }
-            return result;
-        }
-        const result = {};
-        for (const key of Object.keys(value)) {
-            if (omitted.has(key)) continue;
-            const descriptor = Object.getOwnPropertyDescriptor(value, key);
-            if (!descriptor || !('value' in descriptor)) throw fail('Patch values cannot contain accessors');
-            if (descriptor.value === undefined) continue;
-            Object.defineProperty(result, key, { value: capture(descriptor.value, ancestors, depth + 1), enumerable: true });
-        }
-        return result;
-    } finally { ancestors.delete(value); }
-}
-function path(value) {
-    if (!Array.isArray(value) || !value.length || value.length > 256 || value.some(key =>
-        typeof key !== 'string' && !(Number.isSafeInteger(key) && key >= 0) || typeof key === 'string' && omitted.has(key))) {
-        throw fail('Expected a nonempty safe field/index path');
-    }
-    return value.slice();
-}
-
-function captureRecordSnapshotValue(value) { return capture(value); }
-
-function captureRecordSnapshotEdits(operations) {
-    if (!Array.isArray(operations)) throw fail('Expected patch operations');
-    return operations.map(edit => {
-        if (!edit || !['set', 'remove', 'splice', 'copy'].includes(edit.op)) throw fail('Unknown patch operation');
-        const result = { op: edit.op, path: path(edit.path) };
-        if (edit.op === 'set') result.value = capture(edit.value);
-        if (edit.op === 'copy') result.from = path(edit.from);
-        if (edit.op === 'splice') {
-            if (!Number.isSafeInteger(edit.index) || edit.index < 0 || !Number.isSafeInteger(edit.deleteCount) || edit.deleteCount < 0 || !Array.isArray(edit.items)) throw fail('Invalid array splice');
-            result.index = edit.index; result.deleteCount = edit.deleteCount; result.items = capture(edit.items);
-        }
-        return result;
-    });
-}
-
-// Sequential explicit operations, like editing a JSON document. They never infer
-// deletion from fields omitted by readFields or from a page not currently loaded.
-// The result is sealed only; caller publishes and then replaces its pinned view.
-async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
-    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
-    check();
-    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
-    const edits = captureRecordSnapshotEdits(operations);
-    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
-    const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
-    const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
-    const loadItem = async (source, index) => { check(); return sourced(await snapshot.field(source, index)); };
-    const root = sourced(snapshot.root);
-    async function expand(node) {
-        check();
-        if (node.kind === 'scalar') throw fail('Cannot traverse a scalar');
-        if (node.children) return;
-        if (node.kind === 'object') {
-            const children = new Map();
-            if (node.handle) {
-                for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
-            } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
-            node.children = children;
-        } else if (node.handle) {
-            const count = await snapshot.arrayLength(node.handle);
-            node.children = new RecordArrayDraft(count ? [{ source: node.handle, offset: 0, count }] : []);
-        } else node.children = new RecordArrayDraft([{ items: node.value.map(literal) }]);
-    }
-    async function child(node, key) {
-        if (node.kind === 'array') {
-            if (!Number.isSafeInteger(key) || key < 0 || key >= node.children.length) throw fail('Array index does not exist; use splice to append');
-            return node.children.get(key, loadItem);
-        }
-        if (typeof key !== 'string') throw fail('Object paths require string keys');
-        return node.children.get(key);
-    }
-    async function locate(parts, dirty) {
-        let node = root;
-        for (const key of parts) {
-            await expand(node); if (dirty) node.dirty = true;
-            node = await child(node, key);
-            if (!node) throw fail('Patch parent does not exist');
-        }
-        return node;
-    }
-    function clone(node) {
-        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
-            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) };
-    }
-    for (const edit of edits) {
-        check();
-        // Capture the source at this operation's point in time. Later edits must
-        // not mutate a response-history snapshot copied from the current message.
-        const copied = edit.op === 'copy' ? clone(await locate(edit.from, false)) : null;
-        if (edit.op === 'splice') {
-            const node = await locate(edit.path, true); await expand(node);
-            if (node.kind !== 'array' || edit.index > node.children.length || edit.deleteCount > node.children.length - edit.index) throw fail('Splice range does not exist');
-            node.children.splice(edit.index, edit.deleteCount, edit.items.map(literal));
-            node.dirty = true; continue;
-        }
-        const parent = await locate(edit.path.slice(0, -1), true); await expand(parent); parent.dirty = true;
-        const key = edit.path.at(-1);
-        await child(parent, key); // Validate object key / existing array index.
-        if (edit.op === 'remove') {
-            if (parent.kind !== 'object') throw fail('Use splice to remove array items');
-            parent.children.delete(key);
-        } else if (parent.kind === 'array') parent.children.splice(key, 1, [copied || literal(edit.value)]);
-        else parent.children.set(key, copied || literal(edit.value));
-    }
-    await expand(root);
-    if (root.children.get('conversations')?.kind !== 'object') throw fail('Snapshot requires a conversation dictionary');
-    root.dirty = true;
-    root.children.set('lastSaved', literal(now));
-    // The control head is authoritative; do not perpetuate a legacy main's tuple.
-    root.children.delete('storageCommit');
-    check();
-    const stage = await snapshot.fork(store, { inherit, writerId });
-    const writer = createJsonRecordTreeWriter(stage, { signal });
-    async function emit(node) {
-        check();
-        if (!node.dirty && node.handle) return snapshot.project(writer, node.handle, { inherit: !!stage.baseGenerationId });
-        if (node.kind === 'scalar') return writer.value(node.value);
-        await expand(node);
-        if (node.kind === 'array') {
-            if (!stage.baseGenerationId) return writer.array((async function* () {
-                for await (const item of node.children.values(loadItem)) yield await emit(item);
-            })());
-            return writer.arrayRanges((async function* () {
-                for (const part of node.children.parts) {
-                    if (part.items) {
-                        if (!part.items.length) continue;
-                        const source = await writer.array((async function* () { for (const item of part.items) yield await emit(item); })());
-                        yield { source, offset: 0, count: part.items.length };
-                    } else yield { source: await snapshot.project(writer, part.source, { inherit: true }), offset: part.offset, count: part.count };
-                }
-            })());
-        }
-        return writer.object((async function* () {
-            for (const [key, value] of node.children) { if (!omitted.has(key)) yield { key, child: await emit(value) }; }
-        })());
-    }
-    try {
-        const ref = await emit(root), result = await writer.finish(ref); check();
-        return { stage, ...result, unchanged: false };
-    } catch (failure) {
-        try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
-        throw failure;
-    }
-}
-return Object.freeze({ captureRecordSnapshotValue, captureRecordSnapshotEdits, stageRecordSnapshotPatch });
 })();
 modules["record-value.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
@@ -9394,6 +9677,10 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
         byteBudget(maxBytes);
         return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
     }
+    const readWithStats = (value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) => {
+        byteBudget(maxBytes);
+        return operation(() => tree.materializeWithStats(reference(value), { ...options, maxBytes }));
+    };
     async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
         byteBudget(maxBytes);
         if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
@@ -9653,7 +9940,7 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
         })();
         return closing;
     }
-    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
         arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }
 return Object.freeze({ openRecordSnapshot });
@@ -10780,171 +11067,6 @@ async function walkWorldInfo(snapshot, conversation, { names, maxScan = 10000,
 }
 return Object.freeze({ prepareRecordWorldInfoLookup, visitRecordWorldInfoEntries });
 })();
-modules["record-mvu-snapshots.mjs"] = (function() {
-const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value));
-function positive(value, maximum, name) {
-    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
-}
-
-// Replay prepared MVU state from a pinned record snapshot. Never initialize MVU
-// during a read or materialize an entire conversation/swipe array. The callbacks
-// are the application's real pure MVU interpreter, not a partial legacy conv.
-function readRecordMvuSnapshots(snapshot, conversation, options) {
-    return readSnapshots(snapshot, conversation, options);
-}
-
-// A replacement is a complete manual checkpoint. Its earlier history cannot
-// affect subsequent snapshots, so the write planner replays only its suffix.
-function replayRecordMvuReplacement(snapshot, conversation, options, replacement) {
-    return readSnapshots(snapshot, conversation, options, replacement);
-}
-
-// Explicit initialization replays from a supplied seed without requiring an
-// existing MVU record. Ordinary reads still reject uninitialized conversations.
-function replayRecordMvuInitialization(snapshot, conversation, options, initial) {
-    return readSnapshots(snapshot, conversation, options, undefined, { data: initial });
-}
-
-function replayRecordMvuDeletion(snapshot, conversation, options, excludedIndices) {
-    if (!Array.isArray(excludedIndices) || excludedIndices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Invalid MVU deletion indices');
-    return readSnapshots(snapshot, conversation, options, undefined, undefined, new Set(excludedIndices));
-}
-
-async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, allowEmpty = false, normalizeData, applyContent,
-    maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
-    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization, deletion) {
-    if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
-    if (typeof allowEmpty !== 'boolean') throw new TypeError('Invalid prepared MVU state');
-    if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
-    if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
-    positive(maxScan, 1000000, 'MVU scan limit'); positive(maxReadBytes, 256 * 1024 * 1024, 'MVU read budget');
-    positive(maxFieldBytes, 64 * 1024 * 1024, 'MVU field budget'); positive(maxStateBytes, 64 * 1024 * 1024, 'MVU state budget');
-    positive(maxOutputBytes, 64 * 1024 * 1024, 'MVU output budget');
-    // Capture the request before awaiting; caller mutation cannot expand work.
-    const targets = [...new Set(indices)].sort((a, b) => a - b), wanted = new Set(targets);
-    const check = () => { if (signal?.aborted) throw new DOMException('MVU read cancelled', 'AbortError'); };
-    let bytesRead = 0, outputBytes = 0, scanned = 0;
-    const states = [];
-    const budget = () => {
-        check(); if (bytesRead >= maxReadBytes) throw fail('RECORD_READ_BUDGET', 'MVU read budget exceeded');
-        return Math.min(maxFieldBytes, maxReadBytes - bytesRead);
-    };
-    async function fields(handle, names) {
-        const result = await snapshot.readFields(handle, names, { maxBytes: budget() });
-        bytesRead += result.bytesRead; check(); return result.data;
-    }
-    async function scalar(handle) {
-        if (handle?.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU swipe requires a scalar');
-        const maximum = budget(), size = await snapshot.scalarBytes(handle);
-        if (size > maximum) throw fail('RECORD_READ_BUDGET', 'MVU scalar exceeds read budget');
-        const value = await snapshot.read(handle, { maxBytes: maximum }); bytesRead += size; check(); return value;
-    }
-    function normalized(value) {
-        const result = normalizeData(value);
-        if (!plain(result) || typeof result.then === 'function') throw new TypeError('Synchronous MVU data required');
-        return result;
-    }
-    async function measure(value, retain) {
-        let size = 0; const pieces = [], decoder = retain ? new TextDecoder() : null;
-        // Streaming JSON measures escaping, Unicode and nested containers without
-        // first allocating a complete serialized state. Selected states are cloned.
-        for await (const chunk of createFullBackupByteStream(value, { signal, chunkBytes: 4096 })) {
-            size += chunk.byteLength;
-            if (size > maxStateBytes || retain && size > maxOutputBytes - outputBytes) {
-                throw fail('RECORD_READ_BUDGET', 'MVU state/output budget exceeded');
-            }
-            if (retain) pieces.push(decoder.decode(chunk, { stream: true }));
-        }
-        check();
-        if (!retain) return;
-        outputBytes += size; pieces.push(decoder.decode());
-        return JSON.parse(pieces.join(''));
-    }
-    check();
-    const history = await snapshot.field(conversation, 'messages');
-    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
-    const count = await snapshot.arrayLength(history), last = targets.at(-1);
-    if (last >= count) throw new RangeError('MVU message index does not exist');
-    if (replacement && (!Number.isSafeInteger(replacement.index) || replacement.index < 0 || replacement.index >= count || targets.some(index => index < replacement.index))) throw new RangeError('Invalid MVU replacement checkpoint');
-    const startIndex = replacement ? replacement.index + 1 : 0;
-    if (!targets.length && !includeCurrent) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
-    let currentData, current;
-    if (initialization) {
-        current = normalized(initialization.data);
-        if (includeCurrent) throw new TypeError('Initialization requires explicit historical targets');
-    } else {
-        const mvu = await snapshot.field(conversation, 'mvu');
-        if (allowEmpty && !replacement && (!mvu || mvu.kind === 'scalar' && !(await fields(conversation, ['mvu'])).mvu)) {
-            // Explicitly verified marker-free revision: legacy reads ignore
-            // manual checkpoints until MVU is actually initialized.
-            const empty = normalized(null);
-            for (const index of targets) states.push(Object.freeze({ index, data: await measure(empty, true) }));
-            const data = includeCurrent ? await measure(empty, true) : undefined;
-            return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: data } : {}), scanned, bytesRead, outputBytes });
-        }
-        if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
-        const version = await fields(mvu, ['version']);
-        const initial = await snapshot.field(mvu, 'initial'), currentHandle = await snapshot.field(mvu, 'current');
-        if (version.version !== 1 || initial?.kind !== 'object' || currentHandle?.kind !== 'object') {
-            throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
-        }
-        currentData = includeCurrent ? await measure(normalized((await fields(mvu, ['current'])).current), true) : undefined;
-        current = targets.length ? normalized(replacement ? replacement.data : (await fields(mvu, ['initial'])).initial) : undefined;
-    }
-    if (last - startIndex >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
-    if (targets.length) await measure(current, false);
-    if (replacement && wanted.has(replacement.index)) states.push(Object.freeze({ index: replacement.index, data: await measure(current, true) }));
-    for (let offset = startIndex; offset <= last; offset += 200) {
-        check();
-        const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
-        for (let n = 0; n < block.items.length; n++) {
-            check(); const handle = block.items[n], index = offset + n; scanned++;
-            if (deletion?.has(index)) {
-                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
-                continue;
-            }
-            if ((initialization || deletion) && handle.kind === 'scalar' && !await scalar(handle)) {
-                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
-                continue;
-            }
-            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU message requires normalization');
-            const header = await fields(handle, ['role']);
-            const manual = await snapshot.field(handle, 'mvuManualData');
-            let swipeIndex = null, swipes;
-            if (header.role === 'assistant' || manual) {
-                swipes = await snapshot.field(handle, 'swipes');
-                const length = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
-                if (length) {
-                    const rawIndex = Number((await fields(handle, ['swipe_id'])).swipe_id);
-                    swipeIndex = Number.isInteger(rawIndex) && rawIndex >= 0 && rawIndex < length ? rawIndex : 0;
-                }
-            }
-            if (header.role === 'assistant') {
-                const content = swipeIndex === null ? (await fields(handle, ['content'])).content
-                    : await scalar((await snapshot.arrayPage(swipes, { offset: swipeIndex, limit: 1 })).items[0]);
-                const applied = applyContent(current, content);
-                if (!plain(applied) || typeof applied.then === 'function' || !plain(applied.data)) throw new TypeError('Synchronous MVU result required');
-                current = applied.data;
-                // Bound intermediate growth even when a manual override follows.
-                await measure(current, false);
-            }
-            if (manual) {
-                const owner = swipeIndex === null ? undefined : (await fields(handle, ['mvuManualSwipeId'])).mvuManualSwipeId;
-                if (swipeIndex === null || !Number.isInteger(owner) || owner === swipeIndex) {
-                    const value = (await fields(handle, ['mvuManualData'])).mvuManualData;
-                    if (value) { current = normalized(value); await measure(current, false); }
-                }
-            }
-            if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
-        }
-    }
-    check(); return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: currentData } : {}), scanned, bytesRead, outputBytes });
-}
-return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement, replayRecordMvuInitialization, replayRecordMvuDeletion });
-})();
 modules["record-frontend-messages.mjs"] = (function() {
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
@@ -11949,12 +12071,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted,
+function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
+    if ([planEdit, planSwitch].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
     if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
@@ -12188,13 +12311,13 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         if (!draft || pendingCommit) throw fail('RECORD_BUSY', 'No editable draft or an accepted save is pending');
         const selectedMode = mode ?? (draft.row.metadata.data.role === 'user' ? 'regenerate' : 'save-only');
         const options = { expectedRevision: view.revision, conversationKey: info.key, messageIndex: draft.row.index,
-            content: draft.content, mode: selectedMode, signal };
+            content: draft.content, mode: selectedMode, signal, beforeEnqueue: () => { check(signal); guard(); } };
         let change;
-        try { change = await app.enqueueMessageEdit(options); }
+        try { change = await (planEdit || app.enqueueMessageEdit)(options); }
         catch (error) {
             if (error.code !== 'RECORD_CONFIRM_REQUIRED' || typeof confirmTruncate !== 'function') throw error;
             if (await confirmTruncate({ count: error.removedMessages, conversationKey: info.key, messageIndex: draft.row.index }) !== true) return current();
-            check(signal); guard(); change = await app.enqueueMessageEdit({ ...options, confirmTruncate: true });
+            check(signal); guard(); change = await (planEdit || app.enqueueMessageEdit)({ ...options, confirmTruncate: true });
         }
         return accept(change, signal);
     }), { write: true });
@@ -12221,8 +12344,8 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     const switchVersion = version => perform(signal => runMutation(async () => {
         ensureView(); ensureSettledForWrite(); guard();
         if (!history?.items.includes(version)) throw fail('RECORD_STALE_VIEW', 'Version belongs to an older history page');
-        const change = await app.enqueueResponseSwitch({ expectedRevision: view.revision, conversationKey: info.key,
-            messageIndex: history.row.index, versionIndex: version.index, signal });
+        const change = await (planSwitch || app.enqueueResponseSwitch)({ expectedRevision: view.revision, conversationKey: info.key,
+            messageIndex: history.row.index, versionIndex: version.index, signal, beforeEnqueue: () => { check(signal); guard(); } });
         return accept(change, signal);
     }), { write: true });
     function ensureSettledForWrite() { if (draft || pendingCommit) throw fail('RECORD_DRAFT_ACTIVE', 'Finish the editor or pending save first'); }
@@ -13223,6 +13346,7 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
 return Object.freeze({ planRecordMvuInitialization });
 })();
 modules["record-application.mjs"] = (function() {
+const { completeRecordMessageMvu } = modules["record-message-mvu.mjs"];
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
 const { openRecordEditSession } = modules["record-edit-session.mjs"];
@@ -13347,7 +13471,11 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             throw error;
         } finally { acquiring--; }
     }
-    const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
+    const enqueueMessageMutation = (planner, options) => {
+        const captured = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
+        return enqueuePlannedChange(async (snapshot, request) => completeRecordMessageMvu(snapshot, await planner(snapshot, request), request), captured);
+    };
+    const enqueueMessageEdit = options => enqueueMessageMutation(planRecordMessageEdit, options);
     const enqueueMessageDelete = options => {
         const captured = { ...options, summaries: { ...options?.summaries }, replay: { ...options?.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -13356,7 +13484,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             return change;
         });
     };
-    const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
+    const enqueueResponseSwitch = options => enqueueMessageMutation(planRecordResponseSwitch, options);
     const enqueueMvuInitialization = options => {
         const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
         return enqueuePlannedChange(planRecordMvuInitialization, captured).then(change => {
@@ -50799,6 +50927,18 @@ async function requestDeleteMessage(actualIdx) {
 }
 
 // Record deletion owns its confirmation and post-commit event lifecycle.
+// Use the real interpreter while planning edits and response switches.
+function createRecordMessageMutationLifecycle(application, options) {
+    var limits = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } };
+    function requestOptions(request) {
+        return { ...limits, ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent };
+    }
+    return {
+        planEdit: function(request) { return application.enqueueMessageEdit(requestOptions(request)); },
+        planSwitch: function(request) { return application.enqueueResponseSwitch(requestOptions(request)); }
+    };
+}
+
 function createRecordMessageDeletionLifecycle(application, options) {
     options = options || {};
     var limits = { ...options, summaries: { ...options.summaries }, replay: { ...options.replay } };

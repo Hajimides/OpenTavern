@@ -854,3 +854,16 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 既有记录 controller／DOM、会话视图、MVU 历史 20 组／81 次、初始化 36 组、打开恢复与空状态回归通过；核心 92 项通过，build:check 和 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-delete.log`、`/tmp/ot-record-delete-pane.log`、`/tmp/ot-record-delete-regression.log`、`/tmp/ot-record-delete-core.log`。本批为本机浏览器证据；未新增 Android 设备或原 1.125 GiB 样本验收，正式启动仍走旧整库路径。
+
+## 88. 编辑／切换的变量原子更新与只读修改预览（2026-10-25）
+
+- 新增 record-message-mvu-browser：9 组场景覆盖主回复／第二阶段／用户编辑、后续手动检查点、活动 swipe、主回复切换及恢复子回复、切换后的手动／swipe 行为和重新生成截断。使用真实旧 MVU 解释器作变量结果对照；截断场景明确验证回算到剩余历史。application 返回已完成回算标志。
+- 真实控制器分别通过 planEdit／planSwitch 完成编辑与版本切换，当前 score 从 11 改为 32，再切换为 24；关闭重开仍为 24。规划期间撤销写权限后拒绝入队，修订不变且编辑草稿保留。
+- MVU 读取／扫描、预览节点／元信息预算、取消和缺失解释器均拒绝接受变更。chunks 写满时消息与变量均未发布，原 active head 不变；重试后当前值正确，旧固定快照仍为旧变量值，最终无租约泄漏。
+- 大用户正文、大附件及未选中历史版本的 chunks 读取守卫为 0；预览不会为了读取 MVU 字段而物化完整消息或历史版本。
+- 扩充 record-snapshot-patch-browser：修改后预览遵循复制时点、插入后的索引及字段修改；复制的大正文只查大小、不读取内容；调用方之后修改输入不影响预览；外来句柄、读取预算、节点预算和取消均拒绝。原补丁保存和 CAS／写满／取消检查保留。
+- 独立模块浏览器测试服务器补充 record-summary 依赖，修复上一批快照读取器新增导入后这类测试的模块加载失败。快照读取、补丁、范围数组、继承、保存队列、application、编辑、切换、controller、导出来源和保留清理回归均纳入本批检查。
+
+核心 92 项、build:check 和 CRLF diff 检查通过。原编辑 8 组与版本切换 12 组差分回归通过。
+
+日志：`/tmp/ot-record-message-mvu.log`、`/tmp/ot-record-message-mvu-preview.log`、`/tmp/ot-record-message-mvu-regression.log`、`/tmp/ot-record-message-mvu-final.log`、`/tmp/ot-record-message-mvu-core.log`。本批未新增 APK 大样本或正式启动入口验收。

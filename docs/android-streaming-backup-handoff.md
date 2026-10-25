@@ -495,3 +495,13 @@ snapshot.summaryTextPresent／summaryMessageInfo 与 view.readSummaryCoverage �
 controller.pending.kind=deletion，保存失败使用 retrySave，效果失败使用 retryEffects，刷新失败只恢复窗口。onDeleted 在 flush 后运行，再进入通用 onCommitted；后者须消费 refreshFavorites／invalidateWorldInfo 等效果而不能触发生成。stopSpeech 是宿主提供的回调；当前记录窗格还没有语音按钮。pane 配置了删除生命周期才显示按钮，窗口行身份仍来自绑定，不从 DOM 猜消息 ID。
 
 20 组旧实现差分、真实确认弹窗／写满／过期确认／撤权／效果去重／空窗口及空变量状态保留、既有记录和 MVU 回归、核心 92 项通过，详见验证 87。继续消息剩余动作、生成上下文／摘要历史／搜索／角色／世界书／预设／设置消费者与写入，之后正式记录 initState、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。
+
+## 编辑／切换变量原子更新续作（2026-10-25，计划 102／验证 88）
+
+上一批提交 `6f415fd`。application.enqueueMessageEdit／enqueueResponseSwitch 现在先执行原消息 planner，再调用 completeRecordMessageMvu；有有效 MVU 的变更必须提供 normalizeData／applyContent。创建 controller 时展开 createRecordMessageMutationLifecycle(app, {replay, preview, ...limits})，取得 planEdit／planSwitch；不要将解释器塞到旧全量 state。没有 MVU 或无内容变化时不初始化也不要求回放。
+
+createRecordSnapshotDraft 复用原持久化补丁语义；createRecordSnapshotPreview 为事务完成器提供字段、数组页及有界物化读取，原记录不写入、不发布，也不复制无用大正文。预览句柄不能与原 snapshot 句柄混用。预览依赖调用方持有的原租约，不拥有单独需要释放的存储资源；节点默认 100000、累计来源元信息默认 2 MiB，MVU 回放继续使用原字段／总读取／状态／输出预算。
+
+mvu.current 操作追加到原消息批次，mvuRebuilt:true／rebuildMvu:false 告诉通用消费者无需第二次变量写入。截断重新生成时先回算到保留历史，实际生成链路尚未接入记录消费者。controller 的编辑和切换都增加 beforeEnqueue，长时间规划后再次检查取消／写权限；保存重试继续使用同一已接受批次。
+
+9 组变量对照、控制器编辑／切换、入队前撤权、预算／取消、写满重试、固定快照、重开和无关大字段 0 读取已验证。独立模块测试服务器须包含 record-summary（snapshot reader 已导入它）；本批已修复相关测试依赖列表。完整摘要复核、消息更新通知／生成消费者及其余动作仍需继续，再完成正式记录 initState、恢复合并、原生导出与原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。

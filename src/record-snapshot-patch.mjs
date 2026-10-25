@@ -60,17 +60,16 @@ export function captureRecordSnapshotEdits(operations) {
     });
 }
 
-// Sequential explicit operations, like editing a JSON document. They never infer
-// deletion from fields omitted by readFields or from a page not currently loaded.
-// The result is sealed only; caller publishes and then replaces its pinned view.
-export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
-    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+// Shared sequential copy/splice semantics for persistence and precommit reads.
+export async function createRecordSnapshotDraft(snapshot, operations, { signal, maxNodes = Infinity, maxMetadataBytes = 1024 * 1024 } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot draft cancelled', 'AbortError'); };
     check();
-    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    if (maxNodes !== Infinity && (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000)) throw new RangeError('Invalid draft node budget');
     const edits = captureRecordSnapshotEdits(operations);
-    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
-    const sourced = handle => ({ handle, kind: handle.kind, dirty: false, children: null });
-    const literal = value => ({ value, kind: kind(value), dirty: true, children: null });
+    let nodes = 0, metadataRemaining = maxMetadataBytes;
+    function own(node) { if (++nodes > maxNodes) throw Object.assign(fail('Draft node budget exceeded'), { code: 'RECORD_READ_BUDGET' }); return node; }
+    const sourced = handle => own({ handle, kind: handle.kind, dirty: false, children: null });
+    const literal = value => own({ value, kind: kind(value), dirty: true, children: null });
     const loadItem = async (source, index) => { check(); return sourced(await snapshot.field(source, index)); };
     const root = sourced(snapshot.root);
     async function expand(node) {
@@ -80,7 +79,12 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         if (node.kind === 'object') {
             const children = new Map();
             if (node.handle) {
-                for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
+                if (Number.isFinite(maxNodes)) {
+                    if (metadataRemaining < 1) throw Object.assign(fail('Draft metadata budget exceeded'), { code: 'RECORD_READ_BUDGET' });
+                    const entries = await snapshot.objectEntries(node.handle, { maxEntries: maxNodes - nodes, maxBytes: metadataRemaining, signal });
+                    metadataRemaining -= entries.bytesRead;
+                    for (const { key, handle } of entries.items) children.set(key, sourced(handle));
+                } else for (const key of await snapshot.fields(node.handle)) { check(); children.set(key, sourced(await snapshot.field(node.handle, key))); }
             } else for (const [key, value] of Object.entries(node.value)) children.set(key, literal(value));
             node.children = children;
         } else if (node.handle) {
@@ -106,8 +110,8 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         return node;
     }
     function clone(node) {
-        return { ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
-            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) };
+        return own({ ...node, children: !node.children ? null : node.kind === 'array' ? node.children.clone(clone)
+            : new Map(Array.from(node.children, ([key, value]) => [key, clone(value)])) });
     }
     for (const edit of edits) {
         check();
@@ -129,6 +133,19 @@ export async function stageRecordSnapshotPatch(store, snapshot, operations, { si
         } else if (parent.kind === 'array') parent.children.splice(key, 1, [copied || literal(edit.value)]);
         else parent.children.set(key, copied || literal(edit.value));
     }
+    return { root, expand, child, loadItem, literal, check };
+}
+
+// Sequential explicit operations, like editing a JSON document. They never infer
+// deletion from fields omitted by readFields or from a page not currently loaded.
+// The result is sealed only; caller publishes and then replaces its pinned view.
+export async function stageRecordSnapshotPatch(store, snapshot, operations, { signal, now = Date.now(), inherit = true, writerId = '' } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot patch cancelled', 'AbortError'); };
+    check();
+    if (!Number.isFinite(now)) throw fail('Invalid save timestamp');
+    const edits = captureRecordSnapshotEdits(operations);
+    if (!edits.length) { await snapshot.fields(snapshot.root); return { unchanged: true, head: snapshot.head, stage: null }; }
+    const { root, expand, loadItem, literal } = await createRecordSnapshotDraft(snapshot, edits, { signal });
     await expand(root);
     if (root.children.get('conversations')?.kind !== 'object') throw fail('Snapshot requires a conversation dictionary');
     root.dirty = true;

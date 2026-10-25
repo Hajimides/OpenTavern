@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
-const names = ['record-value', 'record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
+const names = ['record-value', 'record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-summary', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft', 'record-snapshot-preview'];
 const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
 const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', sources.has(req.url) ? 'text/javascript' : 'text/html');
@@ -16,6 +16,7 @@ try {
         const { openRecordGenerationStore } = await import('/record-generation-store.mjs');
         const { createJsonRecordTreeWriter, createJsonRecordTreeReader } = await import('/json-record-tree.mjs');
         const { openRecordSnapshot } = await import('/record-snapshot-reader.mjs');
+        const { createRecordSnapshotPreview } = await import('/record-snapshot-preview.mjs');
         const { stageRecordSnapshotPatch: patch } = await import('/record-snapshot-patch.mjs');
         const check = (v, m) => { if (!v) throw Error(m); };
         async function rejects(fn, code) { let got; try { await fn(); } catch (e) { got = typeof e.code === 'string' ? e.code : e.name; } check(got === code, 'Expected ' + code + ', got ' + got); }
@@ -50,8 +51,23 @@ try {
             { op: 'set', path: ['settings', 'profile'], value: update },
             { op: 'splice', path: ['conversationOrder'], index: 0, deleteCount: 2, items: ['b', 'a'] }
         ];
+        const preview = await createRecordSnapshotPreview(view, operations);
+        const previewConv = await preview.field(await preview.field(preview.root, 'conversations'), 'a');
+        const previewMessages = await preview.field(previewConv, 'messages');
+        check(await preview.arrayLength(previewMessages) === 3, 'Preview splice length differs');
+        const previewRow = await preview.field(previewMessages, 2);
+        check((await preview.readFields(previewRow, ['content', 'editedAt'])).data.content === 'edited', 'Preview did not apply sequential copy/edit');
+        const copiedBody = await preview.field(await preview.field(previewConv, 'savedResponse'), 'content');
+        check(await preview.scalarBytes(copiedBody) > 1024 * 1024, 'Copy source was mutated by later edit');
+        await rejects(() => preview.readFields(previewRow, ['content'], { maxBytes: 1 }), 'RECORD_READ_BUDGET');
+        await rejects(() => preview.field(view.root, 'conversations'), 'RECORD_FOREIGN_HANDLE');
+        await rejects(() => createRecordSnapshotPreview(view, operations, { maxNodes: 2 }), 'RECORD_READ_BUDGET');
+        const cancelled = new AbortController(); cancelled.abort();
+        await rejects(() => createRecordSnapshotPreview(view, operations, { signal: cancelled.signal }), 'AbortError');
         const pending = patch(store, view, operations, { now: 123, inherit: false }); update.extra.value = 2; operations.length = 0;
         const staged = await pending;
+        const previewProfile = await preview.field(await preview.field(preview.root, 'settings'), 'profile');
+        check((await preview.read(previewProfile)).extra.value === 1, 'Preview retained mutable caller containers');
         check(largeReads === 0 && (await store.readHead()).generationId === oldHead.generationId, 'patch read body or published prematurely');
         const newHead = await staged.stage.publish();
         await rejects(() => patch(store, view, [{ op: 'set', path: ['settings', 'stale'], value: true }]), 'STORAGE_CONFLICT');

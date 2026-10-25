@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { chromium } from 'playwright';
 const names = ['record-value', 'record-store-owner', 'record-generation-store', 'snapshot-record-migration', 'full-backup-stream',
-    'json-record-reader', 'json-record-tree', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
+    'json-record-reader', 'json-record-tree', 'record-summary', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
 const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
 const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', sources.has(req.url) ? 'text/javascript' : 'text/html');
