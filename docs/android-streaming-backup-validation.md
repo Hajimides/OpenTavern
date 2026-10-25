@@ -879,3 +879,15 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 删除 20 组、编辑 8 组、版本切换 12 组、MVU 9 组、控制器、删除弹窗与补丁预览回归通过；核心 92 项、构建一致性与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-summary-mutation.log`、`/tmp/ot-record-summary-mutation-coverage.log`、`/tmp/ot-record-summary-mutation-final.log`、`/tmp/ot-record-summary-mutation-core.log`。早期 `/tmp/ot-record-summary-mutation-regression.log` 保留 same-user-version 旧预期失败证据，最终结果以 final／coverage 日志为准。本批无新增 APK 设备或原 1.125 GiB 往返验收。
+
+## 90. 消息更新通知、固定回执与实际卡片传输（2026-10-25）
+
+- 新增 record-message-event-browser，使用真实宿主 mutation lifecycle、controller、emitTavernEvent、document 事件与 IndexedDB。禁止访问旧 state；通知含完整版本、自定义字段和附件。
+- 小预算导致保存后的通知读取失败，pending.phase=effects-failed，数据已保存但未发部分事件，固定租约保留。之后另一个 publication 改写正文，调整预算重试仍通知原回执的 edited 内容，而窗口刷新显示 newer publication。
+- 写满失败前不取得通知租约、不发事件；retrySave 保存后通知一次。释放失败缓存已读取载荷，retryEffects 不重读／重新固定快照。分发返回 false 后保留载荷，显式重试恢复；后续通用动作失败不会重复事件。
+- 读取取消保留恢复状态，解除取消后成功通知。无变化和重新生成不发 MESSAGE_UPDATED，普通用户编辑事件保留 userVersions。专项共 6 次更新事件，关闭后活动租约 0。
+- acquireCommittedRead 不提交后来排队的设置修改；伪造 commitId 拒绝读取。
+- 扩充 record-frontend-write-transport-browser：真实 L0 iframe 和 L3 broker 订阅 MESSAGE_UPDATED，两次真实记录编辑共收到 4 个传输事件；重复提交相同 receipt 不重复通知。移除 L0 的 chat.read 后仅保留消息身份，message 字段不发送；L3 仍获得完整已保存正文。原变量读写、同帧重签、所有权、恢复及无标记卡片回归保留，errors 为空。
+- 编辑 8 组、MVU 9 组、controller、application、初始化恢复回归及核心 92 项通过；build:check 和 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-message-event.log`、`/tmp/ot-record-message-event-regression.log`、`/tmp/ot-record-message-event-wire.log`、`/tmp/ot-record-message-event-core.log`。取消场景与最终 6 次事件结果见 regression；早期专项日志为此前 5 次事件版本。本批未新增 APK 或原 1.125 GiB 往返验收。

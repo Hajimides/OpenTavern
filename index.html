@@ -8342,6 +8342,949 @@ async function normalizeRecordSummaries(conv, {
 }
 return Object.freeze({ recordPlainMessageText, recordJsonText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages, normalizeRecordSummaries });
 })();
+modules["record-generation-store.mjs"] = (function() {
+
+// P5 storage primitive. Explicit database name: importing this module never
+// upgrades the application's legacy database. No whole-record read API exists.
+const RECORD_CHUNK_BYTES = 240 * 1024;
+const MAX_RECORD_BASE_DEPTH = 16;
+const BLOOM_WORDS = 64;
+function bloomBits(key) {
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+    return [hash >>> 0 & 2047, (Math.imul(hash ^ hash >>> 16, 0x85ebca6b) >>> 0) & 2047];
+}
+function addBloom(gen, key) {
+    if (!gen.keyBloom) return;
+    for (const bit of bloomBits(key)) gen.keyBloom[bit >>> 5] |= 1 << (bit & 31);
+}
+function mayOwn(gen, key) {
+    if (!gen.keyBloom) return true;
+    if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
+    return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
+}
+const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
+// Called only inside an explicitly owned versionchange transaction. The snapshot
+// migration adapter reuses these tables in schema 3 alongside legacy snapshots.
+function createRecordGenerationTables(db) {
+    for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
+}
+const ACTIVE = 'active';
+const FORMAT = 1;
+const id = () => crypto.randomUUID();
+const failure = (code, message) => Object.assign(new Error(message), { code });
+const sameHead = (a, b) => a === null && b === null || !!(a && b &&
+    a.generationId === b.generationId && a.revision === b.revision && a.commitId === b.commitId);
+const safeAdd = (a, b) => {
+    const sum = a + b;
+    if (!Number.isSafeInteger(sum) || sum < 0) throw failure('RECORD_SIZE', 'Record size exceeds safe integer range');
+    return sum;
+};
+function keyCheck(key) {
+    if (typeof key !== 'string' || !key.length || key.length > 4096) {
+        throw failure('RECORD_KEY', 'Record keys must be nonempty strings of at most 4096 code units');
+    }
+}
+function abortCheck(signal) {
+    if (signal?.aborted) throw new DOMException('Record operation cancelled', 'AbortError');
+}
+function request(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+}
+// Only IDB requests are awaited inside work. All file IO, generators and user
+// decisions run outside this short transaction; success waits for oncomplete.
+function transaction(db, tables, mode, work) {
+    return new Promise((resolve, reject) => {
+        let tx, result, cause;
+        try {
+            tx = db.transaction(tables, mode);
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = tx.onerror = () => reject(cause || tx.error || failure('RECORD_TX', 'Record transaction aborted'));
+            const stores = Object.fromEntries(tables.map(name => [name, tx.objectStore(name)]));
+            Promise.resolve(work(stores)).then(value => { result = value; }, error => {
+                cause = error;
+                try { tx.abort(); } catch (_) { reject(error); }
+            });
+        } catch (error) {
+            if (tx) { try { tx.abort(); } catch (_) {} }
+            reject(error);
+        }
+    });
+}
+const range = prefix => IDBKeyRange.bound([prefix], [prefix, []]);
+async function getGeneration(stores, generationId, token, status) {
+    const generation = await request(stores.generations.get(generationId));
+    if (!generation || generation.format !== FORMAT || generation.token !== token || generation.status !== status) {
+        throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+    }
+    return generation;
+}
+async function generationChain(s, generationId) {
+    const chain = [], seen = new Set();
+    while (generationId) {
+        if (seen.has(generationId) || chain.length > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_CORRUPT', 'Invalid generation ancestry');
+        seen.add(generationId);
+        const gen = await request(s.generations.get(generationId));
+        if (!gen || gen.format !== FORMAT || (chain.length ? gen.status !== 'published' : !['published', 'ready'].includes(gen.status))) {
+            throw failure('RECORD_CORRUPT', 'Generation ancestor is unavailable');
+        }
+        chain.push(gen); generationId = gen.baseGenerationId;
+    }
+    return chain;
+}
+async function inheritedEntry(s, chain, key) {
+    for (const gen of chain) {
+        if (!mayOwn(gen, key)) continue;
+        const entry = await request(s.entries.get([gen.generationId, key]));
+        if (entry) return entry;
+    }
+    return undefined;
+}
+
+const recordOwnerLockName = (databaseName, ownerId) => 'opentavern-record-owner:' + JSON.stringify([databaseName, ownerId]);
+
+async function openRecordGenerationStore({ databaseName, version = 1, owner } = {}) {
+    if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
+    // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
+    if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
+    const db = await new Promise((resolve, reject) => {
+        let abandoned = false;
+        const req = indexedDB.open(databaseName, version);
+        req.onupgradeneeded = () => {
+            if (abandoned) { req.transaction.abort(); return; }
+            createRecordGenerationTables(req.result);
+        };
+        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
+    });
+    db.onversionchange = () => db.close();
+    return connectRecordGenerationStore(db, { owner });
+}
+
+// The caller owns schema/version selection. This never opens or upgrades a DB;
+// close() transfers through to this connection, so callers must not reuse it.
+function connectRecordGenerationStore(db, { owner } = {}) {
+    if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
+    const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
+    const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
+
+    async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
+        if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
+        const generationId = id(), token = id();
+        const expected = expectedHead === null ? null : structuredClone(expectedHead);
+        let baseGenerationId = null, inheritanceDepth = 0;
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            if (!sameHead(expected, (await request(s.control.get(ACTIVE))) || null)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+            if (baseReader) {
+                const pin = await request(s.readers.get(baseReader.readerId));
+                const base = pin && await request(s.generations.get(pin.generationId));
+                if (!base || pin.generationId !== baseReader.generationId || base.status !== 'published' || !sameHead(base.head, expected)) {
+                    throw failure('RECORD_READER', 'Inheritance requires the observed published generation and a live reader');
+                }
+                inheritanceDepth = (await generationChain(s, base.generationId)).length;
+                if (inheritanceDepth > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_BASE_DEPTH', 'Compact the snapshot before extending its ancestry');
+                baseGenerationId = base.generationId;
+                base.dependents = safeAdd(base.dependents || 0, 1);
+                await request(s.generations.put(base, baseGenerationId));
+            }
+            await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
+                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now(),
+                baseGenerationId, inheritanceDepth, dependents: 0, ownerId: owner?.id || null,
+                keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
+        });
+        const sourceChains = new Map();
+        async function pinnedChain(s, reader) {
+            const pin = await request(s.readers.get(reader.readerId));
+            if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
+            if (!sourceChains.has(pin.generationId)) sourceChains.set(pin.generationId, await generationChain(s, pin.generationId));
+            return sourceChains.get(pin.generationId);
+        }
+        async function failStage() {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (gen?.token === token && gen.status === 'staging') {
+                    gen.status = 'failed'; await request(s.generations.put(gen, generationId));
+                }
+            });
+        }
+        async function putRecord(key, source, { signal } = {}) {
+            let payloadId;
+            try {
+                keyCheck(key); abortCheck(signal);
+                payloadId = id();
+                await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    // add, not put: duplicate keys must never leak payload references.
+                    await request(s.entries.add({ payloadId }, [generationId, key]));
+                    await request(s.payloads.add({ sealed: false, refs: 1, chunks: 0, bytes: 0 }, payloadId));
+                    gen.records = safeAdd(gen.records, 1); gen.incomplete = safeAdd(gen.incomplete, 1);
+                    addBloom(gen, key);
+                    await request(s.generations.put(gen, generationId));
+                });
+                let sequence = 0, bytes = 0;
+                for await (const chunk of source) {
+                    abortCheck(signal);
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CHUNK', 'Expected a nonempty bounded Uint8Array chunk');
+                    }
+                    // Own the buffer before an awaited transaction lets the producer mutate it.
+                    const owned = chunk.slice();
+                    const nextBytes = safeAdd(bytes, owned.byteLength);
+                    await tx(['generations', 'payloads', 'chunks'], 'readwrite', async s => {
+                        const gen = await getGeneration(s, generationId, token, 'staging');
+                        const payload = await request(s.payloads.get(payloadId));
+                        if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                            throw failure('RECORD_STATE', 'Record append sequence mismatch');
+                        }
+                        await request(s.chunks.add(owned, [payloadId, sequence]));
+                        payload.chunks = safeAdd(sequence, 1); payload.bytes = nextBytes;
+                        gen.bytes = safeAdd(gen.bytes, owned.byteLength);
+                        await request(s.payloads.put(payload, payloadId));
+                        await request(s.generations.put(gen, generationId));
+                    });
+                    bytes = nextBytes; sequence++;
+                }
+                abortCheck(signal);
+                await tx(['generations', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
+                        throw failure('RECORD_STATE', 'Record completion mismatch');
+                    }
+                    payload.sealed = true; gen.incomplete--;
+                    await request(s.payloads.put(payload, payloadId));
+                    await request(s.generations.put(gen, generationId));
+                });
+                return { chunks: sequence, bytes };
+            } catch (error) {
+                // Preserve the original IO/abort error if marking fails (e.g. quota).
+                try { await failStage(); } catch (_) {}
+                throw error;
+            }
+        }
+        async function copyRecord(reader, sourceKey, destinationKey = sourceKey) {
+            keyCheck(sourceKey); keyCheck(destinationKey);
+            // Verify a durable pin in this database, rather than trusting an object
+            // claiming that a generation is still alive.
+            try {
+                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await getGeneration(s, generationId, token, 'staging');
+                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
+                    const payload = entry && await request(s.payloads.get(entry.payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
+                    await request(s.entries.add(entry, [generationId, destinationKey]));
+                    payload.refs = safeAdd(payload.refs, 1);
+                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    addBloom(gen, destinationKey);
+                    await request(s.payloads.put(payload, entry.payloadId));
+                    await request(s.generations.put(gen, generationId));
+                    return { bytes: payload.bytes, chunks: payload.chunks };
+                });
+            } catch (error) { try { await failStage(); } catch (_) {} throw error; }
+        }
+        async function inheritRecord(reader, key) {
+            keyCheck(key);
+            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
+                await getGeneration(s, generationId, token, 'staging');
+                if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
+                const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
+                return { bytes: payload.bytes, chunks: payload.chunks };
+            });
+        }
+        async function seal({ records, bytes } = {}) {
+            await tx(['generations'], 'readwrite', async s => {
+                const gen = await getGeneration(s, generationId, token, 'staging');
+                if (gen.incomplete || gen.records !== records || gen.bytes !== bytes) {
+                    throw failure('RECORD_INCOMPLETE', 'Record count or size does not match completed input');
+                }
+                gen.status = 'ready'; await request(s.generations.put(gen, generationId));
+            });
+        }
+        async function publish() {
+            return tx(['control', 'generations'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                const current = (await request(s.control.get(ACTIVE))) || null;
+                // Idempotent retry only while this exact commit remains current.
+                if (gen?.token === token && gen.status === 'published' && sameHead(gen.head, current)) return gen.head;
+                if (gen?.token !== token || gen.status !== 'ready') throw failure('RECORD_STATE', 'Generation is not ready');
+                if (!sameHead(gen.expectedHead, current)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
+                const head = { format: FORMAT, generationId, revision: safeAdd(current?.revision || 0, 1),
+                    commitId: id(), writerId: gen.writerId };
+                gen.status = 'published'; gen.head = head;
+                await request(s.generations.put(gen, generationId));
+                await request(s.control.put(head, ACTIVE));
+                return head;
+            });
+        }
+        async function discard() {
+            await tx(['generations', 'readers'], 'readwrite', async s => {
+                const gen = await request(s.generations.get(generationId));
+                if (!gen) return;
+                if (gen.token !== token || gen.status === 'published') throw failure('RECORD_STATE', 'Cannot discard published generation');
+                await requireNoReaders(s, generationId);
+                gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+            });
+            await sweepDeleting();
+        }
+        // The writer capability is required to inspect sealed staging. Ordinary
+        // openReader can never discover unpublished input or accidentally use it
+        // for startup. Pins protect inspection and merging from cancellation GC.
+        const openReader = () => pinReader(undefined, { generationId, token });
+        return Object.freeze({ generationId, baseGenerationId, inheritanceDepth, putRecord, copyRecord, inheritRecord, seal, publish, discard, openReader });
+    }
+
+    async function requireNoReaders(s, generationId) {
+        await new Promise((resolve, reject) => {
+            const req = s.readers.openCursor();
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const cursor = req.result;
+                if (!cursor) { resolve(); return; }
+                if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
+                cursor.continue();
+            };
+        });
+    }
+    async function pinReader(expectedHead, staging) {
+        const readerId = id();
+        let chain;
+        const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            const chosen = staging || (expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead);
+            if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
+            const gen = await request(s.generations.get(chosen.generationId));
+            if (staging) {
+                if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
+            } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
+            chain = await generationChain(s, chosen.generationId);
+            await request(s.readers.add({ generationId: chosen.generationId, ownerId: owner?.id || null }, readerId));
+            return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
+        });
+        let closed = false, operations = 0;
+        const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
+        async function lookup(key) {
+            keyCheck(key);
+            return tx(['entries', 'payloads'], 'readonly', async s => {
+                const entry = await inheritedEntry(s, chain, key);
+                const payload = entry && await request(s.payloads.get(entry.payloadId));
+                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+                return { payloadId: entry.payloadId, ...payload };
+            });
+        }
+        async function* keys() {
+            begin();
+            try {
+                let previous;
+                for (;;) {
+                    const key = await tx(['entries'], 'readonly', async s => {
+                        let next = null;
+                        for (const gen of chain) {
+                            const bounds = previous === undefined ? range(gen.generationId)
+                                : IDBKeyRange.bound([gen.generationId, previous], [gen.generationId, []], true);
+                            const cursor = await request(s.entries.openKeyCursor(bounds));
+                            if (cursor && (next === null || cursor.key[1] < next)) next = cursor.key[1];
+                        }
+                        return next;
+                    });
+                    if (key === null) return;
+                    previous = key; yield key;
+                }
+            } finally { operations--; }
+        }
+        async function* readRecord(key, { signal } = {}) {
+            begin();
+            try {
+                const payload = await lookup(key); let bytes = 0;
+                for (let sequence = 0; sequence < payload.chunks; sequence++) {
+                    abortCheck(signal);
+                    const chunk = await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
+                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                        throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
+                    }
+                    bytes = safeAdd(bytes, chunk.byteLength);
+                    yield chunk;
+                }
+                abortCheck(signal);
+                if (bytes !== payload.bytes) throw failure('RECORD_CORRUPT', 'Record byte count mismatch');
+            } finally { operations--; }
+        }
+        async function recordInfo(key) {
+            begin();
+            try { const p = await lookup(key); return { bytes: p.bytes, chunks: p.chunks }; }
+            finally { operations--; }
+        }
+        async function close() {
+            if (closed) return;
+            if (operations) throw failure('RECORD_BUSY', 'Close or return all record iterators before releasing reader');
+            closed = true;
+            try { await tx(['readers'], 'readwrite', s => request(s.readers.delete(readerId))); }
+            catch (error) { closed = false; throw error; }
+        }
+        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), inheritanceDepth: chain.length - 1, keys, readRecord, recordInfo, close });
+    }
+
+    // Durable pins protect data until released or owner death is proven by
+    // recoverAbandonedOwners. Unowned legacy pins remain conservative.
+    async function collectGeneration(generationId) {
+        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+            if ((await request(s.control.get(ACTIVE)))?.generationId === generationId) throw failure('RECORD_BUSY', 'Cannot collect active generation');
+            const gen = await request(s.generations.get(generationId));
+            if (!gen) return;
+            if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
+            if (gen.dependents) throw failure('RECORD_BUSY', 'Generation is inherited by another version');
+            await requireNoReaders(s, generationId);
+            gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
+        });
+        await sweepDeleting();
+    }
+    async function sweepDeleting({ batchSize = 64, signal } = {}) {
+        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
+        // Only a bounded metadata page is held at once, including orphan payloads.
+        async function* metadataKeys(table) {
+            let after;
+            for (;;) {
+                abortCheck(signal);
+                const key = await tx([table], 'readonly', async s => {
+                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                    return cursor?.key ?? null;
+                });
+                if (key === null) return;
+                after = key; yield key;
+            }
+        }
+        for await (const generationId of metadataKeys('generations')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                    const gen = await request(s.generations.get(generationId));
+                    if (gen?.status !== 'deleting') return false;
+                    const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
+                    for (const key of keys) {
+                        const entry = await request(s.entries.get(key));
+                        const payload = await request(s.payloads.get(entry.payloadId));
+                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
+                        payload.refs--;
+                        await request(s.payloads.put(payload, entry.payloadId));
+                        await request(s.entries.delete(key));
+                    }
+                    if (keys.length < batchSize) {
+                        if (gen.baseGenerationId) {
+                            const base = await request(s.generations.get(gen.baseGenerationId));
+                            if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
+                            base.dependents--; await request(s.generations.put(base, base.generationId));
+                        }
+                        await request(s.generations.delete(generationId));
+                    }
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+        for await (const payloadId of metadataKeys('payloads')) {
+            for (;;) {
+                abortCheck(signal);
+                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload || payload.refs !== 0) return false;
+                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
+                    for (const key of keys) await request(s.chunks.delete(key));
+                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
+                    return keys.length === batchSize;
+                });
+                if (!more) break;
+            }
+        }
+    }
+    const openReader = expectedHead => pinReader(expectedHead);
+    async function* metadataRows(table, signal) {
+        let after;
+        for (;;) {
+            abortCheck(signal);
+            const row = await tx([table], 'readonly', async s => {
+                const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                return cursor ? { key: cursor.key, value: cursor.value } : null;
+            });
+            if (!row) return; after = row.key; yield row;
+        }
+    }
+    // An explicit maintenance operation, separate from abandoned-owner recovery.
+    // User-visible message versions are records in the active tree, not these
+    // obsolete storage commits. Pins and ancestry retain every in-use commit.
+    async function collectObsoleteGenerations({ expectedHead, signal } = {}) {
+        if (!expectedHead?.generationId || !expectedHead.commitId || !Number.isSafeInteger(expectedHead.revision)) {
+            throw new TypeError('Explicit published head required');
+        }
+        const expected = { ...expectedHead };
+        const assertHead = async s => {
+            if (!sameHead((await request(s.control.get(ACTIVE))) || null, expected)) throw failure('STORAGE_CONFLICT', 'Storage revision changed during maintenance');
+        };
+        let collected = 0, retainedReaders = 0, retainedDependencies = 0;
+        for (;;) {
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            await sweepDeleting({ signal });
+            let marked = 0; retainedReaders = 0; retainedDependencies = 0;
+            for await (const { key, value } of metadataRows('generations', signal)) {
+                if (value.status !== 'published' || key === expected.generationId) continue;
+                const outcome = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                    await assertHead(s);
+                    const gen = await request(s.generations.get(key));
+                    if (gen?.status !== 'published') return 'gone';
+                    if (gen.dependents) return 'dependency';
+                    try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return 'reader'; throw error; }
+                    gen.status = 'deleting'; await request(s.generations.put(gen, key)); return 'marked';
+                });
+                if (outcome === 'marked') { marked++; collected++; }
+                else if (outcome === 'reader') retainedReaders++;
+                else if (outcome === 'dependency') retainedDependencies++;
+            }
+            abortCheck(signal);
+            await tx(['control'], 'readonly', assertHead);
+            // The next pass first sweeps the leaves marked above, releasing
+            // their base dependencies. No new published commits can join this
+            // run without changing expectedHead and stopping maintenance.
+            if (!marked) return { collected, retainedReaders, retainedDependencies };
+        }
+    }
+    // Never infer owner death from a timestamp. Older unowned records remain
+    // conservative; only an exclusive lock held through deletion is proof.
+    async function recoverAbandonedOwners({ signal } = {}) {
+        const locks = globalThis.navigator?.locks;
+        if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
+        const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
+        for (const table of ['readers', 'generations']) for await (const { value } of metadataRows(table, signal)) {
+            if (typeof value.ownerId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.ownerId)) owners.add(value.ownerId);
+        }
+        for (const ownerId of owners) {
+            abortCheck(signal);
+            await locks.request(recordOwnerLockName(db.name, ownerId), { mode: 'exclusive', ifAvailable: true }, async lock => {
+                if (!lock) { result.busyOwners++; return; }
+                for await (const { key, value } of metadataRows('readers', signal)) {
+                    if (value.ownerId !== ownerId) continue;
+                    const removed = await tx(['readers'], 'readwrite', async s => {
+                        if ((await request(s.readers.get(key)))?.ownerId !== ownerId) return false;
+                        await request(s.readers.delete(key)); return true;
+                    });
+                    if (removed) result.readers++;
+                }
+                for await (const { key, value } of metadataRows('generations', signal)) {
+                    if (value.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(value.status)) continue;
+                    const removed = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
+                        const gen = await request(s.generations.get(key));
+                        if (!gen || gen.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(gen.status) || gen.dependents
+                            || (await request(s.control.get(ACTIVE)))?.generationId === key) return false;
+                        try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return false; throw error; }
+                        gen.status = 'deleting'; await request(s.generations.put(gen, key)); return true;
+                    });
+                    if (removed) result.stages++;
+                }
+            });
+        }
+        await sweepDeleting({ signal }); return result;
+    }
+    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
+}
+return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
+})();
+modules["record-snapshot-reader.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } = modules["record-summary.mjs"];
+const { MAX_RECORD_BASE_DEPTH } = modules["record-generation-store.mjs"];
+const { RecordValue, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
+function pageBounds(offset, limit) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new RangeError('Invalid snapshot page');
+}
+function byteBudget(maxBytes) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid snapshot read budget');
+}
+
+// A pinned generation with explicit handles, never a partially hydrated state
+// object. Missing/unloaded fields cannot be confused with empty message arrays.
+// Handles stay immutable and remain valid after another writer publishes a head.
+async function openRecordSnapshot(store, { head, signal } = {}) {
+    check(signal);
+    const reader = await store.openReader(head);
+    const tree = createJsonRecordTreeReader({ ...reader, readRecord: (key, options) => reader.readRecord(key, { signal, ...options }) });
+    const references = new WeakMap(), collectionIndexes = new Map();
+    let closed = false, closing, operations = 0;
+    const ensureOpen = () => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Snapshot is closed'); };
+    function handle(ref) {
+        if (!ref) return undefined;
+        const result = Object.freeze({ kind: ref.kind });
+        references.set(result, Object.freeze({ ...ref }));
+        return result;
+    }
+    function reference(value) {
+        const ref = references.get(value);
+        if (!ref) throw fail('RECORD_FOREIGN_HANDLE', 'Handle does not belong to this snapshot');
+        return ref;
+    }
+    async function operation(run) {
+        ensureOpen(); operations++;
+        try { const result = await run(); ensureOpen(); return result; }
+        finally { operations--; }
+    }
+    let root, sanitized;
+    try {
+        root = await tree.root(); check(signal);
+        if (root.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot root must be an object');
+        sanitized = await tree.isSanitized();
+    } catch (error) { await reader.close(); throw error; }
+    const rootHandle = handle(root);
+    async function field(value, key) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind === 'scalar') throw new TypeError('Scalar has no fields');
+            return handle(await tree.get(ref, key));
+        });
+    }
+    async function fields(value) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            const result = [];
+            for await (const { key } of tree.properties(ref)) { ensureOpen(); result.push(key); }
+            return Object.freeze(result);
+        });
+    }
+    async function read(value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) {
+        byteBudget(maxBytes);
+        return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
+    }
+    const readWithStats = (value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) => {
+        byteBudget(maxBytes);
+        return operation(() => tree.materializeWithStats(reference(value), { ...options, maxBytes }));
+    };
+    async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
+        byteBudget(maxBytes);
+        if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            let remaining = maxBytes;
+            const data = {}, present = [];
+            for (const name of new Set(names)) {
+                ensureOpen();
+                const child = await tree.get(ref, name);
+                if (!child) continue;
+                if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Field selection exceeds read budget');
+                const item = await tree.materializeWithStats(child, { maxBytes: remaining, maxDepth });
+                remaining -= item.bytesRead; present.push(name);
+                Object.defineProperty(data, name, { value: item.value, enumerable: true, writable: true, configurable: true });
+            }
+            // This envelope explicitly describes the projection. It has no save
+            // method and cannot accidentally be passed off as a full conversation.
+            return { data, present: Object.freeze(present), bytesRead: maxBytes - remaining };
+        });
+    }
+    async function objectEntries(value, { maxEntries = 10000, maxBytes = 1024 * 1024, signal: requestedSignal = signal } = {}) {
+        byteBudget(maxBytes);
+        if (!Number.isSafeInteger(maxEntries) || maxEntries < 0 || maxEntries > 1000000) throw new RangeError('Invalid object entry limit');
+        return operation(async () => {
+            check(requestedSignal);
+            const ref = reference(value);
+            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
+            if ((await tree.metadata(ref)).count > maxEntries) throw fail('RECORD_READ_BUDGET', 'Object entry limit exceeded');
+            const values = new Map(), encoder = new TextEncoder(); let bytesRead = 0;
+            for await (const entry of tree.members(ref, { maxKeyBytes: maxBytes })) {
+                ensureOpen(); check(requestedSignal);
+                bytesRead += encoder.encode(JSON.stringify(entry)).byteLength;
+                if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Object key budget exceeded');
+                values.set(entry.key, entry.child);
+            }
+            const indexes = [], names = [];
+            for (const key of values.keys()) {
+                const n = Number(key);
+                (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key);
+            }
+            indexes.sort((a, b) => Number(a) - Number(b));
+            ensureOpen(); check(requestedSignal);
+            return Object.freeze({ bytesRead, items: Object.freeze(indexes.concat(names).map(key => Object.freeze({ key, handle: handle(values.get(key)) }))) });
+        });
+    }
+    async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+            const { count } = await tree.metadata(ref), items = [];
+            for (let i = offset; i < count && items.length < limit; i++) { ensureOpen(); items.push(handle(await tree.get(ref, i))); }
+            return { offset, total: count, items: Object.freeze(items) };
+        });
+    }
+    const arrayLength = value => operation(async () => {
+        const ref = reference(value);
+        if (ref.kind !== 'array') throw new TypeError('Expected array handle');
+        return (await tree.metadata(ref)).count;
+    });
+    // Summary hashes use the exact legacy JSON/UTF-16 algorithm, but source
+    // strings remain windows. Bound both streamed IO and retained node indexes.
+    function inspectSummary(value, { maxBytes = 256 * 1024 * 1024, maxNodes = 10000, signal: requestedSignal = signal } = {}, inspect) {
+        byteBudget(maxBytes);
+        if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000) throw new RangeError('Invalid summary node budget');
+        return operation(async () => {
+            const nodes = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
+            const checkpoint = async () => {
+                ensureOpen(); check(requestedSignal);
+                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+            };
+            const chargeNode = key => {
+                ensureOpen(); check(requestedSignal); nodes.add(key);
+                if (nodes.size > maxNodes) throw fail('RECORD_READ_BUDGET', 'Summary source node budget exceeded');
+            };
+            const source = { ...reader,
+                recordInfo: key => { chargeNode(key); return reader.recordInfo(key); },
+                async *readRecord(key, options) {
+                    chargeNode(key);
+                    for await (const chunk of reader.readRecord(key, { ...options, signal: requestedSignal })) {
+                        bytesRead += chunk.byteLength;
+                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary source scan budget exceeded');
+                        await checkpoint(); yield chunk;
+                    }
+                }
+            };
+            const data = await inspect(RecordValue.from(source, reference(value)), checkpoint);
+            await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: nodes.size });
+        });
+    }
+    const summaryTextPresent = (value, options) => inspectSummary(value, options,
+        async (record, checkpoint) => ({ hasText: await recordHasText(record, checkpoint) }));
+    const summaryMessageInfo = (value, options = {}) => {
+        const captured = { ...options };
+        return inspectSummary(value, captured, async (record, checkpoint) => {
+            const hasImages = captured.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
+            const hasText = captured.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
+            const revision = captured.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
+            return { hasImages, hasText, revision };
+        });
+    };
+    const scalarBytes = value => operation(async () => {
+        const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        return (await reader.recordInfo(ref.node)).bytes;
+    });
+    // Legacy front-end fingerprints use UTF-16 FNV-1a over String(value || '').
+    // Strings are decoded in windows, never assembled into a whole body.
+    const scalarTextFingerprint = (value, { prefix = '', edgeCodeUnits = 0, maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) => {
+        byteBudget(maxBytes);
+        if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
+        if (!Number.isInteger(edgeCodeUnits) || edgeCodeUnits < 0 || edgeCodeUnits > 4096) throw new RangeError('Invalid fingerprint edge size');
+        return operation(async () => {
+            check(requestedSignal);
+            const ref = reference(value);
+            if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+            const bytesRead = (await reader.recordInfo(ref.node)).bytes;
+            if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Fingerprint scan budget exceeded');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref); let hash = 2166136261, deadline = performance.now() + 8;
+            const add = text => { for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619); };
+            let codeUnits = 0, head = '', tail = '';
+            const content = text => {
+                add(text);
+                if (edgeCodeUnits) {
+                    codeUnits += text.length;
+                    if (head.length < edgeCodeUnits) head += text.slice(0, edgeCodeUnits - head.length);
+                    tail = (tail + text.slice(-edgeCodeUnits)).slice(-edgeCodeUnits);
+                }
+            };
+            add(prefix);
+            if (await record.type() === 'string') {
+                for await (const part of recordStringWindows(record)) {
+                    ensureOpen(); check(requestedSignal); content(part);
+                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+                }
+            } else content(String(await record.native() || ''));
+            ensureOpen(); check(requestedSignal);
+            return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead,
+                ...(edgeCodeUnits ? { codeUnits, head, tail } : {}) });
+        });
+    };
+    async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
+        if (!Number.isInteger(maxCodeUnits) || maxCodeUnits < 0 || maxCodeUnits > 65536) throw new RangeError('Invalid text preview size');
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'scalar') throw new TypeError('Expected string handle');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref);
+            let text = '', truncated = false;
+            for await (const part of recordStringWindows(record, Math.min(4096, maxCodeUnits + 1))) {
+                ensureOpen(); check(requestedSignal);
+                text += part.slice(0, maxCodeUnits + 1 - text.length);
+                if (text.length > maxCodeUnits) { truncated = true; break; }
+            }
+            ensureOpen(); check(requestedSignal);
+            let end = Math.min(text.length, maxCodeUnits);
+            // Never split a valid surrogate pair at the display boundary. Lone
+            // surrogates already present in user text retain their JSON meaning.
+            if (truncated && end && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+            return Object.freeze({ text: text.slice(0, end), truncated });
+        });
+    }
+    async function textEquals(value, other, { signal: requestedSignal = signal } = {}) {
+        return operation(async () => {
+            check(requestedSignal);
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const left = RecordValue.from(source, reference(value));
+            const right = typeof other === 'string' ? RecordValue.value(other) : RecordValue.from(source, reference(other));
+            const strings = await left.type() === 'string' && await right.type() === 'string';
+            check(requestedSignal);
+            if (!strings) return false;
+            let deadline = performance.now() + 8;
+            return recordStringsEqual(left, right, { signal: requestedSignal, checkpoint: async () => {
+                ensureOpen(); check(requestedSignal);
+                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+            } });
+        });
+    }
+    async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
+        pageBounds(offset, limit);
+        if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
+        return operation(async () => {
+            const cacheKey = JSON.stringify([name, orderField]);
+            if (!collectionIndexes.has(cacheKey)) {
+                const ref = await tree.get(root, name), entries = new Map();
+                if (ref && ref.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot collection must be a dictionary');
+                if (ref) for await (const { key, child } of tree.properties(ref)) { ensureOpen(); entries.set(key, child); }
+                const ordered = [], listed = new Set(), order = orderField ? await tree.get(root, orderField) : null;
+                if (order?.kind === 'array') for await (const { child } of tree.members(order)) {
+                    ensureOpen();
+                    if (child.kind !== 'scalar') continue;
+                    // Storage IDs are metadata (maximum supported safe ID is 81
+                    // characters). A pathological order token cannot load a body.
+                    const key = await tree.materialize(child, { maxBytes: 1024 });
+                    if (typeof key !== 'string' || listed.has(key) || !entries.has(key)) continue;
+                    listed.add(key); ordered.push(key);
+                }
+                for (const key of entries.keys()) if (!listed.has(key)) ordered.push(key);
+                collectionIndexes.set(cacheKey, { entries, ordered });
+            }
+            const { entries, ordered } = collectionIndexes.get(cacheKey);
+            return { offset, total: ordered.length, items: Object.freeze(ordered.slice(offset, offset + limit)
+                .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
+        });
+    }
+    // Decoded scalar text in bounded windows, using legacy String(value || '').
+    // The generator owns the snapshot operation until exhausted or returned.
+    async function* scalarTextWindows(value, { maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) {
+        byteBudget(maxBytes); ensureOpen(); check(requestedSignal);
+        const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try {
+            if ((await reader.recordInfo(ref.node)).bytes > maxBytes) throw fail('RECORD_READ_BUDGET', 'Scalar text scan budget exceeded');
+            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
+            const record = RecordValue.from(source, ref); let deadline = performance.now() + 8;
+            if (await record.type() === 'string') {
+                for await (const part of recordStringWindows(record)) {
+                    ensureOpen(); check(requestedSignal); yield part;
+                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+                }
+            } else { ensureOpen(); check(requestedSignal); yield String(await record.native() || ''); }
+            ensureOpen(); check(requestedSignal);
+        } finally { operations--; }
+    }
+    async function* scalarChunks(value, options = {}) {
+        ensureOpen(); const ref = reference(value);
+        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        operations++;
+        try { for await (const chunk of tree.scalarChunks(ref, options)) { ensureOpen(); yield chunk; } }
+        finally { operations--; }
+    }
+    const project = (writer, value, { inherit = false } = {}) => operation(() => inherit
+        ? writer.inherit(reader, reference(value)) : writer.copy(reader, reference(value)));
+    async function fork(destination, { inherit = true, writerId = '' } = {}) {
+        ensureOpen(); operations++;
+        let stage;
+        try {
+            stage = await destination.createStaging({ expectedHead: reader.head, writerId,
+                baseReader: inherit && sanitized && reader.inheritanceDepth < MAX_RECORD_BASE_DEPTH ? reader : undefined });
+            ensureOpen(); return stage;
+        } catch (failure) {
+            if (stage) try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+            throw failure;
+        } finally { operations--; }
+    }
+    async function close() {
+        if (closed) return;
+        if (closing) return closing;
+        if (operations) throw fail('RECORD_BUSY', 'Finish snapshot reads before closing');
+        closing = (async () => {
+            try { await reader.close(); closed = true; collectionIndexes.clear(); }
+            finally { closing = null; }
+        })();
+        return closing;
+    }
+    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
+        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+}
+return Object.freeze({ openRecordSnapshot });
+})();
+modules["record-message-event.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const scalar = value => value == null || ['string', 'number', 'boolean'].includes(typeof value);
+
+async function readRecordMessageEvent(snapshot, { conversationKey, messageIndex, messageId } = {},
+    { maxBytes = 16 * 1024 * 1024, maxHeaderBytes = 16384, signal } = {}) {
+    if (typeof conversationKey !== 'string' || !conversationKey || !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !messageId || !scalar(messageId)) throw new TypeError('Invalid message event identity');
+    for (const [value, limit] of [[maxBytes, 256 * 1024 * 1024], [maxHeaderBytes, 1024 * 1024]]) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > limit) throw new RangeError('Invalid message event budget');
+    }
+    const check = () => { if (signal?.aborted) throw new DOMException('Message event read cancelled', 'AbortError'); };
+    check(); const collection = await snapshot.field(snapshot.root, 'conversations');
+    const conv = collection && await snapshot.field(collection, conversationKey);
+    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Event conversation is missing');
+    const history = await snapshot.field(conv, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Event history requires normalization');
+    const message = await snapshot.field(history, messageIndex);
+    if (message?.kind !== 'object') throw fail('RECORD_MISSING', 'Event message is missing');
+    const header = await snapshot.readFields(conv, ['id'], { maxBytes: Math.min(maxBytes, maxHeaderBytes) });
+    const identity = await snapshot.readFields(message, ['id'], { maxBytes: Math.min(maxBytes, maxHeaderBytes) });
+    if (!scalar(header.data.id) || identity.data.id !== messageId) throw fail('RECORD_STALE_VIEW', 'Event message identity changed');
+    const remaining = maxBytes - header.bytesRead - identity.bytesRead;
+    if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Message event exceeds budget');
+    const data = await snapshot.read(message, { maxBytes: remaining }); check();
+    return { chatId: header.data.id, messageId, message: data };
+}
+
+// One consumer per controller. Retain a failed read's exact published snapshot;
+// once materialized, release it before dispatch. Generic follow-up retries can
+// reuse this receipt without delivering MESSAGE_UPDATED again.
+function createRecordMessageEventConsumer({ application, emit, readOptions = () => ({}) } = {}) {
+    if (typeof application?.acquireCommittedRead !== 'function' || typeof emit !== 'function' || typeof readOptions !== 'function') throw new TypeError('Committed reader, emitter and read options required');
+    let pending = null, delivered = null, running = null;
+    function consume(receipt) {
+        if (!receipt?.effects?.notifyMessageUpdated) return Promise.resolve(false);
+        if (typeof receipt.id !== 'string' || !receipt.id || !receipt.head || !receipt.effects.messageUpdated) return Promise.reject(new TypeError('Saved message receipt required'));
+        if (delivered === receipt.id) return Promise.resolve(true);
+        if (pending && pending.id !== receipt.id) return Promise.reject(fail('RECORD_EFFECTS_PENDING', 'Finish the pending message event first'));
+        if (running) return running;
+        pending ||= { id: receipt.id, head: { ...receipt.head }, target: { ...receipt.effects.messageUpdated }, lease: null, payload: null };
+        const attempt = pending;
+        running = (async () => {
+            if (!attempt.payload) {
+                attempt.lease ||= await application.acquireCommittedRead({ head: attempt.head });
+                const options = readOptions();
+                if (!options || typeof options !== 'object' || typeof options.then === 'function') throw new TypeError('Synchronous event read options required');
+                attempt.payload = await readRecordMessageEvent(attempt.lease.snapshot, attempt.target, { ...options });
+            }
+            if (attempt.lease) { await attempt.lease.release(); attempt.lease = null; }
+            if (await emit(attempt.payload, receipt) === false) throw fail('RECORD_EVENT_DELIVERY', 'Message event dispatch was rejected');
+            delivered = attempt.id; pending = null; return true;
+        })().finally(() => { running = null; });
+        return running;
+    }
+    return consume;
+}
+return Object.freeze({ readRecordMessageEvent, createRecordMessageEventConsumer });
+})();
 modules["record-array-draft.mjs"] = (function() {
 
 // A mutable edit list over immutable array ranges. Only touched items become
@@ -9055,555 +9998,6 @@ async function completeRecordMessageMutation(snapshot, plan, { conversationKey, 
 }
 return Object.freeze({ completeRecordMessageMutation });
 })();
-modules["record-generation-store.mjs"] = (function() {
-
-// P5 storage primitive. Explicit database name: importing this module never
-// upgrades the application's legacy database. No whole-record read API exists.
-const RECORD_CHUNK_BYTES = 240 * 1024;
-const MAX_RECORD_BASE_DEPTH = 16;
-const BLOOM_WORDS = 64;
-function bloomBits(key) {
-    let hash = 2166136261;
-    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-    return [hash >>> 0 & 2047, (Math.imul(hash ^ hash >>> 16, 0x85ebca6b) >>> 0) & 2047];
-}
-function addBloom(gen, key) {
-    if (!gen.keyBloom) return;
-    for (const bit of bloomBits(key)) gen.keyBloom[bit >>> 5] |= 1 << (bit & 31);
-}
-function mayOwn(gen, key) {
-    if (!gen.keyBloom) return true;
-    if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
-    return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
-}
-const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
-// Called only inside an explicitly owned versionchange transaction. The snapshot
-// migration adapter reuses these tables in schema 3 alongside legacy snapshots.
-function createRecordGenerationTables(db) {
-    for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
-}
-const ACTIVE = 'active';
-const FORMAT = 1;
-const id = () => crypto.randomUUID();
-const failure = (code, message) => Object.assign(new Error(message), { code });
-const sameHead = (a, b) => a === null && b === null || !!(a && b &&
-    a.generationId === b.generationId && a.revision === b.revision && a.commitId === b.commitId);
-const safeAdd = (a, b) => {
-    const sum = a + b;
-    if (!Number.isSafeInteger(sum) || sum < 0) throw failure('RECORD_SIZE', 'Record size exceeds safe integer range');
-    return sum;
-};
-function keyCheck(key) {
-    if (typeof key !== 'string' || !key.length || key.length > 4096) {
-        throw failure('RECORD_KEY', 'Record keys must be nonempty strings of at most 4096 code units');
-    }
-}
-function abortCheck(signal) {
-    if (signal?.aborted) throw new DOMException('Record operation cancelled', 'AbortError');
-}
-function request(req) {
-    return new Promise((resolve, reject) => {
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-    });
-}
-// Only IDB requests are awaited inside work. All file IO, generators and user
-// decisions run outside this short transaction; success waits for oncomplete.
-function transaction(db, tables, mode, work) {
-    return new Promise((resolve, reject) => {
-        let tx, result, cause;
-        try {
-            tx = db.transaction(tables, mode);
-            tx.oncomplete = () => resolve(result);
-            tx.onabort = tx.onerror = () => reject(cause || tx.error || failure('RECORD_TX', 'Record transaction aborted'));
-            const stores = Object.fromEntries(tables.map(name => [name, tx.objectStore(name)]));
-            Promise.resolve(work(stores)).then(value => { result = value; }, error => {
-                cause = error;
-                try { tx.abort(); } catch (_) { reject(error); }
-            });
-        } catch (error) {
-            if (tx) { try { tx.abort(); } catch (_) {} }
-            reject(error);
-        }
-    });
-}
-const range = prefix => IDBKeyRange.bound([prefix], [prefix, []]);
-async function getGeneration(stores, generationId, token, status) {
-    const generation = await request(stores.generations.get(generationId));
-    if (!generation || generation.format !== FORMAT || generation.token !== token || generation.status !== status) {
-        throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
-    }
-    return generation;
-}
-async function generationChain(s, generationId) {
-    const chain = [], seen = new Set();
-    while (generationId) {
-        if (seen.has(generationId) || chain.length > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_CORRUPT', 'Invalid generation ancestry');
-        seen.add(generationId);
-        const gen = await request(s.generations.get(generationId));
-        if (!gen || gen.format !== FORMAT || (chain.length ? gen.status !== 'published' : !['published', 'ready'].includes(gen.status))) {
-            throw failure('RECORD_CORRUPT', 'Generation ancestor is unavailable');
-        }
-        chain.push(gen); generationId = gen.baseGenerationId;
-    }
-    return chain;
-}
-async function inheritedEntry(s, chain, key) {
-    for (const gen of chain) {
-        if (!mayOwn(gen, key)) continue;
-        const entry = await request(s.entries.get([gen.generationId, key]));
-        if (entry) return entry;
-    }
-    return undefined;
-}
-
-const recordOwnerLockName = (databaseName, ownerId) => 'opentavern-record-owner:' + JSON.stringify([databaseName, ownerId]);
-
-async function openRecordGenerationStore({ databaseName, version = 1, owner } = {}) {
-    if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
-    // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
-    if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
-    const db = await new Promise((resolve, reject) => {
-        let abandoned = false;
-        const req = indexedDB.open(databaseName, version);
-        req.onupgradeneeded = () => {
-            if (abandoned) { req.transaction.abort(); return; }
-            createRecordGenerationTables(req.result);
-        };
-        req.onsuccess = () => { if (abandoned) req.result.close(); else resolve(req.result); };
-        req.onerror = () => reject(req.error);
-        req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
-    });
-    db.onversionchange = () => db.close();
-    return connectRecordGenerationStore(db, { owner });
-}
-
-// The caller owns schema/version selection. This never opens or upgrades a DB;
-// close() transfers through to this connection, so callers must not reuse it.
-function connectRecordGenerationStore(db, { owner } = {}) {
-    if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
-    const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
-    const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
-
-    async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
-        if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
-        const generationId = id(), token = id();
-        const expected = expectedHead === null ? null : structuredClone(expectedHead);
-        let baseGenerationId = null, inheritanceDepth = 0;
-        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-            if (!sameHead(expected, (await request(s.control.get(ACTIVE))) || null)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
-            if (baseReader) {
-                const pin = await request(s.readers.get(baseReader.readerId));
-                const base = pin && await request(s.generations.get(pin.generationId));
-                if (!base || pin.generationId !== baseReader.generationId || base.status !== 'published' || !sameHead(base.head, expected)) {
-                    throw failure('RECORD_READER', 'Inheritance requires the observed published generation and a live reader');
-                }
-                inheritanceDepth = (await generationChain(s, base.generationId)).length;
-                if (inheritanceDepth > MAX_RECORD_BASE_DEPTH) throw failure('RECORD_BASE_DEPTH', 'Compact the snapshot before extending its ancestry');
-                baseGenerationId = base.generationId;
-                base.dependents = safeAdd(base.dependents || 0, 1);
-                await request(s.generations.put(base, baseGenerationId));
-            }
-            await request(s.generations.add({ format: FORMAT, generationId, token, status: 'staging',
-                expectedHead: expected, writerId, records: 0, bytes: 0, incomplete: 0, createdAt: Date.now(),
-                baseGenerationId, inheritanceDepth, dependents: 0, ownerId: owner?.id || null,
-                keyBloom: baseGenerationId ? new Uint32Array(BLOOM_WORDS) : null }, generationId));
-        });
-        const sourceChains = new Map();
-        async function pinnedChain(s, reader) {
-            const pin = await request(s.readers.get(reader.readerId));
-            if (!pin || pin.generationId !== reader.generationId) throw failure('RECORD_READER', 'Reader has been released');
-            if (!sourceChains.has(pin.generationId)) sourceChains.set(pin.generationId, await generationChain(s, pin.generationId));
-            return sourceChains.get(pin.generationId);
-        }
-        async function failStage() {
-            await tx(['generations'], 'readwrite', async s => {
-                const gen = await request(s.generations.get(generationId));
-                if (gen?.token === token && gen.status === 'staging') {
-                    gen.status = 'failed'; await request(s.generations.put(gen, generationId));
-                }
-            });
-        }
-        async function putRecord(key, source, { signal } = {}) {
-            let payloadId;
-            try {
-                keyCheck(key); abortCheck(signal);
-                payloadId = id();
-                await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
-                    const gen = await getGeneration(s, generationId, token, 'staging');
-                    // add, not put: duplicate keys must never leak payload references.
-                    await request(s.entries.add({ payloadId }, [generationId, key]));
-                    await request(s.payloads.add({ sealed: false, refs: 1, chunks: 0, bytes: 0 }, payloadId));
-                    gen.records = safeAdd(gen.records, 1); gen.incomplete = safeAdd(gen.incomplete, 1);
-                    addBloom(gen, key);
-                    await request(s.generations.put(gen, generationId));
-                });
-                let sequence = 0, bytes = 0;
-                for await (const chunk of source) {
-                    abortCheck(signal);
-                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
-                        throw failure('RECORD_CHUNK', 'Expected a nonempty bounded Uint8Array chunk');
-                    }
-                    // Own the buffer before an awaited transaction lets the producer mutate it.
-                    const owned = chunk.slice();
-                    const nextBytes = safeAdd(bytes, owned.byteLength);
-                    await tx(['generations', 'payloads', 'chunks'], 'readwrite', async s => {
-                        const gen = await getGeneration(s, generationId, token, 'staging');
-                        const payload = await request(s.payloads.get(payloadId));
-                        if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
-                            throw failure('RECORD_STATE', 'Record append sequence mismatch');
-                        }
-                        await request(s.chunks.add(owned, [payloadId, sequence]));
-                        payload.chunks = safeAdd(sequence, 1); payload.bytes = nextBytes;
-                        gen.bytes = safeAdd(gen.bytes, owned.byteLength);
-                        await request(s.payloads.put(payload, payloadId));
-                        await request(s.generations.put(gen, generationId));
-                    });
-                    bytes = nextBytes; sequence++;
-                }
-                abortCheck(signal);
-                await tx(['generations', 'payloads'], 'readwrite', async s => {
-                    const gen = await getGeneration(s, generationId, token, 'staging');
-                    const payload = await request(s.payloads.get(payloadId));
-                    if (!payload || payload.sealed || payload.chunks !== sequence || payload.bytes !== bytes) {
-                        throw failure('RECORD_STATE', 'Record completion mismatch');
-                    }
-                    payload.sealed = true; gen.incomplete--;
-                    await request(s.payloads.put(payload, payloadId));
-                    await request(s.generations.put(gen, generationId));
-                });
-                return { chunks: sequence, bytes };
-            } catch (error) {
-                // Preserve the original IO/abort error if marking fails (e.g. quota).
-                try { await failStage(); } catch (_) {}
-                throw error;
-            }
-        }
-        async function copyRecord(reader, sourceKey, destinationKey = sourceKey) {
-            keyCheck(sourceKey); keyCheck(destinationKey);
-            // Verify a durable pin in this database, rather than trusting an object
-            // claiming that a generation is still alive.
-            try {
-                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
-                    const gen = await getGeneration(s, generationId, token, 'staging');
-                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
-                    const payload = entry && await request(s.payloads.get(entry.payloadId));
-                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
-                    await request(s.entries.add(entry, [generationId, destinationKey]));
-                    payload.refs = safeAdd(payload.refs, 1);
-                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
-                    addBloom(gen, destinationKey);
-                    await request(s.payloads.put(payload, entry.payloadId));
-                    await request(s.generations.put(gen, generationId));
-                    return { bytes: payload.bytes, chunks: payload.chunks };
-                });
-            } catch (error) { try { await failStage(); } catch (_) {} throw error; }
-        }
-        async function inheritRecord(reader, key) {
-            keyCheck(key);
-            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
-                await getGeneration(s, generationId, token, 'staging');
-                if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
-                const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
-                const payload = entry && await request(s.payloads.get(entry.payloadId));
-                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
-                return { bytes: payload.bytes, chunks: payload.chunks };
-            });
-        }
-        async function seal({ records, bytes } = {}) {
-            await tx(['generations'], 'readwrite', async s => {
-                const gen = await getGeneration(s, generationId, token, 'staging');
-                if (gen.incomplete || gen.records !== records || gen.bytes !== bytes) {
-                    throw failure('RECORD_INCOMPLETE', 'Record count or size does not match completed input');
-                }
-                gen.status = 'ready'; await request(s.generations.put(gen, generationId));
-            });
-        }
-        async function publish() {
-            return tx(['control', 'generations'], 'readwrite', async s => {
-                const gen = await request(s.generations.get(generationId));
-                const current = (await request(s.control.get(ACTIVE))) || null;
-                // Idempotent retry only while this exact commit remains current.
-                if (gen?.token === token && gen.status === 'published' && sameHead(gen.head, current)) return gen.head;
-                if (gen?.token !== token || gen.status !== 'ready') throw failure('RECORD_STATE', 'Generation is not ready');
-                if (!sameHead(gen.expectedHead, current)) throw failure('STORAGE_CONFLICT', 'Storage revision changed');
-                const head = { format: FORMAT, generationId, revision: safeAdd(current?.revision || 0, 1),
-                    commitId: id(), writerId: gen.writerId };
-                gen.status = 'published'; gen.head = head;
-                await request(s.generations.put(gen, generationId));
-                await request(s.control.put(head, ACTIVE));
-                return head;
-            });
-        }
-        async function discard() {
-            await tx(['generations', 'readers'], 'readwrite', async s => {
-                const gen = await request(s.generations.get(generationId));
-                if (!gen) return;
-                if (gen.token !== token || gen.status === 'published') throw failure('RECORD_STATE', 'Cannot discard published generation');
-                await requireNoReaders(s, generationId);
-                gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
-            });
-            await sweepDeleting();
-        }
-        // The writer capability is required to inspect sealed staging. Ordinary
-        // openReader can never discover unpublished input or accidentally use it
-        // for startup. Pins protect inspection and merging from cancellation GC.
-        const openReader = () => pinReader(undefined, { generationId, token });
-        return Object.freeze({ generationId, baseGenerationId, inheritanceDepth, putRecord, copyRecord, inheritRecord, seal, publish, discard, openReader });
-    }
-
-    async function requireNoReaders(s, generationId) {
-        await new Promise((resolve, reject) => {
-            const req = s.readers.openCursor();
-            req.onerror = () => reject(req.error);
-            req.onsuccess = () => {
-                const cursor = req.result;
-                if (!cursor) { resolve(); return; }
-                if (cursor.value.generationId === generationId) { reject(failure('RECORD_BUSY', 'Generation has a reader')); return; }
-                cursor.continue();
-            };
-        });
-    }
-    async function pinReader(expectedHead, staging) {
-        const readerId = id();
-        let chain;
-        const head = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-            const chosen = staging || (expectedHead === undefined ? (await request(s.control.get(ACTIVE))) || null : expectedHead);
-            if (!chosen) throw failure('RECORD_MISSING', 'No published generation');
-            const gen = await request(s.generations.get(chosen.generationId));
-            if (staging) {
-                if (gen?.status !== 'ready' || gen.token !== staging.token) throw failure('RECORD_STATE', 'Staging is not sealed or owned');
-            } else if (gen?.status !== 'published' || !sameHead(gen.head, chosen)) throw failure('RECORD_MISSING', 'Published generation unavailable');
-            chain = await generationChain(s, chosen.generationId);
-            await request(s.readers.add({ generationId: chosen.generationId, ownerId: owner?.id || null }, readerId));
-            return staging ? { generationId: gen.generationId, unpublished: true } : gen.head;
-        });
-        let closed = false, operations = 0;
-        const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
-        async function lookup(key) {
-            keyCheck(key);
-            return tx(['entries', 'payloads'], 'readonly', async s => {
-                const entry = await inheritedEntry(s, chain, key);
-                const payload = entry && await request(s.payloads.get(entry.payloadId));
-                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
-                return { payloadId: entry.payloadId, ...payload };
-            });
-        }
-        async function* keys() {
-            begin();
-            try {
-                let previous;
-                for (;;) {
-                    const key = await tx(['entries'], 'readonly', async s => {
-                        let next = null;
-                        for (const gen of chain) {
-                            const bounds = previous === undefined ? range(gen.generationId)
-                                : IDBKeyRange.bound([gen.generationId, previous], [gen.generationId, []], true);
-                            const cursor = await request(s.entries.openKeyCursor(bounds));
-                            if (cursor && (next === null || cursor.key[1] < next)) next = cursor.key[1];
-                        }
-                        return next;
-                    });
-                    if (key === null) return;
-                    previous = key; yield key;
-                }
-            } finally { operations--; }
-        }
-        async function* readRecord(key, { signal } = {}) {
-            begin();
-            try {
-                const payload = await lookup(key); let bytes = 0;
-                for (let sequence = 0; sequence < payload.chunks; sequence++) {
-                    abortCheck(signal);
-                    const chunk = await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
-                    if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
-                        throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
-                    }
-                    bytes = safeAdd(bytes, chunk.byteLength);
-                    yield chunk;
-                }
-                abortCheck(signal);
-                if (bytes !== payload.bytes) throw failure('RECORD_CORRUPT', 'Record byte count mismatch');
-            } finally { operations--; }
-        }
-        async function recordInfo(key) {
-            begin();
-            try { const p = await lookup(key); return { bytes: p.bytes, chunks: p.chunks }; }
-            finally { operations--; }
-        }
-        async function close() {
-            if (closed) return;
-            if (operations) throw failure('RECORD_BUSY', 'Close or return all record iterators before releasing reader');
-            closed = true;
-            try { await tx(['readers'], 'readwrite', s => request(s.readers.delete(readerId))); }
-            catch (error) { closed = false; throw error; }
-        }
-        return Object.freeze({ generationId: head.generationId, readerId, head: Object.freeze(head), inheritanceDepth: chain.length - 1, keys, readRecord, recordInfo, close });
-    }
-
-    // Durable pins protect data until released or owner death is proven by
-    // recoverAbandonedOwners. Unowned legacy pins remain conservative.
-    async function collectGeneration(generationId) {
-        await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-            if ((await request(s.control.get(ACTIVE)))?.generationId === generationId) throw failure('RECORD_BUSY', 'Cannot collect active generation');
-            const gen = await request(s.generations.get(generationId));
-            if (!gen) return;
-            if (gen.status !== 'published' && gen.status !== 'deleting') throw failure('RECORD_STATE', 'Unpublished generation belongs to its writer');
-            if (gen.dependents) throw failure('RECORD_BUSY', 'Generation is inherited by another version');
-            await requireNoReaders(s, generationId);
-            gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
-        });
-        await sweepDeleting();
-    }
-    async function sweepDeleting({ batchSize = 64, signal } = {}) {
-        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
-        // Only a bounded metadata page is held at once, including orphan payloads.
-        async function* metadataKeys(table) {
-            let after;
-            for (;;) {
-                abortCheck(signal);
-                const key = await tx([table], 'readonly', async s => {
-                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
-                    return cursor?.key ?? null;
-                });
-                if (key === null) return;
-                after = key; yield key;
-            }
-        }
-        for await (const generationId of metadataKeys('generations')) {
-            for (;;) {
-                abortCheck(signal);
-                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
-                    const gen = await request(s.generations.get(generationId));
-                    if (gen?.status !== 'deleting') return false;
-                    const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
-                    for (const key of keys) {
-                        const entry = await request(s.entries.get(key));
-                        const payload = await request(s.payloads.get(entry.payloadId));
-                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
-                        payload.refs--;
-                        await request(s.payloads.put(payload, entry.payloadId));
-                        await request(s.entries.delete(key));
-                    }
-                    if (keys.length < batchSize) {
-                        if (gen.baseGenerationId) {
-                            const base = await request(s.generations.get(gen.baseGenerationId));
-                            if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
-                            base.dependents--; await request(s.generations.put(base, base.generationId));
-                        }
-                        await request(s.generations.delete(generationId));
-                    }
-                    return keys.length === batchSize;
-                });
-                if (!more) break;
-            }
-        }
-        for await (const payloadId of metadataKeys('payloads')) {
-            for (;;) {
-                abortCheck(signal);
-                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
-                    const payload = await request(s.payloads.get(payloadId));
-                    if (!payload || payload.refs !== 0) return false;
-                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
-                    for (const key of keys) await request(s.chunks.delete(key));
-                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
-                    return keys.length === batchSize;
-                });
-                if (!more) break;
-            }
-        }
-    }
-    const openReader = expectedHead => pinReader(expectedHead);
-    async function* metadataRows(table, signal) {
-        let after;
-        for (;;) {
-            abortCheck(signal);
-            const row = await tx([table], 'readonly', async s => {
-                const cursor = await request(s[table].openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
-                return cursor ? { key: cursor.key, value: cursor.value } : null;
-            });
-            if (!row) return; after = row.key; yield row;
-        }
-    }
-    // An explicit maintenance operation, separate from abandoned-owner recovery.
-    // User-visible message versions are records in the active tree, not these
-    // obsolete storage commits. Pins and ancestry retain every in-use commit.
-    async function collectObsoleteGenerations({ expectedHead, signal } = {}) {
-        if (!expectedHead?.generationId || !expectedHead.commitId || !Number.isSafeInteger(expectedHead.revision)) {
-            throw new TypeError('Explicit published head required');
-        }
-        const expected = { ...expectedHead };
-        const assertHead = async s => {
-            if (!sameHead((await request(s.control.get(ACTIVE))) || null, expected)) throw failure('STORAGE_CONFLICT', 'Storage revision changed during maintenance');
-        };
-        let collected = 0, retainedReaders = 0, retainedDependencies = 0;
-        for (;;) {
-            abortCheck(signal);
-            await tx(['control'], 'readonly', assertHead);
-            await sweepDeleting({ signal });
-            let marked = 0; retainedReaders = 0; retainedDependencies = 0;
-            for await (const { key, value } of metadataRows('generations', signal)) {
-                if (value.status !== 'published' || key === expected.generationId) continue;
-                const outcome = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-                    await assertHead(s);
-                    const gen = await request(s.generations.get(key));
-                    if (gen?.status !== 'published') return 'gone';
-                    if (gen.dependents) return 'dependency';
-                    try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return 'reader'; throw error; }
-                    gen.status = 'deleting'; await request(s.generations.put(gen, key)); return 'marked';
-                });
-                if (outcome === 'marked') { marked++; collected++; }
-                else if (outcome === 'reader') retainedReaders++;
-                else if (outcome === 'dependency') retainedDependencies++;
-            }
-            abortCheck(signal);
-            await tx(['control'], 'readonly', assertHead);
-            // The next pass first sweeps the leaves marked above, releasing
-            // their base dependencies. No new published commits can join this
-            // run without changing expectedHead and stopping maintenance.
-            if (!marked) return { collected, retainedReaders, retainedDependencies };
-        }
-    }
-    // Never infer owner death from a timestamp. Older unowned records remain
-    // conservative; only an exclusive lock held through deletion is proof.
-    async function recoverAbandonedOwners({ signal } = {}) {
-        const locks = globalThis.navigator?.locks;
-        if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
-        const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
-        for (const table of ['readers', 'generations']) for await (const { value } of metadataRows(table, signal)) {
-            if (typeof value.ownerId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.ownerId)) owners.add(value.ownerId);
-        }
-        for (const ownerId of owners) {
-            abortCheck(signal);
-            await locks.request(recordOwnerLockName(db.name, ownerId), { mode: 'exclusive', ifAvailable: true }, async lock => {
-                if (!lock) { result.busyOwners++; return; }
-                for await (const { key, value } of metadataRows('readers', signal)) {
-                    if (value.ownerId !== ownerId) continue;
-                    const removed = await tx(['readers'], 'readwrite', async s => {
-                        if ((await request(s.readers.get(key)))?.ownerId !== ownerId) return false;
-                        await request(s.readers.delete(key)); return true;
-                    });
-                    if (removed) result.readers++;
-                }
-                for await (const { key, value } of metadataRows('generations', signal)) {
-                    if (value.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(value.status)) continue;
-                    const removed = await tx(['control', 'generations', 'readers'], 'readwrite', async s => {
-                        const gen = await request(s.generations.get(key));
-                        if (!gen || gen.ownerId !== ownerId || !['staging', 'ready', 'failed'].includes(gen.status) || gen.dependents
-                            || (await request(s.control.get(ACTIVE)))?.generationId === key) return false;
-                        try { await requireNoReaders(s, key); } catch (error) { if (error.code === 'RECORD_BUSY') return false; throw error; }
-                        gen.status = 'deleting'; await request(s.generations.put(gen, key)); return true;
-                    });
-                    if (removed) result.stages++;
-                }
-            });
-        }
-        await sweepDeleting({ signal }); return result;
-    }
-    return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
-}
-return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
-})();
 modules["snapshot-record-migration.mjs"] = (function() {
 const { createRecordGenerationTables, connectRecordGenerationStore } = modules["record-generation-store.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
@@ -9811,341 +10205,6 @@ async function openOwnedRecordStore({ databaseName, openStore = openSnapshotReco
     });
 }
 return Object.freeze({ openOwnedRecordStore });
-})();
-modules["record-snapshot-reader.mjs"] = (function() {
-const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
-const { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } = modules["record-summary.mjs"];
-const { MAX_RECORD_BASE_DEPTH } = modules["record-generation-store.mjs"];
-const { RecordValue, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
-function pageBounds(offset, limit) {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new RangeError('Invalid snapshot page');
-}
-function byteBudget(maxBytes) {
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('Invalid snapshot read budget');
-}
-
-// A pinned generation with explicit handles, never a partially hydrated state
-// object. Missing/unloaded fields cannot be confused with empty message arrays.
-// Handles stay immutable and remain valid after another writer publishes a head.
-async function openRecordSnapshot(store, { head, signal } = {}) {
-    check(signal);
-    const reader = await store.openReader(head);
-    const tree = createJsonRecordTreeReader({ ...reader, readRecord: (key, options) => reader.readRecord(key, { signal, ...options }) });
-    const references = new WeakMap(), collectionIndexes = new Map();
-    let closed = false, closing, operations = 0;
-    const ensureOpen = () => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Snapshot is closed'); };
-    function handle(ref) {
-        if (!ref) return undefined;
-        const result = Object.freeze({ kind: ref.kind });
-        references.set(result, Object.freeze({ ...ref }));
-        return result;
-    }
-    function reference(value) {
-        const ref = references.get(value);
-        if (!ref) throw fail('RECORD_FOREIGN_HANDLE', 'Handle does not belong to this snapshot');
-        return ref;
-    }
-    async function operation(run) {
-        ensureOpen(); operations++;
-        try { const result = await run(); ensureOpen(); return result; }
-        finally { operations--; }
-    }
-    let root, sanitized;
-    try {
-        root = await tree.root(); check(signal);
-        if (root.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot root must be an object');
-        sanitized = await tree.isSanitized();
-    } catch (error) { await reader.close(); throw error; }
-    const rootHandle = handle(root);
-    async function field(value, key) {
-        return operation(async () => {
-            const ref = reference(value);
-            if (ref.kind === 'scalar') throw new TypeError('Scalar has no fields');
-            return handle(await tree.get(ref, key));
-        });
-    }
-    async function fields(value) {
-        return operation(async () => {
-            const ref = reference(value);
-            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
-            const result = [];
-            for await (const { key } of tree.properties(ref)) { ensureOpen(); result.push(key); }
-            return Object.freeze(result);
-        });
-    }
-    async function read(value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) {
-        byteBudget(maxBytes);
-        return operation(() => tree.materialize(reference(value), { ...options, maxBytes }));
-    }
-    const readWithStats = (value, { maxBytes = 8 * 1024 * 1024, ...options } = {}) => {
-        byteBudget(maxBytes);
-        return operation(() => tree.materializeWithStats(reference(value), { ...options, maxBytes }));
-    };
-    async function readFields(value, names, { maxBytes = 128 * 1024, maxDepth = 256 } = {}) {
-        byteBudget(maxBytes);
-        if (!Array.isArray(names) || names.some(name => typeof name !== 'string') || names.length > 200) throw new TypeError('Expected at most 200 field names');
-        return operation(async () => {
-            const ref = reference(value);
-            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
-            let remaining = maxBytes;
-            const data = {}, present = [];
-            for (const name of new Set(names)) {
-                ensureOpen();
-                const child = await tree.get(ref, name);
-                if (!child) continue;
-                if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Field selection exceeds read budget');
-                const item = await tree.materializeWithStats(child, { maxBytes: remaining, maxDepth });
-                remaining -= item.bytesRead; present.push(name);
-                Object.defineProperty(data, name, { value: item.value, enumerable: true, writable: true, configurable: true });
-            }
-            // This envelope explicitly describes the projection. It has no save
-            // method and cannot accidentally be passed off as a full conversation.
-            return { data, present: Object.freeze(present), bytesRead: maxBytes - remaining };
-        });
-    }
-    async function objectEntries(value, { maxEntries = 10000, maxBytes = 1024 * 1024, signal: requestedSignal = signal } = {}) {
-        byteBudget(maxBytes);
-        if (!Number.isSafeInteger(maxEntries) || maxEntries < 0 || maxEntries > 1000000) throw new RangeError('Invalid object entry limit');
-        return operation(async () => {
-            check(requestedSignal);
-            const ref = reference(value);
-            if (ref.kind !== 'object') throw new TypeError('Expected object handle');
-            if ((await tree.metadata(ref)).count > maxEntries) throw fail('RECORD_READ_BUDGET', 'Object entry limit exceeded');
-            const values = new Map(), encoder = new TextEncoder(); let bytesRead = 0;
-            for await (const entry of tree.members(ref, { maxKeyBytes: maxBytes })) {
-                ensureOpen(); check(requestedSignal);
-                bytesRead += encoder.encode(JSON.stringify(entry)).byteLength;
-                if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Object key budget exceeded');
-                values.set(entry.key, entry.child);
-            }
-            const indexes = [], names = [];
-            for (const key of values.keys()) {
-                const n = Number(key);
-                (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key);
-            }
-            indexes.sort((a, b) => Number(a) - Number(b));
-            ensureOpen(); check(requestedSignal);
-            return Object.freeze({ bytesRead, items: Object.freeze(indexes.concat(names).map(key => Object.freeze({ key, handle: handle(values.get(key)) }))) });
-        });
-    }
-    async function arrayPage(value, { offset = 0, limit = 50 } = {}) {
-        pageBounds(offset, limit);
-        return operation(async () => {
-            const ref = reference(value);
-            if (ref.kind !== 'array') throw new TypeError('Expected array handle');
-            const { count } = await tree.metadata(ref), items = [];
-            for (let i = offset; i < count && items.length < limit; i++) { ensureOpen(); items.push(handle(await tree.get(ref, i))); }
-            return { offset, total: count, items: Object.freeze(items) };
-        });
-    }
-    const arrayLength = value => operation(async () => {
-        const ref = reference(value);
-        if (ref.kind !== 'array') throw new TypeError('Expected array handle');
-        return (await tree.metadata(ref)).count;
-    });
-    // Summary hashes use the exact legacy JSON/UTF-16 algorithm, but source
-    // strings remain windows. Bound both streamed IO and retained node indexes.
-    function inspectSummary(value, { maxBytes = 256 * 1024 * 1024, maxNodes = 10000, signal: requestedSignal = signal } = {}, inspect) {
-        byteBudget(maxBytes);
-        if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000) throw new RangeError('Invalid summary node budget');
-        return operation(async () => {
-            const nodes = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
-            const checkpoint = async () => {
-                ensureOpen(); check(requestedSignal);
-                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
-            };
-            const chargeNode = key => {
-                ensureOpen(); check(requestedSignal); nodes.add(key);
-                if (nodes.size > maxNodes) throw fail('RECORD_READ_BUDGET', 'Summary source node budget exceeded');
-            };
-            const source = { ...reader,
-                recordInfo: key => { chargeNode(key); return reader.recordInfo(key); },
-                async *readRecord(key, options) {
-                    chargeNode(key);
-                    for await (const chunk of reader.readRecord(key, { ...options, signal: requestedSignal })) {
-                        bytesRead += chunk.byteLength;
-                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary source scan budget exceeded');
-                        await checkpoint(); yield chunk;
-                    }
-                }
-            };
-            const data = await inspect(RecordValue.from(source, reference(value)), checkpoint);
-            await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: nodes.size });
-        });
-    }
-    const summaryTextPresent = (value, options) => inspectSummary(value, options,
-        async (record, checkpoint) => ({ hasText: await recordHasText(record, checkpoint) }));
-    const summaryMessageInfo = (value, options = {}) => {
-        const captured = { ...options };
-        return inspectSummary(value, captured, async (record, checkpoint) => {
-            const hasImages = captured.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
-            const hasText = captured.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
-            const revision = captured.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
-            return { hasImages, hasText, revision };
-        });
-    };
-    const scalarBytes = value => operation(async () => {
-        const ref = reference(value);
-        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
-        return (await reader.recordInfo(ref.node)).bytes;
-    });
-    // Legacy front-end fingerprints use UTF-16 FNV-1a over String(value || '').
-    // Strings are decoded in windows, never assembled into a whole body.
-    const scalarTextFingerprint = (value, { prefix = '', edgeCodeUnits = 0, maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) => {
-        byteBudget(maxBytes);
-        if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
-        if (!Number.isInteger(edgeCodeUnits) || edgeCodeUnits < 0 || edgeCodeUnits > 4096) throw new RangeError('Invalid fingerprint edge size');
-        return operation(async () => {
-            check(requestedSignal);
-            const ref = reference(value);
-            if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
-            const bytesRead = (await reader.recordInfo(ref.node)).bytes;
-            if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Fingerprint scan budget exceeded');
-            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
-            const record = RecordValue.from(source, ref); let hash = 2166136261, deadline = performance.now() + 8;
-            const add = text => { for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619); };
-            let codeUnits = 0, head = '', tail = '';
-            const content = text => {
-                add(text);
-                if (edgeCodeUnits) {
-                    codeUnits += text.length;
-                    if (head.length < edgeCodeUnits) head += text.slice(0, edgeCodeUnits - head.length);
-                    tail = (tail + text.slice(-edgeCodeUnits)).slice(-edgeCodeUnits);
-                }
-            };
-            add(prefix);
-            if (await record.type() === 'string') {
-                for await (const part of recordStringWindows(record)) {
-                    ensureOpen(); check(requestedSignal); content(part);
-                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
-                }
-            } else content(String(await record.native() || ''));
-            ensureOpen(); check(requestedSignal);
-            return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead,
-                ...(edgeCodeUnits ? { codeUnits, head, tail } : {}) });
-        });
-    };
-    async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
-        if (!Number.isInteger(maxCodeUnits) || maxCodeUnits < 0 || maxCodeUnits > 65536) throw new RangeError('Invalid text preview size');
-        return operation(async () => {
-            const ref = reference(value);
-            if (ref.kind !== 'scalar') throw new TypeError('Expected string handle');
-            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
-            const record = RecordValue.from(source, ref);
-            let text = '', truncated = false;
-            for await (const part of recordStringWindows(record, Math.min(4096, maxCodeUnits + 1))) {
-                ensureOpen(); check(requestedSignal);
-                text += part.slice(0, maxCodeUnits + 1 - text.length);
-                if (text.length > maxCodeUnits) { truncated = true; break; }
-            }
-            ensureOpen(); check(requestedSignal);
-            let end = Math.min(text.length, maxCodeUnits);
-            // Never split a valid surrogate pair at the display boundary. Lone
-            // surrogates already present in user text retain their JSON meaning.
-            if (truncated && end && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
-            return Object.freeze({ text: text.slice(0, end), truncated });
-        });
-    }
-    async function textEquals(value, other, { signal: requestedSignal = signal } = {}) {
-        return operation(async () => {
-            check(requestedSignal);
-            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
-            const left = RecordValue.from(source, reference(value));
-            const right = typeof other === 'string' ? RecordValue.value(other) : RecordValue.from(source, reference(other));
-            const strings = await left.type() === 'string' && await right.type() === 'string';
-            check(requestedSignal);
-            if (!strings) return false;
-            let deadline = performance.now() + 8;
-            return recordStringsEqual(left, right, { signal: requestedSignal, checkpoint: async () => {
-                ensureOpen(); check(requestedSignal);
-                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
-            } });
-        });
-    }
-    async function collection(name, { orderField, offset = 0, limit = 50 } = {}) {
-        pageBounds(offset, limit);
-        if (typeof name !== 'string' || orderField !== undefined && typeof orderField !== 'string') throw new TypeError('Expected collection/order field names');
-        return operation(async () => {
-            const cacheKey = JSON.stringify([name, orderField]);
-            if (!collectionIndexes.has(cacheKey)) {
-                const ref = await tree.get(root, name), entries = new Map();
-                if (ref && ref.kind !== 'object') throw fail('RECORD_SNAPSHOT_FORMAT', 'Snapshot collection must be a dictionary');
-                if (ref) for await (const { key, child } of tree.properties(ref)) { ensureOpen(); entries.set(key, child); }
-                const ordered = [], listed = new Set(), order = orderField ? await tree.get(root, orderField) : null;
-                if (order?.kind === 'array') for await (const { child } of tree.members(order)) {
-                    ensureOpen();
-                    if (child.kind !== 'scalar') continue;
-                    // Storage IDs are metadata (maximum supported safe ID is 81
-                    // characters). A pathological order token cannot load a body.
-                    const key = await tree.materialize(child, { maxBytes: 1024 });
-                    if (typeof key !== 'string' || listed.has(key) || !entries.has(key)) continue;
-                    listed.add(key); ordered.push(key);
-                }
-                for (const key of entries.keys()) if (!listed.has(key)) ordered.push(key);
-                collectionIndexes.set(cacheKey, { entries, ordered });
-            }
-            const { entries, ordered } = collectionIndexes.get(cacheKey);
-            return { offset, total: ordered.length, items: Object.freeze(ordered.slice(offset, offset + limit)
-                .map(key => Object.freeze({ key, handle: handle(entries.get(key)) }))) };
-        });
-    }
-    // Decoded scalar text in bounded windows, using legacy String(value || '').
-    // The generator owns the snapshot operation until exhausted or returned.
-    async function* scalarTextWindows(value, { maxBytes = 64 * 1024 * 1024, signal: requestedSignal = signal } = {}) {
-        byteBudget(maxBytes); ensureOpen(); check(requestedSignal);
-        const ref = reference(value);
-        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
-        operations++;
-        try {
-            if ((await reader.recordInfo(ref.node)).bytes > maxBytes) throw fail('RECORD_READ_BUDGET', 'Scalar text scan budget exceeded');
-            const source = { ...reader, readRecord: (key, options) => reader.readRecord(key, { signal: requestedSignal, ...options }) };
-            const record = RecordValue.from(source, ref); let deadline = performance.now() + 8;
-            if (await record.type() === 'string') {
-                for await (const part of recordStringWindows(record)) {
-                    ensureOpen(); check(requestedSignal); yield part;
-                    if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
-                }
-            } else { ensureOpen(); check(requestedSignal); yield String(await record.native() || ''); }
-            ensureOpen(); check(requestedSignal);
-        } finally { operations--; }
-    }
-    async function* scalarChunks(value, options = {}) {
-        ensureOpen(); const ref = reference(value);
-        if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
-        operations++;
-        try { for await (const chunk of tree.scalarChunks(ref, options)) { ensureOpen(); yield chunk; } }
-        finally { operations--; }
-    }
-    const project = (writer, value, { inherit = false } = {}) => operation(() => inherit
-        ? writer.inherit(reader, reference(value)) : writer.copy(reader, reference(value)));
-    async function fork(destination, { inherit = true, writerId = '' } = {}) {
-        ensureOpen(); operations++;
-        let stage;
-        try {
-            stage = await destination.createStaging({ expectedHead: reader.head, writerId,
-                baseReader: inherit && sanitized && reader.inheritanceDepth < MAX_RECORD_BASE_DEPTH ? reader : undefined });
-            ensureOpen(); return stage;
-        } catch (failure) {
-            if (stage) try { await stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; }
-            throw failure;
-        } finally { operations--; }
-    }
-    async function close() {
-        if (closed) return;
-        if (closing) return closing;
-        if (operations) throw fail('RECORD_BUSY', 'Finish snapshot reads before closing');
-        closing = (async () => {
-            try { await reader.close(); closed = true; collectionIndexes.clear(); }
-            finally { closing = null; }
-        })();
-        return closing;
-    }
-    return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
-        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
-}
-return Object.freeze({ openRecordSnapshot });
 })();
 modules["record-backup-source.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
@@ -12175,13 +12234,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch,
+function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch, onMessageUpdated,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
-    if ([planEdit, planSwitch].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
+    if ([planEdit, planSwitch, onMessageUpdated].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
     if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
@@ -12366,6 +12425,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 if (pending.initialization) await onInitialized(pending.receipt);
                 if (pending.deletion) await onDeleted(pending.receipt);
                 if (pending.mvu) await pending.mvu.committed(pending.receipt);
+                if (pending.receipt.effects.notifyMessageUpdated && onMessageUpdated) await onMessageUpdated(pending.receipt);
                 await onCommitted(pending.receipt);
                 if (pending.mvu) { pendingCommit = null; return current(); }
                 pending.phase = 'refresh';
@@ -12960,7 +13020,8 @@ async function planRecordMessageEdit(snapshot, { conversationKey, messageIndex, 
     check();
     return { changed: true, operations, effects: { conversationKey, messageIndex, regenerate,
         removedMessages: regenerate ? removedMessages : 0, invalidateWorldInfo: true, rebuildMvu: true,
-        notifyMessageUpdated: !regenerate } };
+        notifyMessageUpdated: !regenerate,
+        ...(!regenerate ? { messageUpdated: { conversationKey, messageIndex, messageId: target.data.id } } : {}) } };
 }
 return Object.freeze({ planRecordMessageEdit });
 })();
@@ -13450,6 +13511,8 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
 return Object.freeze({ planRecordMvuInitialization });
 })();
 modules["record-application.mjs"] = (function() {
+const { openRecordSnapshot } = modules["record-snapshot-reader.mjs"];
+const { createRecordMessageEventConsumer: createMessageEventConsumer } = modules["record-message-event.mjs"];
 const { completeRecordMessageMutation } = modules["record-message-completion.mjs"];
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
@@ -13466,6 +13529,8 @@ const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 const { planRecordMvuInitialization } = modules["record-mvu-initialize.mjs"];
 const { planRecordMvuReplace, captureRecordMvuValue } = modules["record-mvu-replace.mjs"];
 const { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } = modules["record-frontend-mvu-write.mjs"];
+function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
+
 function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
@@ -13552,6 +13617,14 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         if (emptyMvuKeys.size > 128) emptyMvuKeys.delete(emptyMvuKeys.values().next().value);
     }
     const acquireRead = options => acquire(() => session.acquireRead(options));
+    const acquireCommittedRead = ({ head, signal } = {}) => {
+        if (!head || typeof head.generationId !== 'string' || typeof head.commitId !== 'string' || !Number.isSafeInteger(head.revision)) throw new TypeError('Published head required');
+        const captured = Object.freeze({ ...head });
+        return acquire(async () => {
+            const snapshot = await openRecordSnapshot(store, { head: captured, signal });
+            return { snapshot, head: snapshot.head, release: () => snapshot.close() };
+        });
+    };
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
     const acquireConversationView = async options => {
         const lease = await acquireRead(options);
@@ -13683,7 +13756,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -13703,7 +13776,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         }
     });
 }
-return Object.freeze({ captureFrontendMvuWrite, renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
+return Object.freeze({ createRecordMessageEventConsumer, captureFrontendMvuWrite, renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
 })();
 window.OpenTavernRecords = modules["record-application.mjs"];
 })();
@@ -51033,13 +51106,19 @@ async function requestDeleteMessage(actualIdx) {
 // Record deletion owns its confirmation and post-commit event lifecycle.
 // Use the real interpreter while planning edits and response switches.
 function createRecordMessageMutationLifecycle(application, options) {
-    var limits = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview }, summaries: { ...options?.summaries } };
+    var limits = { ...options, replay: { ...options?.replay }, preview: { ...options?.preview }, summaries: { ...options?.summaries }, messageEvents: { ...options?.messageEvents } };
+    var notify = OpenTavernRecords.createRecordMessageEventConsumer({
+        application: application,
+        readOptions: options && options.getMessageEventReadOptions || function() { return limits.messageEvents; },
+        emit: function(detail) { return emitTavernEvent('MESSAGE_UPDATED', detail); }
+    });
     function requestOptions(request) {
         return { ...limits, ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent };
     }
     return {
         planEdit: function(request) { return application.enqueueMessageEdit(requestOptions(request)); },
-        planSwitch: function(request) { return application.enqueueResponseSwitch(requestOptions(request)); }
+        planSwitch: function(request) { return application.enqueueResponseSwitch(requestOptions(request)); },
+        onMessageUpdated: notify
     };
 }
 

@@ -6,13 +6,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch,
+export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted, planEdit, planSwitch, onMessageUpdated,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
-    if ([planEdit, planSwitch].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
+    if ([planEdit, planSwitch, onMessageUpdated].some(fn => fn !== undefined && typeof fn !== 'function')) throw new TypeError('Invalid message mutation planner');
     if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
@@ -197,6 +197,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
                 if (pending.initialization) await onInitialized(pending.receipt);
                 if (pending.deletion) await onDeleted(pending.receipt);
                 if (pending.mvu) await pending.mvu.committed(pending.receipt);
+                if (pending.receipt.effects.notifyMessageUpdated && onMessageUpdated) await onMessageUpdated(pending.receipt);
                 await onCommitted(pending.receipt);
                 if (pending.mvu) { pendingCommit = null; return current(); }
                 pending.phase = 'refresh';

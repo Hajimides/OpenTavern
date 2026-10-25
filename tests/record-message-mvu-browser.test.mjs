@@ -53,6 +53,7 @@ try {
             return await lease.snapshot.read(conv, { maxBytes: 2 * 1024 * 1024 });
         } finally { await lease.release(); } }
         const lifecycle = createRecordMessageMutationLifecycle(app);
+        window.emitTavernEvent = () => true;
         window.backupMutationBlocked = () => false;
         window.persistState = window.renderMessagesOnly = window.renderConversationListOnly = () => {};
         window.getValidSummaryCoverage = () => ({ summaries: [], coveredIds: new Set() });

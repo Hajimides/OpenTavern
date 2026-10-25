@@ -1215,3 +1215,13 @@ completeRecordMessageMvu 在修改后预览上回放剩余历史，并把 mvu.cu
 摘要覆盖先读身份和来源元信息，再只检查可能影响有效区间的正文。重复 ID 保留旧算法的最后位置与最后候选语义；缺失来源、重复来源或不可能匹配的元信息直接判失效，不因此扫描整段大历史。被引用来源仍须完成真实指纹读取，不能用采样代替校验。
 
 宿主 mutation lifecycle 增加 summaries 预算选项，application 捕获该选项后传入完成器；effects.summariesRevalidated 表示已在本次事务中处理。摘要复核和变量更新共享一次预览。验证 89 覆盖操作、混合历史差分、长文本指纹和原子恢复。消息更新通知／生成消费者、其余动作及正式启动、恢复、原生导出和 APK 大样本仍待完成。
+
+## 104. 保存回执对应的消息更新通知（2026-10-25）
+
+上一批摘要复核提交 `5f01abe`。消息编辑 planner 的 effects 新增明确 messageUpdated 身份；非重新生成的已变化编辑保存成功后，controller 调用 onMessageUpdated，再执行通用 onCommitted。无变化操作、版本切换及重新生成不误发 MESSAGE_UPDATED，维持旧事件范围。
+
+application.acquireCommittedRead({head}) 只读取指定已发布代，不 flush 后续待保存批次；存储层核对完整 head，拒绝伪造／未发布记录。createRecordMessageEventConsumer 按回执固定快照，只读取该会话身份和完整目标消息。读取失败保留租约与回执，后来的 publication 不替换待通知载荷；读取完成后先释放租约，再通过现有 emitTavernEvent 分发。通用后续动作重试按最近 receipt 去重，不再读取或通知同一消息。
+
+事件继续携带 chatId／messageId／message，保留单条消息的版本、附件和自定义字段，不静默裁剪。事件物化默认预算 16 MiB，最大可配置 256 MiB；这是单次通知的资源预算，不是完整存档导出上限。超限时消息已保存、通知进入显式效果恢复，宿主可通过 getMessageEventReadOptions 调整预算后重试。释放失败、分发拒绝和取消也保留各自恢复状态，不能重新规划消息编辑。
+
+createRecordMessageMutationLifecycle 现在同时提供 planEdit／planSwitch／onMessageUpdated，应每个 controller 创建一次。现有卡片事件订阅、chat.read 权限过滤、L0 iframe 与 L3 broker 路径复用。验证 90 覆盖真实传输和故障恢复；实际生成消费者及其他启动／恢复／导出接线仍未完成。

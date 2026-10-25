@@ -1,3 +1,5 @@
+import { openRecordSnapshot } from './record-snapshot-reader.mjs';
+import { createRecordMessageEventConsumer as createMessageEventConsumer } from './record-message-event.mjs';
 import { completeRecordMessageMutation } from './record-message-completion.mjs';
 import { openOwnedRecordStore } from './record-store-owner.mjs';
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
@@ -14,6 +16,8 @@ import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
 import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
 import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './record-frontend-mvu-write.mjs';
+
+export function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
 
 export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 
@@ -101,6 +105,14 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         if (emptyMvuKeys.size > 128) emptyMvuKeys.delete(emptyMvuKeys.values().next().value);
     }
     const acquireRead = options => acquire(() => session.acquireRead(options));
+    const acquireCommittedRead = ({ head, signal } = {}) => {
+        if (!head || typeof head.generationId !== 'string' || typeof head.commitId !== 'string' || !Number.isSafeInteger(head.revision)) throw new TypeError('Published head required');
+        const captured = Object.freeze({ ...head });
+        return acquire(async () => {
+            const snapshot = await openRecordSnapshot(store, { head: captured, signal });
+            return { snapshot, head: snapshot.head, release: () => snapshot.close() };
+        });
+    };
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
     const acquireConversationView = async options => {
         const lease = await acquireRead(options);
@@ -232,7 +244,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

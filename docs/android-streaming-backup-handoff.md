@@ -517,3 +517,13 @@ readRecordSummaryCoverage 先收集来源和消息身份，再读取会影响来
 修复的新增行为包括：second 切换后图片／新候选消息破坏覆盖，以及恢复用户版本索引不变但指纹字段变化。既有差分的 same-user-version 预期已明确增加真实 markStaleSummaries；消息／版本数据仍按旧行为比对。12 组操作、32 组混合历史、流式指纹、0 次无关大字段读取、预算／取消／写满／固定快照／重开和已有回归通过，见验证 89。
 
 继续消息更新通知与生成效果消费者、其余消息动作，再完成生成上下文／摘要历史／搜索／设置等消费者及写入、正式记录 initState、恢复合并、原生导出与原 1.125 GiB APK 完整往返。正式启动仍走旧整库路径，目标 active，逐批本地提交，不推送／发布／升版。
+
+## 消息更新通知续作（2026-10-25，计划 104／验证 90）
+
+上一批提交 `5f01abe`。createRecordMessageMutationLifecycle(app, options) 现返回 planEdit／planSwitch／onMessageUpdated，整体传入 controller；每个 controller 只创建一次以保留回执去重。通知在 flush 后、通用 onCommitted 前执行。只有 effects.notifyMessageUpdated 才发 MESSAGE_UPDATED，版本切换和重新生成不使用该事件。
+
+application.acquireCommittedRead({head,signal}) 打开指定已发布代，不 flush 当前队列，也不返回可写的 revision token。租约由 application 管理；事件消费者读取失败后保留该租约，保护待通知来源，不能改用 acquireRead 读最新状态。载荷读完后先释放，再发事件；释放失败重试仅释放已读快照。通用效果失败重试仍用同一 receipt，不重复通知。
+
+readRecordMessageEvent 核对保存代中的 conversationKey／messageIndex／messageId，只物化完整目标消息；默认 16 MiB、最大 256 MiB，超限明确拒绝通知、不裁剪 message。宿主可配置 messageEvents 固定预算或 getMessageEventReadOptions 动态预算，后者在失败重试时重新读取配置。预算失败发生在消息已保存之后，pane 使用现有效果失败提示；未来正式 UI 接线需提供适当预算策略，不能把失败通知当作未保存编辑重放。
+
+真实 document 事件专项覆盖预算、后续 publication 隔离、写满、释放／分发／取消恢复、去重、无变化与重新生成边界；真实 L0／L3 验证完整消息和 chat.read 过滤。关闭后租约 0，核心和既有回归通过，见验证 90。继续实际生成效果消费者、消息剩余动作、生成上下文／摘要历史／搜索／设置等读取和写入，再完成正式记录 initState、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。

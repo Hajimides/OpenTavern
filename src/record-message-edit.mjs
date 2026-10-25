@@ -173,5 +173,6 @@ export async function planRecordMessageEdit(snapshot, { conversationKey, message
     check();
     return { changed: true, operations, effects: { conversationKey, messageIndex, regenerate,
         removedMessages: regenerate ? removedMessages : 0, invalidateWorldInfo: true, rebuildMvu: true,
-        notifyMessageUpdated: !regenerate } };
+        notifyMessageUpdated: !regenerate,
+        ...(!regenerate ? { messageUpdated: { conversationKey, messageIndex, messageId: target.data.id } } : {}) } };
 }
