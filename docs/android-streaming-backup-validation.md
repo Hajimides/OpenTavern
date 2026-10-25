@@ -903,3 +903,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 快照读取、会话视图、摘要修改（12 组操作、32 组混合覆盖）、application 回归通过；核心 92 项通过。构建一致性与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-prompt-history.log`、`/tmp/ot-record-prompt-history-regression.log`、`/tmp/ot-record-prompt-history-core.log`。本批只验证记录历史投影，未替换正式生成入口，也未新增 APK 或原 1.125 GiB 完整往返验收。
+
+## 92. 角色／群组输入与主阶段提示词（2026-10-25，部分验证）
+
+- 新增 record-prompt-characters.test.mjs：84 组 Node 契约差分使用有界内存读取替身，核对三语、设置覆盖／角色回退、单聊／一人组／无角色、多成员排序、临时字符串／对象发言者、有效／缺失／静音 activeSpeakerName、全部静音、对象形式历史发言者和跨 200 条分页。实际旧选择函数、旧入口模板与新显式入口的文本及替换回调顺序一致。
+- 内存读取替身禁止物化整个主角色、临时发言者对象、消息数组及被覆盖卡字段；显式提示词适配期间旧 state 一读即抛错。字节／扫描预算、取消和非法异步宏回调分别检查。该替身不能证明真实 IDB 块读取数或快照生命周期。
+- 核心回归曾发现可选世界书注入依赖被提前求值，导致只提取单角色函数的原测试出现 ReferenceError；已改为实际注入时才求值。最终核心 **93 项通过**，包括新增 84 组契约差分。语法、build:check 与 CRLF diff 检查通过。
+- 新增 record-prompt-characters-browser.test.mjs，计划覆盖 39 组三语旧逻辑差分、世界书注入／替换调用顺序、静音角色保留、固定设置和角色快照、205 条消息发言者回退、预算／中途取消、超 64 KiB 无关字段块读取守卫和重开。**此测试尚未执行**：Chromium 启动申请被自动审批服务拒绝，原因是服务用量已达上限、无法完成审批；并非断言失败或安全判定。
+- 本批还需跑上述浏览器专项，以及已有 record-prompt-history、record-display-macros、record-conversation-view 和正式 prompt-phase2 浏览器回归。不能把 Node 契约通过扩大为存储集成或正式生成链路通过。
+
+核心日志：`/tmp/ot-record-prompt-characters-core.log`。浏览器命令未执行，没有可声明通过的本批浏览器日志；没有新增 APK 或原 1.125 GiB 往返验收。

@@ -10665,6 +10665,98 @@ async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lan
 }
 return Object.freeze({ readRecordPromptHistory });
 })();
+modules["record-prompt-characters.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+
+// Native character prompt inputs only. This projection is neither a complete
+// conversation nor a card suitable for saving; unrelated card assets stay stored.
+async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt budget');
+    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid speaker scan budget');
+    let bytesRead = 0, scanned = 0;
+    const check = () => { if (signal?.aborted) throw new DOMException('Character prompt read cancelled', 'AbortError'); };
+    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Speaker scan exceeds budget'); }
+    async function field(handle, key) { check(); return handle?.kind === 'object' ? snapshot.field(handle, key) : undefined; }
+    async function fields(handle, names) {
+        check(); if (!handle) return {};
+        if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prompt metadata requires an object');
+        if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Character prompt exceeds read budget');
+        const result = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    async function speakerName(parent, key) {
+        const value = await field(parent, key);
+        if (!value) return '';
+        // Temporary speakers can be full card objects. Only their name is used.
+        if (value.kind === 'object') return { name: (await fields(value, ['name'])).name };
+        if (value.kind !== 'scalar') return '';
+        return (await fields(parent, [key]))[key];
+    }
+    const config = await fields(await field(snapshot.root, 'settings'),
+        ['lang', 'userName', 'userDescription', 'systemPrompt', 'postHistoryInstructions']);
+    const group = await field(conversation, 'group'), members = await field(group, 'members');
+    const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0, isGroup = count >= 2;
+    const primary = await field(conversation, 'character');
+    const primaryPresent = primary?.kind === 'object';
+    if (primary && !primaryPresent && (await fields(conversation, ['character'])).character) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character requires normalization');
+    const rows = []; let selected = null;
+    const groupData = isGroup ? await fields(group, ['name', 'scenarioOverride', 'activeSpeakerName']) : {};
+    if (isGroup) {
+        for (let offset = 0; offset < count; offset += 200) {
+            for (const member of (await snapshot.arrayPage(members, { offset, limit: Math.min(200, count - offset) })).items) {
+                scan(); const meta = await fields(member, ['order', 'muted']), card = await field(member, 'character');
+                if (card?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group character requires normalization');
+                const header = await fields(card, ['name']); rows.push({ handle: card, header, ...meta });
+            }
+        }
+        rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        const available = rows.filter(row => !row.muted);
+        const find = value => {
+            const key = String((typeof value === 'string' ? value : value?.name) || '').trim().toLowerCase();
+            return key ? available.find(row => String(row.header.name || '').trim().toLowerCase() === key) : undefined;
+        };
+        // speakerName projects object speakers to a name-only object.
+        const next = await speakerName(conversation, '_nextGroupSpeaker');
+        const stored = String(groupData.activeSpeakerName || '').trim();
+        selected = find(next) || find(stored);
+        if (!selected && !stored && available.length) {
+            const history = await field(conversation, 'messages');
+            if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Speaker history requires an array');
+            let before = await snapshot.arrayLength(history);
+            while (before && !selected) {
+                const offset = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset, limit: before - offset });
+                for (let i = page.items.length - 1; i >= 0 && !selected; i--) {
+                    scan(); const message = page.items[i]; if (message.kind !== 'object') continue;
+                    const data = await fields(message, ['role', 'stage']);
+                    if (data.role === 'assistant' && data.stage !== 'second') selected = find(await speakerName(message, 'speaker'));
+                }
+                before = offset;
+            }
+        }
+        selected ||= available[0];
+    } else if (primaryPresent) {
+        selected = { handle: primary, header: await fields(primary, ['name']) }; rows.push(selected);
+    }
+    const customSystem = String(config.systemPrompt || '').trim();
+    const customPost = String(config.postHistoryInstructions || '').trim();
+    for (const row of rows) {
+        const data = await fields(row.handle, ['personality', 'scenario', 'description', 'mes_example', ...(isGroup ? ['creator_notes'] : []),
+            ...(!customSystem ? ['system_prompt'] : []), ...(!customPost ? ['post_history_instructions'] : [])]);
+        row.projection = Object.freeze({ data: Object.freeze({ ...row.header, ...data }), fields: Object.freeze([...Object.keys(row.header), ...Object.keys(data)]) });
+    }
+    const currentCharacter = selected?.projection ?? null;
+    // buildMessagesForAPI falls back to conv.character.name only when no group
+    // speaker exists; avoid reading that otherwise unused primary card.
+    const fallback = isGroup && !selected && primaryPresent ? await fields(primary, ['name']) : {};
+    const charName = currentCharacter ? currentCharacter.data.name : primaryPresent && isGroup ? fallback.name : 'Assistant';
+    check(); return Object.freeze({ settings: Object.freeze(config), group: Object.freeze({ isGroup, name: groupData.name, scenarioOverride: groupData.scenarioOverride }),
+        characters: Object.freeze(rows.map(row => row.projection)), currentCharacter, currentCharacterIndex: selected ? rows.indexOf(selected) : -1,
+        charName, sharedCharName: isGroup ? groupData.name || 'Group' : charName,
+        bytesRead, scanned });
+}
+return Object.freeze({ readRecordPromptCharacters });
+})();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -11979,6 +12071,7 @@ return Object.freeze({ captureRecordFrontendMvuWrite, computeRecordFrontendMvuWr
 })();
 modules["record-conversation-view.mjs"] = (function() {
 const { readRecordPromptHistory } = modules["record-prompt-history.mjs"];
+const { readRecordPromptCharacters } = modules["record-prompt-characters.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12040,6 +12133,10 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
                 lang: captured.lang === undefined ? data.lang : captured.lang,
                 limit: captured.limit === undefined ? data.contextLength : captured.limit });
         });
+    };
+    const readPromptCharacters = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordPromptCharacters(snapshot, await conversation(key), captured));
     };
     const readSummaryCoverage = (key, options = {}) => {
         const captured = { ...options, excludedIndices: options.excludedIndices?.slice() };
@@ -12336,7 +12433,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -24547,28 +24644,32 @@ function clearPendingGroupMention() {
     }
 }
 
-function buildGroupSystemPrompt(conv, wiByPos) {
-    if (!isGroupChat(conv)) {
-        return buildSystemPrompt(conv.character, wiByPos);
+function buildGroupSystemPrompt(conv, wiByPos, context) {
+    if (!(context ? context.group.isGroup : isGroupChat(conv))) {
+        return buildSystemPrompt(context ? context.currentCharacter && context.currentCharacter.data : conv.character, wiByPos, context);
     }
 
-    const members = getGroupMembers(conv);
-    const groupName = conv.group.name || 'Group';
-    const userName = state.settings.userName || 'User';
-    const lang = state.settings.lang || 'zh-CN';
+    const settings = context ? context.settings : state.settings;
+    const replace = context ? context.replace : replacePlaceholders;
+    const inject = context ? context.inject : function(parts, positions, name, user) { return injectWorldInfoIntoSystem(parts, positions, name, user); };
+    const group = context ? context.group : conv.group;
+    const members = context ? context.characters.map(function(row) { return { character: row.data }; }) : getGroupMembers(conv);
+    const groupName = group.name || 'Group';
+    const userName = settings.userName || 'User';
+    const lang = settings.lang || 'zh-CN';
 
     let parts = [];
 
     // 用户自定义系统提示词覆盖角色卡；留空则注入各角色卡的 system_prompt
-    var sysPrompt = getEffectiveSystemPromptForConversation(conv);
+    var sysPrompt = context ? context.systemPrompt : getEffectiveSystemPromptForConversation(conv);
     if (sysPrompt) {
-        parts.push(replacePlaceholders(sysPrompt, groupName, userName));
+        parts.push(replace(sysPrompt, groupName, userName));
     }
 
     // Inject user description / persona (user's own setting) - also in group chats
-    var userDesc = state.settings.userDescription || '';
+    var userDesc = settings.userDescription || '';
     if (userDesc && userDesc.trim()) {
-        parts.push('User\'s Persona: ' + replacePlaceholders(userDesc.trim(), 'Assistant', userName));
+        parts.push('User\'s Persona: ' + replace(userDesc.trim(), 'Assistant', userName));
     }
 
     // ========== 群组多角色严格指令（放在自定义提示词之后） ==========
@@ -24598,8 +24699,8 @@ function buildGroupSystemPrompt(conv, wiByPos) {
     parts.push(groupInstruction);
 
     // 群组场景覆盖
-    if (conv.group.scenarioOverride && conv.group.scenarioOverride.trim()) {
-        parts.push(replacePlaceholders(conv.group.scenarioOverride, groupName, userName));
+    if (group.scenarioOverride && group.scenarioOverride.trim()) {
+        parts.push(replace(group.scenarioOverride, groupName, userName));
     }
 
     // ========== 完整注入所有角色信息（强制默认行为） ==========
@@ -24611,11 +24712,11 @@ function buildGroupSystemPrompt(conv, wiByPos) {
             const charName = c.name || `角色${index + 1}`;
             let charBlock = `=== ${charName} ===\n`;
 
-            if (c.personality) charBlock += `Personality: ${replacePlaceholders(c.personality, charName, userName)}\n\n`;
-            if (c.scenario) charBlock += `Scenario: ${replacePlaceholders(c.scenario, charName, userName)}\n\n`;
-            if (c.description) charBlock += `Description: ${replacePlaceholders(c.description, charName, userName)}\n\n`;
-            if (c.mes_example) charBlock += `Example Dialogues:\n${replacePlaceholders(c.mes_example, charName, userName)}\n\n`;
-            if (c.creator_notes) charBlock += `Creator Notes: ${replacePlaceholders(c.creator_notes, charName, userName)}\n\n`;
+            if (c.personality) charBlock += `Personality: ${replace(c.personality, charName, userName)}\n\n`;
+            if (c.scenario) charBlock += `Scenario: ${replace(c.scenario, charName, userName)}\n\n`;
+            if (c.description) charBlock += `Description: ${replace(c.description, charName, userName)}\n\n`;
+            if (c.mes_example) charBlock += `Example Dialogues:\n${replace(c.mes_example, charName, userName)}\n\n`;
+            if (c.creator_notes) charBlock += `Creator Notes: ${replace(c.creator_notes, charName, userName)}\n\n`;
 
             parts.push(charBlock.trim());
         });
@@ -24623,7 +24724,7 @@ function buildGroupSystemPrompt(conv, wiByPos) {
 
     // World Info
     if (wiByPos) {
-        parts = injectWorldInfoIntoSystem(parts, wiByPos, groupName, userName);
+        parts = inject(parts, wiByPos, groupName, userName);
     }
 
     return parts.join('\n\n').trim();
@@ -29695,40 +29796,43 @@ function injectWorldInfoIntoSystem(systemParts, wiByPos, charName, userName) {
     return systemParts;
 }
 
-function buildSystemPrompt(character, worldInfoByPos) {
+function buildSystemPrompt(character, worldInfoByPos, context) {
+    var settings = context ? context.settings : state.settings;
+    var replace = context ? context.replace : replacePlaceholders;
+    var inject = context ? context.inject : function(parts, positions, name, user) { return injectWorldInfoIntoSystem(parts, positions, name, user); };
     var parts = [];
     var charName = character ? character.name : 'Assistant';
-    var userName = state.settings.userName || 'User';
+    var userName = settings.userName || 'User';
 
     // User custom system prompt overrides the card; empty settings use the card.
-    var sysPrompt = getEffectiveSystemPrompt(character);
+    var sysPrompt = context ? context.systemPrompt : getEffectiveSystemPrompt(character);
     if (sysPrompt) {
-        parts.push(replacePlaceholders(sysPrompt, charName, userName));
+        parts.push(replace(sysPrompt, charName, userName));
     }
 
     // Inject user description / persona (user's own setting)
-    var userDesc = state.settings.userDescription || '';
+    var userDesc = settings.userDescription || '';
     if (userDesc && userDesc.trim()) {
-        parts.push('User\'s Persona: ' + replacePlaceholders(userDesc.trim(), charName, userName));
+        parts.push('User\'s Persona: ' + replace(userDesc.trim(), charName, userName));
     }
 
     // post_history_instructions 不放在 system 前部，改由 buildMessagesForAPI 在 history 之后注入
 
     if (character) {
         var charInfo = [];
-        if (character.personality) charInfo.push('Personality: ' + replacePlaceholders(character.personality, charName, userName));
-        if (character.scenario) charInfo.push('Scenario: ' + replacePlaceholders(character.scenario, charName, userName));
-        if (character.description) charInfo.push(replacePlaceholders(character.description, charName, userName));
+        if (character.personality) charInfo.push('Personality: ' + replace(character.personality, charName, userName));
+        if (character.scenario) charInfo.push('Scenario: ' + replace(character.scenario, charName, userName));
+        if (character.description) charInfo.push(replace(character.description, charName, userName));
         if (charInfo.length > 0) parts.push(charInfo.join('\n\n'));
     }
 
     // World Info injection (before/after char + example/AN positions)
     if (worldInfoByPos) {
-        parts = injectWorldInfoIntoSystem(parts, worldInfoByPos, charName, userName);
+        parts = inject(parts, worldInfoByPos, charName, userName);
     }
 
     if (character && character.mes_example) {
-        parts.push('Example dialogues:\n' + replacePlaceholders(character.mes_example, charName, userName));
+        parts.push('Example dialogues:\n' + replace(character.mes_example, charName, userName));
     }
 
     return parts.join('\n\n').trim();
@@ -36680,6 +36784,56 @@ function markStaleSummaries(conv) {
         var check = getValidSummaryCoverage({ messages: conv.messages, summaries: [summary] });
         if (!check.summaries.length) summary.status = 'invalid';
     });
+}
+
+async function prepareRecordCharacterPrompt(view, conversationKey, options) {
+    var captured = Object.assign({}, options), signal = captured.signal;
+    var replace = captured.replacePlaceholders, inject = captured.injectWorldInfo;
+    var maximum = captured.maxOutputBytes == null ? 8 * 1024 * 1024 : captured.maxOutputBytes;
+    var readOptions = Object.assign({}, captured.read, { signal: signal });
+    if (typeof replace !== 'function' || captured.worldInfoByPos && typeof inject !== 'function') throw new TypeError('Explicit record prompt macro/world-info adapters required');
+    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt output budget');
+    function check() { if (signal && signal.aborted) throw new DOMException('Character prompt cancelled', 'AbortError'); }
+    check();
+    var projection = await view.readPromptCharacters(conversationKey, readOptions);
+    var settings = projection.settings, userName = settings.userName || 'User';
+    var encoder = new TextEncoder(), expandedBytes = 0;
+    function render(text, charName, user, owner) {
+        check();
+        var result = replace(text, charName, user, Object.assign({ context: projection }, owner));
+        if (typeof result !== 'string') throw new TypeError('Prompt replacement must return text synchronously');
+        expandedBytes += encoder.encode(result).byteLength;
+        if (expandedBytes > maximum) throw Object.assign(new Error('Character prompt expansion exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        check(); return result;
+    }
+    function effective(setting, field) {
+        var custom = String(settings[setting] || '').trim();
+        if (custom) return custom;
+        if (!projection.group.isGroup) return String((projection.currentCharacter && projection.currentCharacter.data[field]) || '').trim();
+        return projection.characters.map(function(row, index) {
+            var text = String(row.data[field] || '').trim();
+            if (!text) return '';
+            var name = row.data.name || 'Assistant';
+            return '=== ' + name + ' ===\n' + render(text, name, userName, { characterIndex: index });
+        }).filter(Boolean).join('\n\n');
+    }
+    var context = Object.assign({}, projection, {
+        systemPrompt: effective('systemPrompt', 'system_prompt'), replace: render,
+        inject: function(parts, positions, charName, user) {
+            check();
+            var result = inject(parts, positions, charName, user, projection);
+            if (!Array.isArray(result) || result.some(function(part) { return typeof part !== 'string'; })) throw new TypeError('World info adapter must return prompt parts');
+            check(); return result;
+        }
+    });
+    var systemPrompt = buildGroupSystemPrompt(null, captured.worldInfoByPos, context);
+    var post = effective('postHistoryInstructions', 'post_history_instructions');
+    var currentName = projection.currentCharacter && projection.currentCharacter.data.name || 'Assistant';
+    var postHistoryMessage = post ? { role: 'system', content: render(post, currentName, userName) } : null;
+    var outputBytes = encoder.encode(systemPrompt).byteLength + (postHistoryMessage ? encoder.encode(postHistoryMessage.content).byteLength : 0);
+    if (outputBytes > maximum) throw Object.assign(new Error('Character prompt output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+    check(); return Object.freeze({ context: projection, systemPrompt: systemPrompt,
+        postHistoryMessage: postHistoryMessage && Object.freeze(postHistoryMessage), outputBytes: outputBytes, expandedBytes: expandedBytes });
 }
 
 async function prepareRecordPromptHistory(view, conversationKey, options) {
