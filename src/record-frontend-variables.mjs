@@ -31,7 +31,7 @@ export function captureFrontendVariableReference(ref) {
 
 export async function readRecordFrontendVariables(snapshot, conversation, sourceIndex, { reference, normalizeData, applyContent,
     maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxLocalBytes = 2 * 1024 * 1024,
-    maxLocalEntries = 10000, maxOutputBytes = 8 * 1024 * 1024, mvu = {}, signal } = {}) {
+    maxLocalEntries = 10000, maxOutputBytes = 8 * 1024 * 1024, bootstrap = false, mvu = {}, signal } = {}) {
     positive(maxScan, 1000000, 'variable identity scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'variable identity budget');
     positive(maxLocalBytes, 64 * 1024 * 1024, 'local variable budget'); positive(maxLocalEntries, 1000000, 'local variable count');
     positive(maxOutputBytes, 64 * 1024 * 1024, 'variable output budget');
@@ -60,7 +60,12 @@ export async function readRecordFrontendVariables(snapshot, conversation, source
         const matched = rows.find((row, index) => String(row.id || row.messageId || '') === wanted || frontendRecordDomId(row, index) === wanted);
         // The old RPC passes the message object itself when id is falsy. It
         // does not fall back to messageId here, unlike getChatMessages.
-        ref = matched?.id ? captureFrontendVariableReference(matched.id) : { scalar: false, text: '[object Object]' };
+        if (bootstrap) {
+            const value = matched && (matched.id || matched.messageId);
+            // Unlike the variables RPC, bootstrap passes messageId as fallback
+            // and does not add local ST variables to the historical MVU data.
+            ref = value == null ? { scalar: false, text: '[object Object]' } : captureFrontendVariableReference(value);
+        } else ref = matched?.id ? captureFrontendVariableReference(matched.id) : { scalar: false, text: '[object Object]' };
     }
     let index = -1;
     if (ref.scalar && typeof ref.value === 'number') {
@@ -72,7 +77,7 @@ export async function readRecordFrontendVariables(snapshot, conversation, source
         includeCurrent: index < 0, normalizeData, applyContent, signal });
     let data = index < 0 ? states.current : states.states[0].data;
     let localBytes = 0, localKeyBytes = 0;
-    const vars = await snapshot.field(conversation, 'stLocalVars');
+    const vars = bootstrap ? null : await snapshot.field(conversation, 'stLocalVars');
     if (vars?.kind === 'object') {
         data = normalizeData(data);
         if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.then === 'function') throw new TypeError('Synchronous MVU data required');

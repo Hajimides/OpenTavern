@@ -405,3 +405,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 下一步须完成异步记录挂载器。attachRecordFrontendRpc 的契约是 iframe 首次文档加载完成后绑定，后续 load 会自动解除；挂载器还须协调首次消息握手。初始变量应复现旧 getMvuDataForMessage(conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId))，不能直接套入补充局部变量的 getVariables。已有 prepareRecordFrontendFrameFactory 仍只生成 entry，正式 mountFrontendFrames 仍会取旧上下文，不能直接将记录 entry 塞进去启动。需复用现有授权 UI、frame document、L3 broker 与 mount chrome，并接入变更后的重签身份／重挂载。
 
 验证：真实 sandbox iframe 十方法及 MessagePort 一方法共 11 次回复，来源／manifest／撤权、租约故障重试、释放期间版本变化、导航解除及预算通过；应用、核心 92 项和原 L2 smoke 1/1 回归通过。完整计划保持 active，逐批本地提交；无推送／发布／升版。其余消费者、MVU 初始化／写入／事件、正式启动与原 1.125 GiB APK 往返仍未完成。
+
+## 记录帧挂载续作（2026-10-25，计划 92／验证 78）
+
+上一批提交 `f2a5c4b`。renderRecordFrontendFramePlaceholder(factory, source, application, options) 注册 entry 和私有 application owner；mountFrontendFrames 对记录 entry 调用 mountRecordFrontendFrame，取得当前 view、读 bootstrap 变量、释放后复用 installFrontendFrame。共用入口现在返回记录任务的 Promise.all；旧帧安装仍同步，记录单帧错误在占位符显示并作为结果中的 error 返回。直接调用 mountRecordFrontendFrame 的错误会 reject。
+
+readFrontendBootstrapVariables 专用语义是旧 DOM ID 首匹配后取 id || messageId，且不补 ST local；不能改回普通 getVariables。无 variables.read 时不读 MVU，缺失 MVU 的有权卡片仍等待后续初始化事务实现。记录 L0–L2 文档启用 waitForHost，在首次 load 完成绑定后 flush 队列；L3 绑定发生在发送 broker init 前，后续卡片端口握手沿用原实现。后续文档导航仍解除绑定；当前挂载 view 不长期保留。
+
+本批实际 L0／L3 挂载、10 组 bootstrap 对照、原变量 180 次、传输 11 次、核心 92 项和旧 L1／L2／L3 smoke 3/3 通过，无关大 payload 读取 0。详见验证 78。下一步把记录消息 pane 的渲染／授权回调／变更效果接到新注册与挂载 API，补齐重签身份和卸载，再继续 MVU 初始化／写入／事件、其余消费者及正式启动和 Android 大样本。目标 active，逐批本地提交，无推送／发布／升版。

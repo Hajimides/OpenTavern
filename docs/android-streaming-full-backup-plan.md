@@ -1087,3 +1087,15 @@ ST／random／pick 只展开一次；保留展开结果，再探测实际选中�
 十种读取方法的请求字段在异步取得 view 前捕获。字符串上限 2 Mi UTF-16 单位，请求 ID 上限 256，变量数组最多 200 项；每帧最多 8 个在途请求，重复 ID 拒绝，5 秒截止取消，未实现写入方法不回退旧状态。读取结束和释放结束均检查本地会话修订值，防止释放期间发生新编辑仍回复旧结果。公开读取租约释放失败也加入 application.retryCleanup 的重试集合，不能静默泄漏存储 pin。
 
 下一步完成记录帧的异步启动资料／挂载流程，将这条实际传输分支接到记录消息呈现；初始变量快照需保留旧 bootstrap 与 getVariables 的不同语义。之后仍有 MVU 写入／事件、消费者、正式记录启动与 Android 大样本验收。完整计划仍 active。
+
+## 92. 记录帧异步挂载与首次握手（2026-10-25）
+
+传输分流已提交 `f2a5c4b`。新增 renderRecordFrontendFramePlaceholder，将真实帧工厂生成的 entry 绑定到 application；共用 mountFrontendFrames 识别记录 entry，异步取得当前 view、核对身份与授权、准备初始变量并释放 view，再复用抽出的 installFrontendFrame 安装 iframe 和原有外观／L3 broker。旧帧仍走原同步资料路径。没有授权且未标记 autorun 的卡片保持占位符。
+
+新增 view.readFrontendBootstrapVariables，复现旧挂载 getMvuDataForMessage(conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId))：先按 DOM ID 首匹配，再用 id／messageId 引用历史状态，不补入 ST 局部变量。变量权限未授予时不读取或初始化 MVU；已授予但 MVU 未准备时明确拒绝，不能伪造空历史数据。
+
+记录文档的非 L3 bootstrap 会暂存首次加载前发出的 RPC，在 iframe load 后宿主绑定成功并发送 host-ready 才发出。父窗口回复核对 parent source；旧文档不启用这一等待选项。L3 在 broker 首次 load 时先完成绑定，再发送真实初始化和专用端口，继续使用原 broker／子卡片端口握手。授权源码直接使用已批准的 entry.source，不因后续远程缓存变化替换执行代码。
+
+挂载前后核对精确身份、registry、源码／脚本、授权清单、能力、运行级别及本地修订；同一 entry 的在途挂载合并。文档默认 16 Mi UTF-16 单位上限，等待首次 load 最长 10 秒。取消或安装失败会释放 view、解除绑定、关闭端口、移除 registry 中的 iframe 并恢复占位符。通过实际 L0 与独立 origin L3 broker 专项，另保留旧 L1／L2／L3 smoke。
+
+下一步仍需记录消息 pane 的完整呈现、授权 UI 回调及写后重签身份／重挂载，并继续 MVU 初始化／写入／事件与其余消费者、正式启动和 Android 大样本验收。本批挂载 API 的验证不等于正式记录主界面已经启用。

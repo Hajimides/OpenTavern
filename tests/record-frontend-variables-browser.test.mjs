@@ -52,7 +52,7 @@ try {
         add('index-before-string-id', c => c.messages[4].id = '1');
         add('nonobject-local-vars', c => c.stLocalVars = ['ignored']);
         const refs = [undefined, null, 'a', 'legacy-u', '1', 0, 2, 99, 1.5, false, true, '', 'missing', { id: 'a' }, { id: 0 }, {}, ['1'], []];
-        let comparisons = 0;
+        let comparisons = 0, bootstrapComparisons = 0;
         for (const { name, conv } of cases) {
             await install(conv); const { view, row, identity } = await open(); window.state = { conversations: { chat: structuredClone(conv) } };
             const entry = { convId: 'chat', messageId: getMessageDomId(conv.messages[4], 4) };
@@ -62,6 +62,11 @@ try {
                 check(JSON.stringify(actual.data) === JSON.stringify(expected), 'Variable parity: ' + name + ' ' + JSON.stringify(ref) + '\n' + JSON.stringify({ actual, expected }));
                 check(actual.revision === view.revision && actual.conversationKey === 'chat', 'Missing identity'); comparisons++;
             }
+            const legacyMessage = getFrontendRpcMessage(entry, state.conversations.chat);
+            const expectedBootstrap = getMvuDataForMessage(state.conversations.chat, legacyMessage && (legacyMessage.id || legacyMessage.messageId));
+            const bootstrap = await view.readFrontendBootstrapVariables(identity, { normalizeData: normalizeMvuData, applyContent: applyMvuContent });
+            check(JSON.stringify(bootstrap.data) === JSON.stringify(expectedBootstrap), 'Bootstrap parity: ' + name);
+            check(!Object.hasOwn(bootstrap.data, 'local'), 'Bootstrap merged local vars'); bootstrapComparisons++;
             const next = await app.acquireConversationView(), restored = await next.resolveFrontendIdentity(identity);
             check(restored.index === 4 && restored.body.deferred.includes('content'), 'Frame identity lost exact original position or read body');
             await next.release(); await view.release();
@@ -115,7 +120,7 @@ try {
             await opened.view.release();
         } finally { IDBObjectStore.prototype.get = get; raw.close(); }
         check(largeReads === 0, 'Read excluded local variables or unrelated payloads'); check(app.status().activeLeases === 0, 'Leaked view');
-        await app.close(); return { cases: cases.length, refs: refs.length, comparisons, largeReads, staleFramesRejected: true };
+        await app.close(); return { cases: cases.length, refs: refs.length, comparisons, bootstrapComparisons, largeReads, staleFramesRejected: true };
     });
     console.log('Record frontend variables: real RPC parity, exact frame identity, pinned state, local merging and budgets passed', JSON.stringify(result));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

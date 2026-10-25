@@ -192,6 +192,7 @@ export function createRecordConversationView(lease) {
         });
     };
     const readFrontendVariablesForIdentity = (identity, options) => readFrontendVariables(identity, options, true);
+    const readFrontendBootstrapVariables = (identity, options) => readFrontendVariables(identity, { ...options, messageRef: undefined, bootstrap: true }, true);
     const resolveFrontendIdentity = (identity, { signal } = {}) => run(signal, async () => {
         const saved = frontendIdentities.get(identity);
         if (!saved) throw fail('RECORD_FOREIGN_HANDLE', 'Frontend identity was not issued by a record view');
@@ -273,7 +274,7 @@ export function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

@@ -741,3 +741,13 @@ record-frontend-transport-browser 使用真实 sandbox allow-scripts iframe，�
 记录应用回归（120 个会话、5 个大字段、无关大字段读取 0）、核心 92 项和原 Phase 3 L2 isolation 浏览器 smoke 1/1 通过。Phase 3 首次自动审批超时，未启动进程；按工具允许重试一次后通过。build:check 与 CRLF 感知差异检查通过。日志 `/tmp/ot-record-rpc-transport-final.log`、`/tmp/ot-record-rpc-transport-app.log`、`/tmp/ot-record-rpc-transport-core.log`、`/tmp/ot-record-rpc-transport-phase3.log`。
 
 本专项由测试宿主创建 iframe、登记 registry 并调用真实绑定 API；正式记录挂载、完整 L3 broker、MVU 写入／事件、正式记录启动和 APK 大存档往返仍待实现／验收。
+
+## 78. 记录帧挂载、初始变量与真实 broker（2026-10-25，计划 92）
+
+record-frontend-mount-browser 通过实际记录帧工厂、占位符注册、mountFrontendFrames、frame document／bootstrap 和 sandbox iframe，验证卡片脚本立即调用 getCharacter 时会等宿主绑定后正常收到回复。messageId-only 承载消息的初始 score 为历史 3，而非 current 的 999，且没有混入 ST local。另用真实独立 origin 的 l3-runtime/index.html／runtime.js 和实际验签的内置 host globals，完成初始变量及 getCharacter 端口回复；broker 的测试配置仅把允许父 origin 替换为本次动态本地端口。
+
+覆盖未授权卡片不挂载、autorun 不继承权限、无变量授权时不读取缺失 MVU、已授权但未准备 MVU 时失败、文档预算、重复挂载合并、准备期间撤权、取消、陈旧身份、manifest 不一致，以及 L3 iframe 尚在网络加载时取消后恢复占位符／关闭端口／移除 registry。头像、描述、ST 局部变量、cot、附件和不应使用的 current 巨大字段读取守卫为 0，成功挂载后 application 活跃租约为 0。
+
+record-frontend-variables-browser 新增 10 组实际旧 bootstrap 对照，覆盖缺 ID、messageId、数字位置、重复／清洗碰撞等；原变量 RPC 180 次对照仍通过。传输专项 11 次真实回复及其权限／取消／清理回归通过。核心首轮 3 个源码结构断言因 sandbox 分支插入监听代码失败；已将监听移到 srcdoc 设置后、插入 DOM 前，恢复原断言要求的顺序，未删减断言。最终核心 92 项、原 L1／L2／L3 浏览器 smoke 3/3、build:check 与 CRLF 感知检查通过。
+
+变量浏览器测试首次自动审批超时且未启动，按工具允许重试一次后通过。日志 `/tmp/ot-record-mount-final.log`、`/tmp/ot-record-mount-variables.log`、`/tmp/ot-record-mount-transport.log`、`/tmp/ot-record-mount-core-final.log`、`/tmp/ot-record-mount-smoke.log`。本专项未验证正式记录主界面的授权 UI 和变更效果，也不代替原 APK 1.125 GiB 完整往返验收。

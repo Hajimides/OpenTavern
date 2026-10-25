@@ -10656,7 +10656,7 @@ function captureFrontendVariableReference(ref) {
 
 async function readRecordFrontendVariables(snapshot, conversation, sourceIndex, { reference, normalizeData, applyContent,
     maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxLocalBytes = 2 * 1024 * 1024,
-    maxLocalEntries = 10000, maxOutputBytes = 8 * 1024 * 1024, mvu = {}, signal } = {}) {
+    maxLocalEntries = 10000, maxOutputBytes = 8 * 1024 * 1024, bootstrap = false, mvu = {}, signal } = {}) {
     positive(maxScan, 1000000, 'variable identity scan limit'); positive(maxMetadataBytes, 64 * 1024 * 1024, 'variable identity budget');
     positive(maxLocalBytes, 64 * 1024 * 1024, 'local variable budget'); positive(maxLocalEntries, 1000000, 'local variable count');
     positive(maxOutputBytes, 64 * 1024 * 1024, 'variable output budget');
@@ -10685,7 +10685,12 @@ async function readRecordFrontendVariables(snapshot, conversation, sourceIndex, 
         const matched = rows.find((row, index) => String(row.id || row.messageId || '') === wanted || frontendRecordDomId(row, index) === wanted);
         // The old RPC passes the message object itself when id is falsy. It
         // does not fall back to messageId here, unlike getChatMessages.
-        ref = matched?.id ? captureFrontendVariableReference(matched.id) : { scalar: false, text: '[object Object]' };
+        if (bootstrap) {
+            const value = matched && (matched.id || matched.messageId);
+            // Unlike the variables RPC, bootstrap passes messageId as fallback
+            // and does not add local ST variables to the historical MVU data.
+            ref = value == null ? { scalar: false, text: '[object Object]' } : captureFrontendVariableReference(value);
+        } else ref = matched?.id ? captureFrontendVariableReference(matched.id) : { scalar: false, text: '[object Object]' };
     }
     let index = -1;
     if (ref.scalar && typeof ref.value === 'number') {
@@ -10697,7 +10702,7 @@ async function readRecordFrontendVariables(snapshot, conversation, sourceIndex, 
         includeCurrent: index < 0, normalizeData, applyContent, signal });
     let data = index < 0 ? states.current : states.states[0].data;
     let localBytes = 0, localKeyBytes = 0;
-    const vars = await snapshot.field(conversation, 'stLocalVars');
+    const vars = bootstrap ? null : await snapshot.field(conversation, 'stLocalVars');
     if (vars?.kind === 'object') {
         data = normalizeData(data);
         if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.then === 'function') throw new TypeError('Synchronous MVU data required');
@@ -11110,6 +11115,7 @@ function createRecordConversationView(lease) {
         });
     };
     const readFrontendVariablesForIdentity = (identity, options) => readFrontendVariables(identity, options, true);
+    const readFrontendBootstrapVariables = (identity, options) => readFrontendVariables(identity, { ...options, messageRef: undefined, bootstrap: true }, true);
     const resolveFrontendIdentity = (identity, { signal } = {}) => run(signal, async () => {
         const saved = frontendIdentities.get(identity);
         if (!saved) throw fail('RECORD_FOREIGN_HANDLE', 'Frontend identity was not issued by a record view');
@@ -11191,7 +11197,7 @@ function createRecordConversationView(lease) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc,
+    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, versionPage, readBody, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -47354,7 +47360,7 @@ function rewriteFrontendParentDocumentCompat(source) {
         .replace(/^top\.document/g, 'window.__OT_HOST_DOCUMENT__');
 }
 
-function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) {
+function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities, waitForHost) {
     var encodedToken = JSON.stringify(String(token || '')).replace(/</g, '\\u003c');
     var encodedMessageId = JSON.stringify(String(messageId || '')).replace(/</g, '\\u003c');
     var initialVariables = variables || {};
@@ -47365,17 +47371,17 @@ function frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, cap
     var encodedRuntimeLevel = JSON.stringify(String(runtimeLevel || 'L0'));
     var encodedCapabilities = JSON.stringify(localCapabilities).replace(/</g, '\\u003c');
     return '<script>(function(){' +
-        'var token=' + encodedToken + ',currentMessageId=' + encodedMessageId + ',variables=' + encodedVariables + ',runtimeLevel=' + encodedRuntimeLevel + ',capabilities=' + encodedCapabilities + ',seq=0,pending=Object.create(null),eventHandlers=Object.create(null),failureReported=false,hostPort=null,hostQueue=[];' +
+        'var hostReady=' + (waitForHost ? 'false' : 'true') + ';var token=' + encodedToken + ',currentMessageId=' + encodedMessageId + ',variables=' + encodedVariables + ',runtimeLevel=' + encodedRuntimeLevel + ',capabilities=' + encodedCapabilities + ',seq=0,pending=Object.create(null),eventHandlers=Object.create(null),failureReported=false,hostPort=null,hostQueue=[];' +
         'function requireCapability(name){if(capabilities[name]!==true)throw new Error("Runtime capability denied: "+name);}' +
-        'function sendHost(message){if(runtimeLevel==="L3"){if(hostPort)hostPort.postMessage(message);else hostQueue.push(message);}else parent.postMessage(message,"*");}' +
+        'function sendHost(message){if(runtimeLevel==="L3"){if(hostPort)hostPort.postMessage(message);else hostQueue.push(message);}else if(hostReady)parent.postMessage(message,"*");else hostQueue.push(message);}' +
         'function call(method,args){return new Promise(function(resolve,reject){var id=token+"-"+(++seq);var timer=setTimeout(function(){delete pending[id];reject(new Error("RPC timeout"));},6000);pending[id]={resolve:resolve,reject:reject,timer:timer};sendHost({type:"ot-frontend-rpc",token:token,id:id,method:method,args:Array.isArray(args)?args:[]});});}' +
         'var eventAliases={message_received:"MESSAGE_RECEIVED",message_sent:"MESSAGE_SENT",message_updated:"MESSAGE_UPDATED",message_edited:"MESSAGE_UPDATED",message_deleted:"MESSAGE_DELETED",message_swiped:"MESSAGE_SWIPED",generation_started:"GENERATION_STARTED",generation_ended:"GENERATION_ENDED",chat_changed:"CHAT_CHANGED",app_ready:"APP_READY"};' +
         'function canonicalEvent(name){name=String(name||"");return eventAliases[name]||eventAliases[String(name).toLowerCase()]||name;}' +
         'function subscribe(name,callback,once){name=canonicalEvent(name);if(!name||typeof callback!=="function")return function(){};(eventHandlers[name]||(eventHandlers[name]=[])).push({callback:callback,once:!!once});call(once?"eventOnce":"eventOn",[name]).catch(function(){});return function(){var list=eventHandlers[name]||[];eventHandlers[name]=list.filter(function(item){return item.callback!==callback;});};}' +
         'function dispatchEventToCard(name,detail){name=canonicalEvent(name);try{dispatchEvent(new CustomEvent(name,{detail:detail}));}catch(_){}var lower=String(name||"").toLowerCase();if(lower&&lower!==name){try{dispatchEvent(new CustomEvent(lower,{detail:detail}));}catch(_){}}var list=(eventHandlers[name]||[]).slice();list.forEach(function(item){try{item.callback(detail);}catch(error){setTimeout(function(){throw error;},0);}if(item.once){var current=eventHandlers[name]||[];eventHandlers[name]=current.filter(function(row){return row!==item;});}});}' +
         'function syncLocalMvu(){try{window.mvu=variables&&variables.stat_data?variables.stat_data:variables;}catch(_){}}' +
-        'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
-        'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3")handleHostData(data);});' +
+        'function handleHostData(data){data=data||{};if(data.token!==token)return;if(data.type==="ot-frontend-host-ready"){hostReady=true;var queued=hostQueue.splice(0);queued.forEach(sendHost);return;}if(data.type==="ot-frontend-event"){if(data.detail&&data.detail.variables&&typeof data.detail.variables==="object"){variables=data.detail.variables;syncLocalMvu();}dispatchEventToCard(data.event,data.detail);return;}if(data.type!=="ot-frontend-rpc-result"||!pending[data.id])return;var item=pending[data.id];delete pending[data.id];clearTimeout(item.timer);data.ok===false?item.reject(new Error(data.error||"RPC failed")):item.resolve(data.result);}' +
+        'addEventListener("message",function(event){var data=event.data||{};if(runtimeLevel==="L3"&&data.type==="ot-l3-card-port"&&data.token===token&&event.source===parent&&event.ports&&event.ports[0]){hostPort=event.ports[0];hostPort.onmessage=function(portEvent){handleHostData(portEvent.data);};hostPort.start();hostQueue.splice(0).forEach(function(row){hostPort.postMessage(row);});sendHost({type:"ot-frontend-ready",token:token});return;}if(runtimeLevel!=="L3"&&event.source===parent)handleHostData(data);});' +
         'function resize(){var h=Math.max(document.documentElement.scrollHeight||0,document.body&&document.body.scrollHeight||0);sendHost({type:"ot-frontend-resize",token:token,height:h});}' +
         'window.OpenTavernFrontend={call:call,getChatMessages:function(options){return call("getChatMessages",[options||{}]);},getCurrentMessageId:function(){requireCapability("message.current.read");return currentMessageId;},getLastMessageId:function(){return call("getLastMessageId");},getLastMessageIndex:function(){return call("getLastMessageIndex");},getCharacter:function(){return call("getCharacter");},getTheme:function(){return call("getTheme");},getVariables:function(messageId){if(messageId==null){requireCapability("variables.read");return variables;}return call("getVariables",[messageId]);},replaceMvuData:function(value){return call("replaceMvuData",[value||{}]);},replaceVariables:function(value){return call("replaceVariables",[value||{}]);},updateVariablesWith:function(value){return call("updateVariablesWith",[value||{}]);},patchMvuData:function(ops){return call("patchMvuData",[Array.isArray(ops)?ops:[]]);},substituteMacros:function(text){return call("substituteMacros",[String(text||"")]);},substitudeMacros:function(text){return call("substituteMacros",[String(text||"")]);},eventOn:function(name,callback){return subscribe(name,callback,false);},eventOnce:function(name,callback){return subscribe(name,callback,true);},eventEmit:function(name,detail){return call("eventEmit",[String(name||""),detail==null?{}:detail]);},formatAsDisplayedMessage:function(text){return call("formatAsDisplayedMessage",[String(text||"")]);},refreshOneMessage:function(messageId){return call("refreshOneMessage",[messageId]);},setInputText:function(text){return call("setInputText",[String(text||"")]);},appendInputText:function(text){return call("appendInputText",[String(text||"")]);},triggerSlash:function(text){return call("triggerSlash",[String(text||"")]);},createChatMessages:function(list){list=Array.isArray(list)?list:[];var text=list.map(function(item){return item&&(item.message||item.content)||"";}).filter(Boolean).join("\\n");return call("setInputText",[text]);}};' +
         'window.TavernHelper=window.OpenTavernFrontend;window.TH=window.TavernHelper;' +
@@ -47531,7 +47537,7 @@ window.OpenTavernRuntimeDiagnostics = Object.freeze({
     }
 });
 
-function buildFrontendFrameDocument(source, token, messageId, variables, bundledCompat, pinnedRuntime, capabilities, networkPolicy) {
+function buildFrontendFrameDocument(source, token, messageId, variables, bundledCompat, pinnedRuntime, capabilities, networkPolicy, options) {
     var allowRemoteMedia = !!(capabilities && capabilities['media.remote'] === true);
     var body = rewriteFrontendParentDocumentCompat(stripFrontendRemoteResources(source, { keepRemoteStyles: allowRemoteMedia }));
     var bundledScripts = bundledCompat && Array.isArray(bundledCompat.scripts)
@@ -47545,7 +47551,7 @@ function buildFrontendFrameDocument(source, token, messageId, variables, bundled
     var head = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'' + (pinnedRuntime ? ' blob:' : '') + '; style-src \'unsafe-inline\'' + (allowRemoteMedia ? ' https:' : '') + '; img-src data: blob:' + (allowRemoteMedia ? ' https:' : '') + '; font-src data:' + (allowRemoteMedia ? ' https:' : '') + '; media-src data: blob:; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; worker-src \'none\'; base-uri \'none\'; form-action \'none\'; navigate-to \'none\'">' +
         bundledScripts +
-        frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities) +
+        frontendRuntimeBootstrap(token, messageId, variables, runtimeLevel, capabilities, options && options.waitForHost) +
         (networkPolicy ? frontendL3NetworkBootstrap(token) : '') +
         pinnedScripts;
     // Use a function replacer. MagVarUpdate sources contain replacement-like
@@ -48071,6 +48077,7 @@ function attachRecordFrontendRpc(entry, frame, application) {
 }
 
 function detachRecordFrontendRpc(entry) {
+    if (typeof cancelRecordFrontendMount === 'function') cancelRecordFrontendMount(entry);
     var binding = recordFrontendRpcBindings.get(entry);
     if (!binding) return;
     binding.closed = true;
@@ -48327,6 +48334,216 @@ function handleFrontendRuntimeMessage(event) {
     }, { source: event.source, origin: event.origin });
 }
 
+var recordFrontendMountOwners = new WeakMap();
+var recordFrontendMountJobs = new WeakMap();
+
+function renderRecordFrontendFramePlaceholder(factory, source, application, options) {
+    if (!application || typeof application.acquireConversationView !== 'function') throw new TypeError('Record application required');
+    var entry = factory.createEntry(source, options);
+    if (!entry.recordIdentity || frontendFrameSources[entry.token]) throw new Error('Invalid or duplicate record frame');
+    recordFrontendMountOwners.set(entry, application);
+    frontendFrameSources[entry.token] = entry;
+    return renderPreparedFrontendFramePlaceholder(entry);
+}
+
+function getFrontendFrameMountTrust(entry) {
+    var trust = frontendFrameTrust[entry.trustKey];
+    return trust && trust.capabilities && trust.executableSource === entry.source &&
+        trust.executableScriptsCanonical === entry.pinnedCardScriptsCanonical && frontendAuthorizationRecords[trust.authKey] === trust ? trust : null;
+}
+
+function cancelRecordFrontendMount(entry) {
+    var job = recordFrontendMountJobs.get(entry);
+    if (job) job.abort.abort();
+}
+
+function mountRecordFrontendFrame(placeholder, entry, application, options) {
+    options = options || {};
+    var existing = recordFrontendMountJobs.get(entry);
+    if (existing) return existing.promise;
+    if (!application || typeof application.acquireConversationView !== 'function') return Promise.reject(new TypeError('Record mount application required'));
+    var maximum = displayResourceLimit(options.maxDocumentCodeUnits, 16 * 1024 * 1024, 64 * 1024 * 1024);
+    var abort = new AbortController(), signal = abort.signal, external = options.signal;
+    function cancel() { abort.abort(); }
+    if (external) { if (external.aborted) cancel(); else external.addEventListener('abort', cancel, { once: true }); }
+    var trust = getFrontendFrameMountTrust(entry), token = entry.token, identity = entry.recordIdentity;
+    var source = entry.source, scripts = entry.pinnedCardScriptsCanonical, trustKey = entry.trustKey;
+    var autorun = placeholder.getAttribute('data-ot-frontend-autorun') === '1' || entry.autorun === true;
+    var captured = { ...options, variables: { ...options.variables, mvu: { ...options.variables?.mvu } } };
+    function check() {
+        if (signal.aborted) throw new DOMException('Record mount cancelled', 'AbortError');
+        if (!placeholder.isConnected || entry.runtimeStopped || frontendFrameSources[token] !== entry ||
+            entry.token !== token || entry.recordIdentity !== identity || entry.source !== source ||
+            entry.pinnedCardScriptsCanonical !== scripts || entry.trustKey !== trustKey || getFrontendFrameMountTrust(entry) !== trust) {
+            throw Object.assign(new Error('Record mount changed while preparing'), { code: 'RECORD_STALE_VIEW' });
+        }
+    }
+    var job = { abort: abort, promise: null };
+    recordFrontendMountJobs.set(entry, job);
+    job.promise = (async function() {
+        var view, frame, revision;
+        try {
+            check();
+            if (!trust && !autorun) return null;
+            if (trust && (!trust.manifest || !Array.isArray(trust.manifest.permissionSet) || !trust.manifest.runtime ||
+                Object.keys(trust.capabilities).some(function(name) { return trust.capabilities[name] === true && trust.manifest.permissionSet.indexOf(name) < 0; }) ||
+                trust.manifest.runtime.level !== (trust.networkPolicy ? 'L3' : trust.pinnedRuntime ? 'L2' : trust.bundledCompat ? 'L1' : 'L0'))) {
+                throw new Error('Record mount authorization manifest mismatch');
+            }
+            entry.capabilities = trust ? trust.capabilities : Object.create(null);
+            entry.runtimeLevel = trust && trust.manifest && trust.manifest.runtime && trust.manifest.runtime.level || 'L0';
+            var capabilities = entry.capabilities, level = entry.runtimeLevel;
+            view = await application.acquireConversationView({ signal: signal });
+            await view.resolveFrontendIdentity(identity, { signal: signal });
+            revision = view.revision.revision;
+            var variables = createEmptyMvuData();
+            // The iframe bootstrap itself hides variables without this grant.
+            // Avoid preparing secret state which cannot be delivered to the card.
+            if (trust && capabilities['variables.read'] === true) {
+                variables = (await view.readFrontendBootstrapVariables(identity, Object.assign({}, captured.variables, {
+                    normalizeData: normalizeMvuData, applyContent: applyMvuContent, signal: signal
+                }))).data;
+            }
+            await view.release(); view = null;
+            check();
+            if (application.status().revision.revision !== revision) throw Object.assign(new Error('Record storage changed before mount'), { code: 'RECORD_STALE_VIEW' });
+            // Source is the exact executable text authorized for this entry.
+            // A later remote-cache update needs a new entry and authorization.
+            var documentText = buildFrontendFrameDocument(source, token, entry.messageId, variables,
+                trust ? trust.bundledCompat : null, trust ? trust.pinnedRuntime : null, capabilities,
+                trust ? trust.networkPolicy : null, { waitForHost: true });
+            if (documentText.length > maximum) throw Object.assign(new Error('Record frame document exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            var readyResolve, readyReject;
+            var ready = new Promise(function(resolve, reject) { readyResolve = resolve; readyReject = reject; });
+            var timer = setTimeout(function() { abort.abort(); }, 10000);
+            function onAbort() { readyReject(new DOMException('Record mount cancelled', 'AbortError')); }
+            signal.addEventListener('abort', onAbort, { once: true });
+            try {
+                frame = installFrontendFrame(placeholder, entry, trust, autorun, documentText, { onCreate: function(created) { frame = created; }, onLoad: function(loaded) {
+                    try {
+                        if (signal.aborted || entry.runtimeStopped || frontendFrameSources[token] !== entry || frontendMountedFrames[token] !== loaded || !loaded.isConnected ||
+                            entry.recordIdentity !== identity || entry.token !== token || entry.source !== source || entry.pinnedCardScriptsCanonical !== scripts ||
+                            entry.trustKey !== trustKey || getFrontendFrameMountTrust(entry) !== trust || entry.capabilities !== capabilities || entry.runtimeLevel !== level ||
+                            application.status().revision.revision !== revision) throw Object.assign(new Error('Record mount became stale before handshake'), { code: 'RECORD_STALE_VIEW' });
+                        attachRecordFrontendRpc(entry, loaded, application);
+                        if (level !== 'L3') loaded.contentWindow.postMessage({ type: 'ot-frontend-host-ready', token: token }, '*');
+                        readyResolve(loaded);
+                    } catch (error) { readyReject(error); throw error; }
+                } });
+                return await ready;
+            } finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort); }
+        } catch (error) {
+            if (frame) {
+                detachRecordFrontendRpc(entry);
+                if (entry.l3Port) { try { entry.l3Port.close(); } catch (_) {} entry.l3Port = null; }
+                if (frontendMountedFrames[token] === frame) delete frontendMountedFrames[token];
+                var wrapper = frame.closest('.ot-frontend-frame-mounted, .ot-frontend-frame-autorun');
+                if (wrapper) wrapper.replaceWith(placeholder); else frame.replaceWith(placeholder);
+            }
+            throw error;
+        } finally {
+            try { if (view) await view.release(); }
+            finally {
+                if (recordFrontendMountJobs.get(entry) === job) recordFrontendMountJobs.delete(entry);
+                if (external) external.removeEventListener('abort', cancel);
+            }
+        }
+    })();
+    return job.promise;
+}
+
+function installFrontendFrame(placeholder, entry, trust, autorun, frameDocument, options) {
+    var trusted = !!trust;
+    var token = entry.token;
+    var frame = document.createElement('iframe');
+    if (options && options.onCreate) options.onCreate(frame);
+    frame.className = 'ot-frontend-frame-iframe';
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('allow', 'fullscreen');
+    frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
+    if (entry.runtimeLevel === 'L3') {
+        var runtimeUrl = new URL(trust.networkPolicy.runtimeUrl);
+        entry.runtimeOrigin = runtimeUrl.origin;
+        var channel = new MessageChannel();
+        entry.l3Port = channel.port1;
+        var rpcPort = channel.port1;
+        entry.l3Port.onmessage = function(portEvent) {
+            handleFrontendRuntimeData(entry, portEvent.data, function(message) { rpcPort.postMessage(message); }, { port: rpcPort });
+        };
+        entry.l3Port.start();
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+        frame.setAttribute('title', 'Networked card runtime broker');
+        frame.addEventListener('load', function() {
+            if (options && options.onLoad) { try { options.onLoad(frame); } catch (_) { return; } }
+            frame.contentWindow.postMessage({
+                type: 'ot-l3-init',
+                token: entry.token,
+                parentOrigin: location.origin,
+                runtimeAbiVersion: FRONTEND_L3_ABI_VERSION,
+                document: frameDocument,
+                targets: trust.networkPolicy.targets,
+                quota: trust.networkPolicy.quota
+            }, entry.runtimeOrigin, [channel.port2]);
+        }, { once: true });
+        frame.src = runtimeUrl.href;
+    } else {
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.srcdoc = frameDocument;
+        if (options && options.onLoad) frame.addEventListener('load', function() { try { options.onLoad(frame); } catch (_) {} }, { once: true });
+    }
+    frontendMountedFrames[token] = frame;
+    if (entry.runtimeLevel === 'L2' || entry.runtimeLevel === 'L3') {
+        var mounted = document.createElement('div');
+        mounted.className = 'ot-frontend-frame ot-frontend-frame-mounted';
+        var toolbar = document.createElement('div');
+        toolbar.className = 'ot-frontend-frame-toolbar';
+        var label = document.createElement('span');
+        label.textContent = entry.runtimeLevel === 'L3'
+            ? 'L3 联网卡应用 · 独立 origin · 配额与审计已启用'
+            : 'L2 钉死第三方运行时 · 无运行期网络';
+        var actions = document.createElement('div');
+        actions.className = 'ot-frontend-frame-actions';
+        if (entry.runtimeLevel === 'L3') {
+            var audit = document.createElement('button');
+            audit.type = 'button';
+            audit.className = 'ot-frontend-frame-audit';
+            audit.setAttribute('data-action', 'frontend-network-audit');
+            audit.setAttribute('data-frontend-token', token);
+            var auditPrefix = String(trust.authKey || '').slice(0, 16);
+            audit.textContent = '网络审计 ' + loadFrontendNetworkAuditLog().filter(function(item) { return item.authKey === auditPrefix; }).length;
+            actions.appendChild(audit);
+        }
+        var revoke = document.createElement('button');
+        revoke.type = 'button';
+        revoke.className = 'ot-frontend-frame-revoke';
+        revoke.setAttribute('data-action', 'frontend-revoke');
+        revoke.setAttribute('data-frontend-token', token);
+        revoke.textContent = '撤销并停止';
+        toolbar.appendChild(label);
+        actions.appendChild(revoke);
+        toolbar.appendChild(actions);
+        mounted.appendChild(toolbar);
+        mounted.appendChild(frame);
+        decorateFrontendFrameMount(mounted, frame, entry, { skipChrome: true });
+        placeholder.replaceWith(mounted);
+    } else if (autorun && !trusted) {
+        var wrap = document.createElement('div');
+        wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+        wrap.appendChild(frame);
+        decorateFrontendFrameMount(wrap, frame, entry, { showEnable: true });
+        placeholder.replaceWith(wrap);
+    } else if (isViewportFrontend(entry.source)) {
+        var trustedWrap = document.createElement('div');
+        trustedWrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+        trustedWrap.appendChild(frame);
+        decorateFrontendFrameMount(trustedWrap, frame, entry, { showEnable: false });
+        placeholder.replaceWith(trustedWrap);
+    } else {
+        placeholder.replaceWith(frame);
+    }
+    return frame;
+}
+
 function mountFrontendFrames(root) {
     if (!root) return;
     if (!frontendRuntimeListenerBound) {
@@ -48340,10 +48557,22 @@ function mountFrontendFrames(root) {
             delete frontendMountedFrames[token];
         }
     });
+    var jobs = [];
     root.querySelectorAll('.ot-frontend-frame-placeholder[data-ot-frontend-token]').forEach(function(placeholder) {
         var token = placeholder.getAttribute('data-ot-frontend-token');
         var entry = frontendFrameSources[token];
         if (!entry) return;
+        if (entry.recordIdentity) {
+            var owner = recordFrontendMountOwners.get(entry);
+            var task = mountRecordFrontendFrame(placeholder, entry, owner).catch(function(error) {
+                if (placeholder.isConnected) {
+                    var failure = document.createElement('div'); failure.className = 'ot-frontend-meta-sub';
+                    failure.textContent = '卡片加载失败：' + String(error && error.message || error); placeholder.appendChild(failure);
+                }
+                return { error: error };
+            });
+            jobs.push(task); return;
+        }
         var autorun = placeholder.getAttribute('data-ot-frontend-autorun') === '1' || entry.autorun === true;
         var trust = frontendFrameTrust[entry.trustKey];
         var trusted = !!(trust && trust.capabilities && trust.executableSource === entry.source && trust.executableScriptsCanonical === entry.pinnedCardScriptsCanonical && frontendAuthorizationRecords[trust.authKey] === trust);
@@ -48355,11 +48584,6 @@ function mountFrontendFrames(root) {
             entry.capabilities = Object.create(null);
             entry.runtimeLevel = 'L0';
         }
-        var frame = document.createElement('iframe');
-        frame.className = 'ot-frontend-frame-iframe';
-        frame.setAttribute('referrerpolicy', 'no-referrer');
-        frame.setAttribute('allow', 'fullscreen');
-        frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
         var rpcContext = getFrontendRpcContext(entry);
         var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
         var frameSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
@@ -48375,85 +48599,9 @@ function mountFrontendFrames(root) {
             entry.capabilities,
             trusted ? trust.networkPolicy : null
         );
-        if (entry.runtimeLevel === 'L3') {
-            var runtimeUrl = new URL(trust.networkPolicy.runtimeUrl);
-            entry.runtimeOrigin = runtimeUrl.origin;
-            var channel = new MessageChannel();
-            entry.l3Port = channel.port1;
-            var rpcPort = channel.port1;
-            entry.l3Port.onmessage = function(portEvent) {
-                handleFrontendRuntimeData(entry, portEvent.data, function(message) { rpcPort.postMessage(message); }, { port: rpcPort });
-            };
-            entry.l3Port.start();
-            frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-            frame.setAttribute('title', 'Networked card runtime broker');
-            frame.addEventListener('load', function() {
-                frame.contentWindow.postMessage({
-                    type: 'ot-l3-init',
-                    token: entry.token,
-                    parentOrigin: location.origin,
-                    runtimeAbiVersion: FRONTEND_L3_ABI_VERSION,
-                    document: frameDocument,
-                    targets: trust.networkPolicy.targets,
-                    quota: trust.networkPolicy.quota
-                }, entry.runtimeOrigin, [channel.port2]);
-            }, { once: true });
-            frame.src = runtimeUrl.href;
-        } else {
-            frame.setAttribute('sandbox', 'allow-scripts');
-            frame.srcdoc = frameDocument;
-        }
-        frontendMountedFrames[token] = frame;
-        if (entry.runtimeLevel === 'L2' || entry.runtimeLevel === 'L3') {
-            var mounted = document.createElement('div');
-            mounted.className = 'ot-frontend-frame ot-frontend-frame-mounted';
-            var toolbar = document.createElement('div');
-            toolbar.className = 'ot-frontend-frame-toolbar';
-            var label = document.createElement('span');
-            label.textContent = entry.runtimeLevel === 'L3'
-                ? 'L3 联网卡应用 · 独立 origin · 配额与审计已启用'
-                : 'L2 钉死第三方运行时 · 无运行期网络';
-            var actions = document.createElement('div');
-            actions.className = 'ot-frontend-frame-actions';
-            if (entry.runtimeLevel === 'L3') {
-                var audit = document.createElement('button');
-                audit.type = 'button';
-                audit.className = 'ot-frontend-frame-audit';
-                audit.setAttribute('data-action', 'frontend-network-audit');
-                audit.setAttribute('data-frontend-token', token);
-                var auditPrefix = String(trust.authKey || '').slice(0, 16);
-                audit.textContent = '网络审计 ' + loadFrontendNetworkAuditLog().filter(function(item) { return item.authKey === auditPrefix; }).length;
-                actions.appendChild(audit);
-            }
-            var revoke = document.createElement('button');
-            revoke.type = 'button';
-            revoke.className = 'ot-frontend-frame-revoke';
-            revoke.setAttribute('data-action', 'frontend-revoke');
-            revoke.setAttribute('data-frontend-token', token);
-            revoke.textContent = '撤销并停止';
-            toolbar.appendChild(label);
-            actions.appendChild(revoke);
-            toolbar.appendChild(actions);
-            mounted.appendChild(toolbar);
-            mounted.appendChild(frame);
-            decorateFrontendFrameMount(mounted, frame, entry, { skipChrome: true });
-            placeholder.replaceWith(mounted);
-        } else if (autorun && !trusted) {
-            var wrap = document.createElement('div');
-            wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
-            wrap.appendChild(frame);
-            decorateFrontendFrameMount(wrap, frame, entry, { showEnable: true });
-            placeholder.replaceWith(wrap);
-        } else if (isViewportFrontend(entry.source)) {
-            var trustedWrap = document.createElement('div');
-            trustedWrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
-            trustedWrap.appendChild(frame);
-            decorateFrontendFrameMount(trustedWrap, frame, entry, { showEnable: false });
-            placeholder.replaceWith(trustedWrap);
-        } else {
-            placeholder.replaceWith(frame);
-        }
+        installFrontendFrame(placeholder, entry, trusted ? trust : null, autorun, frameDocument);
     });
+    return Promise.all(jobs);
 }
 
 async function revokeFrontendFrameTrust(token) {
