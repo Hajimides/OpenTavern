@@ -527,3 +527,13 @@ application.acquireCommittedRead({head,signal}) 打开指定已发布代，不 f
 readRecordMessageEvent 核对保存代中的 conversationKey／messageIndex／messageId，只物化完整目标消息；默认 16 MiB、最大 256 MiB，超限明确拒绝通知、不裁剪 message。宿主可配置 messageEvents 固定预算或 getMessageEventReadOptions 动态预算，后者在失败重试时重新读取配置。预算失败发生在消息已保存之后，pane 使用现有效果失败提示；未来正式 UI 接线需提供适当预算策略，不能把失败通知当作未保存编辑重放。
 
 真实 document 事件专项覆盖预算、后续 publication 隔离、写满、释放／分发／取消恢复、去重、无变化与重新生成边界；真实 L0／L3 验证完整消息和 chat.read 过滤。关闭后租约 0，核心和既有回归通过，见验证 90。继续实际生成效果消费者、消息剩余动作、生成上下文／摘要历史／搜索／设置等读取和写入，再完成正式记录 initState、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。
+
+## 摘要历史读取续作（2026-10-25，计划 105／验证 91）
+
+上一批提交 `7540679`。conversation view 新增 readPromptHistory(key, options)，宿主 prepareRecordPromptHistory(view, key, options) 返回 historyMessages／macroHistoryMessages。未传 lang／limit 时，从固定快照的 settings.lang／contextLength 读取；不可从旧 state 补读，否则会混用修订。结果是不可保存的只读投影，后续有 outlet 替换等修改的组装步骤要先复制消息对象。
+
+src/record-prompt-history.mjs 复用真实覆盖校验，保留所有选中摘要，仅对普通历史限条数；旧版未验证摘要先插入，原文继续保留。无关大正文和旧版本不展开，但有效摘要来源仍须完整计算指纹。snapshot.summaryText 按窗口还原旧 plain text／String 语义，并限制最终字符串字节；valueInfo 只检查类型和真值，避免大图片 URL 被当作元信息物化。
+
+默认 maxOutputBytes=8 MiB，最大 64 MiB；另有 maxScan／maxMetadataBytes／maxSourceBytes／maxSourceNodes 和 coverage 子预算。来源节点预算用于流式检查，完整图片物化另受剩余字节／深度预算约束。超限／取消返回错误，不生成部分上下文。不能把这些单次提示词资源预算解释为整份存档导出上限。
+
+41 组实际旧逻辑差分、三语、跨页／代理项、图片、自定义元信息、选项捕获、固定设置／历史、重开、各预算／取消及无关大字段 0 读取通过；已有快照／视图／摘要／application 回归、核心 92 项通过，见验证 91。正式 buildMessagesForAPI 仍走旧全量路径，接下来需继续角色／群组、世界书、预设、宏状态和生成效果消费者，再完成其余消息动作与设置等读写、正式记录启动、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。

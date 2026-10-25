@@ -1,7 +1,7 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
 import { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } from './record-summary.mjs';
 import { MAX_RECORD_BASE_DEPTH } from './record-generation-store.mjs';
-import { RecordValue, recordStringWindows, recordStringsEqual } from './record-value.mjs';
+import { RecordValue, recordString, recordStringWindows, recordStringsEqual } from './record-value.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot read cancelled', 'AbortError'); };
@@ -172,6 +172,28 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
             return { hasImages, hasText, revision };
         });
     };
+    const valueInfo = (value, options) => inspectSummary(value, options,
+        async record => ({ type: await record.type(), truthy: await record.truthy() }));
+    const summaryText = (value, options = {}) => {
+        const captured = { ...options }, maximum = captured.maxOutputBytes ?? 8 * 1024 * 1024;
+        byteBudget(maximum); if (maximum > 64 * 1024 * 1024) throw new RangeError('Invalid summary text output budget');
+        return inspectSummary(value, captured, async (record, checkpoint) => {
+            const text = captured.message === true ? await recordPlainMessageText(await record.get('content')) : await recordString(record);
+            const pieces = [], encoder = new TextEncoder(); let textBytes = 0, pendingHigh = false;
+            for await (const part of recordStringWindows(text)) {
+                await checkpoint(); textBytes += encoder.encode(part).byteLength;
+                // Separately encoded surrogate halves cost 3 + 3 bytes, while
+                // the joined string encodes the pair in 4 bytes.
+                if (part.length) {
+                    if (pendingHigh && /^[\uDC00-\uDFFF]/.test(part)) textBytes -= 2;
+                    pendingHigh = /[\uD800-\uDBFF]$/.test(part);
+                }
+                if (textBytes > maximum) throw fail('RECORD_READ_BUDGET', 'Summary text output exceeds budget');
+                pieces.push(part);
+            }
+            return { text: pieces.join(''), textBytes };
+        });
+    };
     const scalarBytes = value => operation(async () => {
         const ref = reference(value);
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
@@ -329,5 +351,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
-        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, summaryText, valueInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

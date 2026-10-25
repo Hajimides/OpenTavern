@@ -1225,3 +1225,13 @@ application.acquireCommittedRead({head}) 只读取指定已发布代，不 flush
 事件继续携带 chatId／messageId／message，保留单条消息的版本、附件和自定义字段，不静默裁剪。事件物化默认预算 16 MiB，最大可配置 256 MiB；这是单次通知的资源预算，不是完整存档导出上限。超限时消息已保存、通知进入显式效果恢复，宿主可通过 getMessageEventReadOptions 调整预算后重试。释放失败、分发拒绝和取消也保留各自恢复状态，不能重新规划消息编辑。
 
 createRecordMessageMutationLifecycle 现在同时提供 planEdit／planSwitch／onMessageUpdated，应每个 controller 创建一次。现有卡片事件订阅、chat.read 权限过滤、L0 iframe 与 L3 broker 路径复用。验证 90 覆盖真实传输和故障恢复；实际生成消费者及其他启动／恢复／导出接线仍未完成。
+
+## 105. 生成上下文的摘要历史读取（2026-10-25）
+
+上一批消息通知提交 `7540679`。新增 readRecordPromptHistory，并通过 conversation view 的 readPromptHistory 暴露固定快照读取。读取顺序为摘要覆盖校验、有效／旧版摘要投影、倒序选择最近 N 条合格普通消息；最后恢复时间顺序。摘要不占普通历史条数，旧版未验证摘要仍放在前面且不删除原文。system、second、已覆盖消息和无正文无图片消息遵循既有 getSummaryHistoryMessages 与 selectSummarizedHistoryWindow 规则。
+
+正文使用有界字符串窗口转换，只物化选中的文本；用户图片保留原附件对象及内联图片顺序，assistant 图片只影响消息是否保留。图片 URL 先检查类型／真值，不能塞进 16 KiB 元信息读取。没有被选中的历史、旧版本、思维链和无关附件不因本接口被展开；摘要指纹需要的真实来源仍正常读取。
+
+默认普通历史条数来自同一固定快照的 settings.contextLength，语言来自 settings.lang。每次读取捕获选项、限制扫描次数／元信息／来源检查字节和节点／最终输出，并支持中途取消；超限明确失败，不输出截断上下文。默认最终输出预算 8 MiB，最大 64 MiB，这是单次模型上下文物化预算，不是存档导出限制。底层完整图片读取另受剩余字节及深度预算约束。窗口间或内容片段间的代理项拼接按实际 UTF-8 字节数计入文本输出。
+
+宿主 prepareRecordPromptHistory 返回 historyMessages 和只包含 user／assistant 的 macroHistoryMessages，全程不读取旧 state。此投影不代表完整会话，不能用于持久化；后续会修改消息对象的提示词组装步骤需要创建自己的副本。正式 buildMessagesForAPI 尚未切换，仍需连接角色／群组、世界书、预设、宏状态及生成效果，之后完成正式启动、恢复、导出与 APK 原失败样本验收。

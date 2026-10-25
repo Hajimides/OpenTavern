@@ -891,3 +891,15 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 编辑 8 组、MVU 9 组、controller、application、初始化恢复回归及核心 92 项通过；build:check 和 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-message-event.log`、`/tmp/ot-record-message-event-regression.log`、`/tmp/ot-record-message-event-wire.log`、`/tmp/ot-record-message-event-core.log`。取消场景与最终 6 次事件结果见 regression；早期专项日志为此前 5 次事件版本。本批未新增 APK 或原 1.125 GiB 往返验收。
+
+## 91. 摘要历史窗口与生成输入投影（2026-10-25）
+
+- 新增 record-prompt-history-browser，以真实页面 getSummaryHistoryMessages 与 phase2 的 selectSummarizedHistoryWindow 为对照，共 41 组差分：三种语言、整数／小数／零／负数／字符串条数，有效／重叠／过期／未验证摘要，重复消息身份、system／second、空正文、非常规角色、数值／对象／分段正文和图片。
+- 用户附件保留自定义元信息，内联字符串／对象 URL 保持顺序；assistant 仅图片消息仍保留空正文。大于 16 KiB 的 70000 字符 data URL 可完整读取，两张图片的合计输出超过预算时明确拒绝。
+- 205 条历史跨倒序分页读取；跨正文片段和窗口的 UTF-16 代理项、孤立代理项、引号／换行／反斜线与旧正文一致。文本恰好达到真实 UTF-8 预算时通过，少 1 字节时拒绝。
+- 扫描／元信息／来源字节／来源节点／最终输出及覆盖子预算分别拒绝，无存储修订或待保存批次变化。开始前和读取中途取消均恢复；读取时不能释放 view，选项在异步开始后被调用方修改也不会改变本次读取。
+- 后续发布同时改变历史和设置时，旧 view 保持原语言、条数与正文，新 view 看到新值；关闭重开仍一致，活动租约归零。宿主读取期间旧 state 被代理为一读即抛错。
+- 未选择的旧大正文、cot、用户／回复旧版本和非图片大附件块读取为 0。真实摘要来源仍参与指纹校验。
+- 快照读取、会话视图、摘要修改（12 组操作、32 组混合覆盖）、application 回归通过；核心 92 项通过。构建一致性与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-prompt-history.log`、`/tmp/ot-record-prompt-history-regression.log`、`/tmp/ot-record-prompt-history-core.log`。本批只验证记录历史投影，未替换正式生成入口，也未新增 APK 或原 1.125 GiB 完整往返验收。
