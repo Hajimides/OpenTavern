@@ -21,7 +21,7 @@ const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.ind
 const macroFunctions = displayMacroFunctions({ legacy: true, regex: true }) + '\n' + ['collectMvuWorldBookEntries', 'lookupWorldInfoEntryContent', 'getConversationCharacters', 'passesConversationCharacterFilter', 'passesCharacterFilter', 'hashFrontendText', 'getMvuEntryLabel', 'normalizeWorldBookBindingIds', 'isSafeStorageId', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds'].map(extract).join('\n');
 const capabilities = html.slice(html.indexOf('var frontendRpcCapabilityMap ='), html.indexOf('var frontendBaseCapabilityNames ='));
 const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<!doctype html><script>' + bundle + '\n' + interpreter + '\n' + functions + '\n' + capabilities + '\n' + macroFunctions.replace(/<\/script/gi, '<\\/script') + '\nvar MVU_CHECKPOINT_INTERVAL = 100; var recordFrontendRpcBindings = new WeakMap();</script>'); });
+    res.end('<!doctype html><script>' + bundle + '\n' + interpreter + '\n' + functions + '\n' + capabilities + '\n' + macroFunctions.replace(/<\/script/gi, '<\\/script') + '\nvar MVU_CHECKPOINT_INTERVAL = 100; var recordFrontendRpcBindings = new WeakMap(); var recordFrontendRpcDrains = new WeakMap();</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true });
 try {
@@ -126,8 +126,11 @@ try {
         delete frontendAuthorizationRecords[trust.authKey]; unblock(); await rejects(() => revoked, 'authorization'); check(app.status().activeLeases === 0, 'Revoked lease leaked');
         frontendAuthorizationRecords[trust.authKey] = trust; detachRecordFrontendRpc(entry);
         attachRecordFrontendRpc(entry, frame, counted);
-        const cancelled = dispatchRecordFrontendRpc(entry, request(), transport); detachRecordFrontendRpc(entry); await rejects(() => cancelled, 'AbortError');
-        check(app.status().activeLeases === 0, 'Detached lease leaked');
+        const cancelled = dispatchRecordFrontendRpc(entry, request(), transport);
+        const drain = detachRecordFrontendRpc(entry);
+        check(detachRecordFrontendRpc(entry) === drain, 'Repeated detach lost pending cleanup');
+        await rejects(() => cancelled, 'AbortError'); await drain;
+        check(app.status().activeLeases === 0 && !recordFrontendRpcDrains.has(entry), 'Detached lease leaked');
         attachRecordFrontendRpc(entry, frame, { status: () => app.status(), acquireConversationView({ signal }) {
             return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
         } });

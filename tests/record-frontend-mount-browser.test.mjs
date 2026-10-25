@@ -30,7 +30,7 @@ const server = http.createServer((req, res) => {
     }
     if (relative.startsWith('/vendor/')) { res.writeHead(404); res.end(); return; }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end('<!doctype html><script>' + bundle + '\n' + constants + '\n' + interpreter + '\n' + functions + '\n' + capabilities + '\n' + macroFunctions.replace(/<\/script/gi, '<\\/script') + '\nvar MVU_CHECKPOINT_INTERVAL = 100; var recordFrontendRpcBindings = new WeakMap();</script>'); });
+    res.end('<!doctype html><script>' + bundle + '\n' + constants + '\n' + interpreter + '\n' + functions + '\n' + capabilities + '\n' + macroFunctions.replace(/<\/script/gi, '<\\/script') + '\nvar MVU_CHECKPOINT_INTERVAL = 100; var recordFrontendRpcBindings = new WeakMap(); var recordFrontendRpcDrains = new WeakMap(); var recordFrontendMountOwners = new WeakMap(); var recordFrontendMountJobs = new WeakMap();</script>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const broker = http.createServer((req, res) => {
     const relative = new URL(req.url, 'http://localhost').pathname;

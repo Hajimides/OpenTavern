@@ -94,6 +94,13 @@ export function createRecordConversationController({ app, runMutation, canMutate
             hasNewer: window.hasNewer || kept.length < combined.length });
         rows = kept; history = null; return current();
     });
+    const prepareDisplay = prepare => perform(async signal => {
+        ensureView();
+        if (typeof prepare !== 'function') throw new TypeError('Display preparation callback required');
+        const result = await prepare({ view, rows: Object.freeze(rows.slice()), draftRow: draft?.row || null, signal });
+        if (signal.aborted) { if (result?.dispose) await result.dispose(); check(signal); }
+        return result;
+    });
     const preview = (row, options) => perform(signal => { ensureView(); knownRow(row); return view.previewBody(row, { ...options, signal }); });
     const readBody = (row, options) => perform(signal => {
         ensureView(); if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Body belongs to an older window');
@@ -193,6 +200,6 @@ export function createRecordConversationController({ app, runMutation, canMutate
         for (const target of [...failedViews]) await release(target);
         rows = []; info = null; window = null; history = null; closed = true;
     }
-    return Object.freeze({ current, open, loadEarlier, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit,
+    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit,
         openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }

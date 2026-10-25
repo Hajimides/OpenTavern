@@ -751,3 +751,13 @@ record-frontend-mount-browser 通过实际记录帧工厂、占位符注册、mo
 record-frontend-variables-browser 新增 10 组实际旧 bootstrap 对照，覆盖缺 ID、messageId、数字位置、重复／清洗碰撞等；原变量 RPC 180 次对照仍通过。传输专项 11 次真实回复及其权限／取消／清理回归通过。核心首轮 3 个源码结构断言因 sandbox 分支插入监听代码失败；已将监听移到 srcdoc 设置后、插入 DOM 前，恢复原断言要求的顺序，未删减断言。最终核心 92 项、原 L1／L2／L3 浏览器 smoke 3/3、build:check 与 CRLF 感知检查通过。
 
 变量浏览器测试首次自动审批超时且未启动，按工具允许重试一次后通过。日志 `/tmp/ot-record-mount-final.log`、`/tmp/ot-record-mount-variables.log`、`/tmp/ot-record-mount-transport.log`、`/tmp/ot-record-mount-core-final.log`、`/tmp/ot-record-mount-smoke.log`。本专项未验证正式记录主界面的授权 UI 和变更效果，也不代替原 APK 1.125 GiB 完整往返验收。
+
+## 79. 富文本窗格、授权刷新及卸载（2026-10-25，计划 93）
+
+record-rich-pane-browser 使用实际记录应用、controller、pane、正则／组件／Markdown／HTML 渲染器、帧工厂和 iframe 挂载器。旧 state 与旧写协调器均设为访问即抛错。验证 Markdown、按清洗后消息 ID 隔离的 CSS、延迟字段提示、未授权卡片占位符、授权后的真实 getTheme 握手、编辑时卸载、保存后新身份／新帧、切换会话与关闭清理，以及撤权后刷新占位符。无关头像、描述、局部变量、cot 和 current 大 payload 读取 0。
+
+新增导航取消准备和预算拒绝、注册帧后注入失败的清理断言；传输专项验证重复解绑返回同一未完成清理任务。授权确认框在测试中由接受结果替代，因此覆盖实际授权函数和刷新流程，不代表完整确认框 UI 的人工验收。保存回调仅记录 receipt，不能作为 MVU 写后事件验证。
+
+初轮保存测试缺少规范化回复历史，补齐 fixture 后通过。新增故障注入初次错误地代理冻结 view 并替换不可配置方法，触发 Proxy invariant；改为独立代理转发实际 view 后重新验证。以上均保留真实业务函数，没有移除失败断言。
+
+核心 92 项、记录消息控制器、真实帧传输 11 次回复、L0／独立 origin L3 挂载，以及旧 L1／L2／L3 smoke 3/3 回归通过。build:check 与 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-rich-pane-final.log`、`/tmp/ot-record-pane-controller-final.log`、`/tmp/ot-record-pane-transport.log`、`/tmp/ot-record-pane-mount.log`、`/tmp/ot-record-pane-core-final.log`、`/tmp/ot-record-pane-smoke.log`。正式记录启动、完整消息 UI、MVU 效果及 APK 超大存档验收尚未完成。

@@ -11,8 +11,8 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&
 // actions are host adapters; they receive row/body projections, never a pretend
 // full conversation. Activation remains the responsibility of record startup.
 export function mountRecordConversationPane({ controller, container, historyContainer, bodyContainer, labels = {},
-    renderFragments, renderBody, onAction, onError = () => {} } = {}) {
-    if (!controller?.open || !container?.ownerDocument || typeof renderFragments !== 'function' || typeof renderBody !== 'function') {
+    renderFragments, prepareDisplay, renderBody, onAction, onError = () => {} } = {}) {
+    if (!controller?.open || !container?.ownerDocument || (typeof renderFragments !== 'function' && typeof prepareDisplay !== 'function') || typeof renderBody !== 'function') {
         throw new TypeError('Controller, container and explicit display formatters required');
     }
     const doc = container.ownerDocument, text = { ...defaults, ...labels };
@@ -25,6 +25,8 @@ export function mountRecordConversationPane({ controller, container, historyCont
     historyHost.hidden = true; bodyHost.hidden = true;
     let disposed = false, historyVisible = false, actionBusy = false, navigationEpoch = 0;
     const bindings = new WeakMap();
+    let display = null, paintEpoch = 0, paints = 0;
+    async function releaseDisplay() { const previous = display; display = null; if (previous?.dispose) await previous.dispose(); }
     function button(label, action, className = '') {
         const node = doc.createElement('button'); node.type = 'button'; node.textContent = label; node.className = className;
         node.addEventListener('click', action); return node;
@@ -35,6 +37,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
         onError(error);
     }
     function busy(value) {
+        value = value || paints > 0;
         if (value) container.setAttribute('aria-busy', 'true'); else container.removeAttribute('aria-busy');
         container.inert = value; historyHost.inert = value; bodyHost.inert = value;
     }
@@ -45,7 +48,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
         catch (error) { report(error); }
         finally {
             actionBusy = false; busy(controller.current().busy);
-            if (!disposed && paint && !controller.current().busy) try { draw(); } catch (error) { report(error); }
+            if (!disposed && paint && !controller.current().busy) try { await draw(); } catch (error) { report(error); }
         }
     }
     function showBody(body, row) {
@@ -80,57 +83,77 @@ export function mountRecordConversationPane({ controller, container, historyCont
         const user = draft.row.metadata.data.role === 'user';
         const save = button(user ? text.regenerate : text.save, () => submit(user ? 'regenerate' : 'save-only'), 'msg-edit-btn primary');
         const only = user ? button(text.saveOnly, () => submit('save-only'), 'msg-edit-btn') : null;
-        const cancel = button(text.cancel, () => { controller.cancelEdit(); draw(); }, 'msg-edit-btn');
+        const cancel = button(text.cancel, () => { controller.cancelEdit(); draw().catch(report); }, 'msg-edit-btn');
         function enabled() { save.disabled = !!state.pending || !textarea.value.trim(); if (only) only.disabled = save.disabled; }
         function submit(mode) { if (actionBusy || save.disabled) return; act(() => controller.saveEdit({ mode })); }
         textarea.addEventListener('input', () => { controller.updateDraft(textarea.value); enabled(); });
         textarea.addEventListener('keydown', event => {
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(user ? 'regenerate' : 'save-only'); }
-            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); controller.cancelEdit(); draw(); }
+            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); controller.cancelEdit(); draw().catch(report); }
         });
         cancel.disabled = !!state.pending; actions.appendChild(cancel); if (only) actions.appendChild(only); actions.appendChild(save);
         form.append(textarea, actions); node.querySelector('.msg-bubble').replaceChildren(form); enabled();
         if (!state.pending) { textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length); }
     }
-    function draw() {
+    async function draw() {
         if (disposed) return;
-        const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
-        const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
-        const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
-        earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
-        latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
-        toolbar.append(earlier, latest);
-        if (state.pending) {
-            const effects = state.pending.phase === 'effects-failed';
-            toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
-        }
-        if (!state.rows.length) {
-            const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
-        }
-        for (const row of state.rows) {
-            const parts = renderFragments({ row, body: row.body }), template = doc.createElement('template');
-            if (!parts || typeof parts.bubbleHtml !== 'string') throw new TypeError('Display formatter must provide a message bubble');
-            template.innerHTML = renderConversationMessageRow({ ...parts, index: row.index, id: row.metadata.data.id, isUser: row.metadata.data.role === 'user' }, { escapeHtml });
-            const node = template.content.firstElementChild, actions = node.querySelector('.msg-actions'); bindings.set(node, row);
-            if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
-            if (row.body.deferred.length) {
-                const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
-                notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
-                node.querySelector('.msg-bubble').appendChild(notice);
+        const requested = ++paintEpoch; paints++;
+        busy(true); let prepared;
+        try {
+            if (prepareDisplay) prepared = await controller.prepareDisplay(prepareDisplay);
+            if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
+            if (display) await releaseDisplay();
+            if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
+            display = prepared || null;
+            if (display && (typeof display.renderFragments !== 'function' || typeof display.dispose !== 'function')) throw new TypeError('Prepared display renderer and disposer required');
+            const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
+            const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
+            const latest = button(text.latest, () => act(() => controller.open(state.conversation.key)));
+            earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
+            latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
+            toolbar.append(earlier, latest);
+            if (state.pending) {
+                const effects = state.pending.phase === 'effects-failed';
+                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, () => act(() => effects ? controller.retryEffects() : controller.retrySave())));
             }
-            const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
-            edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
-            if (row.metadata.data.role === 'assistant') {
-                const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
-                history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
+            if (!state.rows.length) {
+                const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
             }
-            thread.appendChild(node);
-            if (state.draft?.row === row) drawEditor(state, node);
-        }
-        drawHistory(state);
+            for (const row of state.rows) {
+                const parts = (display?.renderFragments || renderFragments)({ row, body: row.body }), template = doc.createElement('template');
+                if (!parts || typeof parts.bubbleHtml !== 'string') throw new TypeError('Display formatter must provide a message bubble');
+                template.innerHTML = renderConversationMessageRow({ ...parts, index: row.index, id: parts.messageDomId ?? row.metadata.data.id, isUser: row.metadata.data.role === 'user' }, { escapeHtml });
+                const node = template.content.firstElementChild, actions = node.querySelector('.msg-actions'); bindings.set(node, row);
+                if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
+                if (row.body.deferred.length) {
+                    const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
+                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(row), row), { paint: false })));
+                    node.querySelector('.msg-bubble').appendChild(notice);
+                }
+                const edit = button(text.edit, () => act(() => controller.beginEdit(row)), 'msg-action-btn edit-btn');
+                edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
+                if (row.metadata.data.role === 'assistant') {
+                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(row); historyVisible = true; }), 'msg-action-btn history-btn');
+                    history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
+                }
+                thread.appendChild(node);
+                if (state.draft?.row === row) drawEditor(state, node);
+            }
+            drawHistory(state);
+            if (display?.mount) await display.mount(thread);
+        } catch (error) {
+            if (display === prepared) await releaseDisplay();
+            else if (prepared?.dispose) await prepared.dispose();
+            throw error;
+        } finally { paints--; busy(actionBusy || controller.current().busy); }
     }
     function delegate(event) {
-        const button = event.target.closest('button[data-action]'), node = button?.closest('.ot-message'), row = node && bindings.get(node);
+        const target = event.target.closest('button[data-action]');
+        if (target && display?.handleAction && display.handlesAction?.(target.dataset.action)) {
+            event.preventDefault(); event.stopPropagation();
+            act(() => display.handleAction(target.dataset.action, target.dataset.frontendToken), { paint: false }); return;
+        }
+        const button = target, node = button?.closest('.ot-message'), row = node && bindings.get(node);
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
         if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
     }
@@ -138,14 +161,14 @@ export function mountRecordConversationPane({ controller, container, historyCont
     return Object.freeze({
         async open(key) {
             if (disposed) throw new Error('Conversation pane is closed');
-            const request = ++navigationEpoch; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
-            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; draw(); } }
+            const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+            try { await controller.open(key); if (request === navigationEpoch) { historyVisible = false; await draw(); } }
             catch (error) { if (request === navigationEpoch) report(error); throw error; }
             finally { busy(actionBusy || controller.current().busy); }
         },
         refresh: draw,
         async close() {
-            await controller.close(); disposed = true; navigationEpoch++;
+            paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();
             thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
         }
     });

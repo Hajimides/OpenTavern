@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { displayMacroFunctions } from './helpers/display-macro-functions.mjs';
+const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const bundle = html.match(/<script id="ot-record-application">([\s\S]*?)<\/script>/)[1];
+function extract(name) {
+    let start = html.indexOf('async function ' + name + '(');
+    if (start < 0) start = html.indexOf('function ' + name + '(');
+    assert.ok(start >= 0, name);
+    const end = /\n(?:async )?function /.exec(html.slice(start + 10));
+    return html.slice(start, start + 10 + end.index);
+}
+const functions = ['escapeHtml','highlightDialogue','highlightDialogueInRenderedHtml','normalizeRenderedMessageLayout','sanitizeRenderedMessageHtml','isAssistantHtmlFenceLanguage','isFrontendHtmlDocument','looksLikeHtmlFragment','htmlWidgetNeedsScript','extractHtmlWidgetBody','sanitizeInlineWidgetHtml','splitAssistantMessageSegments','extractFrontendSource','getMessageDomId','sanitizeCardCss','scopeCssText','extractAndScopeStyles','displayResourceLimit','createExplicitMessageHtmlBudget','renderOptionsXml','renderAssistantMarkdownHtml','renderAssistantHtmlWidget','renderAssistantContent','prepareRecordConversationDisplay','refreshFrontendEntryDisplay','renderMessageBubbleShell','requestFrontendFrameTrust','revokeFrontendFrameTrust','createFrontendCapabilitySet','setFrontendViewportCollapsed','frontendL3NetworkBootstrap','escapeFrontendInlineScript','loadFrontendL2HostGlobalSources','loadFrontendPinnedHostScripts','loadFrontendPinnedHostScriptsFromBase','listFrontendVendorBaseCandidates','getFrontendBundledCompatBaseUrl','describeFrontendFetchError','loadFrontendNetworkAuditLog','renderRecordFrontendFramePlaceholder','getFrontendFrameMountTrust','cancelRecordFrontendMount','mountRecordFrontendFrame','installFrontendFrame','mountFrontendFrames','buildFrontendFrameDocument','frontendRuntimeBootstrap','stripFrontendRemoteResources','rewriteFrontendParentDocumentCompat','isViewportFrontend','decorateFrontendFrameMount','frontendNeedsHostComposerBridge','getFrontendViewportFrameHeightPx','applyFrontendViewportFrameHeight','bindFrontendViewportResize','isPlainObject','escapeHtml','hashFrontendText','tavernHelperScriptDedupeKey','getCharacterTavernHelperScriptRecords','tavernHelperScriptHasRemoteImport','isHostProtocolTavernHelperScript','frontendScriptByteLength','selectFrontendPinnedCardScripts','getCharacterRegexScripts','getRegexScriptReplacement','extractRegexRemoteHtmlLoadUrl','collectRegexRemoteHtmlUrlsFromText','collectCharacterRegexRemoteHtmlUrls','rewriteRegexRemoteHtmlReplacement','getMessageDomId','normalizeFrontendPinnedUrl','extractFrontendNetworkDomains','collectFrontendL3TargetOrigins','isFrontendL3PlatformAllowed','isFrontendLoopbackHost','getConfiguredFrontendL3RuntimeUrl','frontendTrustKey','createFrontendFrameToken','displayResourceLimit','stringifyFrontendScriptsWithBudget','createExplicitRegexRemoteHtmlRewriter','prepareRecordFrontendFrameFactory','buildFrontendFrameEntry','getFrontendRpcContext','renderFrontendFramePlaceholder','renderPreparedFrontendFramePlaceholder','isPlainObject', 'cloneJsonData', 'canonicalizeCommunityCardNewlines',
+    'getMvuRuntimeState', 'getActiveMvuMessageContent', 'getActiveMvuManualData', 'getActiveMvuSwipeIndex',
+    'calculateMvuSnapshotAt', 'prepareRecordMvuSnapshots', 'getMvuDataForMessage', 'ensureMvuConversation',
+    'getFrontendRpcContext', 'getFrontendRpcMessage', 'getFrontendRpcVariableData', 'getMessageDomId', 'readRecordFrontendRpcVariables', 'getFrontendRpcMessages', 'handleFrontendRpc', 'handleRecordFrontendReadRpc',
+    'captureRecordFrontendTransportRequest', 'attachRecordFrontendRpc', 'detachRecordFrontendRpc', 'dispatchRecordFrontendRpc', 'frontendEntryForEvent', 'handleFrontendRuntimeMessage', 'handleFrontendRuntimeData', 'canonicalizeFrontendAuthorizationValue', 'sha256FrontendBytes', 'sha256FrontendText', 'createFrontendAuthorization', 'formatRecordFrontendMessage', 'includeRecordFrontendFormatScript', 'displayResourceLimit', 'createExplicitRegexRemoteHtmlRewriter', 'extractRegexRemoteHtmlLoadUrl', 'rewriteRegexRemoteHtmlReplacement', 'createExplicitMessageTagWidgetRenderer', 'applyMessageTagWidgetHtmlWithBudget', 'getMessageTagWidgetHtml', 'applyMessageTagWidgetHtml', 'decodeBase64Utf8', 'collectMessageTagWidgetsFromScripts', 'collectCharacterMessageTagWidgets', 'getCharacterTavernHelperScriptRecords', 'tavernHelperScriptDedupeKey', 'getMessageRegexDepth', 'getEnabledRegexScripts', 'characterHasRegexScripts', 'getCharacterRegexScripts', 'substituteRecordFrontendMacros', 'substituteFrontendMacros', 'getActiveConv', 'getFrontendRpcCapabilities', 'hasFrontendCapability', 'assertFrontendRpcCapability'].map(extract).join('\n');
+const interpreter = html.slice(html.indexOf('var MVU_STATE_VERSION ='), html.indexOf('function emitMvuUpdateEvents('));
+const macroFunctions = displayMacroFunctions({ legacy: true, regex: true }) + '\n' + ['collectMvuWorldBookEntries', 'lookupWorldInfoEntryContent', 'getConversationCharacters', 'passesConversationCharacterFilter', 'passesCharacterFilter', 'hashFrontendText', 'getMvuEntryLabel', 'normalizeWorldBookBindingIds', 'isSafeStorageId', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds'].map(extract).join('\n');
+const capabilities = html.slice(html.indexOf('var frontendRpcCapabilityMap ='), html.indexOf('var frontendBaseCapabilityNames ='));
+const baseCapabilities = html.slice(html.indexOf('var frontendBaseCapabilityNames ='), html.indexOf('function createFrontendCapabilitySet('));
+const constants = html.slice(html.indexOf('var FRONTEND_L1_ABI_VERSION ='), html.indexOf('var frontendRpcCapabilityMap ='));
+const server = http.createServer((req, res) => {
+    const relative = new URL(req.url, 'http://localhost').pathname;
+    if (relative.startsWith('/mobile/vendor/') && !relative.includes('..')) {
+        const file = new URL('..' + relative, import.meta.url);
+        if (fs.existsSync(file)) { res.setHeader('Content-Type', 'text/javascript'); res.end(fs.readFileSync(file)); return; }
+    }
+    if (relative.startsWith('/vendor/')) { res.writeHead(404); res.end(); return; }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<!doctype html><script>' + bundle + '\n' + baseCapabilities + '\n' + constants + '\n' + interpreter + '\n' + functions + '\n' + capabilities + '\n' + macroFunctions.replace(/<\/script/gi, '<\\/script') + '\nvar MVU_CHECKPOINT_INTERVAL = 100; var recordFrontendRpcBindings = new WeakMap(); var recordFrontendRpcDrains = new WeakMap(); var recordFrontendMountOwners = new WeakMap(); var recordFrontendMountJobs = new WeakMap();</script>'); });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const broker = http.createServer((req, res) => {
+    const relative = new URL(req.url, 'http://localhost').pathname;
+    if (relative === '/stall') return;
+    const name = relative.endsWith('/') ? 'index.html' : path.basename(relative);
+    if (!['index.html', 'config.js', 'runtime.js'].includes(name)) { res.writeHead(404); res.end(); return; }
+    let body = fs.readFileSync(new URL('../l3-runtime/' + name, import.meta.url), 'utf8');
+    if (name === 'config.js') body = body.replace('http://127.0.0.1:8765', 'http://127.0.0.1:' + server.address().port);
+    res.setHeader('Content-Type', name.endsWith('.js') ? 'text/javascript' : 'text/html'); res.end(body);
+});
+await new Promise(resolve => broker.listen(0, '127.0.0.1', resolve));
+const browser = await chromium.launch({ headless: true });
+try {
+    const page = await browser.newPage(); page.on('pageerror', error => console.error(error)); await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.addScriptTag({ path: new URL('../mobile/vendor/purify.min.js', import.meta.url).pathname });
+    await page.addScriptTag({ path: new URL('../mobile/vendor/marked.min.js', import.meta.url).pathname });
+    const result = await page.evaluate(async brokerOrigin => {
+        const check = (value, message) => { if (!value) throw Error(message); };
+        async function rejects(work, code) { let error; try { await work(); } catch (e) { error = e; }
+            check(error?.code === code || error?.name === code || error?.message?.includes(code), 'Expected ' + code + ', got ' + error?.message); }
+        const empty = { conversations: {}, conversationOrder: [], characters: {}, worldBooks: {}, worldBookOrder: [], settings: {}, activeConvId: null };
+        const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'record-rich-pane', confirmedEmpty: true, createInitialSnapshot: () => empty });
+        window.FRONTEND_L2_ABI_VERSION = 'opentavern-l2-pinned-thirdparty@2';
+        window.frontendFrameSources = Object.create(null); window.frontendMountedFrames = Object.create(null);
+        window.frontendFrameTrust = Object.create(null); window.frontendAuthorizationRecords = Object.create(null);
+        window.frontendRegexRemoteHtmlCache = Object.create(null); window.frontendViewportCollapsed = Object.create(null);
+        window.frontendRuntimeListenerBound = false; window.frontendViewportResizeBound = false;
+        window.state = new Proxy({}, { get() { throw Error('Old state read during mount'); } });
+        window.backupAccessCoordinator = { write() { throw Error('Old writer coordinator'); } };
+        window.renderMessagesOnly = () => { throw Error('Legacy render invoked'); };
+        window.showGlassConfirm = async () => ({ accepted: true, checks: {} }); window.showGlassAlert = async () => {};
+        window.frontendVariableWriters = Object.create(null);
+        const source = '<script>OpenTavernFrontend.getTheme().then(function(v){parent.postMessage({paneReady:getScriptId(),language:v.language},"*");});</script>';
+        const content = '**Hello**\n\n<style>p{color:red}</style>text\n\n```html\n' + source + '\n```';
+        const data = { ...empty, activeConvId: 'chat', conversationOrder: ['chat', 'other'], conversations: {
+            chat: { id: 'chat', character: { name: 'Card', avatar: 'a'.repeat(700000), description: 'd'.repeat(700000) },
+                stLocalVars: { unused: 'v'.repeat(700000) }, mvu: { version: 1, initial: { stat_data: { score: 1 } }, current: { stat_data: { giant: 'x'.repeat(700000) } } },
+                messages: [{ id: 'm:1', role: 'assistant', stage: 'first', activeResponseVersion: 0, responseVersions: [{ id: 'v1', message: { id: 'm:1', role: 'assistant', stage: 'first', content }, linkedMessages: [] }], content, cot: 'c'.repeat(700000) }] },
+            other: { id: 'other', character: { name: 'Other' }, messages: [{ id: 'user', role: 'user', content: '<b>plain</b>' }] }
+        } };
+        app.enqueue(Object.entries(data).map(([key, value]) => ({ op: 'set', path: [key], value })), { expectedRevision: app.status().revision }); await app.flush();
+        const idb = req => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+        const raw = await idb(indexedDB.open('record-rich-pane')), payloads = await idb(raw.transaction('payloads').objectStore('payloads').getAll()), keys = await idb(raw.transaction('payloads').objectStore('payloads').getAllKeys());
+        const large = new Set(keys.filter((_, i) => payloads[i].bytes > 65536)), get = IDBObjectStore.prototype.get; let largeReads = 0;
+        IDBObjectStore.prototype.get = function(key) { if (this.name === 'chunks' && large.has(key[0])) { largeReads++; throw Error('Unneeded rich-pane payload'); } return get.call(this, key); };
+        let pane; const errors = [], effects = [], ready = new Set();
+        window.addEventListener('message', event => { if (event.data?.paneReady) ready.add(event.data.paneReady); });
+        const controller = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, onCommitted: receipt => effects.push(receipt.id), pageOptions: { limit: 5, maxBodyBytes: 4096 } });
+        const container = document.createElement('section'); document.body.appendChild(container);
+        pane = OpenTavernRecords.mountRecordConversationPane({ controller, container, onError: error => errors.push(error),
+            prepareDisplay: input => prepareRecordConversationDisplay(input, app, { onRefresh: () => pane.refresh() }),
+            renderBody: ({ body }) => '<pre>' + escapeHtml(body.data.content || '') + '</pre>' });
+        async function idle() { const start = performance.now(); while (container.getAttribute('aria-busy') === 'true' || controller.current().busy) { if (performance.now() - start > 10000) throw Error('Pane remained busy'); await new Promise(resolve => setTimeout(resolve, 10)); } }
+        async function waitFor(test) { const start = performance.now(); while (!test()) { if (performance.now() - start > 6000) throw Error('Pane condition not reached: ' + JSON.stringify({ errors: errors.map(e => e.message), frames: Object.keys(frontendMountedFrames), entries: Object.keys(frontendFrameSources), pending: controller.current().pending, dom: container.textContent.slice(-1000) })); await new Promise(resolve => setTimeout(resolve, 10)); } }
+        try {
+            await pane.open('chat');
+            check(container.querySelector('.msg-bubble strong')?.textContent === 'Hello', 'Actual markdown not rendered');
+            check(container.querySelector('.ot-message').dataset.messageId === 'm_1', 'CSS scope ID not sanitized');
+            check(container.querySelector('style')?.textContent.includes('m_1'), 'Explicit CSS scope missing');
+            check(container.querySelector('.record-deferred-content'), 'Deferred field notice missing');
+            check(Object.keys(frontendFrameSources).length === 1 && !container.querySelector('iframe'), 'Untrusted script mounted');
+            const first = Object.values(frontendFrameSources)[0];
+            container.querySelector('[data-action="frontend-trust"]').click(); await idle();
+            await waitFor(() => Object.keys(frontendMountedFrames).length === 1 && ready.has(Object.keys(frontendMountedFrames)[0]));
+            const allowed = Object.values(frontendFrameSources)[0], allowedFrame = frontendMountedFrames[allowed.token];
+            check(allowed.token !== first.token && !frontendFrameSources[first.token], 'Grant refresh retained old entry');
+            container.querySelector('[data-action="record-edit"]').click(); await idle();
+            check(container.querySelector('textarea')?.value === content, 'Editor content changed');
+            check(Object.keys(frontendFrameSources).length === 0 && !allowedFrame.isConnected && !recordFrontendRpcBindings.has(allowed), 'Editing did not unload frame');
+            const textarea = container.querySelector('textarea'); textarea.value = content + '\n\nSaved'; textarea.dispatchEvent(new Event('input', { bubbles: true }));
+            Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Save').click(); await idle();
+            await waitFor(() => Object.keys(frontendMountedFrames).length === 1 && ready.has(Object.keys(frontendMountedFrames)[0]));
+            check(effects.length === 1 && container.querySelector('.msg-bubble').textContent.includes('Saved'), 'Save did not refresh display');
+            const saved = Object.values(frontendFrameSources)[0]; check(saved.recordIdentity !== allowed.recordIdentity, 'Saved frame reused old identity');
+            await pane.open('other');
+            check(Object.keys(frontendFrameSources).length === 0 && Object.keys(frontendMountedFrames).length === 0, 'Navigation kept frame registry');
+            check(container.querySelector('.msg-bubble').textContent === '<b>plain</b>' && !container.querySelector('.msg-bubble b'), 'User message HTML not escaped');
+            await pane.open('chat'); await waitFor(() => Object.keys(frontendMountedFrames).length === 1 && ready.has(Object.keys(frontendMountedFrames)[0]));
+            const active = Object.values(frontendFrameSources)[0];
+            await revokeFrontendFrameTrust(active.token); await idle();
+            check(!Object.keys(frontendMountedFrames).length && container.querySelector('[data-action="frontend-trust"]'), 'Revocation used old render or auto-granted');
+            await pane.close(); check(app.status().activeLeases === 0 && !Object.keys(frontendFrameSources).length, 'Close leaked display/view');
+            check(!errors.length, 'Pane errors: ' + errors.map(e => e.message).join(';'));
+            check(largeReads === 0, 'Unneeded large read');
+        } finally { IDBObjectStore.prototype.get = get; raw.close(); }
+        // Budget failures and failures after registration both clean up.
+        const view = await app.acquireConversationView(), rows = (await view.messagePage({ conversationKey: 'chat' })).items;
+        await rejects(() => prepareRecordConversationDisplay({ view, rows }, app, { maxPreparedBytes: 100 }), 'RECORD_READ_BUDGET');
+        check(!Object.keys(frontendFrameSources).length, 'Failed preparation leaked entries');
+        const failingView = new Proxy({}, { get(_target, key) {
+            if (key === 'readFrontendIdentity') return (...args) => {
+                if (Object.keys(frontendFrameSources).length) throw Error('injected-after-registration');
+                return view.readFrontendIdentity(...args);
+            };
+            return view[key];
+        } });
+        await rejects(() => prepareRecordConversationDisplay({ view: failingView, rows }, app), 'injected-after-registration');
+        check(!Object.keys(frontendFrameSources).length, 'Failure after registration leaked entries'); await view.release();
+        // Superseded preparation must dispose its registered entries before navigation completes.
+        let entered, unblock, firstPreparation = true, staleDisplay;
+        const started = new Promise(resolve => entered = resolve), gate = new Promise(resolve => unblock = resolve);
+        const raceController = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, onCommitted: () => {} });
+        const raceContainer = document.createElement('section'); document.body.appendChild(raceContainer);
+        const racePane = OpenTavernRecords.mountRecordConversationPane({ controller: raceController, container: raceContainer,
+            prepareDisplay: async input => {
+                const prepared = await prepareRecordConversationDisplay(input, app);
+                if (firstPreparation) { firstPreparation = false; staleDisplay = prepared; entered(); await gate; }
+                return prepared;
+            }, renderBody: () => '' });
+        const firstOpen = racePane.open('chat');
+        const abortedOpen = rejects(() => firstOpen, 'AbortError');
+        await started; const nextOpen = racePane.open('other'); unblock();
+        await Promise.all([abortedOpen, nextOpen]);
+        check(raceContainer.querySelector('.msg-bubble').textContent === '<b>plain</b>' && !Object.keys(frontendFrameSources).length, 'Superseded display survived navigation');
+        await rejects(() => staleDisplay.mount(raceContainer), 'AbortError');
+        await racePane.close(); check(app.status().activeLeases === 0, 'Racing navigation leaked lease');
+        await app.close(); return { realMarkdown: true, grantAndRevokeRefresh: true, editAndNavigationCleanup: true, saves: effects.length, largeReads };
+    }, `http://127.0.0.1:${broker.address().port}`);
+    console.log('Record rich pane: actual renderer, scoped CSS, grant/revoke, edit/save identities, navigation and disposal passed', JSON.stringify(result));
+} finally { await browser.close(); await new Promise(resolve => server.close(resolve)); await new Promise(resolve => broker.close(resolve)); }

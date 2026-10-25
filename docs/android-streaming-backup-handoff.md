@@ -413,3 +413,11 @@ scalarTextFingerprint 流式扫描正文并保持 UTF-16 FNV-1a；objectEntries 
 readFrontendBootstrapVariables 专用语义是旧 DOM ID 首匹配后取 id || messageId，且不补 ST local；不能改回普通 getVariables。无 variables.read 时不读 MVU，缺失 MVU 的有权卡片仍等待后续初始化事务实现。记录 L0–L2 文档启用 waitForHost，在首次 load 完成绑定后 flush 队列；L3 绑定发生在发送 broker init 前，后续卡片端口握手沿用原实现。后续文档导航仍解除绑定；当前挂载 view 不长期保留。
 
 本批实际 L0／L3 挂载、10 组 bootstrap 对照、原变量 180 次、传输 11 次、核心 92 项和旧 L1／L2／L3 smoke 3/3 通过，无关大 payload 读取 0。详见验证 78。下一步把记录消息 pane 的渲染／授权回调／变更效果接到新注册与挂载 API，补齐重签身份和卸载，再继续 MVU 初始化／写入／事件、其余消费者及正式启动和 Android 大样本。目标 active，逐批本地提交，无推送／发布／升版。
+
+## 富文本记录窗格续作（2026-10-25，计划 93／验证 79）
+
+上一批提交 `4181658`。controller.prepareDisplay 提供当前有界 rows、view、draftRow 和取消 signal；pane 现在接受异步 prepareDisplay 适配器，接管返回对象的 renderFragments／mount／dispose 及帧动作。同步 renderFragments 兼容接口仍可用。宿主 prepareRecordConversationDisplay 组合真实正文渲染器，保持受限读取并注册实际记录帧；授权／撤销通过私有刷新回调重新呈现。每次显示刷新释放旧帧，编辑保存后取得新身份。detachRecordFrontendRpc 现在返回可等待的在途请求清理，recordFrontendRpcDrains 保留提前解绑后的清理任务。
+
+专项覆盖实际 Markdown／CSS、授权握手、编辑保存身份、导航／关闭、异步准备取消、注册后异常和预算，旧 state 被禁止访问，无关大 payload 读取 0。核心 92、传输 11 次、挂载与控制器回归、旧 smoke 3/3 通过，见验证 79。完整授权弹窗由测试结果替代，MVU 变更回调仅记录 receipt；不要扩大验证结论。
+
+下一步继续记录消息 UI 的头像／cot／附件及其余动作，接 MVU 初始化／写入／事件和真实提交效果；随后其余消费者、正式启动、恢复和原生导出的记录来源，以及原 1.125 GiB APK 恢复／保存／重启／再导出。当前正式 initState 仍走旧整库路径，原 V8 OOM 尚未完成端到端修复。目标保持 active，逐批本地提交，不推送／发布／升版。
