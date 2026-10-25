@@ -1317,3 +1317,11 @@ effects 返回生成事务需要提交的 stLocalVars、commitTimed／wiTimedEff
 诊断使用真实 analyzePromptMessages 与 checkPromptCapacity；historyAvailable 由 readRecordPromptHistory 新增的 countAvailable 选项得到：窗口填满后继续只检查元信息与正文存在性计数合格历史行，不物化正文。view.readPromptSettings 读取 contextLength／promptContextCapacity／maxTokens。stLocalVars 为非对象的异常旧值时，旧代码会写回 {}，记录路径视为未变化；两者都把它当作空变量，该形状仍应由迁移归一化。
 
 第二阶段计划、实际 API 请求、流式结果写入及与 effects 同事务提交仍待后续。见验证 98。
+
+## 113. 记录第二阶段提示词计划（2026-10-26）
+
+上一批提交 `589a5d3`。新增 prepareRecordSecondStagePlan(view, key, {firstStageMessage, ...}) 与 buildRecordSecondStageMessages，对应 preparePromptAssembly('second') 中的 buildMessagesForSecondStage。第二阶段系统提示词（缺省 DEFAULT_TWO_STAGE_PROMPT）、最近上下文开关和第二阶段专属历史后提示词来自 view.readSecondStageSettings；最近上下文由新的 src/record-second-stage.mjs（view.readSecondStageContext）读取。
+
+旧计划在 JSON 深拷贝的会话上运行，传入的第一阶段消息对象在副本中按身份永远找不到：“上一轮正文”实际是整个历史最后一条主阶段 assistant（通常就是第一阶段回复本身），关联第二阶段输出按其 id 与 parentId 匹配（无 id 时旧代码临时生成新 id，因此不匹配），“当前用户消息”为最后一条 user。记录读取器按此实际行为倒序扫描，只读取被选中三行的正文。
+
+第二阶段历史后提示词为 twoStagePostHistoryInstructions 或角色卡字段（群组按成员拼接并以成员为 extras.character），不使用主阶段 postHistoryInstructions 覆盖；readRecordPromptCharacters 新增 includePostHistory，在主阶段覆盖存在时仍读取卡片字段。所有替换使用请求内宏会话（只读宏、getwi 多轮）。诊断按旧行为 contextLength=0、无历史窗口；计划不产生宏或定时状态，commitRecordPromptPlan 只检查修订。见验证 99。

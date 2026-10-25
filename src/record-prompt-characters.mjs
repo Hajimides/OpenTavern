@@ -2,7 +2,9 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 
 // Native character prompt inputs only. This projection is neither a complete
 // conversation nor a card suitable for saving; unrelated card assets stay stored.
-export async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+// includePostHistory reads card post-history text even when the main-stage
+// setting overrides it (the second stage has its own override setting).
+export async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4 * 1024 * 1024, maxScan = 10000, includePostHistory = false, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt budget');
     if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid speaker scan budget');
     let bytesRead = 0, scanned = 0;
@@ -73,7 +75,7 @@ export async function readRecordPromptCharacters(snapshot, conversation, { maxBy
     const customPost = String(config.postHistoryInstructions || '').trim();
     for (const row of rows) {
         const data = await fields(row.handle, ['personality', 'scenario', 'description', 'mes_example', ...(isGroup ? ['creator_notes'] : []),
-            ...(!customSystem ? ['system_prompt'] : []), ...(!customPost ? ['post_history_instructions'] : [])]);
+            ...(!customSystem ? ['system_prompt'] : []), ...(!customPost || includePostHistory ? ['post_history_instructions'] : [])]);
         row.projection = Object.freeze({ data: Object.freeze({ ...row.header, ...data }), fields: Object.freeze([...Object.keys(row.header), ...Object.keys(data)]) });
     }
     const currentCharacter = selected?.projection ?? null;

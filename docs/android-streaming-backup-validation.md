@@ -982,3 +982,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-prompt-history（含新 countAvailable 选项未开启时的原行为）、record-prompt-messages、record-preset-assembly、record-conversation-view、prompt-phase2 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-prompt-plan.log`、`/tmp/ot-record-prompt-plan-core.log`、`/tmp/ot-record-prompt-plan-regression.log`。
+
+## 99. 记录第二阶段计划差分（2026-10-26）
+
+- 新增 record-second-stage-browser：Node vm 运行真实 preparePromptAssembly('second')＋commitPromptAssembly，浏览器中运行 prepareRecordSecondStagePlan＋commitRecordPromptPlan，比较消息、诊断、容量并确认两边都不写入。
+- 14 个场景（长文本群组 owner 仅英文）共 40 组通过：默认／自定义第二阶段提示词、最近上下文、最新主回复之后有两条 user、关联第二阶段输出在最新主回复之前或之后、主回复无 id、无 user、第二阶段专属历史后提示词、仅主阶段覆盖（必须读取卡片字段）、群组、群组成员 owner 简单替换、空第一阶段正文、数组正文。
+- 过期计划提交返回 RECORD_STALE_VIEW；缺第一阶段消息拒绝；上下文扫描预算与预先取消分别失败；租约 0。浏览器中旧 state、persistState、旧查找函数、ensureMessageIdentity／makeId 一访问即抛错。
+- 变异检查：关闭关联第二阶段查找、includePostHistory 失效、user 选择改为最早一条、第二阶段覆盖改用主阶段设置，4 处记录路径修改均被发现。（user 选择一项在补充“主回复后两条 user”场景后才被发现。）
+- 核心 93 项通过；record-prompt-characters、record-prompt-plan、record-prompt-messages、record-conversation-view、prompt-phase2、prompt-phase2-acceptance 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-second-stage.log`、`/tmp/ot-record-second-stage-core.log`、`/tmp/ot-record-second-stage-regression.log`。

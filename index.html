@@ -10675,7 +10675,9 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 
 // Native character prompt inputs only. This projection is neither a complete
 // conversation nor a card suitable for saving; unrelated card assets stay stored.
-async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+// includePostHistory reads card post-history text even when the main-stage
+// setting overrides it (the second stage has its own override setting).
+async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4 * 1024 * 1024, maxScan = 10000, includePostHistory = false, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid character prompt budget');
     if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid speaker scan budget');
     let bytesRead = 0, scanned = 0;
@@ -10746,7 +10748,7 @@ async function readRecordPromptCharacters(snapshot, conversation, { maxBytes = 4
     const customPost = String(config.postHistoryInstructions || '').trim();
     for (const row of rows) {
         const data = await fields(row.handle, ['personality', 'scenario', 'description', 'mes_example', ...(isGroup ? ['creator_notes'] : []),
-            ...(!customSystem ? ['system_prompt'] : []), ...(!customPost ? ['post_history_instructions'] : [])]);
+            ...(!customSystem ? ['system_prompt'] : []), ...(!customPost || includePostHistory ? ['post_history_instructions'] : [])]);
         row.projection = Object.freeze({ data: Object.freeze({ ...row.header, ...data }), fields: Object.freeze([...Object.keys(row.header), ...Object.keys(data)]) });
     }
     const currentCharacter = selected?.projection ?? null;
@@ -11163,6 +11165,65 @@ async function readRecordScanMessages(snapshot, conversation, { count = null, ma
     check(); return Object.freeze({ messages: Object.freeze(messages.reverse()), bytesRead, scanned });
 }
 return Object.freeze({ readRecordWorldInfoSources, readRecordScanMessages });
+})();
+modules["record-second-stage.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+function positive(value, maximum, name) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
+}
+
+// Rows buildSecondStageRecentContextMessages reads. preparePromptAssembly runs
+// it on a cloned conversation, so the first-stage object is never found by
+// identity: "previous main" is the last main assistant row, its linked second
+// stage output (by parentId) and the last user row of the whole history.
+async function readRecordSecondStageContext(snapshot, conversation, { maxScan = 100000, maxBytes = 32 * 1024 * 1024, signal } = {}) {
+    positive(maxScan, 10000000, 'second-stage scan limit');
+    positive(maxBytes, 256 * 1024 * 1024, 'second-stage read budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Second-stage context cancelled', 'AbortError'); };
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    let bytesRead = 0, scanned = 0;
+    async function read(handle, names) {
+        check(); if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Second-stage context exceeds budget');
+        const result = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
+        bytesRead += result.bytesRead; return result.data;
+    }
+    async function* backwards() {
+        let before = await snapshot.arrayLength(history);
+        while (before > 0) {
+            const offset = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset, limit: before - offset });
+            for (let i = page.items.length - 1; i >= 0; i--) {
+                check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Second-stage scan limit exceeded');
+                const item = page.items[i];
+                if (item.kind === 'object') yield item;
+                else if (item.kind !== 'scalar') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+            }
+            before = offset;
+        }
+    }
+    let main = null, user = null;
+    for await (const item of backwards()) {
+        const data = await read(item, ['role', 'stage']);
+        if (!main && data.role === 'assistant' && data.stage !== 'second') main = item;
+        if (!user && data.role === 'user') user = item;
+        if (main && user) break;
+    }
+    let second = null;
+    // ensureMessageIdentity gives an id-less row a fresh id, which no
+    // second-stage row can reference.
+    const mainId = main ? (await read(main, ['id'])).id : undefined;
+    if (mainId) {
+        for await (const item of backwards()) {
+            const data = await read(item, ['role', 'stage', 'parentId']);
+            if (data.role === 'assistant' && data.stage === 'second' && data.parentId === mainId) { second = item; break; }
+        }
+    }
+    const content = async item => item ? Object.freeze({ content: (await read(item, ['content'])).content }) : null;
+    const result = { previousMain: await content(main), previousSecond: await content(second), currentUser: await content(user) };
+    check(); return Object.freeze({ ...result, scanned, bytesRead });
+}
+return Object.freeze({ readRecordSecondStageContext });
 })();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
@@ -12396,6 +12457,7 @@ const { readRecordPromptCharacters } = modules["record-prompt-characters.mjs"];
 const { readRecordPromptPreset } = modules["record-prompt-preset.mjs"];
 const { countRecordUserTurns, readRecordPromptMacros } = modules["record-prompt-macros.mjs"];
 const { readRecordScanMessages, readRecordWorldInfoSources } = modules["record-world-info-activation.mjs"];
+const { readRecordSecondStageContext } = modules["record-second-stage.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12483,6 +12545,18 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         if (value.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Prompt settings exceed budget');
         return Object.freeze({ ...value.data });
     });
+    const readSecondStageSettings = ({ maxBytes = 1024 * 1024, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 64 * 1024 * 1024, 'second-stage settings budget');
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
+        const value = settings ? await snapshot.readFields(settings, ['userName', 'twoStageSystemPrompt', 'twoStageIncludeRecentContext',
+            'twoStagePostHistoryInstructions'], { maxBytes }) : { data: {}, bytesRead: 0 };
+        return Object.freeze({ ...value.data });
+    });
+    const readSecondStageContext = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordSecondStageContext(snapshot, await conversation(key), captured));
+    };
     const promptRegexContext = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => display.promptContext(await conversation(key), captured));
@@ -12794,7 +12868,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -37717,6 +37791,57 @@ async function prepareRecordPromptPlan(view, conversationKey, kind, options) {
     var capacity = OpenTavernPromptPhase2.checkPromptCapacity(diagnostics.estimatedTokens, settings.promptContextCapacity, settings.maxTokens);
     var plan = { kind: kind, conversationKey: conversationKey, revision: view.revision, seed: seed, messages: messages,
         diagnostics: diagnostics, capacity: capacity, effects: prepared.effects, committed: false };
+    Object.defineProperty(messages, '_otPlan', { value: plan });
+    return plan;
+}
+
+// buildMessagesForSecondStage(firstStageMessage) from one pinned view.
+// options.firstStageMessage is the caller's { content } of the first-stage reply.
+function buildRecordSecondStageMessages(characters, settings, recent, session, options) {
+    var charName = characters.charName || 'Assistant', userName = settings.userName || 'User';
+    var first = options.firstStageMessage, messages = [];
+    var secondPrompt = String(settings.twoStageSystemPrompt || DEFAULT_TWO_STAGE_PROMPT || '').trim();
+    if (secondPrompt) messages.push({ role: 'system', content: session.replace(secondPrompt, charName, userName), _otSource: 'secondStagePrompt' });
+    if (settings.twoStageIncludeRecentContext) {
+        [[recent.previousMain, 'assistant', '[上一轮正文]\n', 'secondStageHistory'], [recent.previousSecond, 'assistant', '[上一轮第二阶段输出]\n', 'secondStageHistory'],
+            [recent.currentUser, 'user', '[当前用户消息]\n', 'secondStageHistory'], [first, 'assistant', '[本轮刚生成的正文]\n', 'firstStageOutput']].forEach(function(row) {
+            if (row[0] && row[0].content) messages.push({ role: row[1], content: row[2] + session.replace(row[0].content || '', charName, userName), _otSource: row[3] });
+        });
+    } else if (first && first.content) {
+        messages.push({ role: 'assistant', content: session.replace(first.content || '', charName, userName), _otSource: 'firstStageOutput' });
+    }
+    // getEffectivePostHistoryInstructionsForConversation(conv, 'second').
+    var projection = Object.assign({}, characters, { settings: Object.assign({}, characters.settings, { secondStagePostHistory: settings.twoStagePostHistoryInstructions }) });
+    var post = getRecordCharacterPromptText(projection, 'secondStagePostHistory', 'post_history_instructions', function(text, name, user, owner) {
+        return session.replace(text, name, user, Object.assign({ context: projection }, owner));
+    });
+    if (post) messages.push({ role: 'system', content: session.replace(post, charName, userName), _otSource: 'postHistory' });
+    return messages;
+}
+
+async function prepareRecordSecondStagePlan(view, conversationKey, options) {
+    options = Object.assign({}, options);
+    var signal = options.signal;
+    if (!options.firstStageMessage || typeof options.firstStageMessage !== 'object') throw new TypeError('First-stage message required');
+    var seed = OpenTavernPromptPhase2.promptFingerprint(JSON.stringify({ kind: 'second', conversationKey: conversationKey, revision: view.revision }));
+    var promptSettings = await view.readPromptSettings(Object.assign({}, options.settings, { signal: signal }));
+    var settings = await view.readSecondStageSettings(Object.assign({}, options.secondStageSettings, { signal: signal }));
+    var characters = await view.readPromptCharacters(conversationKey, Object.assign({}, options.characters, { includePostHistory: true, signal: signal }));
+    var macros = await prepareRecordPromptMacros(view, conversationKey, Object.assign({}, options.macros, { signal: signal }));
+    var recent = settings.twoStageIncludeRecentContext ? await view.readSecondStageContext(conversationKey, Object.assign({}, options.context, { signal: signal })) : {};
+    var run = await runRecordPromptMacroRounds(view, conversationKey, macros, function(session) {
+        return buildRecordSecondStageMessages(characters, settings, recent, session, options);
+    }, Object.assign({}, options, { session: Object.assign({}, options.session, { promptSeed: seed }) }));
+    if (signal && signal.aborted) throw new DOMException('Second-stage plan cancelled', 'AbortError');
+    var messages = run.result;
+    var diagnostics = OpenTavernPromptPhase2.analyzePromptMessages(messages, { contextLength: 0, historyAvailable: 0, historyIncluded: 0 });
+    diagnostics.worldInfo = [];
+    var capacity = OpenTavernPromptPhase2.checkPromptCapacity(diagnostics.estimatedTokens, promptSettings.promptContextCapacity, promptSettings.maxTokens);
+    // The second stage persists no macro or timer state; committing only
+    // re-checks that the planned revision is still current.
+    var plan = { kind: 'second', conversationKey: conversationKey, revision: view.revision, seed: seed, messages: messages,
+        diagnostics: diagnostics, capacity: capacity, committed: false,
+        effects: Object.freeze({ stLocalVars: run.session.variables(), originalStLocalVars: macros.sources.localVars, commitTimed: false }) };
     Object.defineProperty(messages, '_otPlan', { value: plan });
     return plan;
 }

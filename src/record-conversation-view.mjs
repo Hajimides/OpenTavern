@@ -3,6 +3,7 @@ import { readRecordPromptCharacters } from './record-prompt-characters.mjs';
 import { readRecordPromptPreset } from './record-prompt-preset.mjs';
 import { countRecordUserTurns, readRecordPromptMacros } from './record-prompt-macros.mjs';
 import { readRecordScanMessages, readRecordWorldInfoSources } from './record-world-info-activation.mjs';
+import { readRecordSecondStageContext } from './record-second-stage.mjs';
 import { readRecordSummaryCoverage } from './record-summary-coverage.mjs';
 import { createRecordDisplayReader } from './record-display-reader.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
@@ -93,6 +94,18 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         if (value.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Prompt settings exceed budget');
         return Object.freeze({ ...value.data });
     });
+    const readSecondStageSettings = ({ maxBytes = 1024 * 1024, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 64 * 1024 * 1024, 'second-stage settings budget');
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
+        const value = settings ? await snapshot.readFields(settings, ['userName', 'twoStageSystemPrompt', 'twoStageIncludeRecentContext',
+            'twoStagePostHistoryInstructions'], { maxBytes }) : { data: {}, bytesRead: 0 };
+        return Object.freeze({ ...value.data });
+    });
+    const readSecondStageContext = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordSecondStageContext(snapshot, await conversation(key), captured));
+    };
     const promptRegexContext = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => display.promptContext(await conversation(key), captured));
@@ -404,7 +417,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
