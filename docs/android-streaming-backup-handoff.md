@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；已在 `889ef93` 之后完成计划 109／验证 95（请求内宏会话、作者注释、getwi 多轮准备），并连同此前留在工作区的交接更新一起本地提交。完整目标仍未完成。** 最新接续细节见文末“请求内宏会话续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）与 110（记录世界书激活）。完整目标仍未完成。** 最新接续细节见文末“世界书激活续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 109 节）、[验证记录](android-streaming-backup-validation.md)（最新第 95 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 110 节）、[验证记录](android-streaming-backup-validation.md)（最新第 96 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -615,3 +615,9 @@ src/record-prompt-history.mjs 复用真实覆盖校验，保留所有选中摘�
 1. 记录世界书激活：条目来源（局部／全局／会话／角色内置）与身份、扫描文本（buildScanText）、键／次键／整词／大小写、角色过滤、概率（种子）、递归、sticky／cooldown／delay 定时状态、分组评分、预算裁剪与诊断；定时状态和 _wiBudgetWarning 需作为生成事务结果提交，preview 不提交。
 2. WORLD_INFO 与提示词阶段正则的实际适配（参考 prepareRecordMessageRegexContext），然后深度插入、outlet、最终 formatMessage／replacePlaceholders 映射、群组发言者、预填、图片，与 buildMessagesForAPI 完整 payload 差分后再切换正式入口。
 3. 之后按原顺序继续第二阶段、生成效果、其余日常消费者、正式记录 initState／迁移、恢复合并、原生导出和原 1.125 GiB APK 闭环。目标保持 active，逐批本地提交，不推送／发布／升版。
+
+## 世界书激活续作（2026-10-26，计划 110／验证 96）
+
+getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWorldInfoActivationEntries；直接提取 getActivatedWorldInfo 的测试须同时加载这两个 helper。记录路径 `prepareRecordWorldInfoActivation(view, key, {preview, seed, sources, scan, turns, signal})` 返回 result／commitTimed／timed／budgetWarning；`prepareRecordPromptBase` 未传 worldInfo 时自动激活并把结果放在 activation 字段。生成事务提交时：commitTimed 为真则写 conversations[key]._wiTimedEffects = timed，budgetWarning 为真则写 _wiBudgetWarning = true；旧 _wiCache 只是运行时缓存，记录路径不写。
+
+专项基准固定为 `b7a4eca:index.html` 的拆分前实现（可用环境变量 OT_WI_BASELINE 覆盖）。下一步：WORLD_INFO／提示词阶段正则的记录适配，然后深度插入、outlet、最终映射、群组发言者、预填、图片，最后完整 payload 差分并切换正式 buildMessagesForAPI。

@@ -950,3 +950,15 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-prompt-characters、record-preset-assembly、record-display-macros、record-prompt-history、record-prompt-preset、record-conversation-view、record-regex-preparation、record-mvu-initialize、prompt-phase2、prompt-phase2-acceptance、authors-note-dialog、world-info-activation-override 浏览器回归通过；build:check、语法与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-prompt-macros.log`、`/tmp/ot-record-prompt-macros-core.log`、`/tmp/ot-record-prompt-macros-regression.log`。世界书激活与定时状态、实际 WORLD_INFO 正则、深度插入后的完整请求、正式 buildMessagesForAPI 切换以及 APK／原 1.125 GiB 往返不在本批通过范围。
+
+## 96. 记录世界书激活与定时状态（2026-10-26）
+
+- 新增 record-world-info-activation-browser。基准是 `b7a4eca` 中拆分前的 getActivatedWorldInfo（git show 提取，Node vm 运行）；同一数据还用当前重构后的旧包装层运行，并要求与基准完全相同。浏览器中在真实记录库安装相同数据，比较 prepareRecordWorldInfoActivation 的 result（entries／byPosition／outlets／diagnostics）、提交后的定时状态和预算警告。
+- 23 个场景通过：基础、预览、两个概率种子、override constant／off、群组过滤（含静音成员与排除标签）、无角色、预算裁剪（ignoreBudget、非法预算回退）、sticky 恢复、cooldown、同回合、分组评分、多种 scanDepth（0、0.5、'1'、2.7、负数、100）、递归／阻止／排除／延迟递归、无世界书、数组旧会话世界书、四种次键逻辑、假值世界书、浅扫描。结果覆盖 keys／constant／recursion／group_excluded／disabled／character_filter／probability／delay／cooldown／sticky／secondary_missing／budget_trimmed／override_off 等诊断原因。
+- 第一条 200 KB 消息只在存在“全部消息”扫描需求时读取；浅扫描、无世界书、override=off 场景实际大块读取为 0，扫描行数分别为 4／0／0。未绑定世界书中的大条目、角色无关 extensions 大字段不读取。
+- 记录路径访问 state、全局种子、旧回合计数／世界书 ID／角色列表即抛错；不产生存储修订或待保存批次。保存后旧 view 保持原激活结果，新 view 看到新历史。来源字节／扫描、扫描消息字节／行数、回合扫描预算分别拒绝，预先取消返回 AbortError，租约 0。
+- 变异检查：扫描行数恒为 1、忽略用户名／persona、忽略已有定时状态、丢弃预算警告，4 处记录路径修改均被发现。
+- 已有 world-info-w1、world-info-activation-override、world-info-group-character-filter Node 测试改为同时加载拆出的 helper。
+- 核心 93 项通过；record-prompt-macros、world-info-activation-override、prompt-phase2、prompt-phase2-acceptance、global-world-book-binding、record-conversation-view、message-edit 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-world-info-activation.log`、`/tmp/ot-record-world-info-activation-core.log`、`/tmp/ot-record-world-info-activation-regression.log`。完整请求 payload、事务提交和 APK 闭环不在本批范围。

@@ -58,7 +58,7 @@ vm.createContext(context);
     'isManosabaCollectionCharacter',
     'getPreferredWorldInfoActivationOverride',
     'applyPreferredWorldInfoActivationOverride',
-    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo'
+    'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo', 'appendWorldInfoActivationEntries', 'computeWorldInfoActivation'
 ].forEach(function(name) {
     vm.runInContext(extractFunction(name), context);
 });

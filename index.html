@@ -11032,6 +11032,123 @@ async function countRecordUserTurns(snapshot, conversation, { maxScan = 100000, 
 }
 return Object.freeze({ readRecordPromptMacros, countRecordUserTurns });
 })();
+modules["record-world-info-activation.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const safeId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/i.test(value);
+function positive(value, maximum, name) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
+}
+
+// Inputs of getActivatedWorldInfo from one pinned conversation: effective books,
+// the legacy conversation book, filter characters, scan character and timers.
+// Entry containers are materialized because activation normalizes every entry.
+async function readRecordWorldInfoSources(snapshot, conversation, { maxBytes = 32 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+    positive(maxBytes, 256 * 1024 * 1024, 'world info source budget');
+    positive(maxScan, 1000000, 'world info source scan limit');
+    const check = () => { if (signal?.aborted) throw new DOMException('World info sources cancelled', 'AbortError'); };
+    let bytesRead = 0, scanned = 0;
+    const remaining = () => { if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'World info sources exceed read budget'); return maxBytes - bytesRead; };
+    const scan = () => { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'World info source scan limit exceeded'); };
+    async function fields(handle, names) {
+        check(); if (handle?.kind !== 'object') return {};
+        const value = await snapshot.readFields(handle, names, { maxBytes: remaining() });
+        bytesRead += value.bytesRead; check(); return value.data;
+    }
+    async function value(handle) {
+        check(); const result = await snapshot.readWithStats(handle, { maxBytes: remaining() });
+        bytesRead += result.bytesRead; check(); return result.value;
+    }
+    async function child(handle, key) { check(); return handle && ['object', 'array'].includes(handle.kind) ? snapshot.field(handle, key) : undefined; }
+    async function truthy(handle) { return !!handle && (handle.kind !== 'scalar' || !!await value(handle)); }
+    const settingsHandle = await child(snapshot.root, 'settings');
+    const settings = await fields(settingsHandle, ['userName', 'userDescription', 'worldInfoBudgetEnabled', 'worldInfoBudget', 'globalWorldBookIds']);
+    const header = await fields(conversation, ['id', 'worldBookIds', 'worldInfoActivationOverride', '_wiTimedEffects']);
+    // getEffectiveWorldBookIds: local then global ids, safe, unique and present.
+    const books = [], seen = new Set(), store = await child(snapshot.root, 'worldBooks');
+    const ids = (Array.isArray(header.worldBookIds) ? header.worldBookIds : []).concat(Array.isArray(settings.globalWorldBookIds) ? settings.globalWorldBookIds : []);
+    for (const id of ids) {
+        scan(); if (!safeId(id) || seen.has(id)) continue;
+        const book = await child(store, id);
+        if (!await truthy(book)) continue;
+        seen.add(id);
+        const entries = await child(book, 'entries');
+        if (entries && ['object', 'array'].includes(entries.kind)) books.push(Object.freeze({ id, entries: await value(entries) }));
+    }
+    const local = await child(conversation, 'worldInfo'), localEntries = await child(local, 'entries');
+    const legacyEntries = localEntries && ['object', 'array'].includes(localEntries.kind) ? await value(localEntries) : null;
+    // getConversationCharacters: all group members by order, else the card.
+    const group = await child(conversation, 'group'), members = await child(group, 'members');
+    const count = members?.kind === 'array' ? await snapshot.arrayLength(members) : 0, isGroup = count >= 2;
+    const characters = [];
+    async function card(handle) {
+        if (!await truthy(handle)) return null;
+        if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'World info character requires normalization');
+        return fields(handle, ['name', 'tags']);
+    }
+    if (isGroup) {
+        const rows = [];
+        for (let offset = 0; offset < count; offset += 200) {
+            for (const member of (await snapshot.arrayPage(members, { offset, limit: Math.min(200, count - offset) })).items) {
+                scan(); if (member.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Group member requires normalization');
+                rows.push({ order: (await fields(member, ['order'])).order, data: await card(await child(member, 'character')) });
+            }
+        }
+        rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        rows.forEach(row => { if (row.data) characters.push(Object.freeze(row.data)); });
+    }
+    const primary = await child(conversation, 'character');
+    let character = null;
+    if (await truthy(primary)) {
+        if (primary.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Character requires normalization');
+        // buildScanText only uses these fields; extensions keep only depth_prompt.
+        character = await fields(primary, ['name', 'tags', 'description', 'personality', 'scenario', 'creator_notes', 'depth_prompt']);
+        const extensions = await child(primary, 'extensions');
+        if (extensions?.kind === 'array') character.extensions = [];
+        else if (extensions?.kind === 'object') {
+            const depth = await child(extensions, 'depth_prompt');
+            character.extensions = depth ? { depth_prompt: await value(depth) } : {};
+        }
+        if (!isGroup) characters.push(Object.freeze({ name: character.name, tags: character.tags }));
+    }
+    check();
+    return Object.freeze({ settings: Object.freeze({ userName: settings.userName, userDescription: settings.userDescription,
+        worldInfoBudgetEnabled: settings.worldInfoBudgetEnabled, worldInfoBudget: settings.worldInfoBudget }),
+    conversationId: header.id, override: header.worldInfoActivationOverride, timed: header._wiTimedEffects,
+    books: Object.freeze(books), legacyEntries, isGroup, characters: Object.freeze(characters), character, bytesRead, scanned });
+}
+
+// Trailing non-system rows used by buildScanText. count=null reads them all.
+async function readRecordScanMessages(snapshot, conversation, { count = null, maxBytes = 32 * 1024 * 1024, maxScan = 100000, signal } = {}) {
+    if (count !== null) positive(count, Number.MAX_SAFE_INTEGER, 'scan message count');
+    positive(maxBytes, 256 * 1024 * 1024, 'scan message budget');
+    positive(maxScan, 10000000, 'scan message limit');
+    const check = () => { if (signal?.aborted) throw new DOMException('Scan messages cancelled', 'AbortError'); };
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    let before = await snapshot.arrayLength(history), bytesRead = 0, scanned = 0;
+    const messages = [];
+    async function read(handle, names) {
+        check(); if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Scan messages exceed budget');
+        const result = await snapshot.readFields(handle, names, { maxBytes: maxBytes - bytesRead });
+        bytesRead += result.bytesRead; return result.data;
+    }
+    while (before > 0 && (count === null || messages.length < count)) {
+        const offset = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset, limit: before - offset });
+        for (let i = page.items.length - 1; i >= 0 && (count === null || messages.length < count); i--) {
+            check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Scan message limit exceeded');
+            const item = page.items[i];
+            if (item.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+            const { role } = await read(item, ['role']);
+            if (role === 'system') continue;
+            messages.push(Object.freeze({ role, content: (await read(item, ['content'])).content }));
+        }
+        before = offset;
+    }
+    check(); return Object.freeze({ messages: Object.freeze(messages.reverse()), bytesRead, scanned });
+}
+return Object.freeze({ readRecordWorldInfoSources, readRecordScanMessages });
+})();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -12234,6 +12351,7 @@ const { readRecordPromptHistory } = modules["record-prompt-history.mjs"];
 const { readRecordPromptCharacters } = modules["record-prompt-characters.mjs"];
 const { readRecordPromptPreset } = modules["record-prompt-preset.mjs"];
 const { countRecordUserTurns, readRecordPromptMacros } = modules["record-prompt-macros.mjs"];
+const { readRecordScanMessages, readRecordWorldInfoSources } = modules["record-world-info-activation.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12311,6 +12429,14 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     const countUserTurns = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => countRecordUserTurns(snapshot, await conversation(key), captured));
+    };
+    const readWorldInfoSources = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordWorldInfoSources(snapshot, await conversation(key), captured));
+    };
+    const readScanMessages = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordScanMessages(snapshot, await conversation(key), captured));
     };
     const prepareConversationWorldInfoLookup = (key, options = {}) => {
         const captured = { ...options, names: Array.isArray(options.names) ? options.names.slice() : options.names };
@@ -12611,7 +12737,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -32888,25 +33014,28 @@ function passesConversationCharacterFilter(entry, characters) {
     return filter.isExclude ? !matched : matched;
 }
 
-function passesProbability(entry) {
+function passesProbability(entry, seed) {
     if (!entry.useProbability) return true;
     var p = entry.probability != null ? entry.probability : 100;
     if (p >= 100) return true;
     if (p <= 0) return false;
-    if (typeof activePromptAssemblySeed !== 'undefined' && activePromptAssemblySeed) {
-        var probabilitySeed = hashSillyTavernPickSeed(activePromptAssemblySeed + ':' + (entry._wiIdentity || entry.uid || '') + ':probability');
+    var activeSeed = arguments.length > 1 ? seed : (typeof activePromptAssemblySeed !== 'undefined' ? activePromptAssemblySeed : null);
+    if (activeSeed) {
+        var probabilitySeed = hashSillyTavernPickSeed(activeSeed + ':' + (entry._wiIdentity || entry.uid || '') + ':probability');
         return (probabilitySeed / 4294967296) * 100 < p;
     }
     return Math.random() * 100 < p;
 }
 
-function buildScanText(conv, depth, entry) {
-    if (!conv) return '';
-    var msgs = conv.messages.filter(function(m) { return m.role !== 'system'; });
+// explicit: { messages (trailing non-system rows), character, userName, persona }.
+function buildScanText(conv, depth, entry, explicit) {
+    if (!conv && !explicit) return '';
+    var msgs = explicit ? explicit.messages : conv.messages.filter(function(m) { return m.role !== 'system'; });
+    var character = explicit ? explicit.character : conv.character;
     depth = depth || 4;
     if (depth > 0) msgs = msgs.slice(-depth);
-    var charName = conv.character ? conv.character.name : '';
-    var userName = state.settings.userName || 'User';
+    var charName = character ? character.name : '';
+    var userName = explicit ? explicit.userName : state.settings.userName || 'User';
     var out = [];
 
     for (var i = 0; i < msgs.length; i++) {
@@ -32917,8 +33046,8 @@ function buildScanText(conv, depth, entry) {
 
     // === Selective Additional Matching Sources ===
     // Only include fields that this specific entry has enabled
-    if (conv.character && entry) {
-        var c = conv.character;
+    if (character && entry) {
+        var c = character;
         if (entry.matchCharacterDescription) {
             out.push('CharacterDescription: ' + (c.description || ''));
         }
@@ -32929,7 +33058,7 @@ function buildScanText(conv, depth, entry) {
             out.push('Scenario: ' + (c.scenario || ''));
         }
         if (entry.matchPersonaDescription) {
-            out.push('PersonaDescription: ' + ((state && state.settings && state.settings.userDescription) || ''));
+            out.push('PersonaDescription: ' + ((explicit ? explicit.persona : state && state.settings && state.settings.userDescription) || ''));
         }
         if (entry.matchCharacterDepthPrompt) {
             var depthPrompt = typeof getCharacterDepthPrompt === 'function' ? getCharacterDepthPrompt(c) : null;
@@ -32938,9 +33067,9 @@ function buildScanText(conv, depth, entry) {
         if (entry.matchCreatorNotes) {
             out.push('Creator Notes: ' + (c.creator_notes || ''));
         }
-    } else if (conv.character) {
+    } else if (character) {
         // Fallback: if no entry provided, include everything (legacy behavior)
-        var c = conv.character;
+        var c = character;
         out.push('CharacterDescription: ' + (c.description || ''));
         out.push('CharacterPersonality: ' + (c.personality || ''));
         out.push('Scenario: ' + (c.scenario || ''));
@@ -33080,21 +33209,10 @@ function getActivatedWorldInfo(conv, options) {
     options = options || {};
     var preview = options.preview === true;
     var entries = [];
-    var diagnostics = [];
-    if (!conv) return { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
+    if (!conv) return { entries: [], byPosition: {}, outlets: {}, diagnostics: [] };
 
     function addEntries(bookEntries, namespace, bookId) {
-        Object.keys(bookEntries || {}).forEach(function(key) {
-            var source = bookEntries[key];
-            var e = normalizeWIEntry(source);
-            if (!e) return;
-            // Internal identity never replaces the imported UID or enters the stored book.
-            e._wiIdentity = typeof OpenTavernPromptPhase2 !== 'undefined'
-                ? OpenTavernPromptPhase2.worldInfoIdentity(namespace, e.uid != null ? e.uid : key)
-                : JSON.stringify([namespace, String(e.uid != null ? e.uid : key)]);
-            e._sourceWorldBookId = bookId || null;
-            entries.push(e);
-        });
+        appendWorldInfoActivationEntries(entries, bookEntries, namespace, bookId);
     }
     var effectiveBookIds = getEffectiveWorldBookIds(conv);
     effectiveBookIds.forEach(function(bookId) {
@@ -33104,7 +33222,7 @@ function getActivatedWorldInfo(conv, options) {
     if (conv.worldInfo && conv.worldInfo.entries) {
         addEntries(conv.worldInfo.entries, 'legacy:' + String(conv.id || ''), null);
     }
-    if (!entries.length) return { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
+    if (!entries.length) return { entries: [], byPosition: {}, outlets: {}, diagnostics: [] };
 
     var characters = getConversationCharacters(conv);
     var override = getWorldInfoActivationOverride(conv);
@@ -33146,6 +33264,47 @@ function getActivatedWorldInfo(conv, options) {
     var cacheKey = makeCacheKey();
     if (conv._wiCache && conv._wiCache.key === cacheKey) return conv._wiCache.result;
 
+    var activation = computeWorldInfoActivation(entries, {
+        characters: characters, override: override, settings: settings, preview: preview,
+        timed: conv._wiTimedEffects || {}, turn: getConversationMessageCount(conv),
+        scanText: function(depth, entry) { return buildScanText(conv, depth, entry); }
+    });
+    if (activation.off) {
+        if (!preview) conv._wiCache = { key: cacheKey, result: activation.result };
+        return activation.result;
+    }
+    if (!preview) {
+        conv._wiTimedEffects = activation.timed;
+        if (activation.trimmed) conv._wiBudgetWarning = true;
+        // The timer update is part of the cache input for the next call.
+        conv._wiCache = { key: makeCacheKey(), result: activation.result };
+    }
+    return activation.result;
+}
+
+function appendWorldInfoActivationEntries(entries, bookEntries, namespace, bookId) {
+    Object.keys(bookEntries || {}).forEach(function(key) {
+        var source = bookEntries[key];
+        var e = normalizeWIEntry(source);
+        if (!e) return;
+        // Internal identity never replaces the imported UID or enters the stored book.
+        e._wiIdentity = typeof OpenTavernPromptPhase2 !== 'undefined'
+            ? OpenTavernPromptPhase2.worldInfoIdentity(namespace, e.uid != null ? e.uid : key)
+            : JSON.stringify([namespace, String(e.uid != null ? e.uid : key)]);
+        e._sourceWorldBookId = bookId || null;
+        entries.push(e);
+    });
+    return entries;
+}
+
+// Pure activation over prepared entries. input supplies characters, override,
+// settings, timer state, turn and scan text; it never reads or writes a
+// conversation. timed is the state a non-preview generation commits.
+function computeWorldInfoActivation(entries, input) {
+    var preview = input.preview === true, characters = input.characters, override = input.override;
+    var settings = input.settings || {}, diagnostics = [];
+    var seeded = Object.prototype.hasOwnProperty.call(input, 'seed');
+    function probability(entry) { return seeded ? passesProbability(entry, input.seed) : passesProbability(entry); }
     var notes = Object.create(null);
     entries.forEach(function(e) {
         var note = { id: e._wiIdentity, uid: e.uid, worldBookId: e._sourceWorldBookId,
@@ -33155,9 +33314,7 @@ function getActivatedWorldInfo(conv, options) {
     });
     if (override === 'off') {
         diagnostics.forEach(function(d) { if (d.reason !== 'disabled') d.reason = 'override_off'; });
-        var empty = { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics };
-        if (!preview) conv._wiCache = { key: cacheKey, result: empty };
-        return empty;
+        return { off: true, result: { entries: [], byPosition: {}, outlets: {}, diagnostics: diagnostics }, timed: input.timed, trimmed: false };
     }
 
     var all = entries.filter(function(e) { return !e.disable; });
@@ -33171,7 +33328,7 @@ function getActivatedWorldInfo(conv, options) {
             notes[e._wiIdentity].reason = 'awaiting_recursion';
             continue;
         }
-        var scanText = buildScanText(conv, e.scanDepth != null ? e.scanDepth : 4, e);
+        var scanText = input.scanText(e.scanDepth != null ? e.scanDepth : 4, e);
         scoreText[e._wiIdentity] = scanText;
         var keyHit = entryMatchesKeys(e, scanText, e.caseSensitive === true, e.matchWholeWords === true);
         var secHit = !e.selective || entryMatchesSecondary(e, scanText, e.caseSensitive === true);
@@ -33184,7 +33341,7 @@ function getActivatedWorldInfo(conv, options) {
             notes[e._wiIdentity].reason = 'character_filter';
             continue;
         }
-        if (!passesProbability(e)) {
+        if (!probability(e)) {
             notes[e._wiIdentity].reason = 'probability';
             continue;
         }
@@ -33202,7 +33359,7 @@ function getActivatedWorldInfo(conv, options) {
             var content = String(act.content || '');
             if (!entryMatchesKeys(cand, content, cand.caseSensitive === true, cand.matchWholeWords === true)) return;
             if (cand.selective && !entryMatchesSecondary(cand, content, cand.caseSensitive === true)) return;
-            if (!passesConversationCharacterFilter(cand, characters) || !passesProbability(cand)) return;
+            if (!passesConversationCharacterFilter(cand, characters) || !probability(cand)) return;
             cand.isRecursive = true;
             scoreText[cand._wiIdentity] = content;
             notes[cand._wiIdentity].reason = 'recursion';
@@ -33211,8 +33368,8 @@ function getActivatedWorldInfo(conv, options) {
     });
     activated = activated.concat(rec);
 
-    var turn = getConversationMessageCount(conv);
-    var timed = conv._wiTimedEffects || {};
+    var turn = input.turn;
+    var timed = input.timed || {}, nextTimed = timed;
     diagnostics.forEach(function(note) {
         var timer = timed[note.id] || {};
         note.timed = {
@@ -33289,17 +33446,19 @@ function getActivatedWorldInfo(conv, options) {
 
     // Evaluate timers without changing the conversation. Only entries that
     // survive the token budget are committed to timed state.
-    activated = processTimedEffects(conv, activated, {
-        preview: true, allEntries: all, diagnostics: notes
+    activated = processTimedEffects(null, activated, {
+        preview: true, allEntries: all, diagnostics: notes, timed: timed, turn: turn
     });
     var budgetResult = applyWorldInfoBudget(activated, settings);
     activated = budgetResult.entries;
     if (!preview) {
-        activated = processTimedEffects(conv, activated, {
-            allEntries: all, diagnostics: notes
+        var committed = {};
+        activated = processTimedEffects(null, activated, {
+            allEntries: all, diagnostics: notes, timed: timed, turn: turn, output: committed
         });
+        nextTimed = committed.timed;
         diagnostics.forEach(function(note) {
-            var timer = (conv._wiTimedEffects || {})[note.id] || {};
+            var timer = (nextTimed || {})[note.id] || {};
             note.timed.stickyUntil = timer.stickyUntil == null ? null : timer.stickyUntil;
             note.timed.cooldownUntil = timer.cooldownUntil == null ? null : timer.cooldownUntil;
         });
@@ -33311,7 +33470,6 @@ function getActivatedWorldInfo(conv, options) {
             limit: parseInt(settings.worldInfoBudget, 10) || 2048
         };
     });
-    if (budgetResult.trimmed && !preview) conv._wiBudgetWarning = true;
     entries.forEach(function(e) { delete e.isRecursive; });
 
     var byPos = {};
@@ -33328,12 +33486,7 @@ function getActivatedWorldInfo(conv, options) {
         outlets[name].sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     });
     var result = { entries: activated, byPosition: byPos, outlets: outlets, diagnostics: diagnostics };
-    if (!preview) {
-        // The timer update is part of the cache input for the next call.
-        var postKey = makeCacheKey();
-        conv._wiCache = { key: postKey, result: result };
-    }
-    return result;
+    return { off: false, result: result, timed: nextTimed, trimmed: !!budgetResult.trimmed };
 }
 
 function joinWIContent(list, charName, userName) {
@@ -33353,9 +33506,11 @@ function getConversationMessageCount(conv) {
 
 function processTimedEffects(conv, activatedEntries, options) {
     options = options || {};
-    if (!conv) return activatedEntries || [];
-    var turn = getConversationMessageCount(conv);
-    var timed = JSON.parse(JSON.stringify(conv._wiTimedEffects || {}));
+    // Explicit timed/turn inputs return state through options.output instead.
+    var explicit = Object.prototype.hasOwnProperty.call(options, 'timed');
+    if (!conv && !explicit) return activatedEntries || [];
+    var turn = explicit ? options.turn : getConversationMessageCount(conv);
+    var timed = JSON.parse(JSON.stringify((explicit ? options.timed : conv._wiTimedEffects) || {}));
     var notes = options.diagnostics || {};
     var finalEntries = [];
     (activatedEntries || []).forEach(function(e) {
@@ -33388,7 +33543,10 @@ function processTimedEffects(conv, activatedEntries, options) {
         var timer = timed[id];
         if (!valid[id] || (timer.stickyUntil < turn && timer.cooldownUntil < turn)) delete timed[id];
     });
-    if (!options.preview) conv._wiTimedEffects = timed;
+    if (!options.preview) {
+        if (explicit) options.output.timed = timed;
+        else conv._wiTimedEffects = timed;
+    }
     return finalEntries;
 }
 
@@ -37099,6 +37257,49 @@ function assembleRecordPresetMessages(preparedPreset, context, adapters, options
         macroEnv: local.macroEnv, outputMessages: outputMessages, outputBytes: outputBytes, expandedBytes: expandedBytes });
 }
 
+// Number of trailing non-system rows buildScanText can read for one depth,
+// following its `depth || 4` and Array#slice(-depth) coercions; null = all.
+function getWorldInfoScanRowCount(depth) {
+    depth = depth || 4;
+    if (!(depth > 0)) return null;
+    var start = Math.trunc(-depth);
+    return start === 0 || start === -Infinity ? null : -start;
+}
+
+// getActivatedWorldInfo for one pinned conversation. The returned timed state
+// and budgetWarning belong to the generation transaction; preview commits none.
+async function prepareRecordWorldInfoActivation(view, conversationKey, options) {
+    options = options || {};
+    var signal = options.signal, preview = options.preview === true;
+    var sources = await view.readWorldInfoSources(conversationKey, Object.assign({}, options.sources, { signal: signal }));
+    var entries = [];
+    sources.books.forEach(function(book) { appendWorldInfoActivationEntries(entries, book.entries, 'book:' + book.id, book.id); });
+    if (sources.legacyEntries) appendWorldInfoActivationEntries(entries, sources.legacyEntries, 'legacy:' + String(sources.conversationId || ''), null);
+    var unchanged = { result: { entries: [], byPosition: {}, outlets: {}, diagnostics: [] }, commitTimed: false, timed: sources.timed, budgetWarning: false };
+    if (!entries.length) return Object.freeze(Object.assign(unchanged, { revision: view.revision, sources: sources, scanMessages: 0 }));
+    var override = normalizeWorldInfoActivationOverride(sources.override), count = 0;
+    entries.forEach(function(entry) {
+        if (count === null || override === 'off' || entry.disable || entry.delayUntilRecursion && override !== 'constant') return;
+        var rows = getWorldInfoScanRowCount(entry.scanDepth != null ? entry.scanDepth : 4);
+        count = rows === null ? null : Math.max(count, rows);
+    });
+    var messages = override === 'off' || count === 0 ? { messages: [] }
+        : await view.readScanMessages(conversationKey, Object.assign({}, options.scan, { count: count, signal: signal }));
+    var turn = (await view.countUserTurns(conversationKey, Object.assign({}, options.turns, { signal: signal }))).turns;
+    if (signal && signal.aborted) throw new DOMException('World info activation cancelled', 'AbortError');
+    var settings = sources.settings, explicit = { messages: messages.messages, character: sources.character,
+        userName: settings.userName || 'User', persona: settings.userDescription };
+    var activation = computeWorldInfoActivation(entries, { characters: sources.characters, override: override, settings: settings,
+        preview: preview, timed: sources.timed || {}, turn: turn, seed: options.seed == null ? null : options.seed,
+        scanText: function(depth, entry) {
+            if (signal && signal.aborted) throw new DOMException('World info activation cancelled', 'AbortError');
+            return buildScanText(null, depth, entry, explicit);
+        } });
+    if (activation.off) return Object.freeze(Object.assign(unchanged, { result: activation.result, revision: view.revision, sources: sources, scanMessages: 0 }));
+    return Object.freeze({ revision: view.revision, result: activation.result, commitTimed: !preview, timed: preview ? sources.timed : activation.timed,
+        budgetWarning: !preview && activation.trimmed, turn: turn, sources: sources, scanMessages: messages.messages.length });
+}
+
 async function prepareRecordPromptMacros(view, conversationKey, options) {
     options = options || {};
     var signal = options.signal;
@@ -37298,13 +37499,20 @@ function buildRecordPromptBase(inputs, session, options) {
 async function prepareRecordPromptBase(view, conversationKey, options) {
     options = Object.assign({}, options);
     var signal = options.signal;
+    var activation = null;
+    if (options.worldInfo === undefined) {
+        // Same request seed as macros; legacy activation reads activePromptAssemblySeed.
+        activation = await prepareRecordWorldInfoActivation(view, conversationKey, Object.assign({}, options.activation,
+            { signal: signal, preview: options.preview === true, seed: options.session && options.session.promptSeed }));
+        options.worldInfo = { byPosition: activation.result.byPosition, outlets: activation.result.outlets };
+    }
     var inputs = await prepareRecordPresetInputs(view, conversationKey, Object.assign({}, options.inputs, { signal: signal }));
     var macros = await prepareRecordPromptMacros(view, conversationKey, Object.assign({}, options.macros, { signal: signal }));
     var run = await runRecordPromptMacroRounds(view, conversationKey, macros, function(session) {
         return buildRecordPromptBase(inputs, session, options);
     }, options);
     if (signal && signal.aborted) throw new DOMException('Prompt base cancelled', 'AbortError');
-    return Object.freeze({ revision: view.revision, inputs: inputs, macros: macros, base: run.result, session: run.session,
+    return Object.freeze({ revision: view.revision, inputs: inputs, macros: macros, activation: activation, base: run.result, session: run.session,
         rounds: run.rounds, worldInfoNames: run.worldInfoNames });
 }
 

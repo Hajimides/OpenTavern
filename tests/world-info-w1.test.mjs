@@ -28,7 +28,7 @@ vm.createContext(context);
 for (const name of [
     'applyWorldInfoBudget', 'normalizeWorldInfoActivationOverride',
     'getWorldInfoActivationOverride', 'applyWorldInfoActivationOverride',
-    'getConversationMessageCount', 'processTimedEffects', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo'
+    'getConversationMessageCount', 'processTimedEffects', 'isSafeStorageId', 'normalizeWorldBookBindingIds', 'getGlobalWorldBookIds', 'getEffectiveWorldBookIds', 'passesCharacterFilter', 'passesConversationCharacterFilter', 'isGroupChat', 'getGroupMembers', 'getConversationCharacters', 'getActivatedWorldInfo', 'appendWorldInfoActivationEntries', 'computeWorldInfoActivation'
 ]) vm.runInContext(extract(name), context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const entry = (uid, key, content, extra = {}) => ({ uid, key: [key], content, order: 100, ...extra });

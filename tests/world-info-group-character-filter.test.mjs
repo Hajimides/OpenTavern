@@ -27,7 +27,7 @@ for (const name of [
     'getMvuEntryLabel', 'passesConversationCharacterFilter', 'collectMvuWorldBookEntries', 'collectMvuInitVarEntries', 'isMvuInitVarEntry',
     'lookupWorldInfoEntryContent', 'conversationHasMvuMarkers',
     'normalizeWorldInfoActivationOverride', 'getWorldInfoActivationOverride', 'applyWorldInfoActivationOverride',
-    'applyWorldInfoBudget', 'getConversationMessageCount', 'processTimedEffects', 'getActivatedWorldInfo'
+    'applyWorldInfoBudget', 'getConversationMessageCount', 'processTimedEffects', 'getActivatedWorldInfo', 'appendWorldInfoActivationEntries', 'computeWorldInfoActivation'
 ]) vm.runInContext(extract(name), runtime);
 
 const filter = (isExclude, names = [], tags = []) => ({ isExclude, names, tags });

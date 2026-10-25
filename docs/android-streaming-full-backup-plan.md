@@ -1285,3 +1285,15 @@ runRecordPromptMacroRounds 解决同步宏中 getwi 名称只能在执行时发�
 buildRecordPromptBase／prepareRecordPromptBase 复刻 buildMessagesForAPI 直到第一次深度插入：世界书条目先经显式 formatWorldInfo 适配器（对应 WORLD_INFO 正则格式化），再应用宏并持久化；随后 Prompt Manager 顺序组装（结束后持久化外层环境）或原生系统提示词＋预设分桶＋作者注释＋历史＋历史后提示词组合。返回 messages／inChat／anDepthEntry／macroEnv／wiByPos／wiOutlets 和仍可继续使用的会话；variables() 返回请求结束时应与消息一同提交的变量工作副本。
 
 本批不包含世界书激活与定时状态、实际 WORLD_INFO 正则适配、深度插入、outlet、最终格式化／图片／预填与正式 buildMessagesForAPI 切换。变量预算默认 2 MiB，会话累计展开 32 MiB，单次求值沿用显式宏 2 MiB（最大 16 MiB）输出单元预算；均为单次生成工作预算，不影响完整存档流式导出。正式启动／恢复／导出与原 1.125 GiB APK 闭环仍未完成。见验证 95。
+
+## 110. 记录世界书激活与定时状态（2026-10-26）
+
+上一批提交 `b7a4eca`。getActivatedWorldInfo 拆为三部分：appendWorldInfoActivationEntries（条目归一化与内部身份）、纯函数 computeWorldInfoActivation（键／次键／整词／大小写／正则、角色过滤、概率、递归、sticky／cooldown／delay、分组评分、预算裁剪和诊断）以及旧包装层（读取 state、缓存、写回 conv._wiTimedEffects／_wiBudgetWarning／_wiCache）。buildScanText、passesProbability、processTimedEffects 增加显式输入；旧调用不传时行为不变。核心不读写会话，返回 result、新定时状态和是否裁剪。
+
+新增 src/record-world-info-activation.mjs 与 view.readWorldInfoSources／readScanMessages。来源读取按 getEffectiveWorldBookIds 规则处理本地＋全局 ID（安全 ID、去重、存在且为真值），整体物化有效世界书和会话旧世界书的 entries 容器（激活需要归一化全部条目）；不读取未绑定的世界书。角色过滤列表按 getConversationCharacters：群组为全部成员按 order 稳定排序（含静音），单聊为主角色；扫描用主角色只读取 buildScanText 需要的字段和 extensions.depth_prompt。
+
+扫描消息只读取末尾非 system 行：宿主按每个将被扫描条目的 scanDepth（含 `depth || 4` 和 Array#slice 的数值转换，0.5／负数／无穷视为全部）计算所需行数，被禁用、等待递归或 override=off 的条目不参与；只有存在“全部”需求时才读取整个历史。turn 来自 countUserTurns。概率使用调用方传入的请求种子，记录路径不读取全局 activePromptAssemblySeed。
+
+prepareRecordWorldInfoActivation 返回 result、commitTimed、timed 和 budgetWarning：非预览且有条目时，生成事务应提交 timed（对应旧代码写 conv._wiTimedEffects）并在裁剪时设置 _wiBudgetWarning；预览、无条目或 override=off 不提交。prepareRecordPromptBase 未显式提供 worldInfo 时自动执行激活，并与宏使用同一请求种子；结果在 activation 字段返回。来源默认 32 MiB、扫描消息 32 MiB，均可配置至 256 MiB，扫描行数／条目数另有上限；这是单次生成工作预算，不是存档大小限制。
+
+WORLD_INFO 正则格式化、深度插入、outlet、最终格式化／图片／预填与正式 buildMessagesForAPI 切换、定时状态与消息的事务提交仍待后续批次。见验证 96。
