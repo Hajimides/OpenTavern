@@ -7,7 +7,7 @@ const scalar = value => value == null || ['string', 'number', 'boolean'].include
 // uncovered eligible messages. This is never a saveable conversation object.
 export async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lang,
     maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxOutputBytes = 8 * 1024 * 1024,
-    maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, coverage = {}, signal } = {}) {
+    maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, coverage = {}, countAvailable = false, signal } = {}) {
     if (!scalar(limit)) throw new TypeError('Invalid history limit');
     const requested = Number(limit) || 20, keep = Math.max(0, Math.ceil(requested));
     if (!Number.isFinite(requested) || keep > 10000) throw new RangeError('History window exceeds budget');
@@ -108,10 +108,12 @@ export async function readRecordPromptHistory(snapshot, conversation, { limit = 
     }
     const history = await snapshot.field(conversation, 'messages');
     if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prompt history requires an array');
-    const total = await snapshot.arrayLength(history); let remaining = keep;
-    for (let before = total; before > 0 && remaining > 0;) {
+    // countAvailable keeps scanning metadata after the window is full: the
+    // number of eligible history rows is the prompt viewer's historyAvailable.
+    const total = await snapshot.arrayLength(history); let remaining = keep, available = 0;
+    for (let before = total; before > 0 && (remaining > 0 || countAvailable);) {
         const offset = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset, limit: before - offset });
-        for (let i = page.items.length - 1; i >= 0 && remaining > 0; i--) {
+        for (let i = page.items.length - 1; i >= 0 && (remaining > 0 || countAvailable); i--) {
             scan(); const handle = page.items[i];
             if (handle.kind === 'scalar') {
                 if (!await read(handle)) continue;
@@ -122,6 +124,7 @@ export async function readRecordPromptHistory(snapshot, conversation, { limit = 
             if (!scalar(data.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message identity requires scalar data');
             if (data.role === 'system' || data.stage === 'second' || coveredIds.has(data.id)) continue;
             const info = await inspect(handle, 'summaryMessageInfo'); if (!info.hasText && !info.hasImages) continue;
+            available++; if (remaining <= 0) continue;
             const message = { role: data.role, content: await text(handle, true), _otSource: 'history' };
             if (data.role === 'user' && info.hasImages) message._userImages = await userImages(handle, maxOutputBytes - outputBytes - new TextEncoder().encode(message.content).byteLength);
             await append(offset + i, message); remaining--;
@@ -130,5 +133,6 @@ export async function readRecordPromptHistory(snapshot, conversation, { limit = 
     }
     selected.sort((a, b) => a.position - b.position || Number(b.summary) - Number(a.summary));
     const messages = selected.map(row => Object.freeze(row.message));
-    return Object.freeze({ messages: Object.freeze(messages), scanned, metadataBytes, sourceBytes, sourceNodes, outputBytes, coverage: valid });
+    return Object.freeze({ messages: Object.freeze(messages), scanned, metadataBytes, sourceBytes, sourceNodes, outputBytes, coverage: valid,
+        available: countAvailable ? available : undefined });
 }

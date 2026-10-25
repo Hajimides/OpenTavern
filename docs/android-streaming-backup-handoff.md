@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）与 111（完整主阶段提示词）。完整目标仍未完成。** 最新接续细节见文末“完整主阶段提示词续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）与 112（提示词计划与按修订提交）。完整目标仍未完成。** 最新接续细节见文末“提示词计划续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 111 节）、[验证记录](android-streaming-backup-validation.md)（最新第 97 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 112 节）、[验证记录](android-streaming-backup-validation.md)（最新第 98 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -627,3 +627,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 `prepareRecordPromptMessages(view, key, {generationType, preview, rewriteReplacement, session: {promptSeed}, ...budgets})` 已与真实旧 buildMessagesForAPI 完整输出一致，effects 给出 stLocalVars／commitTimed／wiTimedEffects／wiBudgetWarning。正式接线时 rewriteReplacement 传 rewriteRegexRemoteHtmlReplacement。display.promptContext／view.promptRegexContext 提供提示词阶段正则规则；applyRegexScripts 显式环境的 optionalDepth 只用于提示词。
 
 下一步：记录版 preparePromptAssembly／commitPromptAssembly（种子、诊断、容量、continue／impersonate 附加行、按修订提交 effects；旧路径不提交 _wiBudgetWarning），然后第二阶段提示词，再进入实际生成请求与结果写入事务。
+
+## 提示词计划续作（2026-10-26，计划 112／验证 98）
+
+`prepareRecordPromptPlan(view, key, kind, {hint, rewriteReplacement, ...})` 返回 {messages, diagnostics, capacity, effects, seed, revision}；`commitRecordPromptPlan(app, plan)` 用 expectedRevision 提交变化的 stLocalVars／_wiTimedEffects，过期抛 RECORD_STALE_VIEW。种子来自 kind＋key＋修订而非整库指纹（有意差异，已记录）。下一步第二阶段计划：src/record-second-stage.mjs 已起草 readRecordSecondStageContext（未接线）。

@@ -84,6 +84,15 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         const captured = { ...options };
         return run(captured.signal, async () => countRecordUserTurns(snapshot, await conversation(key), captured));
     };
+    // Settings read by preparePromptAssembly diagnostics and capacity checks.
+    const readPromptSettings = ({ maxBytes = 4096, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 1024 * 1024, 'prompt settings budget');
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
+        const value = settings ? await snapshot.readFields(settings, ['contextLength', 'promptContextCapacity', 'maxTokens'], { maxBytes }) : { data: {}, bytesRead: 0 };
+        if (value.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Prompt settings exceed budget');
+        return Object.freeze({ ...value.data });
+    });
     const promptRegexContext = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => display.promptContext(await conversation(key), captured));
@@ -395,7 +404,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

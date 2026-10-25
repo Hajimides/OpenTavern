@@ -10538,7 +10538,7 @@ const scalar = value => value == null || ['string', 'number', 'boolean'].include
 // uncovered eligible messages. This is never a saveable conversation object.
 async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lang,
     maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, maxOutputBytes = 8 * 1024 * 1024,
-    maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, coverage = {}, signal } = {}) {
+    maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, coverage = {}, countAvailable = false, signal } = {}) {
     if (!scalar(limit)) throw new TypeError('Invalid history limit');
     const requested = Number(limit) || 20, keep = Math.max(0, Math.ceil(requested));
     if (!Number.isFinite(requested) || keep > 10000) throw new RangeError('History window exceeds budget');
@@ -10639,10 +10639,12 @@ async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lan
     }
     const history = await snapshot.field(conversation, 'messages');
     if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prompt history requires an array');
-    const total = await snapshot.arrayLength(history); let remaining = keep;
-    for (let before = total; before > 0 && remaining > 0;) {
+    // countAvailable keeps scanning metadata after the window is full: the
+    // number of eligible history rows is the prompt viewer's historyAvailable.
+    const total = await snapshot.arrayLength(history); let remaining = keep, available = 0;
+    for (let before = total; before > 0 && (remaining > 0 || countAvailable);) {
         const offset = Math.max(0, before - 200), page = await snapshot.arrayPage(history, { offset, limit: before - offset });
-        for (let i = page.items.length - 1; i >= 0 && remaining > 0; i--) {
+        for (let i = page.items.length - 1; i >= 0 && (remaining > 0 || countAvailable); i--) {
             scan(); const handle = page.items[i];
             if (handle.kind === 'scalar') {
                 if (!await read(handle)) continue;
@@ -10653,6 +10655,7 @@ async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lan
             if (!scalar(data.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message identity requires scalar data');
             if (data.role === 'system' || data.stage === 'second' || coveredIds.has(data.id)) continue;
             const info = await inspect(handle, 'summaryMessageInfo'); if (!info.hasText && !info.hasImages) continue;
+            available++; if (remaining <= 0) continue;
             const message = { role: data.role, content: await text(handle, true), _otSource: 'history' };
             if (data.role === 'user' && info.hasImages) message._userImages = await userImages(handle, maxOutputBytes - outputBytes - new TextEncoder().encode(message.content).byteLength);
             await append(offset + i, message); remaining--;
@@ -10661,7 +10664,8 @@ async function readRecordPromptHistory(snapshot, conversation, { limit = 20, lan
     }
     selected.sort((a, b) => a.position - b.position || Number(b.summary) - Number(a.summary));
     const messages = selected.map(row => Object.freeze(row.message));
-    return Object.freeze({ messages: Object.freeze(messages), scanned, metadataBytes, sourceBytes, sourceNodes, outputBytes, coverage: valid });
+    return Object.freeze({ messages: Object.freeze(messages), scanned, metadataBytes, sourceBytes, sourceNodes, outputBytes, coverage: valid,
+        available: countAvailable ? available : undefined });
 }
 return Object.freeze({ readRecordPromptHistory });
 })();
@@ -12470,6 +12474,15 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         const captured = { ...options };
         return run(captured.signal, async () => countRecordUserTurns(snapshot, await conversation(key), captured));
     };
+    // Settings read by preparePromptAssembly diagnostics and capacity checks.
+    const readPromptSettings = ({ maxBytes = 4096, signal } = {}) => run(signal, async () => {
+        positive(maxBytes, 1024 * 1024, 'prompt settings budget');
+        const settings = await snapshot.field(snapshot.root, 'settings');
+        if (settings && settings.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Settings require normalization');
+        const value = settings ? await snapshot.readFields(settings, ['contextLength', 'promptContextCapacity', 'maxTokens'], { maxBytes }) : { data: {}, bytesRead: 0 };
+        if (value.bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Prompt settings exceed budget');
+        return Object.freeze({ ...value.data });
+    });
     const promptRegexContext = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => display.promptContext(await conversation(key), captured));
@@ -12781,7 +12794,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -37632,13 +37645,96 @@ async function prepareRecordPromptMessages(view, conversationKey, options) {
         characterName: context.character.header.data.name || '', userName: String(context.settings.data.userName || 'User') };
     var build = Object.assign({}, options, { worldInfo: { byPosition: activation.result.byPosition, outlets: activation.result.outlets },
         diagnostics: activation.result.diagnostics });
+    if (options.extend !== undefined && typeof options.extend !== 'function') throw new TypeError('Synchronous prompt extension required');
     var run = await runRecordPromptMacroRounds(view, conversationKey, macros, function(session) {
-        return buildRecordPromptMessages(inputs, macros, regex, session, build);
+        var messages = buildRecordPromptMessages(inputs, macros, regex, session, build);
+        // Kind-specific rows (continue／impersonate) share this macro round.
+        return options.extend ? options.extend(messages, session, { inputs: inputs, activation: activation }) : messages;
     }, options);
     if (signal && signal.aborted) throw new DOMException('Prompt messages cancelled', 'AbortError');
     return Object.freeze({ revision: view.revision, messages: run.result, rounds: run.rounds, worldInfoNames: run.worldInfoNames,
+        historyAvailable: inputs.history.available,
         effects: Object.freeze({ stLocalVars: run.session.variables(), commitTimed: activation.commitTimed, wiTimedEffects: activation.timed,
-            wiBudgetWarning: activation.budgetWarning }) });
+            wiBudgetWarning: activation.budgetWarning, originalStLocalVars: macros.sources.localVars, originalWiTimedEffects: activation.sources.timed }) });
+}
+
+// Extra prompt rows of buildMessagesForContinue／buildMessagesForImpersonate.
+function appendRecordPromptKindMessages(messages, kind, inputs, session, options) {
+    var preset = inputs.preset.preset, characters = inputs.characters, settings = characters.settings;
+    var lang = settings.lang || 'zh-CN', userName = settings.userName || 'User';
+    // getCurrentSpeakerCharacter in a group, otherwise conv.character.
+    var speakerName = characters.currentCharacter && characters.currentCharacter.data.name ? characters.currentCharacter.data.name : 'Assistant';
+    if (kind === 'continue') {
+        var nudge = String(preset.continueNudgePrompt || '').trim() ? session.replace(preset.continueNudgePrompt, speakerName, userName)
+            : lang === 'en' ? 'Continue seamlessly from the end of the previous assistant message. Do not repeat what was already written, do not restart the scene or re-introduce yourself, keep the same POV and style, and output only the continuation.'
+            : lang === 'zh-TW' ? '請從上一則助手回覆的末尾無縫續寫。不要重複已寫內容，不要重新開場或自我介紹，保持同一視角與文風，直接輸出續寫正文。'
+            : '请从上一则助手回复的末尾无缝续写。不要重复已写内容，不要重新开场或自我介绍，保持同一视角与文风，直接输出续写正文。';
+        messages.push({ role: 'system', content: nudge, _otSource: 'continueInstruction' });
+        if (String(preset.assistantPrefill || '').trim()) {
+            // buildMessagesForContinue names the prefill after conv.character.
+            var primary = options.primaryCharacterName || 'Assistant';
+            messages.push({ role: 'assistant', content: session.replace(preset.assistantPrefill, primary, userName), _otSource: 'assistantPrefill' });
+        }
+    } else if (kind === 'impersonate') {
+        var custom = String(preset.impersonationPrompt || '').trim();
+        var instruction = session.replace(custom || (lang === 'en'
+            ? '[Write {{user}}\'s next message from {{user}}\'s point of view, using the chat history as a style guide. Do not write as {{char}} or the system. Output only {{user}}\'s message.]'
+            : lang === 'zh-TW' ? '[請以 {{user}} 的視角寫出下一則訊息，風格需符合目前對話。不要寫成 {{char}} 或系統。只輸出 {{user}} 的內容。]'
+            : '[请以 {{user}} 的视角写出下一则消息，风格需符合当前对话。不要写成 {{char}} 或系统。只输出 {{user}} 的内容。]'), speakerName, userName);
+        if (options.hint && String(options.hint).trim()) {
+            instruction += '\n\n' + (lang === 'en'
+                ? 'Optional hint from the user (do not copy verbatim unless it already reads as {{user}}):\n'
+                : (lang === 'zh-TW' ? '使用者提示（不要原樣照抄，除非它已經是 {{user}} 的口吻）：\n' : '用户提示（不要原样照抄，除非它已经是 {{user}} 的口吻）：\n')) + String(options.hint).trim();
+            instruction = session.replace(instruction, speakerName, userName);
+        }
+        messages.push({ role: 'system', content: instruction, _otSource: 'impersonateInstruction' });
+    }
+    return messages;
+}
+
+// Record preparePromptAssembly for normal/regenerate/continue/impersonate
+// kinds. The pinned revision replaces the full-state fingerprint: it seeds
+// pick/random/probability and is the compare-and-set token for the effects.
+async function prepareRecordPromptPlan(view, conversationKey, kind, options) {
+    options = Object.assign({}, options);
+    kind = kind || 'normal';
+    if (kind === 'second') throw new TypeError('Second-stage prompts use prepareRecordSecondStagePlan');
+    var signal = options.signal;
+    var seed = OpenTavernPromptPhase2.promptFingerprint(JSON.stringify({ kind: kind, conversationKey: conversationKey, revision: view.revision }));
+    var settings = await view.readPromptSettings(Object.assign({}, options.settings, { signal: signal }));
+    var prepared = await prepareRecordPromptMessages(view, conversationKey, Object.assign({}, options, {
+        generationType: kind, preview: false, session: Object.assign({}, options.session, { promptSeed: seed }),
+        inputs: Object.assign({}, options.inputs, { history: Object.assign({}, options.inputs && options.inputs.history, { countAvailable: true }) }),
+        extend: function(messages, session, context) {
+            return appendRecordPromptKindMessages(messages, kind, context.inputs, session,
+                { hint: options.hint, primaryCharacterName: context.activation.sources.character && context.activation.sources.character.name });
+        } }));
+    var messages = prepared.messages;
+    var historyAvailable = prepared.historyAvailable;
+    var diagnostics = OpenTavernPromptPhase2.analyzePromptMessages(messages, { contextLength: settings.contextLength,
+        historyAvailable: historyAvailable, historyIncluded: Math.min(historyAvailable, Number(settings.contextLength) || 20) });
+    diagnostics.worldInfo = messages._otWorldInfoDiagnostics || [];
+    var capacity = OpenTavernPromptPhase2.checkPromptCapacity(diagnostics.estimatedTokens, settings.promptContextCapacity, settings.maxTokens);
+    var plan = { kind: kind, conversationKey: conversationKey, revision: view.revision, seed: seed, messages: messages,
+        diagnostics: diagnostics, capacity: capacity, effects: prepared.effects, committed: false };
+    Object.defineProperty(messages, '_otPlan', { value: plan });
+    return plan;
+}
+
+// commitPromptAssembly: write changed stLocalVars／_wiTimedEffects only when
+// the application is still at the planned revision (RECORD_STALE_VIEW otherwise).
+function commitRecordPromptPlan(app, plan) {
+    if (!plan || plan.committed) return null;
+    var effects = plan.effects, base = ['conversations', plan.conversationKey], operations = [];
+    if (JSON.stringify(effects.originalStLocalVars || {}) !== JSON.stringify(effects.stLocalVars)) {
+        operations.push({ op: 'set', path: base.concat('stLocalVars'), value: effects.stLocalVars });
+    }
+    if (effects.commitTimed && JSON.stringify(effects.originalWiTimedEffects || {}) !== JSON.stringify(effects.wiTimedEffects)) {
+        operations.push({ op: 'set', path: base.concat('_wiTimedEffects'), value: effects.wiTimedEffects });
+    }
+    var revision = app.enqueue(operations, { expectedRevision: plan.revision });
+    plan.committed = true;
+    return Object.freeze({ revision: revision, changed: operations.length > 0 });
 }
 
 async function prepareRecordPromptBase(view, conversationKey, options) {

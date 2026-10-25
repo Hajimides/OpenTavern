@@ -1307,3 +1307,13 @@ effects 返回生成事务需要提交的 stLocalVars、commitTimed／wiTimedEff
 正则规则来自新的 display.promptContext／view.promptRegexContext：群组使用 getCurrentSpeakerCharacter 规则选出的当前发言者，单聊使用 conv.character，角色规则只在 regexScriptsPromptEnabled 时加入；全局与活动预设规则沿用既有 display.regex。frontendContext 的群组发言者选择抽为共用 currentSpeaker。applyRegexScripts 的显式环境新增 optionalDepth，允许世界书条目按旧规则传入 undefined／任意数字深度；显示路径仍要求非负整数深度。insertMessagesAtDepth 新增 explicit 适配器参数；会话 replace 支持 skipStMacros。宏来源新增当前角色与各群成员的深度提示词原始来源，用于 depthPromptToInjection。
 
 续写附加指令、第二阶段、实际生成请求／流式写入与 effects 的原子提交仍待接线；正式 buildMessagesForAPI 仍使用旧整库路径，直到正式记录启动接入。见验证 97。
+
+## 112. 记录提示词计划与按修订提交（2026-10-26）
+
+上一批提交 `a98d249`。新增 prepareRecordPromptPlan(view, key, kind, options) 与 commitRecordPromptPlan(app, plan)，对应 preparePromptAssembly／commitPromptAssembly 的 normal、regenerate 等主阶段类型及 continue、impersonate；second 明确拒绝，由下一批第二阶段计划处理。continue 追加 continueNudgePrompt（按当前发言者替换）或三语默认续写指令，并按 conv.character 名称替换预填；impersonate 追加自定义或三语默认指令及用户提示，两者都在同一 getwi 宏轮次内执行（prepareRecordPromptMessages 新增同步 extend）。
+
+旧路径以整份会话＋设置＋世界书的 JSON 指纹作为随机种子和提交前一致性检查；记录路径不能对 1 GiB 级会话做全量序列化，因此以“kind＋会话 key＋固定 view 的应用修订”生成种子，同一修订稳定、任何保存后改变。提交使用 app.enqueue 的 expectedRevision，修订过期返回 RECORD_STALE_VIEW 且计划不标记 committed；与旧行为一样，没有变化时不写入但仍检查修订。只提交与原值不同的 stLocalVars 与（非预览激活后的）_wiTimedEffects；旧 preparePromptAssembly 在隔离副本中设置的 _wiBudgetWarning 不提交，记录路径保持一致。
+
+诊断使用真实 analyzePromptMessages 与 checkPromptCapacity；historyAvailable 由 readRecordPromptHistory 新增的 countAvailable 选项得到：窗口填满后继续只检查元信息与正文存在性计数合格历史行，不物化正文。view.readPromptSettings 读取 contextLength／promptContextCapacity／maxTokens。stLocalVars 为非对象的异常旧值时，旧代码会写回 {}，记录路径视为未变化；两者都把它当作空变量，该形状仍应由迁移归一化。
+
+第二阶段计划、实际 API 请求、流式结果写入及与 effects 同事务提交仍待后续。见验证 98。

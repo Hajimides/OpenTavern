@@ -972,3 +972,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-prompt-macros、record-world-info-activation、record-regex-preparation、record-display-reader、record-frontend-format、record-display-macros、record-conversation-view、prompt-phase2、prompt-phase2-acceptance 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-prompt-messages.log`、`/tmp/ot-record-prompt-messages-core.log`、`/tmp/ot-record-prompt-messages-regression.log`。实际模型请求、流式结果写入与 effects 提交、第二阶段和 APK 闭环不在本批范围。
+
+## 98. 记录提示词计划与提交（2026-10-26）
+
+- 新增 record-prompt-plan-browser：Node vm 运行真实 preparePromptAssembly 与 commitPromptAssembly（真实 buildMessagesForContinue／buildMessagesForImpersonate、analyzePromptMessages、checkPromptCapacity），浏览器中在真实记录库运行 prepareRecordPromptPlan＋commitRecordPromptPlan，比较消息、诊断、容量、计划阶段不写入、提交后的 stLocalVars／_wiTimedEffects、未提交 _wiBudgetWarning 以及是否写入。fixture 不含依赖种子的宏，种子差异另行验证。
+- 11 个场景 × 三语共 33 组通过：normal、regenerate、默认／自定义／群组 continue、默认／自定义＋提示／群组 impersonate、容量与历史窗口裁剪、无任何变化（不写入）、已有定时状态。
+- 同一修订重复计划种子相同、不同 kind 不同、保存后改变；过期计划提交返回 RECORD_STALE_VIEW 且不标记已提交；重复提交为空操作；second 拒绝；历史扫描预算拒绝；租约 0。浏览器中旧 state、persistState、旧续写／扮演指令、预设、正则与世界书入口一访问即抛错。
+- 变异检查：续写预填改用发言者名、忽略定时状态提交、historyAvailable 置 0、丢弃扮演提示，4 处记录路径修改均被发现。
+- 核心 93 项通过；record-prompt-history（含新 countAvailable 选项未开启时的原行为）、record-prompt-messages、record-preset-assembly、record-conversation-view、prompt-phase2 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-prompt-plan.log`、`/tmp/ot-record-prompt-plan-core.log`、`/tmp/ot-record-prompt-plan-regression.log`。
