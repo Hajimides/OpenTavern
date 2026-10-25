@@ -10402,9 +10402,19 @@ function positive(value, maximum, name) {
 // Replay prepared MVU state from a pinned record snapshot. Never initialize MVU
 // during a read or materialize an entire conversation/swipe array. The callbacks
 // are the application's real pure MVU interpreter, not a partial legacy conv.
-async function readRecordMvuSnapshots(snapshot, conversation, { indices, includeCurrent = false, normalizeData, applyContent,
+function readRecordMvuSnapshots(snapshot, conversation, options) {
+    return readSnapshots(snapshot, conversation, options);
+}
+
+// A replacement is a complete manual checkpoint. Its earlier history cannot
+// affect subsequent snapshots, so the write planner replays only its suffix.
+function replayRecordMvuReplacement(snapshot, conversation, options, replacement) {
+    return readSnapshots(snapshot, conversation, options, replacement);
+}
+
+async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, normalizeData, applyContent,
     maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
-    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}) {
+    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement) {
     if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
     if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
     if (typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('MVU interpreter required');
@@ -10456,7 +10466,9 @@ async function readRecordMvuSnapshots(snapshot, conversation, { indices, include
     if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
     const count = await snapshot.arrayLength(history), last = targets.at(-1);
     if (last >= count) throw new RangeError('MVU message index does not exist');
-    if (last >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
+    if (replacement && (!Number.isSafeInteger(replacement.index) || replacement.index < 0 || replacement.index >= count || targets.some(index => index < replacement.index))) throw new RangeError('Invalid MVU replacement checkpoint');
+    const startIndex = replacement ? replacement.index + 1 : 0;
+    if (last - startIndex >= maxScan) throw fail('RECORD_READ_BUDGET', 'MVU scan limit exceeded');
     if (!targets.length && !includeCurrent) return Object.freeze({ states: Object.freeze(states), scanned, bytesRead, outputBytes });
     const mvu = await snapshot.field(conversation, 'mvu');
     if (mvu?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
@@ -10466,9 +10478,10 @@ async function readRecordMvuSnapshots(snapshot, conversation, { indices, include
         throw fail('RECORD_NORMALIZATION_REQUIRED', 'Prepare MVU before reading historical variables');
     }
     const currentData = includeCurrent ? await measure(normalized((await fields(mvu, ['current'])).current), true) : undefined;
-    let current = targets.length ? normalized((await fields(mvu, ['initial'])).initial) : undefined;
+    let current = targets.length ? normalized(replacement ? replacement.data : (await fields(mvu, ['initial'])).initial) : undefined;
     if (targets.length) await measure(current, false);
-    for (let offset = 0; offset <= last; offset += 200) {
+    if (replacement && wanted.has(replacement.index)) states.push(Object.freeze({ index: replacement.index, data: await measure(current, true) }));
+    for (let offset = startIndex; offset <= last; offset += 200) {
         check();
         const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
         for (let n = 0; n < block.items.length; n++) {
@@ -10506,7 +10519,7 @@ async function readRecordMvuSnapshots(snapshot, conversation, { indices, include
     }
     check(); return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: currentData } : {}), scanned, bytesRead, outputBytes });
 }
-return Object.freeze({ readRecordMvuSnapshots });
+return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement });
 })();
 modules["record-frontend-messages.mjs"] = (function() {
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
@@ -12122,6 +12135,97 @@ async function planRecordResponseSwitch(snapshot, { conversationKey, messageInde
 }
 return Object.freeze({ planRecordResponseSwitch });
 })();
+modules["record-mvu-replace.mjs"] = (function() {
+const { replayRecordMvuReplacement } = modules["record-mvu-snapshots.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const unsafe = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+
+// Capture before the application's first await, with the legacy serialized
+// UTF-16 limit. Reject accessors/cycles rather than executing caller code.
+function captureRecordMvuValue(value) {
+    if (!plain(value)) throw new TypeError('Variable update must be an object');
+    let size = 0, nodes = 0; const ancestors = new Set(), maximum = 1024 * 1024;
+    function charge(n) { size += n; if (size > maximum) throw fail('RECORD_READ_BUDGET', 'Variable update exceeds serialized limit'); }
+    function text(value) { if (value.length > maximum) throw fail('RECORD_READ_BUDGET', 'Variable text exceeds limit'); charge(JSON.stringify(value).length); return value; }
+    function copy(value, depth = 0) {
+        if (++nodes > 200000 || depth > 128) throw fail('RECORD_READ_BUDGET', 'Variable structure exceeds limit');
+        if (typeof value === 'string') return text(value);
+        if (value === null || typeof value === 'boolean' || typeof value === 'number') {
+            const result = typeof value === 'number' && !Number.isFinite(value) ? null : value;
+            charge(JSON.stringify(result).length); return result;
+        }
+        if ((!plain(value) && !Array.isArray(value)) || ancestors.has(value)) throw new TypeError('Variables require acyclic JSON data');
+        ancestors.add(value); charge(2);
+        try {
+            if (Array.isArray(value)) {
+                if (value.length > 200000) throw fail('RECORD_READ_BUDGET', 'Variable array exceeds limit');
+                const result = [];
+                for (let i = 0; i < value.length; i++) {
+                    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+                    if (descriptor && !('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
+                    if (i) charge(1); result.push(copy(descriptor?.value ?? null, depth + 1));
+                }
+                return result;
+            }
+            const result = {}; let count = 0;
+            for (const key of Object.keys(value)) {
+                if (unsafe.has(key)) throw new TypeError('Reserved variable field');
+                const descriptor = Object.getOwnPropertyDescriptor(value, key);
+                if (!('value' in descriptor)) throw new TypeError('Variable accessors are not allowed');
+                if (descriptor.value === undefined) continue;
+                if (count++) charge(1); text(key); charge(1);
+                result[key] = copy(descriptor.value, depth + 1);
+            }
+            return result;
+        } finally { ancestors.delete(value); }
+    }
+    return copy(value);
+}
+
+// Atomic storage change only. The caller owns authorization, single-card writer
+// arbitration, and delivery of these effects after durable flush.
+async function planRecordMvuReplace(snapshot, { conversationKey, messageIndex, value, normalizeData, applyContent,
+    now = Date.now(), signal, replay = {} } = {}) {
+    if (typeof conversationKey !== 'string' || !conversationKey || unsafe.has(conversationKey) ||
+        !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isFinite(now) ||
+        typeof normalizeData !== 'function' || typeof applyContent !== 'function') throw new TypeError('Invalid MVU replacement');
+    const captured = captureRecordMvuValue(value), limits = { ...replay };
+    const check = () => { if (signal?.aborted) throw new DOMException('Variable replacement cancelled', 'AbortError'); };
+    check();
+    const collection = await snapshot.field(snapshot.root, 'conversations');
+    const conv = collection && await snapshot.field(collection, conversationKey);
+    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+    const history = await snapshot.field(conv, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message history requires normalization');
+    const total = await snapshot.arrayLength(history);
+    if (messageIndex >= total) throw fail('RECORD_MISSING', 'Message not found');
+    const message = (await snapshot.arrayPage(history, { offset: messageIndex, limit: 1 })).items[0];
+    if (message.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+    const { data: header } = await snapshot.readFields(message, ['id', 'role', 'swipe_id'], { maxBytes: 16384 });
+    if (header.role !== 'assistant') throw new TypeError('Variable writes require an assistant message');
+    const data = normalizeData(captured);
+    if (!plain(data) || typeof data.then === 'function') throw new TypeError('Synchronous MVU normalization required');
+    const swipes = await snapshot.field(message, 'swipes');
+    const count = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
+    const selected = Number(header.swipe_id), swipeIndex = count ? Number.isInteger(selected) && selected >= 0 && selected < count ? selected : 0 : null;
+    const result = await replayRecordMvuReplacement(snapshot, conv,
+        { maxStateBytes: 8 * 1024 * 1024, ...limits, indices: [total - 1], includeCurrent: false, normalizeData, applyContent, signal },
+        { index: messageIndex, data });
+    check();
+    const base = ['conversations', conversationKey], target = [...base, 'messages', messageIndex];
+    const operations = [
+        { op: 'set', path: [...target, 'mvuManualData'], value: data },
+        swipeIndex === null ? { op: 'remove', path: [...target, 'mvuManualSwipeId'] } : { op: 'set', path: [...target, 'mvuManualSwipeId'], value: swipeIndex },
+        { op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data },
+        { op: 'set', path: [...base, 'updated'], value: now }
+    ];
+    return { changed: true, operations, effects: { conversationKey, messageIndex,
+        mvuUpdate: { commands: [], variables: data, messageId: header.id ?? null, manual: true } } };
+}
+return Object.freeze({ captureRecordMvuValue, planRecordMvuReplace });
+})();
 modules["record-application.mjs"] = (function() {
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
@@ -12134,6 +12238,7 @@ const { createRecordConversationController: createConversationController } = mod
 const { mountRecordConversationPane: mountConversationPane } = modules["record-conversation-pane.mjs"];
 const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
+const { planRecordMvuReplace, captureRecordMvuValue } = modules["record-mvu-replace.mjs"];
 function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
 function createRecordConversationController(options) { return createConversationController(options); }
@@ -12230,6 +12335,8 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
+    const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
+        value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -12277,7 +12384,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

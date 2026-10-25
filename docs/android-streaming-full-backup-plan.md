@@ -1119,3 +1119,13 @@ ST／random／pick 只展开一次；保留展开结果，再探测实际选中�
 view.readAttachments 增加真实消息身份校验和逐字段图片投影。跳过非图片字段，优先 dataUrl、再 URL；ComfyUI 标签不读无用 name，长提示词只读取首块中的前 180 个 UTF-16 单位用于说明文字。默认每条消息最多 200 项、选中资料 8 MiB，超过资源预算明确失败；这属于显示资源边界，不是备份总文件限制，也不是大型附件流式 Blob 展示的完成证据。
 
 后续继续消息元信息／动作和 MVU 初始化、写入、事件及提交效果；还需完整消费者和正式启动、恢复／导出来源接入，最终以原 1.125 GiB APK 往返及故障矩阵验证整体目标。
+
+## 95. MVU 手动变量替换的记录事务（2026-10-25）
+
+上一批媒体呈现提交 `42b5522`。新增 planRecordMvuReplace 与 application.enqueueMvuReplace，以明确 conversationKey／messageIndex 和当前 revision 计划助手消息的手动变量替换。一次记录提交同时写入 mvuManualData、当前 swipe 归属、重放后的 mvu.current 和会话 updated；不改写旧回复版本，不发出提交前事件。
+
+替换资料在 application 第一次 await 前捕获，保留旧接口 JSON 序列化后 1 Mi UTF-16 单位限制，并增加深度／节点预算。访问器、循环、非 JSON 容器和记录存储保留字段明确拒绝，避免执行调用方代码或静默丢字段。规划读取失败、取消、陈旧 revision 或租约释放失败均不接受部分操作；已接受的操作沿用 session 的 flush／失败重试。
+
+复用 MVU 历史读取器的真实解释器，新 replayRecordMvuReplacement 从完整手动检查点之后重放，保持后续 assistant／user／system 手动数据及 swipe 语义，不读更早正文、目标旧正文、旧 manual/current 或附件。事务返回与旧手动更新相同的事件资料，由调用方在持久化成功后消费。
+
+当前要求 MVU 已初始化；缺失或旧结构仍拒绝，不能伪造空状态。本批还没有开放实际卡片写 RPC：后续须接身份／权限／单卡写者仲裁、队列中撤销检查、合并／JSON Patch、提交后事件和帧刷新，再实现世界书／扩展／问候语／schema 的初始化来源。正式启动和 APK 大样本验收仍待完成。

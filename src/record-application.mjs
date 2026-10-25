@@ -9,6 +9,7 @@ import { createRecordConversationController as createConversationController } fr
 import { mountRecordConversationPane as mountConversationPane } from './record-conversation-pane.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
+import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
 
 export function renderConversationDirectoryRows(rows, options) { return renderDirectoryRows(rows, options); }
 export function renderConversationMessageRow(row, options) { return renderMessageRow(row, options); }
@@ -106,6 +107,8 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
+    const enqueueMvuReplace = options => enqueuePlannedChange(planRecordMvuReplace, { ...options,
+        value: captureRecordMvuValue(options.value), replay: { ...options.replay } });
     async function acquireStartup({ settingsFields = startupSettings, maxSettingsBytes = 128 * 1024, signal } = {}) {
         const lease = await acquireRead({ signal }), snapshot = lease.snapshot;
         try {
@@ -153,7 +156,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

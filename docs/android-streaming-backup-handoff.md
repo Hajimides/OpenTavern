@@ -429,3 +429,11 @@ readFrontendBootstrapVariables 专用语义是旧 DOM ID 首匹配后取 id || m
 view.readAttachments 默认 8 MiB／200 项，逐字段读实际显示图片，跳过无用字段；长 prompt 用 textPreview 前缀，不读取完整文本。短 prompt 允许 null 并保持空字符串行为。大附件超预算明确失败，后续如需完整展示应接流式 Blob 生命周期，不能静默截断 dataUrl。
 
 本批富文本／媒体实际流程、附件大字段守卫、21 组显示读取器差分、9 组正则、消息控制器、核心 92 和旧 smoke 3/3 通过。详见验证 80。下一步继续消息元信息与动作，MVU 初始化／事务写入／事件和真实提交效果，之后正式启动、其余消费者与恢复／导出来源及 APK 大样本。目标 active，逐批本地提交，无推送／发布／升版。
+
+## MVU 变量替换事务续作（2026-10-25，计划 95／验证 81）
+
+上一批提交 `42b5522`。src/record-mvu-replace.mjs 提供有界同步 captureRecordMvuValue 和 planRecordMvuReplace；application.enqueueMvuReplace 先捕获 value／replay，再沿用 enqueuePlannedChange，在读取租约释放成功及 revision 检查后接受整批操作。调用方必须 flush 成功才消费 effects.mvuUpdate，不应在重试时重复规划已接受的操作。
+
+record-mvu-snapshots 将原读取主体抽为内部 readSnapshots，常规 readRecordMvuSnapshots 语义不变；replayRecordMvuReplacement 以替换值为完整检查点，仅扫描目标之后的历史。写入精确 messageIndex，swipe owner 与后续 manual 行为保持旧语义；生产 RPC 仍需按旧 ID／DOM 定位规则解析目标，不能直接假定 entry 的原始位置就是旧写目标。
+
+13 组旧实现差分、磁盘满与释放故障重试、请求捕获／陈旧版本／旧快照隔离、关闭重开均通过；旧 MVU 81、变量 180、bootstrap 10、核心 92 与富文本回归通过，见验证 81。未读无关大字段。后续接实际写 dispatcher 的权限／身份／单卡写者和提交后事件，再补 MVU 初始化资料；随后其余消费者、正式启动、恢复／导出与原 1.125 GiB APK 往返。目标保持 active，逐批本地提交，不推送／发布／升版。

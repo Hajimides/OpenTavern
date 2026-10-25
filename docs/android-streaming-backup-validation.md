@@ -771,3 +771,13 @@ record-rich-pane-browser 使用实际记录应用、controller、pane、正则�
 显示读取器原 21 组旧行为对照、正则准备 9 组、消息控制器完整专项、核心 92 项和旧 L1／L2／L3 smoke 3/3 通过；富文本原授权／编辑保存／导航／清理回归继续通过。build:check 和 CRLF 感知 diff 检查通过。日志 `/tmp/ot-record-media-pane-final.log`、`/tmp/ot-record-media-readers.log`、`/tmp/ot-record-media-regex.log`、`/tmp/ot-record-media-controller.log`、`/tmp/ot-record-media-core-final.log`、`/tmp/ot-record-media-smoke.log`。
 
 上述为本地浏览器证据，没有新增 Android 验收。超大单张内联图片仍受显示读取预算约束，尚未实现流式 Blob 展示；正式记录启动和原 APK 1.125 GiB 往返目标仍未完成。
+
+## 81. MVU 变量替换事务与后缀重放（2026-10-25，计划 95）
+
+record-mvu-replace-browser 使用实际 IDB 记录应用、normalizeMvuData／applyMvuContent，与旧 replaceMvuDataForMessage／rebuildMvuSnapshots 对照 13 组：首／中／末位置、目标有效与无效 swipe、清除旧 swipe 标签、后续 user／system 手动覆盖、有效 swipe、不同 swipe 的手动数据、旧式标签、无 ID 和跨 checkpoint 历史。持久化后的消息与 mvu 内容一致，事务返回资料经真实 emitMvuUpdateEvents 生成的事件也一致；测试宿主在 flush 后显式消费效果，不代表生产分发已接通。
+
+覆盖异步前请求捕获、返回效果变更不影响已入队操作、非 assistant 拒绝、序列化／重放预算、循环／访问器、取消、陈旧 revision、未初始化 MVU 拒绝。首次测试空库缺 activeConvId，不符合初始化契约，补齐 fixture 后完成验证。700 KB 旧正文、旧 manual/current 和附件守卫读取 0；保存后关闭并重新打开数据库，变量仍为预期值。
+
+故障注入验证 chunks 写满时 active head 不变、待提交批次保留、恢复后重试成功；持有的旧快照不受新提交影响。readers 释放失败时不接受写入，application 保留失败租约，retryCleanup 清零。核心 92 项、原 MVU 20 场景／81 次对照、变量 RPC 180 次及 bootstrap 10 组对照、富文本／媒体窗格回归通过，build:check 与 CRLF 感知差异检查通过。
+
+日志 `/tmp/ot-record-mvu-replace-final.log`、`/tmp/ot-record-mvu-replace-snapshots.log`、`/tmp/ot-record-mvu-replace-variables.log`、`/tmp/ot-record-mvu-replace-pane.log`、`/tmp/ot-record-mvu-replace-core.log`。没有实际卡片写 RPC、首次 MVU 初始化、完整事件投递或新增 Android 大备份验收证据。
