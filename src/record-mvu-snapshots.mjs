@@ -26,9 +26,14 @@ export function replayRecordMvuInitialization(snapshot, conversation, options, i
     return readSnapshots(snapshot, conversation, options, undefined, { data: initial });
 }
 
+export function replayRecordMvuDeletion(snapshot, conversation, options, excludedIndices) {
+    if (!Array.isArray(excludedIndices) || excludedIndices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Invalid MVU deletion indices');
+    return readSnapshots(snapshot, conversation, options, undefined, undefined, new Set(excludedIndices));
+}
+
 async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, allowEmpty = false, normalizeData, applyContent,
     maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
-    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization) {
+    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization, deletion) {
     if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
     if (typeof allowEmpty !== 'boolean') throw new TypeError('Invalid prepared MVU state');
     if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
@@ -115,7 +120,11 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
         const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
         for (let n = 0; n < block.items.length; n++) {
             check(); const handle = block.items[n], index = offset + n; scanned++;
-            if (initialization && handle.kind === 'scalar' && !await scalar(handle)) {
+            if (deletion?.has(index)) {
+                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+                continue;
+            }
+            if ((initialization || deletion) && handle.kind === 'scalar' && !await scalar(handle)) {
                 if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
                 continue;
             }

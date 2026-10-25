@@ -843,3 +843,14 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - MVU 历史 20 组／81 次、首次初始化 36 组、打开与恢复专项、核心 92 项，以及 build:check 和 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-mvu-empty-variables.log`、`/tmp/ot-record-mvu-empty-writes.log`、`/tmp/ot-record-mvu-empty-state-final.log`、`/tmp/ot-record-mvu-empty-wire.log`、`/tmp/ot-record-mvu-empty-snapshots.log`、`/tmp/ot-record-mvu-empty-init.log`、`/tmp/ot-record-mvu-empty-opening.log`、`/tmp/ot-record-mvu-empty-core.log`。证据为本机浏览器；没有新增 APK 大样本或正式启动接线验收。
+
+## 87. 记录消息删除与流式摘要覆盖（2026-10-25）
+
+- 新增 record-message-delete-browser，使用真实旧 deleteMessage／markStaleSummaries／MVU 解释器做 20 组完整会话差分。覆盖用户及两条回复、主回复与远端／前置子回复、第二阶段自身、末条／唯一消息、system 边界、第三条回复保留、缺失／false MVU、后续手动检查点、活动 swipe、收藏去重、失效／旧版／不连续／含图片／分段文本／重复身份摘要。删除结果和事件载荷一致。
+- 摘要重叠选择与旧 validSummaryCoverage 一致；扫描／元信息／来源字节／节点及 MVU 回放预算、取消、过期修订均拒绝入队。保留来源的长 Unicode／引号／反斜线／孤立代理项和非图片大附件按流式指纹复核，摘要仍有效。
+- IndexedDB chunks 写满时 active head 不变，待保存批次保留；重试仅删除一次，旧固定快照仍有 6 条，新快照为 4 条，关闭重开结果保留。被删大正文／附件和未用历史版本的大块读取为 0。
+- 新增 record-message-delete-pane-browser，使用真实宿主生命周期、showGlassDialog／showGlassConfirm、controller／pane 与 IndexedDB；语言函数只提供测试文本，旧 state 访问被禁止。实际按钮显示关联两条回复的确认，取消／遮罩／Esc 均不改变修订。确认期间撤销写权限或改变存储修订后拒绝删除。
+- 界面写满重试保留 pending.kind=deletion，不重复规划／确认；保存后通用效果失败可显式恢复，同一 receipt 不重复 MESSAGE_DELETED 或停止语音回调。刷新失败只重试刷新，最终消息删除后显示空窗口。已准备的空 MVU 在删除后仍可正常读取；关闭后活动租约为 0。
+- 既有记录 controller／DOM、会话视图、MVU 历史 20 组／81 次、初始化 36 组、打开恢复与空状态回归通过；核心 92 项通过，build:check 和 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-delete.log`、`/tmp/ot-record-delete-pane.log`、`/tmp/ot-record-delete-regression.log`、`/tmp/ot-record-delete-core.log`。本批为本机浏览器证据；未新增 Android 设备或原 1.125 GiB 样本验收，正式启动仍走旧整库路径。

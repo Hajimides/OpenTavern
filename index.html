@@ -9093,8 +9093,243 @@ async function firstTruthy(...values) {
 }
 return Object.freeze({ RecordValue, recordStringWindows, recordStringsEqual, recordString, firstTruthy });
 })();
+modules["record-summary.mjs"] = (function() {
+const { RecordValue: V, recordString, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
+const field = async (value, key) => value?.get(key);
+const truthy = async value => !!value && await value.truthy();
+const scalar = async value => value?.kind === 'scalar' ? value.native() : undefined;
+const identity = async value => !value ? undefined : value.kind === 'scalar' ? value.native() : value;
+const fallback = async (value, other) => await truthy(value) ? value : V.value(other);
+
+async function recordPlainMessageText(content) {
+    if (!content || await content.type() === 'null') return V.value('');
+    if (await content.type() === 'string') return content;
+    if (content.kind !== 'array') return recordString(content);
+    const snapshot = content.clone();
+    return V.stringParts(async function* () {
+        for (const part of await snapshot.items()) {
+            if (await part.type() === 'string') yield* recordStringWindows(part);
+            else {
+                const text = await part.get('text');
+                if (text && await text.type() === 'string') yield* recordStringWindows(text);
+            }
+        }
+    });
+}
+
+// JSON.stringify-compatible UTF-16 text without collecting a body or attachment.
+// A surrogate pair may straddle windows (or adjacent content parts); hold the last
+// high surrogate until the next window so JSON escaping matches native stringify.
+async function* recordJsonText(value, { checkpoint = async () => {} } = {}) {
+    await checkpoint();
+    if (!value) { yield 'null'; return; }
+    if (value.kind === 'scalar') {
+        if (await value.type() !== 'string') { yield JSON.stringify(await value.native()) ?? 'null'; return; }
+        yield '"';
+        let pending = '';
+        for await (const part of recordStringWindows(value)) {
+            await checkpoint();
+            let text = pending + part; pending = '';
+            const last = text.charCodeAt(text.length - 1);
+            if (last >= 0xd800 && last <= 0xdbff) { pending = text.slice(-1); text = text.slice(0, -1); }
+            if (text) yield JSON.stringify(text).slice(1, -1);
+        }
+        if (pending) yield JSON.stringify(pending).slice(1, -1);
+        yield '"'; return;
+    }
+    const array = value.kind === 'array';
+    yield array ? '[' : '{'; let first = true;
+    const entries = array ? (await value.items()).map(item => [null, item]) : await value.fields();
+    for (const [key, item] of entries) {
+        await checkpoint();
+        if (!array && await item.type() === 'undefined') continue;
+        if (!first) yield ','; first = false;
+        if (!array) yield JSON.stringify(key) + ':';
+        yield* recordJsonText(item, { checkpoint });
+    }
+    yield array ? ']' : '}';
+}
+
+async function recordSummaryMessageRevision(message, { checkpoint = async () => {} } = {}) {
+    const values = [await field(message, 'role'), await fallback(await field(message, 'stage'), ''),
+        await recordPlainMessageText(await field(message, 'content')), await fallback(await field(message, 'speaker'), ''),
+        await field(message, 'activeUserVersion'), await field(message, 'activeResponseVersion'), await field(message, 'swipe_id'),
+        await fallback(await field(message, 'editedAt'), 0), await fallback(await field(message, 'summaryRevision'), 0),
+        await fallback(await field(message, 'attachments'), [])];
+    let length = 0, hashA = 2166136261, hashB = 5381;
+    for await (const chunk of recordJsonText(V.value(values), { checkpoint })) {
+        length += chunk.length;
+        for (let i = 0; i < chunk.length; i++) {
+            hashA = Math.imul(hashA ^ chunk.charCodeAt(i), 16777619);
+            hashB = Math.imul(hashB, 33) ^ chunk.charCodeAt(i);
+        }
+    }
+    return length + ':' + (hashA >>> 0).toString(16) + ':' + (hashB >>> 0).toString(16);
+}
+
+async function recordHasText(value, checkpoint = async () => {}) {
+    for await (const chunk of recordStringWindows(await recordString(await fallback(value, '')))) {
+        await checkpoint();
+        if (chunk.trim()) return true;
+    }
+    return false;
+}
+async function exactText(value, text) { return !!value && await value.type() === 'string' && await recordStringsEqual(value, V.value(text)); }
+
+async function recordSummaryHasImages(message, checkpoint = async () => {}) {
+    const attachments = await field(message, 'attachments');
+    for (const att of attachments?.kind === 'array' ? await attachments.items() : []) {
+        await checkpoint();
+        if (await exactText(await att.get('type'), 'image') &&
+            (await truthy(await att.get('dataUrl')) || await truthy(await att.get('url')))) return true;
+    }
+    const content = await field(message, 'content');
+    for (const part of content?.kind === 'array' ? await content.items() : []) {
+        await checkpoint();
+        if (!await exactText(await part.get('type'), 'image_url')) continue;
+        const image = await part.get('image_url');
+        if (!image) continue;
+        const url = await image.type() === 'string' ? image : await image.get('url');
+        if (await truthy(url)) return true;
+    }
+    return false;
+}
+
+// Restore-only summary processing, after header + message history. Cache each
+// body revision once per pass while preserving the legacy duplicate-ID rules.
+async function normalizeRecordSummaries(conv, {
+    makeId = () => crypto.randomUUID(), signal, yieldAfterMs = 8,
+    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
+} = {}) {
+    if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Summary normalization cancelled', 'AbortError'); };
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint() {
+        check();
+        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
+    }
+    check();
+    const summariesValue = await conv.get('summaries');
+    if (summariesValue?.kind !== 'array') return { summaryCoverageRecovered: false };
+    const summaries = await summariesValue.items(), seen = new Set();
+    if (!summaries.length) return { summaryCoverageRecovered: false };
+    const safeId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/i.test(id);
+    // IDs are regenerated before status/coverage, including array summaries.
+    for (const summary of summaries) {
+        await checkpoint();
+        if (summary.kind === 'scalar') continue;
+        let id = await scalar(await summary.get('id'));
+        if (!safeId(id) || seen.has(id)) {
+            do { await checkpoint(); id = makeId(); } while (!safeId(id) || seen.has(id));
+            await summary.set('id', id);
+        }
+        seen.add(id);
+    }
+    for (const summary of summaries) {
+        await checkpoint();
+        if (await summary.truthy() && !await truthy(await summary.get('status'))) await summary.set('status', 'unverified');
+    }
+    const messagesValue = await conv.get('messages');
+    const messages = messagesValue?.kind === 'array' ? await messagesValue.items() : [];
+    const candidates = [], legacyMessages = [], byId = new Map(), positions = new Map(), images = [], revisions = new Map();
+    for (let i = 0; i < messages.length; i++) {
+        await checkpoint();
+        const message = messages[i], id = await identity(await message.get('id')), role = await scalar(await message.get('role'));
+        if (await message.truthy() && role !== 'system') legacyMessages.push({ message, id });
+        if (await message.truthy() && await truthy(await message.get('id'))) positions.set(id, i);
+        const image = await recordSummaryHasImages(message, checkpoint); images.push(image);
+        if ((role !== 'user' && role !== 'assistant') || await scalar(await message.get('stage')) === 'second' || image) continue;
+        if (!await recordHasText(await recordPlainMessageText(await message.get('content')), checkpoint)) continue;
+        candidates.push({ message, id }); byId.set(id, message);
+    }
+    const eligibleIds = new Set(candidates.map(item => item.id));
+    async function revision(message) {
+        if (!revisions.has(message)) revisions.set(message, await recordSummaryMessageRevision(message, { checkpoint }));
+        return revisions.get(message);
+    }
+    async function valid(summary) {
+        if (await scalar(await summary.get('summaryVersion')) !== 2) return false;
+        const sources = await summary.get('sourceMessages');
+        if (sources?.kind !== 'array' || !await recordHasText(await summary.get('text'), checkpoint)) return false;
+        const list = await sources.items();
+        if (!list.length) return false;
+        const ids = new Set(), ordered = [];
+        for (const source of list) {
+            await checkpoint();
+            const id = await identity(await source.get('id'));
+            const message = await source.truthy() && byId.get(id);
+            if (!message || ids.has(id) || await revision(message) !== await scalar(await source.get('revision'))) return false;
+            ids.add(id); ordered.push(positions.get(id));
+        }
+        for (let i = 1; i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) return false;
+        const first = ordered[0], last = ordered[ordered.length - 1];
+        for (const item of candidates) {
+            await checkpoint();
+            const position = positions.get(item.id);
+            if (position > first && position < last && !ids.has(item.id)) return false;
+        }
+        // Array.slice semantics matter for malformed IDs with no position.
+        for (const image of images.slice(first, last + 1)) if (image) return false;
+        return true;
+    }
+    const recoverable = [];
+    for (let index = 0; index < summaries.length; index++) {
+        await checkpoint();
+        const summary = summaries[index];
+        if (!await summary.truthy() || !await recordHasText(await summary.get('text'), checkpoint)) continue;
+        const status = await scalar(await summary.get('status'));
+        if (await scalar(await summary.get('summaryVersion')) === 2) {
+            if (status !== 'valid' && status !== 'unverified' || !await valid(summary)) continue;
+            const ids = [];
+            for (const source of await (await summary.get('sourceMessages')).items()) ids.push(await identity(await source.get('id')));
+            recoverable.push({ summary, index, ids });
+        } else {
+            if (await truthy(await summary.get('status')) && status !== 'unverified' && status !== 'valid') continue;
+            const start = await scalar(await summary.get('coveredStart')), end = await scalar(await summary.get('coveredEnd'));
+            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= legacyMessages.length) continue;
+            const covered = legacyMessages.slice(start, end + 1), ids = covered.map(item => item.id);
+            if (!covered.length || ids.some(id => !id || !eligibleIds.has(id)) || new Set(ids).size !== ids.length) continue;
+            recoverable.push({ summary, index, ids, legacy: covered });
+        }
+    }
+    for (const item of recoverable) {
+        const created = await item.summary.get('created');
+        item.created = Number(created ? await (created.kind === 'scalar' ? created.native() : (await recordString(created)).native()) : undefined) || 0;
+    }
+    recoverable.sort((a, b) => b.created - a.created || b.index - a.index);
+    const claimed = new Set(); let changed = false;
+    for (const item of recoverable) {
+        await checkpoint();
+        const summary = item.summary;
+        if (item.ids.some(id => claimed.has(id))) {
+            if (await scalar(await summary.get('status')) !== 'superseded') { await summary.set('status', 'superseded'); changed = true; }
+            continue;
+        }
+        item.ids.forEach(id => claimed.add(id));
+        if (item.legacy) {
+            const sources = [];
+            for (const { message } of item.legacy) {
+                await checkpoint();
+                sources.push({ id: await message.get('id'), revision: await revision(message) });
+            }
+            await summary.set('summaryVersion', 2); await summary.set('sourceMessages', sources);
+            await summary.set('legacyRecovered', true); changed = true;
+        }
+        if (await scalar(await summary.get('status')) !== 'valid') { await summary.set('status', 'valid'); changed = true; }
+    }
+    for (const summary of summaries) {
+        await checkpoint();
+        if (await scalar(await summary.get('status')) === 'valid' && !await valid(summary)) await summary.set('status', 'invalid');
+    }
+    check();
+    return { summaryCoverageRecovered: changed };
+}
+return Object.freeze({ recordPlainMessageText, recordJsonText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages, normalizeRecordSummaries });
+})();
 modules["record-snapshot-reader.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } = modules["record-summary.mjs"];
 const { MAX_RECORD_BASE_DEPTH } = modules["record-generation-store.mjs"];
 const { RecordValue, recordStringWindows, recordStringsEqual } = modules["record-value.mjs"];
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -9221,6 +9456,47 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
         if (ref.kind !== 'array') throw new TypeError('Expected array handle');
         return (await tree.metadata(ref)).count;
     });
+    // Summary hashes use the exact legacy JSON/UTF-16 algorithm, but source
+    // strings remain windows. Bound both streamed IO and retained node indexes.
+    function inspectSummary(value, { maxBytes = 256 * 1024 * 1024, maxNodes = 10000, signal: requestedSignal = signal } = {}, inspect) {
+        byteBudget(maxBytes);
+        if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000) throw new RangeError('Invalid summary node budget');
+        return operation(async () => {
+            const nodes = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
+            const checkpoint = async () => {
+                ensureOpen(); check(requestedSignal);
+                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+            };
+            const chargeNode = key => {
+                ensureOpen(); check(requestedSignal); nodes.add(key);
+                if (nodes.size > maxNodes) throw fail('RECORD_READ_BUDGET', 'Summary source node budget exceeded');
+            };
+            const source = { ...reader,
+                recordInfo: key => { chargeNode(key); return reader.recordInfo(key); },
+                async *readRecord(key, options) {
+                    chargeNode(key);
+                    for await (const chunk of reader.readRecord(key, { ...options, signal: requestedSignal })) {
+                        bytesRead += chunk.byteLength;
+                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary source scan budget exceeded');
+                        await checkpoint(); yield chunk;
+                    }
+                }
+            };
+            const data = await inspect(RecordValue.from(source, reference(value)), checkpoint);
+            await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: nodes.size });
+        });
+    }
+    const summaryTextPresent = (value, options) => inspectSummary(value, options,
+        async (record, checkpoint) => ({ hasText: await recordHasText(record, checkpoint) }));
+    const summaryMessageInfo = (value, options = {}) => {
+        const captured = { ...options };
+        return inspectSummary(value, captured, async (record, checkpoint) => {
+            const hasImages = captured.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
+            const hasText = captured.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
+            const revision = captured.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
+            return { hasImages, hasText, revision };
+        });
+    };
     const scalarBytes = value => operation(async () => {
         const ref = reference(value);
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
@@ -9378,7 +9654,7 @@ async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
-        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }
 return Object.freeze({ openRecordSnapshot });
 })();
@@ -9681,6 +9957,104 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
     return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
 }
 return Object.freeze({ openRecordEditSession });
+})();
+modules["record-summary-coverage.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const scalar = value => value == null || ['string', 'number', 'boolean'].includes(typeof value);
+
+// Revalidate current v2 summaries without loading their text or source bodies.
+// Exclusions model an atomic deletion against this same pinned snapshot.
+async function readRecordSummaryCoverage(snapshot, conversation, { excludedIndices = [], maxScan = 10000,
+    maxMetadataBytes = 2 * 1024 * 1024, maxSourceBytes = 256 * 1024 * 1024, maxSourceNodes = 100000, signal } = {}) {
+    for (const [value, max] of [[maxScan, 1000000], [maxMetadataBytes, 64 * 1024 * 1024], [maxSourceBytes, 64 * 1024 ** 3], [maxSourceNodes, 1000000]]) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid summary coverage budget');
+    }
+    if (!Array.isArray(excludedIndices) || excludedIndices.length > maxScan || excludedIndices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Invalid summary exclusions');
+    const excluded = new Set(excludedIndices), summaries = [], invalid = [], candidates = [], byId = new Map(), positions = new Map(), images = [];
+    let scanned = 0, metadataBytes = 0, sourceBytes = 0, sourceNodes = 0;
+    const check = () => { if (signal?.aborted) throw new DOMException('Summary coverage cancelled', 'AbortError'); };
+    function scan() { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Summary coverage scan budget exceeded'); }
+    async function field(handle, key) { check(); return handle?.kind === 'object' ? snapshot.field(handle, key) : undefined; }
+    async function fields(handle, keys) {
+        check(); if (handle?.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary metadata requires an object');
+        if (metadataBytes >= maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'Summary metadata budget exceeded');
+        const result = await snapshot.readFields(handle, keys, { maxBytes: Math.min(16384, maxMetadataBytes - metadataBytes) });
+        metadataBytes += result.bytesRead; check(); return result.data;
+    }
+    async function inspect(handle, options, text = false) {
+        check();
+        if (sourceBytes >= maxSourceBytes || sourceNodes >= maxSourceNodes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
+        const limits = { ...options, maxBytes: maxSourceBytes - sourceBytes, maxNodes: maxSourceNodes - sourceNodes, signal };
+        const result = text ? await snapshot.summaryTextPresent(handle, limits) : await snapshot.summaryMessageInfo(handle, limits);
+        sourceBytes += result.bytesRead; sourceNodes += result.nodesRead; check(); return result;
+    }
+    async function* items(list) {
+        const count = await snapshot.arrayLength(list);
+        for (let offset = 0; offset < count; offset += 200) {
+            const page = await snapshot.arrayPage(list, { offset, limit: Math.min(200, count - offset) });
+            for (let n = 0; n < page.items.length; n++) { scan(); yield { index: offset + n, handle: page.items[n] }; }
+        }
+    }
+    const finish = valid => {
+        const coveredIds = new Set(), selected = [];
+        for (const row of [...valid].sort((a, b) => a.first - b.first)) {
+            if (row.ids.some(id => coveredIds.has(id))) continue;
+            row.ids.forEach(id => coveredIds.add(id)); selected.push(row);
+        }
+        return Object.freeze({ valid: Object.freeze(valid), selected: Object.freeze(selected), invalid: Object.freeze(invalid),
+            coveredIds: Object.freeze([...coveredIds]), scanned, metadataBytes, sourceBytes, sourceNodes });
+    };
+    check(); const list = await field(conversation, 'summaries');
+    if (!list) return finish([]);
+    if (list.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summaries require an array');
+    for await (const { index, handle } of items(list)) {
+        if (handle.kind !== 'object') continue;
+        const header = await fields(handle, ['status', 'summaryVersion']);
+        if (header.status !== 'valid') continue;
+        const sources = await field(handle, 'sourceMessages'), text = await field(handle, 'text');
+        if (header.summaryVersion !== 2 || sources?.kind !== 'array' || !await snapshot.arrayLength(sources) || !text || !(await inspect(text, {}, true)).hasText) {
+            invalid.push(index); continue;
+        }
+        summaries.push({ index, sources });
+    }
+    if (!summaries.length) return finish([]);
+    const history = await field(conversation, 'messages');
+    if (history?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary history requires an array');
+    let position = 0;
+    for await (const { index, handle } of items(history)) {
+        if (excluded.has(index)) continue;
+        if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary message requires normalization');
+        const header = await fields(handle, ['id', 'role', 'stage']);
+        if (!scalar(header.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Summary source identity requires a scalar');
+        if (header.id) positions.set(header.id, position);
+        const eligible = ['user', 'assistant'].includes(header.role) && header.stage !== 'second';
+        const info = await inspect(handle, { includeText: eligible }); images.push(info.hasImages);
+        if (eligible && !info.hasImages && info.hasText) {
+            const row = { id: header.id, handle }; candidates.push(row); byId.set(row.id, row);
+        }
+        position++;
+    }
+    const valid = [];
+    for (const summary of summaries) {
+        const ids = new Set(), ordered = []; let ok = true;
+        for await (const { handle } of items(summary.sources)) {
+            if (handle.kind !== 'object') { ok = false; break; }
+            const source = await fields(handle, ['id', 'revision']), message = byId.get(source.id);
+            if (!message || ids.has(source.id)) { ok = false; break; }
+            if (message.revision === undefined) message.revision = (await inspect(message.handle, { includeText: false, includeImages: false, includeRevision: true })).revision;
+            if (message.revision !== source.revision) { ok = false; break; }
+            ids.add(source.id); ordered.push(positions.get(source.id));
+        }
+        for (let i = 1; ok && i < ordered.length; i++) if (ordered[i] <= ordered[i - 1]) ok = false;
+        const first = ordered[0], last = ordered.at(-1);
+        if (ok && candidates.some(row => positions.get(row.id) > first && positions.get(row.id) < last && !ids.has(row.id))) ok = false;
+        if (ok && images.slice(first, last + 1).some(Boolean)) ok = false;
+        if (ok) valid.push(Object.freeze({ index: summary.index, ids: Object.freeze([...ids]), first, last })); else invalid.push(summary.index);
+    }
+    check(); return finish(valid);
+}
+return Object.freeze({ readRecordSummaryCoverage });
 })();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
@@ -10434,9 +10808,14 @@ function replayRecordMvuInitialization(snapshot, conversation, options, initial)
     return readSnapshots(snapshot, conversation, options, undefined, { data: initial });
 }
 
+function replayRecordMvuDeletion(snapshot, conversation, options, excludedIndices) {
+    if (!Array.isArray(excludedIndices) || excludedIndices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Invalid MVU deletion indices');
+    return readSnapshots(snapshot, conversation, options, undefined, undefined, new Set(excludedIndices));
+}
+
 async function readSnapshots(snapshot, conversation, { indices, includeCurrent = false, allowEmpty = false, normalizeData, applyContent,
     maxScan = 10000, maxReadBytes = 64 * 1024 * 1024, maxFieldBytes = 8 * 1024 * 1024,
-    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization) {
+    maxStateBytes = 2 * 1024 * 1024, maxOutputBytes = 16 * 1024 * 1024, signal } = {}, replacement, initialization, deletion) {
     if (!Array.isArray(indices) || indices.length > 200 || indices.some(i => !Number.isSafeInteger(i) || i < 0)) throw new TypeError('Expected at most 200 message indices');
     if (typeof allowEmpty !== 'boolean') throw new TypeError('Invalid prepared MVU state');
     if (typeof includeCurrent !== 'boolean') throw new TypeError('Invalid current MVU request');
@@ -10523,7 +10902,11 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
         const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, last + 1 - offset) });
         for (let n = 0; n < block.items.length; n++) {
             check(); const handle = block.items[n], index = offset + n; scanned++;
-            if (initialization && handle.kind === 'scalar' && !await scalar(handle)) {
+            if (deletion?.has(index)) {
+                if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
+                continue;
+            }
+            if ((initialization || deletion) && handle.kind === 'scalar' && !await scalar(handle)) {
                 if (wanted.has(index)) states.push(Object.freeze({ index, data: await measure(current, true) }));
                 continue;
             }
@@ -10560,7 +10943,7 @@ async function readSnapshots(snapshot, conversation, { indices, includeCurrent =
     }
     check(); return Object.freeze({ states: Object.freeze(states), ...(includeCurrent ? { current: currentData } : {}), scanned, bytesRead, outputBytes });
 }
-return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement, replayRecordMvuInitialization });
+return Object.freeze({ readRecordMvuSnapshots, replayRecordMvuReplacement, replayRecordMvuInitialization, replayRecordMvuDeletion });
 })();
 modules["record-frontend-messages.mjs"] = (function() {
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
@@ -11151,6 +11534,7 @@ async function readRecordFrontendWriteTarget(snapshot, conversation, sourceIndex
 return Object.freeze({ captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite, readRecordFrontendWriteTarget });
 })();
 modules["record-conversation-view.mjs"] = (function() {
+const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
 const { prepareRecordWorldInfoLookup } = modules["record-world-info-lookup.mjs"];
@@ -11202,6 +11586,10 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
             characterName: await label(character?.kind === 'object' ? character : null, 'name', signal),
             characterHandle: character, groupHandle: group, messageCount: await snapshot.arrayLength(history) });
     }
+    const readSummaryCoverage = (key, options = {}) => {
+        const captured = { ...options, excludedIndices: options.excludedIndices?.slice() };
+        return run(captured.signal, async () => readRecordSummaryCoverage(snapshot, await conversation(key), captured));
+    };
     const conversationInfo = (key, { signal } = {}) => run(signal, async () => directoryRow(key, await conversation(key), signal));
     const directoryPage = ({ offset = 0, limit = 50, signal } = {}) => run(signal, async () => {
         const page = await snapshot.collection('conversations', { orderField: 'conversationOrder', offset, limit }), items = [];
@@ -11493,7 +11881,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -11561,12 +11949,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized,
+function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
+    if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
     }
@@ -11587,7 +11976,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     function current() {
         return Object.freeze({ conversation: info, opening: opening && Object.freeze({ ...opening }), window, rows: Object.freeze(rows.slice()), history,
             draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
-            pending: pendingCommit && Object.freeze({ kind: pendingCommit.initialization ? 'initialization' : pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            pending: pendingCommit && Object.freeze({ kind: pendingCommit.initialization ? 'initialization' : pendingCommit.deletion ? 'deletion' : pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
             busy: jobs > 0, cleanupPending: failedViews.size, closed });
     }
     function perform(work, { navigate = false, write = false } = {}) {
@@ -11748,6 +12137,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 // deduplicate non-idempotent events or generation starts.
                 pending.phase = 'effects-failed';
                 if (pending.initialization) await onInitialized(pending.receipt);
+                if (pending.deletion) await onDeleted(pending.receipt);
                 if (pending.mvu) await pending.mvu.committed(pending.receipt);
                 await onCommitted(pending.receipt);
                 if (pending.mvu) { pendingCommit = null; return current(); }
@@ -11767,7 +12157,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
     }
     async function accept(change, signal) {
         if (!change.changed) { draft = null; return current(); }
-        pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null };
+        pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null, deletion: !!change.effects.messageDeleted };
         return finishCommit(signal);
     }
     const writeFrontendMvu = request => {
@@ -11808,6 +12198,21 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         }
         return accept(change, signal);
     }), { write: true });
+    const deleteMessage = row => perform(signal => runMutation(async () => {
+        ensureView(); ensureSettledForWrite(); guard(); knownRow(row);
+        if (typeof planDeletion !== 'function') throw fail('RECORD_MUTATION_BLOCKED', 'Deletion lifecycle is not configured');
+        const request = { expectedRevision: view.revision, conversationKey: info.key, messageIndex: row.index, signal,
+            beforeEnqueue: () => { check(signal); guard(); } };
+        let change;
+        try { change = await planDeletion(request); }
+        catch (error) {
+            if (error.code !== 'RECORD_CONFIRM_REQUIRED') throw error;
+            if (await confirmDelete({ conversationKey: info.key, messageIndex: row.index, messageId: error.messageId,
+                extraCount: error.extraCount, removedMessages: error.removedMessages }) !== true) return current();
+            check(signal); guard(); change = await planDeletion({ ...request, confirmed: true });
+        }
+        return accept(change, signal);
+    }), { write: true });
     const openVersions = (row, { offset = 0, limit = 50 } = {}) => perform(async signal => {
         ensureView(); ensureSettled(); knownRow(row);
         if (row.metadata.data.role !== 'assistant') throw new TypeError('Reply history requires an assistant message');
@@ -11841,13 +12246,13 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         } finally { if (!closed) closing = false; }
     }
     return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
-        openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
+        ...(planDeletion ? { deleteMessage } : {}), openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }
 return Object.freeze({ createRecordConversationController });
 })();
 modules["record-conversation-pane.mjs"] = (function() {
 const { renderConversationMessageRow } = modules["conversation-message-row.mjs"];
-const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
+const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', delete: 'Delete', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
     regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
     preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
     retryOpen: 'Retry opening conversation', retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
@@ -12001,6 +12406,10 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
                     const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }), 'msg-action-btn history-btn');
                     history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
                 }
+                if (typeof controller.deleteMessage === 'function') {
+                    const remove = button(text.delete, () => act(() => controller.deleteMessage(bindings.get(node))), 'msg-action-btn del-btn');
+                    remove.dataset.action = 'record-delete'; remove.disabled = !!state.pending || !!state.draft; actions.appendChild(remove);
+                }
                 thread.appendChild(node);
                 if (state.draft?.row === row) drawEditor(state, node);
             }
@@ -12018,7 +12427,7 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         for (const node of thread.querySelectorAll('.ot-message')) {
             const row = byIndex.get(Number(node.dataset.mesid));
             if (row) bindings.set(node, row);
-            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"]')) action.disabled = !row || !!state.pending || !!state.draft;
+            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"], [data-action="record-delete"]')) action.disabled = !row || !!state.pending || !!state.draft;
         }
         drawHistory(state);
         toolbar.querySelector('[data-record-retry]')?.remove();
@@ -12067,6 +12476,85 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
     });
 }
 return Object.freeze({ mountRecordConversationPane });
+})();
+modules["record-message-delete.mjs"] = (function() {
+const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
+const { replayRecordMvuDeletion } = modules["record-mvu-snapshots.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const scalar = value => value == null || ['string', 'number', 'boolean'].includes(typeof value);
+
+async function planRecordMessageDelete(snapshot, { conversationKey, messageIndex, confirmed = false, now = Date.now(),
+    normalizeData, applyContent, maxScan = 10000, maxMetadataBytes = 2 * 1024 * 1024, summaries = {}, replay = {}, allowEmpty = false, signal } = {}) {
+    if (typeof conversationKey !== 'string' || !conversationKey || ['__proto__', 'prototype', 'constructor'].includes(conversationKey) ||
+        !Number.isSafeInteger(messageIndex) || messageIndex < 0 || typeof confirmed !== 'boolean' || !Number.isFinite(now)) throw new TypeError('Invalid message deletion');
+    if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000 || !Number.isSafeInteger(maxMetadataBytes) || maxMetadataBytes < 1 || maxMetadataBytes > 64 * 1024 * 1024) throw new RangeError('Invalid deletion budget');
+    summaries = { ...summaries }; replay = { ...replay };
+    const check = () => { if (signal?.aborted) throw new DOMException('Message deletion cancelled', 'AbortError'); };
+    let bytesRead = 0;
+    async function fields(handle, keys) {
+        check(); if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Deletion metadata requires normalization');
+        if (bytesRead >= maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'Deletion metadata budget exceeded');
+        const result = await snapshot.readFields(handle, keys, { maxBytes: maxMetadataBytes - bytesRead });
+        bytesRead += result.bytesRead; check(); return result.data;
+    }
+    check();
+    const collection = await snapshot.field(snapshot.root, 'conversations'), conv = collection && await snapshot.field(collection, conversationKey);
+    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+    const list = await snapshot.field(conv, 'messages');
+    if (list?.kind !== 'array') throw fail('RECORD_NORMALIZATION_REQUIRED', 'History requires normalization');
+    const count = await snapshot.arrayLength(list);
+    if (messageIndex >= count) throw fail('RECORD_MISSING', 'Message not found');
+    if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'Deletion scan budget exceeded');
+    const headers = [];
+    for (let offset = 0; offset < count; offset += 200) {
+        for (const handle of (await snapshot.arrayPage(list, { offset, limit: Math.min(200, count - offset) })).items) {
+            const header = await fields(handle, ['id', 'messageId', 'role', 'stage', 'parentId']);
+            if (![header.id, header.messageId, header.parentId].every(scalar)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Deletion identity requires scalar fields');
+            headers.push(header);
+        }
+    }
+    const target = headers[messageIndex], removed = new Set([messageIndex]);
+    if (!['user', 'assistant'].includes(target.role)) throw fail('RECORD_MUTATION_BLOCKED', 'Only displayed user/assistant messages can be deleted');
+    if (target.role === 'user') {
+        for (let i = messageIndex + 1; i < Math.min(count, messageIndex + 3) && headers[i].role === 'assistant'; i++) removed.add(i);
+    } else if (target.stage !== 'second') {
+        if (!target.id) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Main reply identity required');
+        headers.forEach((row, index) => { if (row.role === 'assistant' && row.stage === 'second' && row.parentId === target.id) removed.add(index); });
+    }
+    const removedIndices = [...removed].sort((a, b) => a - b);
+    if (!confirmed) throw Object.assign(fail('RECORD_CONFIRM_REQUIRED', 'Confirm message deletion'), {
+        extraCount: removed.size - 1, removedMessages: removed.size, messageIndex, conversationKey, messageId: target.id || target.messageId || String(messageIndex)
+    });
+    const coverage = await readRecordSummaryCoverage(snapshot, conv, { ...summaries, excludedIndices: removedIndices, signal });
+    const header = await fields(conv, ['id', 'favoriteMessageIds']);
+    if (!scalar(header.id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversation identity requires scalar data');
+    const live = new Set(), seen = new Set();
+    headers.forEach((row, index) => { if (!removed.has(index) && row.role !== 'system') {
+        if (row.id) live.add(String(row.id)); if (row.messageId) live.add(String(row.messageId));
+    } });
+    const favorites = (Array.isArray(header.favoriteMessageIds) ? header.favoriteMessageIds : []).filter(value => {
+        const id = String(value || ''); if (!id || seen.has(id)) return false;
+        seen.add(id); return live.has(String(value));
+    });
+    const base = ['conversations', conversationKey], operations = coverage.invalid.map(index => ({ op: 'set', path: [...base, 'summaries', index, 'status'], value: 'invalid' }));
+    const mvu = await snapshot.field(conv, 'mvu');
+    const hasMvu = mvu && (mvu.kind !== 'scalar' || (await fields(conv, ['mvu'])).mvu);
+    if (hasMvu) {
+        const result = await replayRecordMvuDeletion(snapshot, conv,
+            { ...replay, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal }, removedIndices);
+        operations.push({ op: 'set', path: [...base, 'mvu', 'current'], value: result.states[0].data });
+    }
+    // Descending splices preserve source positions for noncontiguous children.
+    for (const index of removedIndices.slice().reverse()) operations.push({ op: 'splice', path: [...base, 'messages'], index, deleteCount: 1, items: [] });
+    operations.push({ op: 'set', path: [...base, 'favoriteMessageIds'], value: favorites }, { op: 'set', path: [...base, 'updated'], value: now },
+        { op: 'set', path: [...base, '_wiCache'], value: null }, { op: 'set', path: [...base, '_lastRenderedVisibleCount'], value: 0 });
+    check(); return { changed: true, operations, emptyMvu: !hasMvu && allowEmpty === true, effects: {
+        conversationKey, messageIndex: Math.min(messageIndex, count - removed.size - 1), removedIndices,
+        invalidateWorldInfo: true, refreshFavorites: true,
+        messageDeleted: { chatId: header.id, messageId: target.id || target.messageId || String(messageIndex), originalIndex: messageIndex }
+    } };
+}
+return Object.freeze({ planRecordMessageDelete });
 })();
 modules["record-message-edit.mjs"] = (function() {
 
@@ -12744,6 +13232,7 @@ const { renderConversationDirectoryRows: renderDirectoryRows } = modules["conver
 const { renderConversationMessageRow: renderMessageRow } = modules["conversation-message-row.mjs"];
 const { createRecordConversationController: createConversationController } = modules["record-conversation-controller.mjs"];
 const { mountRecordConversationPane: mountConversationPane } = modules["record-conversation-pane.mjs"];
+const { planRecordMessageDelete } = modules["record-message-delete.mjs"];
 const { planRecordMessageEdit } = modules["record-message-edit.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 const { planRecordMvuInitialization } = modules["record-mvu-initialize.mjs"];
@@ -12859,6 +13348,14 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } finally { acquiring--; }
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
+    const enqueueMessageDelete = options => {
+        const captured = { ...options, summaries: { ...options?.summaries }, replay: { ...options?.replay },
+            allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
+        return enqueuePlannedChange(planRecordMessageDelete, captured).then(change => {
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
     const enqueueMvuInitialization = options => {
         const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
@@ -12954,7 +13451,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -50299,6 +50796,36 @@ async function requestDeleteMessage(actualIdx) {
     if (idx < 0) return;
     if (currentSpeechMessageIdx === idx) stopSpeaking();
     deleteMessage(idx);
+}
+
+// Record deletion owns its confirmation and post-commit event lifecycle.
+function createRecordMessageDeletionLifecycle(application, options) {
+    options = options || {};
+    var limits = { ...options, summaries: { ...options.summaries }, replay: { ...options.replay } };
+    var deliveredReceipt = null, language = options.lang || 'zh-CN', stopSpeech = options.stopSpeech;
+    return {
+        planDeletion: function(request) {
+            return application.enqueueMessageDelete(Object.assign({}, limits, request, {
+                normalizeData: normalizeMvuData, applyContent: applyMvuContent
+            }));
+        },
+        confirmDelete: async function(detail) {
+            var text = detail.extraCount > 0
+                ? t('delete_msg_confirm_with_replies', language).replace('{count}', String(detail.extraCount))
+                : t('delete_msg_confirm', language);
+            var result = await showGlassConfirm(text, { title: t('delete_msg', language), danger: true, okText: language === 'en' ? 'Delete' : '删除' });
+            return result === true || !!(result && result.accepted === true);
+        },
+        onDeleted: async function(receipt) {
+            if (deliveredReceipt === receipt.id) return;
+            var detail = receipt.effects && receipt.effects.messageDeleted;
+            if (detail) {
+                if (typeof stopSpeech === 'function') await stopSpeech(detail);
+                emitTavernEvent('MESSAGE_DELETED', { chatId: detail.chatId, messageId: detail.messageId });
+            }
+            deliveredReceipt = receipt.id;
+        }
+    };
 }
 
 function deleteMessage(actualIdx) {

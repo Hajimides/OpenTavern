@@ -1,6 +1,6 @@
 import { renderConversationMessageRow } from './conversation-message-row.mjs';
 
-const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
+const defaults = { earlier: 'Load earlier messages', latest: 'Latest messages', edit: 'Edit', delete: 'Delete', cancel: 'Cancel', save: 'Save', saveOnly: 'Save only',
     regenerate: 'Save and regenerate', history: 'Reply history', loadBody: 'Read full text', deferred: 'Some content has not been loaded.',
     preview: 'Read version', useVersion: 'Use version', previous: 'Previous', next: 'Next', close: 'Close',
     retryOpen: 'Retry opening conversation', retrySave: 'Retry save', retryEffects: 'Retry follow-up action', savedEffectsFailed: 'Saved; the follow-up action failed.',
@@ -154,6 +154,10 @@ export function mountRecordConversationPane({ controller, container, historyCont
                     const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }), 'msg-action-btn history-btn');
                     history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
                 }
+                if (typeof controller.deleteMessage === 'function') {
+                    const remove = button(text.delete, () => act(() => controller.deleteMessage(bindings.get(node))), 'msg-action-btn del-btn');
+                    remove.dataset.action = 'record-delete'; remove.disabled = !!state.pending || !!state.draft; actions.appendChild(remove);
+                }
                 thread.appendChild(node);
                 if (state.draft?.row === row) drawEditor(state, node);
             }
@@ -171,7 +175,7 @@ export function mountRecordConversationPane({ controller, container, historyCont
         for (const node of thread.querySelectorAll('.ot-message')) {
             const row = byIndex.get(Number(node.dataset.mesid));
             if (row) bindings.set(node, row);
-            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"]')) action.disabled = !row || !!state.pending || !!state.draft;
+            for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"], [data-action="record-delete"]')) action.disabled = !row || !!state.pending || !!state.draft;
         }
         drawHistory(state);
         toolbar.querySelector('[data-record-retry]')?.remove();

@@ -1,4 +1,5 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
+import { recordPlainMessageText, recordSummaryMessageRevision, recordHasText, recordSummaryHasImages } from './record-summary.mjs';
 import { MAX_RECORD_BASE_DEPTH } from './record-generation-store.mjs';
 import { RecordValue, recordStringWindows, recordStringsEqual } from './record-value.mjs';
 
@@ -126,6 +127,47 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         if (ref.kind !== 'array') throw new TypeError('Expected array handle');
         return (await tree.metadata(ref)).count;
     });
+    // Summary hashes use the exact legacy JSON/UTF-16 algorithm, but source
+    // strings remain windows. Bound both streamed IO and retained node indexes.
+    function inspectSummary(value, { maxBytes = 256 * 1024 * 1024, maxNodes = 10000, signal: requestedSignal = signal } = {}, inspect) {
+        byteBudget(maxBytes);
+        if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000000) throw new RangeError('Invalid summary node budget');
+        return operation(async () => {
+            const nodes = new Set(); let bytesRead = 0, deadline = performance.now() + 8;
+            const checkpoint = async () => {
+                ensureOpen(); check(requestedSignal);
+                if (performance.now() >= deadline) { await new Promise(resolve => setTimeout(resolve, 0)); deadline = performance.now() + 8; }
+            };
+            const chargeNode = key => {
+                ensureOpen(); check(requestedSignal); nodes.add(key);
+                if (nodes.size > maxNodes) throw fail('RECORD_READ_BUDGET', 'Summary source node budget exceeded');
+            };
+            const source = { ...reader,
+                recordInfo: key => { chargeNode(key); return reader.recordInfo(key); },
+                async *readRecord(key, options) {
+                    chargeNode(key);
+                    for await (const chunk of reader.readRecord(key, { ...options, signal: requestedSignal })) {
+                        bytesRead += chunk.byteLength;
+                        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Summary source scan budget exceeded');
+                        await checkpoint(); yield chunk;
+                    }
+                }
+            };
+            const data = await inspect(RecordValue.from(source, reference(value)), checkpoint);
+            await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: nodes.size });
+        });
+    }
+    const summaryTextPresent = (value, options) => inspectSummary(value, options,
+        async (record, checkpoint) => ({ hasText: await recordHasText(record, checkpoint) }));
+    const summaryMessageInfo = (value, options = {}) => {
+        const captured = { ...options };
+        return inspectSummary(value, captured, async (record, checkpoint) => {
+            const hasImages = captured.includeImages === false ? undefined : await recordSummaryHasImages(record, checkpoint);
+            const hasText = captured.includeText === false ? undefined : !hasImages && await recordHasText(await recordPlainMessageText(await record.get('content')), checkpoint);
+            const revision = captured.includeRevision === true ? await recordSummaryMessageRevision(record, { checkpoint }) : undefined;
+            return { hasImages, hasText, revision };
+        });
+    };
     const scalarBytes = value => operation(async () => {
         const ref = reference(value);
         if (ref.kind !== 'scalar') throw new TypeError('Expected scalar handle');
@@ -283,5 +325,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readFields, objectEntries,
-        arrayPage, arrayLength, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
 }

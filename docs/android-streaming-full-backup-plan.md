@@ -1179,3 +1179,15 @@ controller.current 新增 opening；pending.kind 新增 initialization。规划�
 enqueueMvuReplace 仅对同一修订确认无标记的会话启用手动变量写入分支，整批保留原事务与授权／保存重试约束；不创建 mvu、不回放无用正文。仅该确定不改变标记来源的写入可以把本会话的空状态确认带到新修订。现有已初始化 MVU 的完整替换回放不变。getVariables、bootstrap、getChatMessages／getContext、substituteMacros 和直接历史变量读取共用准备状态。
 
 无标记差分、真实卡片传输、修订隔离、预算与伪造参数拒绝、写满重试、重开及之后真正初始化的检查点回放已验证。下一步继续记录消息其余元信息和操作，以及生成／摘要／检索／设置等消费者，再接正式启动、恢复和原生导出来源。原 1.125 GiB APK 往返、低内存设备和 SAF 故障矩阵仍未完成。
+
+## 101. 记录消息删除、摘要复核与界面恢复（2026-10-25）
+
+上一批无标记兼容提交 `8e40665`。本批接入记录消息窗格的删除操作。planRecordMessageDelete 扫描有界消息身份，保留旧语义：删除用户消息连带最多两条紧随其后的 assistant 消息；删除主回复清除所有关联第二阶段回复；单独删除第二阶段回复只删自身。首次规划返回明确的待确认数量，确认后依同一 expectedRevision 重新规划，避免弹窗期间变化导致删错位置。
+
+删除关联更新进入同一记录事务：流式复核仍标为 valid 的摘要、将不再成立的摘要置 invalid，按剩余消息修剪收藏，跳过被删位置回放 MVU 当前值，更新会话时间并清理世界书／显示缓存。非连续关联回复采用倒序 splice；被删正文、附件与未使用的回复版本无需物化。删除不增加标记来源，已明确准备的空 MVU 状态可随本会话删除带到新修订。
+
+readSummaryCoverage 是可复用的只读入口。摘要来源正文、分段文本与附件指纹按旧 JSON／UTF-16 算法流式处理，单独约束扫描数量、元信息字节、来源 IO 字节和节点数量；超过预算明确失败，不以缺少数据为由把摘要误判失效。它同时返回有效摘要、无重叠的选中覆盖及失效索引，后续生成／历史消费者可复用，但本批尚未接入这些消费者。
+
+宿主创建一次 createRecordMessageDeletionLifecycle(application, options)，将 planDeletion／confirmDelete／onDeleted 配给 controller。显式语言用于现有玻璃确认弹窗，stopSpeech 由宿主提供；保存成功后投递 MESSAGE_DELETED，通用 onCommitted 继续消费目录／收藏更新。pending.kind=deletion 复用保存、效果、刷新恢复阶段；已接受操作重试不重复规划或确认。pane 根据是否配置生命周期显示删除按钮，待保存／编辑中禁用按钮。
+
+本机差分、真实 IndexedDB 与 DOM 弹窗故障恢复已验证，见验证 87。正式 initState 仍未接通记录路径；仍需接完其余消息动作、生成／摘要／搜索及设置等消费者、恢复合并、原生导出来源，再跑原 1.125 GiB APK 完整往返与设备故障矩阵。

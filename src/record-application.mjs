@@ -7,6 +7,7 @@ import { renderConversationDirectoryRows as renderDirectoryRows } from './conver
 import { renderConversationMessageRow as renderMessageRow } from './conversation-message-row.mjs';
 import { createRecordConversationController as createConversationController } from './record-conversation-controller.mjs';
 import { mountRecordConversationPane as mountConversationPane } from './record-conversation-pane.mjs';
+import { planRecordMessageDelete } from './record-message-delete.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
@@ -123,6 +124,14 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } finally { acquiring--; }
     }
     const enqueueMessageEdit = options => enqueuePlannedChange(planRecordMessageEdit, options);
+    const enqueueMessageDelete = options => {
+        const captured = { ...options, summaries: { ...options?.summaries }, replay: { ...options?.replay },
+            allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
+        return enqueuePlannedChange(planRecordMessageDelete, captured).then(change => {
+            if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
+            return change;
+        });
+    };
     const enqueueResponseSwitch = options => enqueuePlannedChange(planRecordResponseSwitch, options);
     const enqueueMvuInitialization = options => {
         const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
@@ -218,7 +227,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

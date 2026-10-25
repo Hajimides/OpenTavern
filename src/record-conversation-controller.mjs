@@ -6,12 +6,13 @@ const check = signal => { if (signal.aborted) throw aborted(); };
 // Owns a bounded display window and one full editor draft, never an imitation
 // conversation with a partial messages array. The host must supply its mutation
 // coordinator, generation/export guard and an idempotent post-commit consumer.
-export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized,
+export function createRecordConversationController({ app, runMutation, canMutate, onCommitted, confirmTruncate, initializeConversation, onInitialized, planDeletion, confirmDelete, onDeleted,
     pageOptions = {}, maxRows = 150, maxBodyBytes = 8 * 1024 * 1024, maxMetadataBytes = 512 * 1024,
     editorMaxBytes = 8 * 1024 * 1024 } = {}) {
     if (!app?.acquireConversationView || !app.enqueueMessageEdit || !app.enqueueResponseSwitch ||
         [runMutation, canMutate, onCommitted].some(fn => typeof fn !== 'function')) throw new TypeError('Application and explicit mutation/effect adapters required');
     if (initializeConversation !== undefined && (typeof initializeConversation !== 'function' || typeof onInitialized !== 'function' || typeof app.status !== 'function')) throw new TypeError('Explicit initialization planner and effect consumer required');
+    if (planDeletion !== undefined && [planDeletion, confirmDelete, onDeleted].some(fn => typeof fn !== 'function')) throw new TypeError('Explicit deletion planner, confirmation and effects required');
     for (const [value, max] of [[maxRows, 1000], [maxBodyBytes, 64 * 1024 * 1024], [maxMetadataBytes, 4 * 1024 * 1024], [editorMaxBytes, 256 * 1024 * 1024]]) {
         if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new RangeError('Invalid controller window budget');
     }
@@ -32,7 +33,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
     function current() {
         return Object.freeze({ conversation: info, opening: opening && Object.freeze({ ...opening }), window, rows: Object.freeze(rows.slice()), history,
             draft: draft && Object.freeze({ row: draft.row, content: draft.content, accepted: !!pendingCommit }),
-            pending: pendingCommit && Object.freeze({ kind: pendingCommit.initialization ? 'initialization' : pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
+            pending: pendingCommit && Object.freeze({ kind: pendingCommit.initialization ? 'initialization' : pendingCommit.deletion ? 'deletion' : pendingCommit.mvu ? 'variables' : 'message', phase: pendingCommit.phase, receipt: pendingCommit.receipt, error: pendingCommit.error }),
             busy: jobs > 0, cleanupPending: failedViews.size, closed });
     }
     function perform(work, { navigate = false, write = false } = {}) {
@@ -193,6 +194,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
                 // deduplicate non-idempotent events or generation starts.
                 pending.phase = 'effects-failed';
                 if (pending.initialization) await onInitialized(pending.receipt);
+                if (pending.deletion) await onDeleted(pending.receipt);
                 if (pending.mvu) await pending.mvu.committed(pending.receipt);
                 await onCommitted(pending.receipt);
                 if (pending.mvu) { pendingCommit = null; return current(); }
@@ -212,7 +214,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
     }
     async function accept(change, signal) {
         if (!change.changed) { draft = null; return current(); }
-        pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null };
+        pendingCommit = { phase: 'save', key: info.key, change, receipt: null, error: null, deletion: !!change.effects.messageDeleted };
         return finishCommit(signal);
     }
     const writeFrontendMvu = request => {
@@ -253,6 +255,21 @@ export function createRecordConversationController({ app, runMutation, canMutate
         }
         return accept(change, signal);
     }), { write: true });
+    const deleteMessage = row => perform(signal => runMutation(async () => {
+        ensureView(); ensureSettledForWrite(); guard(); knownRow(row);
+        if (typeof planDeletion !== 'function') throw fail('RECORD_MUTATION_BLOCKED', 'Deletion lifecycle is not configured');
+        const request = { expectedRevision: view.revision, conversationKey: info.key, messageIndex: row.index, signal,
+            beforeEnqueue: () => { check(signal); guard(); } };
+        let change;
+        try { change = await planDeletion(request); }
+        catch (error) {
+            if (error.code !== 'RECORD_CONFIRM_REQUIRED') throw error;
+            if (await confirmDelete({ conversationKey: info.key, messageIndex: row.index, messageId: error.messageId,
+                extraCount: error.extraCount, removedMessages: error.removedMessages }) !== true) return current();
+            check(signal); guard(); change = await planDeletion({ ...request, confirmed: true });
+        }
+        return accept(change, signal);
+    }), { write: true });
     const openVersions = (row, { offset = 0, limit = 50 } = {}) => perform(async signal => {
         ensureView(); ensureSettled(); knownRow(row);
         if (row.metadata.data.role !== 'assistant') throw new TypeError('Reply history requires an assistant message');
@@ -286,5 +303,5 @@ export function createRecordConversationController({ app, runMutation, canMutate
         } finally { if (!closed) closing = false; }
     }
     return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
-        openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
+        ...(planDeletion ? { deleteMessage } : {}), openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }

@@ -483,3 +483,15 @@ application.enqueueMvuInitialization 的无标记结果带 emptyMvu:true，在�
 enqueueMvuReplace 根据内部缓存设置 allowEmpty；手动变量分支不写 mvu.current、不读旧正文／手动值，保存后仅把本会话确认带到新修订。其他调用方不能靠传 allowEmpty 绕过缺失初始化检查。仍复用单卡写者、签发身份、接受后保存、重签和事件重试。以后真正出现初始化标记时，常规初始化回放会采用已保存的手动检查点。
 
 234 次变量差分、13 次 bootstrap、96 次写差分、准备状态隔离／伪造参数／重开／写满重试及后续初始化、真实卡片无标记读写和既有 MVU／核心回归通过，见验证 86。接下来继续记录消息剩余元信息与动作、生成上下文／摘要／搜索／角色／世界书／预设／设置消费者和写入，再完成正式启动、恢复合并、原生导出来源及 APK 原 1.125 GiB 完整往返。目标 active，逐批本地提交，无推送／发布／升版。
+
+## 记录消息删除续作（2026-10-25，计划 101／验证 87）
+
+上一批提交 `8e40665`。application.enqueueMessageDelete 接收 conversationKey／messageIndex／expectedRevision，首次返回 RECORD_CONFIRM_REQUIRED，包含 extraCount／removedMessages；确认后 confirmed:true 才入队。应通过 createRecordMessageDeletionLifecycle(app, {lang, stopSpeech, summaries, replay, ...limits}) 配给 controller，使用真实 normalizeMvuData／applyMvuContent 和玻璃确认弹窗。创建一次并保留生命周期，保证同一 receipt 的删除事件去重。
+
+删除事务同时更新消息、摘要 invalid 状态、收藏、mvu.current、updated 和缓存字段；不更改 _wiTimedEffects。用户连带最多两条紧随回复，主回复连带任意位置的关联 second。replayRecordMvuDeletion 跳过被删消息，在原末尾位置取得剩余历史当前值。缺失 MVU 不隐式初始化；经过显式无标记准备的会话，由 application 私有状态携带空 MVU 读取资格。
+
+snapshot.summaryTextPresent／summaryMessageInfo 与 view.readSummaryCoverage 提供流式只读摘要判定；来源字节／节点、元信息和扫描数量均有预算。coverage.invalid 只包含单独验证失败且原标 valid 的摘要；重叠但各自有效的摘要不改状态，selected 单独做无重叠选择。不要在后续消费者中把片段消息伪装为完整会话再调用旧摘要函数。
+
+controller.pending.kind=deletion，保存失败使用 retrySave，效果失败使用 retryEffects，刷新失败只恢复窗口。onDeleted 在 flush 后运行，再进入通用 onCommitted；后者须消费 refreshFavorites／invalidateWorldInfo 等效果而不能触发生成。stopSpeech 是宿主提供的回调；当前记录窗格还没有语音按钮。pane 配置了删除生命周期才显示按钮，窗口行身份仍来自绑定，不从 DOM 猜消息 ID。
+
+20 组旧实现差分、真实确认弹窗／写满／过期确认／撤权／效果去重／空窗口及空变量状态保留、既有记录和 MVU 回归、核心 92 项通过，详见验证 87。继续消息剩余动作、生成上下文／摘要历史／搜索／角色／世界书／预设／设置消费者与写入，之后正式记录 initState、恢复合并、原生导出及原 1.125 GiB APK 往返。目标 active，逐批本地提交，不推送／发布／升版。

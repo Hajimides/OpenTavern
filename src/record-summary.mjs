@@ -1,4 +1,4 @@
-import { RecordValue as V, recordString, recordStringWindows } from './record-value.mjs';
+import { RecordValue as V, recordString, recordStringWindows, recordStringsEqual } from './record-value.mjs';
 
 const field = async (value, key) => value?.get(key);
 const truthy = async value => !!value && await value.truthy();
@@ -72,24 +72,26 @@ export async function recordSummaryMessageRevision(message, { checkpoint = async
     return length + ':' + (hashA >>> 0).toString(16) + ':' + (hashB >>> 0).toString(16);
 }
 
-async function hasText(value, checkpoint) {
+export async function recordHasText(value, checkpoint = async () => {}) {
     for await (const chunk of recordStringWindows(await recordString(await fallback(value, '')))) {
         await checkpoint();
         if (chunk.trim()) return true;
     }
     return false;
 }
-async function hasImages(message, checkpoint) {
+async function exactText(value, text) { return !!value && await value.type() === 'string' && await recordStringsEqual(value, V.value(text)); }
+
+export async function recordSummaryHasImages(message, checkpoint = async () => {}) {
     const attachments = await field(message, 'attachments');
     for (const att of attachments?.kind === 'array' ? await attachments.items() : []) {
         await checkpoint();
-        if (await scalar(await att.get('type')) === 'image' &&
+        if (await exactText(await att.get('type'), 'image') &&
             (await truthy(await att.get('dataUrl')) || await truthy(await att.get('url')))) return true;
     }
     const content = await field(message, 'content');
     for (const part of content?.kind === 'array' ? await content.items() : []) {
         await checkpoint();
-        if (await scalar(await part.get('type')) !== 'image_url') continue;
+        if (!await exactText(await part.get('type'), 'image_url')) continue;
         const image = await part.get('image_url');
         if (!image) continue;
         const url = await image.type() === 'string' ? image : await image.get('url');
@@ -141,9 +143,9 @@ export async function normalizeRecordSummaries(conv, {
         const message = messages[i], id = await identity(await message.get('id')), role = await scalar(await message.get('role'));
         if (await message.truthy() && role !== 'system') legacyMessages.push({ message, id });
         if (await message.truthy() && await truthy(await message.get('id'))) positions.set(id, i);
-        const image = await hasImages(message, checkpoint); images.push(image);
+        const image = await recordSummaryHasImages(message, checkpoint); images.push(image);
         if ((role !== 'user' && role !== 'assistant') || await scalar(await message.get('stage')) === 'second' || image) continue;
-        if (!await hasText(await recordPlainMessageText(await message.get('content')), checkpoint)) continue;
+        if (!await recordHasText(await recordPlainMessageText(await message.get('content')), checkpoint)) continue;
         candidates.push({ message, id }); byId.set(id, message);
     }
     const eligibleIds = new Set(candidates.map(item => item.id));
@@ -154,7 +156,7 @@ export async function normalizeRecordSummaries(conv, {
     async function valid(summary) {
         if (await scalar(await summary.get('summaryVersion')) !== 2) return false;
         const sources = await summary.get('sourceMessages');
-        if (sources?.kind !== 'array' || !await hasText(await summary.get('text'), checkpoint)) return false;
+        if (sources?.kind !== 'array' || !await recordHasText(await summary.get('text'), checkpoint)) return false;
         const list = await sources.items();
         if (!list.length) return false;
         const ids = new Set(), ordered = [];
@@ -180,7 +182,7 @@ export async function normalizeRecordSummaries(conv, {
     for (let index = 0; index < summaries.length; index++) {
         await checkpoint();
         const summary = summaries[index];
-        if (!await summary.truthy() || !await hasText(await summary.get('text'), checkpoint)) continue;
+        if (!await summary.truthy() || !await recordHasText(await summary.get('text'), checkpoint)) continue;
         const status = await scalar(await summary.get('status'));
         if (await scalar(await summary.get('summaryVersion')) === 2) {
             if (status !== 'valid' && status !== 'unverified' || !await valid(summary)) continue;
