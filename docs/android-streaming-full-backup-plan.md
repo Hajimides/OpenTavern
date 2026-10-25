@@ -1257,3 +1257,17 @@ buildSystemPrompt／buildGroupSystemPrompt 增加可选显式 context，旧入�
 默认元信息预算 512 KiB、选中预设读取 8 MiB、归一化输出 16 MiB；前两项字节上限和输出上限均可配置至 64 MiB。库扫描默认 10000 项，归一化前另限制 prompts／promptOrder／groups／各组 items 的总行数，防止稀疏小输入在映射时过度膨胀。输出使用流式序列化计量，超限／取消不返回部分预设，也不改变修订。此处物化的是一个完整活动预设；超大单预设仍受单次生成资源预算限制，不能将它称为整份存档大小上限。
 
 验证 93 覆盖 22 组真实选择／归一化差分、跨页库、不可读格式、独立修改、固定快照与重开、取消和各预算，未选中大预设与无关设置块读取为 0。生成组装仍需接入预设消费者、真实宏／世界书和第二阶段，正式启动／恢复／导出及原 1.125 GiB APK 往返仍待完成。
+
+## 108. 显式预设组装与请求内宏变量副本（2026-10-26）
+
+上一批活动预设提交 `44bef9e`。prepareRecordPresetInputs(view, key, options) 在同一个固定 view 上依次取得活动预设、角色和摘要历史，返回原 view.revision；捕获各子读取选项及 coverage。assembleRecordPresetMessages 根据 prompts／promptOrder 是否同时非空，复用实际 Prompt Manager 顺序组装或原生 beforeHistory／afterHistory／inChat 分桶，不建立伪完整会话。
+
+buildSillyTavernOrderedPromptMessages 和 buildSillyTavernPresetMessageBuckets 新增可选 prepared 依赖；原调用仍使用旧设置、宏及持久化规则，记录路径显式提供预设、宏求值、角色系统／历史后提示词、角色插槽、对话示例和作者注释计划。共享逻辑保留触发条件、禁用项、main 缺席回退、original 替换、世界书位置、重复历史标记、群组 nudge、深度条目排序及元信息。记录路径不执行旧 persistSillyTavernMacroEnv。
+
+角色插槽和对话示例支持显式角色投影，createRecordCharacterSlotAdapters 复用旧模板；getRecordCharacterPromptText 与前批原生系统提示词共用角色卡覆盖规则。占位符回调仍按原角色／群组顺序调用，不能提前统一展开而改变宏顺序。
+
+记录组装要求 macroEnv.conv 为空、persist=false、vars 为对象。开始前以有界 JSON 副本隔离 vars，并复制环境表层；成功返回工作环境，失败不修改传入 vars／计数或调用方 anDepthEntry。其他宏源和回调须由请求准备层提供并保持只读；不能把这一隔离当作任意外部回调副作用的回滚机制。真实 ST／MVU 宏状态与作者注释的事务适配仍待实现。
+
+默认输出累计 16 MiB、回调展开累计 16 MiB、宏变量 2 MiB、输出消息 10000 条；最大字节预算 64 MiB、消息 100000 条。每条消息或深度条目入列前计量，重复历史标记也计入预算；输入与输出变量均受预算约束。预算是生成工作量限制，不影响完整存档流式导出。当前返回排序后的深度条目，最终 API 消息深度插入、正则、图片及协议处理仍由后续完整生成消费者接线。
+
+验证 94 覆盖实际记录库读取后 36 组三语组装差分、两模式、回调顺序、变量副本与失败隔离及旧入口回归。正式 buildMessagesForAPI 尚未切换，正式启动／恢复／导出与原 1.125 GiB APK 闭环仍未完成。按用户本次要求，本批提交后更新交接文档并暂停，不继续下一批实现。

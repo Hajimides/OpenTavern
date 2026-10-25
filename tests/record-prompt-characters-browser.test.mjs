@@ -13,7 +13,7 @@ function extract(name) {
 }
 const functions = ['isGroupChat', 'getGroupMembers', 'findAvailableGroupSpeaker', 'getActiveGroupSpeaker', 'getCurrentSpeakerCharacter',
     'getCharacterCardText', 'joinGroupCharacterCardFields', 'getEffectiveSystemPrompt', 'getEffectiveSystemPromptForConversation',
-    'getEffectivePostHistoryInstructionsForConversation', 'buildSystemPrompt', 'buildGroupSystemPrompt', 'buildPostHistoryInstructionsMessage', 'prepareRecordCharacterPrompt'].map(extract).join('\n');
+    'getEffectivePostHistoryInstructionsForConversation', 'buildSystemPrompt', 'buildGroupSystemPrompt', 'buildPostHistoryInstructionsMessage', 'getRecordCharacterPromptText', 'prepareRecordCharacterPrompt'].map(extract).join('\n');
 const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><script>' + bundle + '\n' + functions + '</script>');
 });

@@ -30052,22 +30052,25 @@ function applySillyTavernPromptFormat(format, placeholder, content) {
     return result.trim();
 }
 
-function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
-    var group = isGroupChat(conv);
-    var characters = group
+function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset, explicit) {
+    var group = explicit ? explicit.projection.group.isGroup : isGroupChat(conv);
+    var config = explicit ? explicit.projection.settings : state.settings;
+    var replace = explicit ? explicit.replace : replacePlaceholders;
+    var groupData = explicit ? explicit.projection.group : conv.group;
+    var characters = explicit ? explicit.projection.characters.map(function(row) { return row.data; }) : group
         ? getGroupMembers(conv).map(function(member) { return member.character; }).filter(Boolean)
         : (conv.character ? [conv.character] : []);
 
     if (slot === 'personadescription') {
-        var persona = String(state.settings.userDescription || '').trim();
-        return applySillyTavernPromptFormat(preset.personaDescriptionFormat, 'persona', replacePlaceholders(persona, charName, userName));
+        var persona = String(config.userDescription || '').trim();
+        return applySillyTavernPromptFormat(preset.personaDescriptionFormat, 'persona', replace(persona, charName, userName));
     }
 
-    if (slot === 'scenario' && group && conv.group && String(conv.group.scenarioOverride || '').trim()) {
+    if (slot === 'scenario' && group && groupData && String(groupData.scenarioOverride || '').trim()) {
         return applySillyTavernPromptFormat(
             preset.scenarioFormat,
             'scenario',
-            replacePlaceholders(conv.group.scenarioOverride, charName, userName)
+            replace(groupData.scenarioOverride, charName, userName)
         );
     }
 
@@ -30078,7 +30081,7 @@ function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
         if (slot === 'chardescription') value = character.description || '';
         if (slot === 'charpersonality') value = character.personality || '';
         if (slot === 'scenario') value = character.scenario || '';
-        value = replacePlaceholders(value, name, userName).trim();
+        value = replace(value, name, userName).trim();
         if (!value) return;
 
         if (slot === 'charpersonality') value = applySillyTavernPromptFormat(preset.personalityFormat, 'personality', value);
@@ -30088,7 +30091,7 @@ function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
     });
 
     if (slot === 'chardescription' && group) {
-        var lang = state.settings.lang || 'zh-CN';
+        var lang = config.lang || 'zh-CN';
         var instruction = lang === 'en'
             ? 'This is a multi-character group chat. Keep every character\'s identity, knowledge, personality, and speech distinct.'
             : (lang === 'zh-TW'
@@ -30100,12 +30103,13 @@ function buildSillyTavernCharacterSlot(conv, slot, charName, userName, preset) {
     return parts.join('\n\n').trim();
 }
 
-function buildSillyTavernDialogueExamplesContent(conv, charName, userName) {
-    var characters = isGroupChat(conv)
+function buildSillyTavernDialogueExamplesContent(conv, charName, userName, explicit) {
+    var replace = explicit ? explicit.replace : replacePlaceholders;
+    var characters = explicit ? explicit.projection.characters.map(function(row) { return row.data; }) : isGroupChat(conv)
         ? getGroupMembers(conv).map(function(member) { return member.character; }).filter(Boolean)
         : (conv.character ? [conv.character] : []);
     var examples = characters.map(function(character) {
-        return replacePlaceholders(
+        return replace(
             character.mes_example || '',
             character.name || charName,
             userName
@@ -30116,15 +30120,19 @@ function buildSillyTavernDialogueExamplesContent(conv, charName, userName) {
     var body = '<mes_example>\n' + examples.join('\n\n') + '\n</mes_example>';
     var header = '';
     try {
-        var preset = ensureSillyTavernPresetSettings();
+        var preset = explicit ? explicit.preset : ensureSillyTavernPresetSettings();
         header = String(preset && preset.newExampleChatPrompt || '').trim();
     } catch (e) {}
-    if (header) return replacePlaceholders(header, charName, userName) + '\n' + body;
+    if (header) return replace(header, charName, userName) + '\n' + body;
     return body;
 }
 
-function buildSillyTavernOrderedPromptMessages(context) {
-    var preset = ensureSillyTavernPresetSettings();
+function buildSillyTavernOrderedPromptMessages(context, prepared) {
+    var preset = prepared ? prepared.preset : ensureSillyTavernPresetSettings();
+    var apply = prepared ? prepared.applyMacros : function(text, env) { return applySillyTavernPromptMacros(text, env); };
+    var system = prepared ? prepared.systemPrompt : function() { return getEffectiveSystemPromptForConversation(context.conv); };
+    var post = prepared ? prepared.postHistory : function() { return getEffectivePostHistoryInstructionsForConversation(context.conv); };
+    var emit = prepared ? prepared.onOutput : function() {};
     var generationType = context && context.generationType || 'normal';
     var ordered = preset.promptOrder.slice().sort(function(a, b) { return (a.order || 0) - (b.order || 0); });
     var byId = {};
@@ -30148,11 +30156,11 @@ function buildSillyTavernOrderedPromptMessages(context) {
     env.userName = context && context.userName || env.userName;
 
     function addMessage(role, content, metadata) {
-        content = applySillyTavernPromptMacros(content || '', env).trim();
+        content = apply(content || '', env).trim();
         if (!content) return;
         var message = { role: normalizePromptRole(role || 'system'), content: content };
         if (metadata) Object.assign(message, metadata);
-        messages.push(message);
+        emit(message); messages.push(message);
     }
 
     ordered.forEach(function(item) {
@@ -30171,21 +30179,21 @@ function buildSillyTavernOrderedPromptMessages(context) {
                 mainSlotUsed = true;
                 inChatContent = resolveSillyTavernOverridablePrompt(
                     prompt && prompt.content,
-                    getEffectiveSystemPromptForConversation(context.conv),
+                    system(),
                     prompt && prompt.forbid_overrides
                 );
             } else if (markerId === 'jailbreak') {
                 inChatContent = resolveSillyTavernOverridablePrompt(
                     prompt && prompt.content,
-                    getEffectivePostHistoryInstructionsForConversation(context.conv),
+                    post(),
                     prompt && prompt.forbid_overrides
                 );
             } else if (prompt) {
                 inChatContent = prompt.content;
             }
-            inChatContent = applySillyTavernPromptMacros(inChatContent, env);
+            inChatContent = apply(inChatContent, env);
             if (String(inChatContent || '').trim()) {
-                inChat.push({
+                var depthMessage = {
                     role: normalizePromptRole(merged.role || (prompt && prompt.role) || 'system'),
                     content: inChatContent,
                     _macrosApplied: true,
@@ -30193,7 +30201,8 @@ function buildSillyTavernOrderedPromptMessages(context) {
                     _depth: parseSillyTavernDepth(merged),
                     _order: typeof item.order === 'number' ? item.order : 0,
                     _injectionOrder: merged.injection_order != null ? Number(merged.injection_order) : 100
-                });
+                };
+                emit(depthMessage); inChat.push(depthMessage);
             }
             return;
         }
@@ -30204,7 +30213,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
                 prompt && prompt.role || 'system',
                 resolveSillyTavernOverridablePrompt(
                     prompt && prompt.content,
-                    getEffectiveSystemPromptForConversation(context.conv),
+                    system(),
                     prompt && prompt.forbid_overrides
                 ),
                 { _stSource: 'main' }
@@ -30220,7 +30229,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
             return;
         }
         if (markerId === 'personadescription' || markerId === 'chardescription' || markerId === 'charpersonality' || markerId === 'scenario') {
-            addMessage('system', buildSillyTavernCharacterSlot(context.conv, markerId, context.charName, context.userName, preset), { _stSource: item.identifier });
+            addMessage('system', (prepared ? prepared.characterSlot(markerId, context.charName, context.userName, preset) : buildSillyTavernCharacterSlot(context.conv, markerId, context.charName, context.userName, preset)), { _stSource: item.identifier });
             return;
         }
         if (markerId === 'worldinfoafter') {
@@ -30235,23 +30244,23 @@ function buildSillyTavernOrderedPromptMessages(context) {
             addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BEFORE_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoBeforeExamples' });
             addMessage(
                 'system',
-                buildSillyTavernDialogueExamplesContent(context.conv, context.charName, context.userName),
+                (prepared ? prepared.dialogueExamples(context.charName, context.userName, preset) : buildSillyTavernDialogueExamplesContent(context.conv, context.charName, context.userName)),
                 { _stSource: 'dialogueExamples', _isDialogueExample: true }
             );
             addMessage('system', joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.AFTER_EX] || [], context.charName, context.userName), { _stSource: 'worldInfoAfterExamples' });
             return;
         }
         if (markerId === 'chathistory') {
-            var anPlan = typeof planAuthorsNoteInsertion === 'function'
+            var anPlan = prepared ? prepared.authorsNote(context.wiByPos, context.charName, context.userName) : typeof planAuthorsNoteInsertion === 'function'
                 ? planAuthorsNoteInsertion(context.conv, context.wiByPos, context.charName, context.userName)
                 : { before: '', after: joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.TOP_AN] || [], context.charName, context.userName) +
                     ((context.wiByPos[WI_POS.TOP_AN] && context.wiByPos[WI_POS.BOTTOM_AN]) ? '\n\n' : '') +
                     joinSillyTavernWorldInfoEntries(context.wiByPos[WI_POS.BOTTOM_AN] || [], context.charName, context.userName), depth: null };
             if (anPlan.before) addMessage('system', anPlan.before, { _stSource: 'authorsNote' });
-            (context.summaryMessages || []).forEach(function(message) { messages.push(Object.assign({}, message)); });
-            (context.historyMessages || []).forEach(function(message) { messages.push(Object.assign({}, message)); });
+            (context.summaryMessages || []).forEach(function(message) { emit(message); messages.push(Object.assign({}, message)); });
+            (context.historyMessages || []).forEach(function(message) { emit(message); messages.push(Object.assign({}, message)); });
             if (anPlan.after) addMessage('system', anPlan.after, { _stSource: 'authorsNote' });
-            if (anPlan.depth) context.anDepthEntry = anPlan.depth;
+            if (anPlan.depth) { emit(anPlan.depth); context.anDepthEntry = anPlan.depth; }
             if (context.isGroup && preset.groupNudgePrompt && String(preset.groupNudgePrompt).trim()) {
                 addMessage('system', preset.groupNudgePrompt, { _stSource: 'groupNudge' });
             }
@@ -30262,7 +30271,7 @@ function buildSillyTavernOrderedPromptMessages(context) {
                 prompt && prompt.role || 'system',
                 resolveSillyTavernOverridablePrompt(
                     prompt && prompt.content,
-                    getEffectivePostHistoryInstructionsForConversation(context.conv),
+                    post(),
                     prompt && prompt.forbid_overrides
                 ),
                 { _stSource: 'jailbreak' }
@@ -30282,23 +30291,24 @@ function buildSillyTavernOrderedPromptMessages(context) {
     });
 
     if (!mainSlotUsed) {
-        var fallbackSystem = typeof getEffectiveSystemPromptForConversation === 'function'
+        var fallbackSystem = prepared ? system() : typeof getEffectiveSystemPromptForConversation === 'function'
             ? getEffectiveSystemPromptForConversation(context && context.conv)
             : '';
         if (String(fallbackSystem || '').trim()) {
-            var fallbackContent = applySillyTavernPromptMacros(fallbackSystem, env).trim();
+            var fallbackContent = apply(fallbackSystem, env).trim();
             if (fallbackContent) {
-                messages.unshift({
+                var fallbackMessage = {
                     role: 'system',
                     content: fallbackContent,
                     _stSource: 'characterSystemPrompt'
-                });
+                };
+                emit(fallbackMessage); messages.unshift(fallbackMessage);
             }
         }
     }
 
     inChat.sort(compareSillyTavernInChatEntries);
-    persistSillyTavernMacroEnv(env);
+    if (!prepared) persistSillyTavernMacroEnv(env);
     return { messages: messages, inChat: inChat, macroEnv: env, anDepthEntry: context.anDepthEntry || null };
 }
 
@@ -36870,6 +36880,113 @@ function markStaleSummaries(conv) {
     });
 }
 
+async function prepareRecordPresetInputs(view, conversationKey, options) {
+    options = options || {};
+    var signal = options.signal;
+    var presetOptions = Object.assign({}, options.preset, { signal: signal });
+    var characterOptions = Object.assign({}, options.characters, { signal: signal });
+    var historyOptions = Object.assign({}, options.history, { coverage: Object.assign({}, options.history && options.history.coverage), signal: signal });
+    // Every component comes from this one pinned view. No latest-state lookup
+    // is allowed between the three reads.
+    var preset = await prepareRecordPromptPreset(view, presetOptions);
+    var characters = await view.readPromptCharacters(conversationKey, characterOptions);
+    var history = await prepareRecordPromptHistory(view, conversationKey, historyOptions);
+    if (signal && signal.aborted) throw new DOMException('Preset inputs cancelled', 'AbortError');
+    return Object.freeze({ revision: view.revision, preset: preset, characters: characters, history: history });
+}
+
+function getRecordCharacterPromptText(projection, setting, field, render) {
+    var custom = String(projection.settings[setting] || '').trim();
+    if (custom) return custom;
+    if (!projection.group.isGroup) return String((projection.currentCharacter && projection.currentCharacter.data[field]) || '').trim();
+    var userName = projection.settings.userName || 'User';
+    return projection.characters.map(function(row, index) {
+        var text = String(row.data[field] || '').trim();
+        if (!text) return '';
+        var name = row.data.name || 'Assistant';
+        return '=== ' + name + ' ===\n' + render(text, name, userName, { characterIndex: index });
+    }).filter(Boolean).join('\n\n');
+}
+
+function createRecordCharacterSlotAdapters(projection, preset, replace) {
+    if (!projection || !projection.settings || !projection.group || !Array.isArray(projection.characters) || !preset || typeof replace !== 'function') {
+        throw new TypeError('Explicit character projection, preset and placeholder adapter required');
+    }
+    var explicit = { projection: projection, preset: preset, replace: function(text, name, user, owner) {
+        var value = replace(text, name, user, Object.assign({ context: projection }, owner));
+        if (typeof value !== 'string') throw new TypeError('Character placeholder adapter must return text synchronously');
+        return value;
+    } };
+    return Object.freeze({
+        systemPrompt: function() { return getRecordCharacterPromptText(projection, 'systemPrompt', 'system_prompt', explicit.replace); },
+        postHistory: function() { return getRecordCharacterPromptText(projection, 'postHistoryInstructions', 'post_history_instructions', explicit.replace); },
+        characterSlot: function(slot, name, user) { return buildSillyTavernCharacterSlot(null, slot, name, user, preset, explicit); },
+        dialogueExamples: function(name, user) { return buildSillyTavernDialogueExamplesContent(null, name, user, explicit); }
+    });
+}
+
+function assembleRecordPresetMessages(preparedPreset, context, adapters, options) {
+    options = options || {};
+    var maximum = options.maxOutputBytes == null ? 16 * 1024 * 1024 : options.maxOutputBytes;
+    var maxExpandedBytes = options.maxExpandedBytes == null ? 16 * 1024 * 1024 : options.maxExpandedBytes;
+    var maxMessages = options.maxMessages == null ? 10000 : options.maxMessages, signal = options.signal;
+    var maxVariableBytes = options.maxVariableBytes == null ? 2 * 1024 * 1024 : options.maxVariableBytes;
+    var preset = preparedPreset && preparedPreset.preset;
+    if (!preset || !Array.isArray(preset.prompts) || !Array.isArray(preset.promptOrder) ||
+        !context || !context.macroEnv || typeof context.macroEnv !== 'object' || context.macroEnv.conv != null || context.macroEnv.persist !== false ||
+        !context.macroEnv.vars || typeof context.macroEnv.vars !== 'object' || Array.isArray(context.macroEnv.vars) ||
+        !adapters || typeof adapters.applyMacros !== 'function') throw new TypeError('Prepared preset, explicit macro environment and adapters required');
+    for (var value of [maximum, maxExpandedBytes, maxVariableBytes]) if (!Number.isSafeInteger(value) || value < 1 || value > 64 * 1024 * 1024) throw new RangeError('Invalid preset assembly byte budget');
+    if (!Number.isSafeInteger(maxMessages) || maxMessages < 1 || maxMessages > 100000) throw new RangeError('Invalid preset message budget');
+    var ordered = preset.prompts.length > 0 && preset.promptOrder.length > 0;
+    if (ordered && ['systemPrompt', 'postHistory', 'characterSlot', 'dialogueExamples', 'authorsNote'].some(function(key) { return typeof adapters[key] !== 'function'; })) {
+        throw new TypeError('Complete explicit Prompt Manager adapters required');
+    }
+    // Request-local state only: macro changes are returned for the generation
+    // transaction to consume. No legacy persistence runs during this assembly.
+    var encoder = new TextEncoder();
+    function variableText(vars) {
+        check(); var json = JSON.stringify(vars);
+        if (typeof json !== 'string' || encoder.encode(json).byteLength > maxVariableBytes) throw Object.assign(new Error('Preset variables exceed budget'), { code: 'RECORD_READ_BUDGET' });
+        return json;
+    }
+    var variables = JSON.parse(variableText(context.macroEnv.vars));
+    var local = Object.assign({}, context, { anDepthEntry: null, macroEnv: Object.assign({}, context.macroEnv, { vars: variables }) });
+    var outputBytes = 2, expandedBytes = 0, outputMessages = 0;
+    function check() { if (signal && signal.aborted) throw new DOMException('Preset assembly cancelled', 'AbortError'); }
+    function text(value) {
+        check(); if (typeof value !== 'string') throw new TypeError('Prompt adapters must return text synchronously');
+        expandedBytes += encoder.encode(value).byteLength;
+        if (expandedBytes > maxExpandedBytes) throw Object.assign(new Error('Preset expansion exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        return value;
+    }
+    var prepared = { preset: preset, applyMacros: function(value, env) { check(); return text(adapters.applyMacros(value, env)); },
+        onOutput: function(message) {
+            check(); outputMessages++;
+            if (outputMessages > maxMessages) throw Object.assign(new Error('Preset message count exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+            outputBytes += encoder.encode(JSON.stringify(message)).byteLength + 1;
+            if (outputBytes > maximum) throw Object.assign(new Error('Preset output exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+        } };
+    if (ordered) {
+        ['systemPrompt', 'postHistory', 'characterSlot', 'dialogueExamples'].forEach(function(key) {
+            prepared[key] = function() { check(); return text(adapters[key].apply(null, arguments)); };
+        });
+        prepared.authorsNote = function() {
+            check(); var plan = adapters.authorsNote.apply(null, arguments);
+            if (!plan || typeof plan !== 'object' || typeof plan.then === 'function' ||
+                typeof plan.before !== 'string' || typeof plan.after !== 'string' ||
+                plan.depth != null && (typeof plan.depth !== 'object' || typeof plan.depth.content !== 'string')) throw new TypeError('Invalid explicit author note plan');
+            text(plan.before); text(plan.after); if (plan.depth) text(plan.depth.content); return plan;
+        };
+    }
+    check();
+    var result = ordered ? buildSillyTavernOrderedPromptMessages(local, prepared)
+        : buildSillyTavernPresetMessageBuckets(local.charName, local.userName, local.macroEnv, prepared);
+    variableText(local.macroEnv.vars);
+    check(); return Object.freeze({ mode: ordered ? 'ordered' : 'buckets', result: result,
+        macroEnv: local.macroEnv, outputMessages: outputMessages, outputBytes: outputBytes, expandedBytes: expandedBytes });
+}
+
 async function prepareRecordPromptPreset(view, options) {
     var captured = Object.assign({}, options);
     // Normalize only the independent active preset value; no settings or live
@@ -36903,15 +37020,7 @@ async function prepareRecordCharacterPrompt(view, conversationKey, options) {
         check(); return result;
     }
     function effective(setting, field) {
-        var custom = String(settings[setting] || '').trim();
-        if (custom) return custom;
-        if (!projection.group.isGroup) return String((projection.currentCharacter && projection.currentCharacter.data[field]) || '').trim();
-        return projection.characters.map(function(row, index) {
-            var text = String(row.data[field] || '').trim();
-            if (!text) return '';
-            var name = row.data.name || 'Assistant';
-            return '=== ' + name + ' ===\n' + render(text, name, userName, { characterIndex: index });
-        }).filter(Boolean).join('\n\n');
+        return getRecordCharacterPromptText(projection, setting, field, render);
     }
     var context = Object.assign({}, projection, {
         systemPrompt: effective('systemPrompt', 'system_prompt'), replace: render,
@@ -43303,8 +43412,9 @@ function parseSillyTavernDepth(prompt) {
     return isNaN(d) ? 0 : d;
 }
 
-function buildSillyTavernPresetMessageBuckets(charName, userName, env) {
-    var preset = ensureSillyTavernPresetSettings();
+function buildSillyTavernPresetMessageBuckets(charName, userName, env, prepared) {
+    var preset = prepared ? prepared.preset : ensureSillyTavernPresetSettings();
+    var apply = prepared ? prepared.applyMacros : function(text, env) { return applySillyTavernPromptMacros(text, env); };
     env = env || createSillyTavernMacroEnv(null, { charName: charName, userName: userName, persist: false });
     var enabledPrompts = preset.prompts
         .filter(function(p) { return p && p.enabled !== false && p.content && p.content.trim(); })
@@ -43338,13 +43448,14 @@ function buildSillyTavernPresetMessageBuckets(charName, userName, env) {
         var placement = getSillyTavernPresetPlacement(merged, afterHistory ? 'after_history' : 'before_history');
         var msg = {
             role: normalizePromptRole(merged.role || 'system'),
-            content: applySillyTavernPromptMacros(String(merged.content || '').trim(), env),
+            content: apply(String(merged.content || '').trim(), env),
             _macrosApplied: true,
             _depth: parseSillyTavernDepth(merged),
             _order: typeof merged.order === 'number' ? merged.order : 0
         };
 
         if (!msg.content) return;
+        if (prepared) prepared.onOutput(msg);
         if (placement === 'in_chat') buckets.inChat.push(msg);
         else if (placement === 'after_history') buckets.afterHistory.push(msg);
         else buckets.beforeHistory.push(msg);

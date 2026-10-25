@@ -926,3 +926,14 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - multi-preset-library、record-display-reader（21 组差分）和正式 prompt-phase2 浏览器回归通过；语法、build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-prompt-preset.log`（初版 21 组）、`/tmp/ot-record-prompt-preset-regression.log`（最终 22 组与回归）、`/tmp/ot-record-prompt-preset-core.log`。首次专项暴露旧数组预设无法作为独立对象安全归一化，已改为明确归一化错误并验证。正式记录生成入口、异常预设迁移与 APK 大样本闭环不在本批通过范围。
+
+## 94. 记录预设组装与宏变量隔离（2026-10-26）
+
+- 新增 record-preset-assembly-browser，在真实记录库安装角色、设置、活动预设及图片／摘要历史，使用 prepareRecordPresetInputs 从同一 view 读取，并检查返回修订身份。36 组三语差分覆盖默认顺序、单聊、main 缺席／禁用／触发条件跳过、forbid_overrides、main／jailbreak 深度条目、重复历史标记、设置覆盖、无角色、原生分桶和空预设。
+- 实际新旧组装函数输出一致，包括角色／persona／scenario 插槽、对话示例头、世界书位置、历史图片和摘要、群组 nudge、深度元信息和排序。明确的宏回调记录与计数器验证调用顺序、角色 owner 和返回宏状态一致；本专项使用确定性的替换／宏／作者注释适配器，不声称完整 ST／MVU 可变宏或真实世界书激活已接入。
+- 记录组装期间旧 state 和旧活动预设入口一调用即抛错；隐式宏环境创建也抛错。旧顺序路径按原行为持久化一次，记录路径不调用持久化。新路径不修改传入环境 vars、环境计数或调用方 anDepthEntry，成功返回独立变量工作副本。
+- 输出字节、展开字节、消息数量和变量输入／输出预算分别拒绝；过大输出变量不泄漏至原环境。提前／宏回调中途取消、缺适配器、异步宏／作者注释回调、携带真实 conv 的宏环境均拒绝。无存储修订或待保存批次变化，关闭后租约 0。
+- 初版 36 组通过后补充变量副本和合并输入接口，复测曾因自动审批服务用量限制未执行。2026-10-26 已超过服务给出的恢复时间，经同一审批流程重新运行最终专项，36 组通过；旧日志不替代最终版证据。
+- 最终核心 93 项、角色专项 39 组、活动预设专项 22 组、正式 prompt-phase2 和 prompt-phase2-acceptance 浏览器回归通过。语法、build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-preset-assembly.log`（初版），`/tmp/ot-record-preset-assembly-final.log`（含变量副本与合并输入），`/tmp/ot-record-preset-assembly-final-core.log`、`/tmp/ot-record-preset-assembly-regression.log`。仍未进行本批 APK 或原 1.125 GiB 往返验收；不能由显式组装差分推断正式启动或完整生成链路完成。
