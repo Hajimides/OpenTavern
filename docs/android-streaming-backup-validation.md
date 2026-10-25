@@ -1012,3 +1012,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-user-send、record-mvu-initialize、record-mvu-opening、record-response-switch、record-message-event、record-application、record-message-mvu 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-assistant-message.log`、`/tmp/ot-record-assistant-message-core.log`、`/tmp/ot-record-assistant-message-regression.log`。
+
+## 102. 记录重新生成差分（2026-10-26）
+
+- 新增 record-regeneration-browser：Node vm 运行真实 regenerateMessage（真实 prepareResponseRegeneration、版本同步、群组发言者、MVU 重放，替换请求与界面函数并记录后续调用），随后运行真实 restoreFailedResponseRegeneration；浏览器中真实记录库依次执行 enqueueRecordRegeneration 与 enqueueRecordRegenerationRestore，逐步比较完整会话 JSON（含键顺序）、后续动作（请求／第二阶段父回复／被阻止）与恢复是否写入。
+- 11 个场景通过：最后一条主回复（带子回复）、较早回复被阻止、较早回复成功、子回复不相邻时被阻止（恢复后顺序改变）、第二阶段回复、群组按原发言者／@ 提及／已存发言者／历史回退、无 MVU、唯一一行回复。
+- user 行不能重新生成、越界、扫描预算、预先取消分别拒绝；租约 0。浏览器中旧 state、活动会话、makeId、persistState 与旧准备函数一访问即抛错。
+- 变异检查：版本同步不写子回复链接、阻止时插回位置错误、忽略原发言者、主回复不删除子回复、恢复不插回，5 处均被发现。
+- 核心 93 项通过；record-assistant-message、record-user-send、record-response-switch、record-message-delete、record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-regeneration.log`、`/tmp/ot-record-regeneration-core.log`、`/tmp/ot-record-regeneration-regression.log`。

@@ -1343,3 +1343,11 @@ getResponseUserVersionLink 调用的 ensureUserVersions 会改写回合 user 行
 会话没有 MVU 但回复含标记时，旧代码在同一步完成初始化；记录路径先提交回复，再在 completeRecordAssistantMessage 中走既有 enqueueRecordMvuInitialization（同样补种变量并重放到新行），然后按旧顺序发出 mag_variable_initialized、MVU 更新事件（基准为前一行快照）与 MESSAGE_RECEIVED。两次提交之间若中断，下次打开会话的初始化会补完；回复本身已持久化。MESSAGE_RECEIVED 读取已提交的消息（新导出 readRecordMessageEvent，带身份检查与预算）。
 
 流式请求本身、草稿／中断恢复与第二阶段的调度仍是现有运行时代码；正式聊天入口切换前还需把发送→计划→提交 effects→请求→保存回复→第二阶段串成记录控制流程。见验证 101。
+
+## 116. 记录重新生成开始与失败恢复（2026-10-26）
+
+上一批提交 `94c5657`。新增 src/record-regeneration.mjs（planRecordRegenerationStart／planRecordRegenerationRestore）、application.enqueueRegenerationStart／enqueueRegenerationRestore 与宿主 enqueueRecordRegeneration／enqueueRecordRegenerationRestore，对应 regenerateMessage 发请求前的状态改变及 restoreFailedResponseRegeneration。
+
+开始：syncActiveResponseVersion（目标回复当前版本快照与其第二阶段子回复链接，均用 copy 并去除私有键）；写 _pendingResponseRegeneration（targetId／stage／insertIndex／同步后的版本历史 copy／activeResponseVersion／回复及子回复 copy，键顺序同旧对象）；删除回复与主回复的子回复；MVU 在计划后的历史上重放；updated、_wiCache=null、_lastRenderedVisibleCount=0；主回复再按 setActiveGroupSpeaker(原发言者 || 最后 user 中的 @ || activeSpeakerName) 选择群组发言者并复制到 _nextGroupSpeaker。主回复删除后最后一行不是 user 时，旧代码立即恢复：把保存的回复与子回复连续插回 insertIndex（子回复原本不相邻时会因此改变顺序）并删除待重新生成记录，但版本同步与 MVU 重放结果仍被保存；记录路径在同一批次复现该净效果并返回 blocked。第二阶段回复返回父回复 id，供调用方运行第二阶段。
+
+恢复：存在待重新生成记录时，把其中的行按夹紧后的 insertIndex 插回并删除记录（消息列表不是数组时保留记录），然后重放 MVU 并写同样三个会话字段；没有记录时不写入。见验证 102。

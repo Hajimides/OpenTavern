@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）与 115（保存助手回复）。完整目标仍未完成。** 最新接续细节见文末“保存助手回复续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）、115（保存助手回复）与 116（重新生成）。完整目标仍未完成。** 最新接续细节见文末“重新生成续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 115 节）、[验证记录](android-streaming-backup-validation.md)（最新第 101 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 116 节）、[验证记录](android-streaming-backup-validation.md)（最新第 102 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -643,3 +643,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 ## 保存助手回复续作（2026-10-26，计划 115／验证 101）
 
 `enqueueRecordAssistantMessage(application, {conversationKey, expectedRevision, content, cot, speaker, stage, parentId, usageMeta, incomplete, generationId, messageId, versionId, createdAt, versionCreatedAt, updatedAt})`，flush 后 `completeRecordAssistantMessage(application, change, {mvuInitialization: {now}})` 发出事件。copyRecordResponseSnapshot 已从 record-assistant-message 导出供重新生成复用。下一步：重新生成开始／失败恢复（prepareResponseRegeneration、regenerateMessage 的状态改变、restoreFailedResponseRegeneration），然后续写、中断保存、摘要等其余消息动作。
+
+## 重新生成续作（2026-10-26，计划 116／验证 102）
+
+`enqueueRecordRegeneration(application, {conversationKey, messageIndex, expectedRevision, now})` 返回 effects {blocked, stage, parentId, speakerName}；请求失败／空结果时 `enqueueRecordRegenerationRestore(application, {conversationKey, expectedRevision, now})`。成功回复用 115 的 enqueueRecordAssistantMessage（会消费同阶段的待重新生成记录）。下一步：续写（continueMessage 的开始状态旧代码不单独保存，记录路径按完成／失败／中断保存三种结果各一个批次写入净效果）。
