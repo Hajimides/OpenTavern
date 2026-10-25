@@ -13,9 +13,20 @@ function positive(value, maximum, name) {
 // Prepares only requested getwi names. Fingerprints must include every eligible
 // entry (including nonmatches) to preserve the legacy 32-bit deduplication rule.
 // Entry bodies are streamed for hashing; only matched results are materialized.
-export async function prepareRecordWorldInfoLookup(snapshot, conversation, { names, maxScan = 10000,
+export function prepareRecordWorldInfoLookup(snapshot, conversation, options) {
+    return walkWorldInfo(snapshot, conversation, options);
+}
+
+// Same ordering, character filters and deduplication as getwi. Visitors retain
+// only selected bounded payloads; character handles belong to this snapshot.
+export function visitRecordWorldInfoEntries(snapshot, conversation, options, visit) {
+    if (typeof visit !== 'function') throw new TypeError('World info visitor required');
+    return walkWorldInfo(snapshot, conversation, { ...options, names: [] }, visit);
+}
+
+async function walkWorldInfo(snapshot, conversation, { names, maxScan = 10000,
     maxMetadataBytes = 2 * 1024 * 1024, maxFingerprintBytes = 256 * 1024 * 1024,
-    maxContentBytes = 8 * 1024 * 1024, signal } = {}) {
+    maxContentBytes = 8 * 1024 * 1024, signal, charactersOnly = false } = {}, visit) {
     if (!Array.isArray(names) || names.length > 200 || names.some(name => typeof name !== 'string' || name.length > 4096)) throw new TypeError('At most 200 explicit world info names required');
     positive(maxScan, 1000000, 'world info scan limit');
     positive(maxMetadataBytes, 64 * 1024 * 1024, 'world info metadata budget');
@@ -24,14 +35,16 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
     const check = () => { if (signal?.aborted) throw new DOMException('World info lookup cancelled', 'AbortError'); };
     let scanned = 0, metadataBytes = 0, fingerprintBytes = 0, contentBytes = 0, entriesRead = 0;
     const queries = new Map([...new Set(names.map(name => name.trim()).filter(Boolean))].map(name => [name, { exact: null, partial: null }]));
-    const output = new Map();
+    const output = new Map(), characters = [];
+    let isGroup = false;
     const finish = () => Object.freeze({ names: Object.freeze([...output.keys()]), scanned, entriesRead, metadataBytes, fingerprintBytes, contentBytes,
+        ...(visit ? { characters: Object.freeze(characters.map(card => card.handle)), isGroup } : {}),
         lookup(name) {
             const key = text(name).trim(); if (!key) return '';
             if (!output.has(key)) throw fail('RECORD_LOOKUP_NOT_PREPARED', 'World info name was not prepared for this view');
             return output.get(key);
         } });
-    check(); if (!queries.size) return finish();
+    check(); if (!queries.size && !visit) return finish();
     const scan = () => { check(); if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'World info scan limit exceeded'); };
     async function fields(handle, keys, cap = maxMetadataBytes) {
         check(); if (handle?.kind !== 'object') return {};
@@ -47,7 +60,6 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
         const value = await snapshot.read(handle, { maxBytes: maxMetadataBytes - metadataBytes });
         metadataBytes += bytes; check(); return value;
     }
-    const characters = [];
     async function character(handle) {
         if (!handle) return;
         if (handle.kind === 'scalar' && !await scalar(handle)) return;
@@ -56,6 +68,7 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
     }
     const group = await child(conversation, 'group'), members = await child(group, 'members');
     if (members?.kind === 'array' && await snapshot.arrayLength(members) >= 2) {
+        isGroup = true;
         const ordered = [], count = await snapshot.arrayLength(members);
         for (let offset = 0; offset < count; offset += 200) {
             const page = await snapshot.arrayPage(members, { offset, limit: Math.min(200, count - offset) });
@@ -68,6 +81,7 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
         // Muted members still contribute to conversation-wide world info filters.
         for (const member of ordered) await character(member.handle);
     } else await character(await child(conversation, 'character'));
+    if (visit && charactersOnly) return finish();
     function passes(filter) {
         const names = filter.names || [], tags = filter.tags || [];
         if (!names.length && !tags.length) return true;
@@ -83,7 +97,7 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
         return filter.isExclude ? !matched : matched;
     }
     const seen = new Set();
-    async function entry(handle, filterByCharacter) {
+    async function entry(handle, filterByCharacter, sourceName) {
         scan(); if (!['object', 'array'].includes(handle.kind)) return;
         if (filterByCharacter && !passes(await fields(await child(handle, 'characterFilter'), ['names', 'tags', 'isExclude']))) return;
         entriesRead++;
@@ -105,24 +119,25 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
         }
         check(); if (seen.has(hash)) return; seen.add(hash);
         const match = { handle, inline };
+        if (visit) await visit({ handle, content, inline, label, fingerprint: hash, sourceName, readContent: () => loadContent(match) });
         for (const [needle, result] of queries) {
             if (label === needle || keyText === needle) result.exact = match;
             else if (!result.partial && (label.includes(needle) || keyText.includes(needle))) result.partial = match;
         }
     }
-    async function book(handle, filterByCharacter = false) {
+    async function book(handle, filterByCharacter = false, sourceName = '') {
         scan(); const entries = await child(handle, 'entries');
         if (entries?.kind === 'array') {
             const count = await snapshot.arrayLength(entries);
             for (let offset = 0; offset < count; offset += 200) {
                 const page = await snapshot.arrayPage(entries, { offset, limit: Math.min(200, count - offset) });
-                for (const item of page.items) await entry(item, filterByCharacter);
+                for (const item of page.items) await entry(item, filterByCharacter, sourceName);
             }
         } else if (entries?.kind === 'object') {
             if (metadataBytes >= maxMetadataBytes) throw fail('RECORD_READ_BUDGET', 'World info key budget exceeded');
             const index = await snapshot.objectEntries(entries, { maxEntries: maxScan - scanned, maxBytes: maxMetadataBytes - metadataBytes, signal });
             metadataBytes += index.bytesRead;
-            for (const item of index.items) await entry(item.handle, filterByCharacter);
+            for (const item of index.items) await entry(item.handle, filterByCharacter, sourceName);
         }
     }
     const settings = await child(snapshot.root, 'settings'), books = await child(snapshot.root, 'worldBooks');
@@ -132,32 +147,33 @@ export async function prepareRecordWorldInfoLookup(snapshot, conversation, { nam
     for (const id of ids) {
         scan(); if (!safeId(id) || listed.has(id)) continue;
         const source = await child(books, id); if (!source) continue;
-        listed.add(id); await book(source, !localIds.includes(id));
+        listed.add(id); await book(source, !localIds.includes(id), visit ? (await fields(source, ['name'])).name || id : '');
     }
-    const localBook = await child(conversation, 'worldInfo'); if (localBook) await book(localBook);
+    const localBook = await child(conversation, 'worldInfo'); if (localBook) await book(localBook, false, visit ? (await fields(localBook, ['name'])).name || 'conversation' : '');
     for (const card of characters) {
-        const embedded = await child(card.handle, 'character_book'); if (embedded) await book(embedded);
+        const embedded = await child(card.handle, 'character_book'); if (embedded) await book(embedded, false, (card.name || 'character') + ':embedded');
         const raw = await child(card.handle, 'rawCard'), data = await child(raw, 'data');
-        const rawBook = await child(data?.kind === 'object' ? data : raw, 'character_book'); if (rawBook) await book(rawBook);
+        const rawBook = await child(data?.kind === 'object' ? data : raw, 'character_book'); if (rawBook) await book(rawBook, false, (card.name || 'character') + ':raw');
     }
     const loaded = new Map();
     for (const [needle, result] of queries) {
         check(); const match = result.exact || result.partial;
         if (!match) { output.set(needle, ''); continue; }
-        if (!loaded.has(match)) {
-            let value = match.inline;
-            if (value === undefined) {
-                if (contentBytes >= maxContentBytes) throw fail('RECORD_READ_BUDGET', 'World info result budget exceeded');
-                const read = await snapshot.readFields(match.handle, ['content'], { maxBytes: maxContentBytes - contentBytes });
-                contentBytes += read.bytesRead; value = text(read.data.content);
-            } else {
-                const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-                if (bytes > maxContentBytes - contentBytes) throw fail('RECORD_READ_BUDGET', 'World info result budget exceeded');
-                contentBytes += bytes;
-            }
-            loaded.set(match, value);
-        }
+        if (!loaded.has(match)) loaded.set(match, await loadContent(match));
         output.set(needle, loaded.get(match));
     }
     check(); return finish();
+    async function loadContent(match) {
+        check(); let value = match.inline;
+        if (value === undefined) {
+            if (contentBytes >= maxContentBytes) throw fail('RECORD_READ_BUDGET', 'World info result budget exceeded');
+            const read = await snapshot.readFields(match.handle, ['content'], { maxBytes: maxContentBytes - contentBytes });
+            contentBytes += read.bytesRead; value = text(read.data.content);
+        } else {
+            const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+            if (bytes > maxContentBytes - contentBytes) throw fail('RECORD_READ_BUDGET', 'World info result budget exceeded');
+            contentBytes += bytes;
+        }
+        check(); return value;
+    }
 }

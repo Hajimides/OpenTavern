@@ -803,3 +803,16 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 核心 92 项、普通消息控制器完整专项、原读取传输 11 次回复、富文本／媒体窗格回归、L0／L3 挂载以及旧 L1／L2／L3 smoke 3/3 通过，build:check 和 CRLF 感知检查通过。最后补充历史面板同步后，真实写入专项再次通过。日志 `/tmp/ot-record-write-transport-final.log`、`/tmp/ot-record-write-core-final.log`、`/tmp/ot-record-write-controller-final.log`、`/tmp/ot-record-write-read-transport.log`、`/tmp/ot-record-write-rich-pane.log`、`/tmp/ot-record-write-mount.log`、`/tmp/ot-record-write-smoke.log`。
 
 以上证明显式记录宿主的真实写路径，不能表述为正式 initState 已切换、MVU 首次初始化已支持或 APK 大备份问题已通过验收。
+
+## 84. MVU 首次初始化差分及事务验证（2026-10-25）
+
+新增 `tests/record-mvu-initialize-browser.test.mjs`，在 Chromium／IndexedDB 中使用生成的真实记录模块、宿主初始化适配器和原 MVU 解析／回放函数，与旧 ensureMvuConversation／initializeMvuConversation 对照。比较数据时忽略对象键插入顺序；初始化时间固定，其余持久化字段和事件载荷逐项比较。记录路径禁止访问旧 state。
+
+- 36 组差分：全部来源顺序、禁用条目、角色过滤、最早指纹去重、字典键顺序、rawCard 回退、静音群成员与排序、问候语 swipe／无效索引／大小写角色／备用问候语／群聊专用问候语、手动检查点、空消息槽、无标记、重复 ensure、强制重建与损坏容器修复、旧版本归一化、Zod 默认值／禁用脚本／脚本去重／非空初值抑制，以及用户消息和非活动 swipe 标记。
+- 注入写满故障：active head 不变，待保存批次保留；同一批重试后得到当前变量 score 10，旧读取租约仍看见未初始化数据。关闭重开后数据保留，重复 ensure 不新增修订。请求对象及返回效果的后续修改不能改变已接受操作。
+- 预算、取消、陈旧修订和读取租约释放失败均不接受部分初始化；释放失败保留清理句柄，可用 retryCleanup 释放。
+- 无关头像／原始卡片字段／附件／其他会话／未选中回复的大 payload 读取为 0。约 700 KiB 的普通世界书、脚本和非活动 swipe 通过小来源读取预算完成流式扫描；<initvariable> 不误判为 <initvar>。单独扫描预算超限明确拒绝。
+- 回归：核心 92 项；世界书查找 15 组 × 19 个查询；MVU 历史读取 20 组／81 次比较；手动替换 13 组；真实 L0 iframe 与 L3 broker 写入、事件、同帧身份更新及保存／效果重试均通过。
+- npm run build、npm run build:check、git diff --check（CRLF 配置）通过。
+
+日志：`/tmp/ot-record-mvu-init-final.log`、`/tmp/ot-record-mvu-init-core.log`、`/tmp/ot-record-mvu-init-world.log`、`/tmp/ot-record-mvu-init-snapshots.log`、`/tmp/ot-record-mvu-init-replace.log`、`/tmp/ot-record-mvu-init-transport.log`。本批证据为本机浏览器，未新增 Android 大样本验收；正式会话打开流程尚未调用该初始化事务。

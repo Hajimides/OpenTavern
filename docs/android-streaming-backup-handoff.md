@@ -453,3 +453,13 @@ record-mvu-snapshots 将原读取主体抽为内部 readSnapshots，常规 readR
 controller.writeFrontendMvu 的 pending.kind 为 variables。保存后进入 rebase，按原窗口位置和原正文预算取得新行／身份，不移除原帧；重签后发事件，再调用通用 onCommitted。通用消费者须识别 effects.mvuUpdate，不能误触发生成。变量重试使用同一接受变更／receipt，pane 的恢复按钮不全量重绘，避免丢掉旧帧待接收的结果和事件。messageAt 仅按明确位置取得单条有界行；重签阶段要求 revision 与接受变更一致，遇到额外存储变更明确失败而非给变更过的源码续权。
 
 真实 L0 iframe 和 L3 broker 写后读取、双卡写者、队列撤权、加载就绪门、写满重试与效果重试通过；核心 92、旧读取 11、控制器、富文本、挂载和旧 smoke 3/3 通过。详见验证 83。正式记录 initState 尚未接通，接下来实现 MVU 首次初始化（世界书／扩展／问候语／schema 来源和 ST 变量种子），再补其余消费者与启动／恢复／导出，并完成 APK 原 1.125 GiB 大样本。目标 active，逐批本地提交，无推送／发布／升版。
+
+## MVU 首次初始化事务续作（2026-10-25，计划 98／验证 84）
+
+上一批提交 `067d6ee`。src/record-mvu-initialize.mjs 提供 planRecordMvuInitialization；application.enqueueMvuInitialization 捕获选项并复用 enqueuePlannedChange 的修订校验、先释放后入队和清理重试。宿主 enqueueRecordMvuInitialization(application, options) 注入真实纯函数；调用方提供 conversationKey／expectedRevision，可选 force、now 和预算。默认 ensure 语义跳过有效 MVU；force 允许覆盖损坏的旧容器。
+
+世界书 visitor 与 getwi 共享遍历／过滤／指纹规则；charactersOnly 用于已有初始对象的升级，避免读取无用世界书。来源、脚本、问候语和 ST 种子顺序见计划 98。replayRecordMvuInitialization 在无旧 MVU 时从明确初值开始回放；正常只读入口仍要求已初始化。变量状态、ST 种子和问候语索引同批入队；effects.mvuInitialized 仅是待投递事件，必须在 flush 成功后由拥有保存流程的控制器消费。
+
+36 组旧实现差分、写满／租约释放故障重试、旧快照隔离、关闭重开、无关大字段读取守卫、流式标记扫描和现有 MVU／世界书／实际写传输回归通过，详见验证 84。测试使用实际宿主解释器，但还没有把初始化接进会话打开 UI。
+
+下一步在记录 controller 的显式打开／恢复流程安排初始化、持久化与事件重试，完成后再准备显示和挂载变量卡片，避免读 RPC 隐式写入或无标记会话反复初始化。继续其余消费者、正式启动／恢复／原生导出来源和原 1.125 GiB APK 完整往返。当前正式 initState 仍走旧整库路径；目标保持 active，逐批本地提交，不推送／发布／升版。
