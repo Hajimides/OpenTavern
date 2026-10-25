@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）与 113（第二阶段计划）。完整目标仍未完成。** 最新接续细节见文末“第二阶段计划续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）与 114（发送用户消息）。完整目标仍未完成。** 最新接续细节见文末“发送用户消息续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 113 节）、[验证记录](android-streaming-backup-validation.md)（最新第 99 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 114 节）、[验证记录](android-streaming-backup-validation.md)（最新第 100 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -635,3 +635,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 ## 第二阶段计划续作（2026-10-26，计划 113／验证 99）
 
 `prepareRecordSecondStagePlan(view, key, {firstStageMessage: {content}})` 与旧 preparePromptAssembly('second') 一致（含深拷贝导致“上一轮正文”为最后主回复的旧行为）。下一步：记录版发送用户消息（sendMessage 的状态改变：追加消息、MVU current 重算、updated／_wiBudgetWarning／占位标题、群组发言者及 _nextGroupSpeaker 复制），再做助手回复完成（finishAssistantMessage：追加回复、MVU、版本记录、用量、待重新生成）与提示词 effects 同批提交。
+
+## 发送用户消息续作（2026-10-26，计划 114／验证 100）
+
+`enqueueRecordUserMessage(application, {conversationKey, expectedRevision, text, attachments, messageId, versionId, createdAt, updatedAt, mention | parseMention, imageOnlyTitle})` 后 flush，再 `emitRecordMessageSent(change)`。下一步：助手回复完成（finishAssistantMessage）的记录规划器，可复用 record-response-switch 中的 copy＋去除私有键快照方式；MVU 未初始化但回复含标记时，旧代码在同一步初始化，记录路径计划先提交回复再走 enqueueMvuInitialization（打开会话时的初始化也会兜底），需在设计中写明。

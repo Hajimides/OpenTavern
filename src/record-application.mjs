@@ -12,6 +12,7 @@ import { createRecordConversationController as createConversationController } fr
 import { mountRecordConversationPane as mountConversationPane } from './record-conversation-pane.mjs';
 import { planRecordMessageDelete } from './record-message-delete.mjs';
 import { planRecordMessageEdit } from './record-message-edit.mjs';
+import { planRecordUserMessage } from './record-user-send.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
 import { planRecordMvuReplace, captureRecordMvuValue } from './record-mvu-replace.mjs';
@@ -157,6 +158,8 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             return change;
         });
     };
+    const enqueueUserMessage = options => enqueuePlannedChange(planRecordUserMessage, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview },
+        attachments: Array.isArray(options?.attachments) ? options.attachments.slice() : options?.attachments });
     const enqueueMvuReplace = options => {
         const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -244,7 +247,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

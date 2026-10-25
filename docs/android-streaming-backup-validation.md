@@ -992,3 +992,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-prompt-characters、record-prompt-plan、record-prompt-messages、record-conversation-view、prompt-phase2、prompt-phase2-acceptance 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-second-stage.log`、`/tmp/ot-record-second-stage-core.log`、`/tmp/ot-record-second-stage-regression.log`。
+
+## 100. 记录发送用户消息差分（2026-10-26）
+
+- 新增 record-user-send-browser：Node vm 运行真实 sendMessage（真实 MVU 解释器、标题、群组发言者与 @ 解析函数，仅替换 DOM、事件、生成启动和 id／时钟），浏览器中真实记录库执行 enqueueRecordUserMessage 并读取完整会话，按字节相同 JSON（含键顺序）比较，并比较 MESSAGE_SENT 事件。
+- 18 个场景通过：短／长标题、自定义标题、带角色名标题、中文占位标题、纯图片、图文、无 MVU、空历史、MVU 重放经过手动数据、群组已存发言者、点选、@ 不区分大小写、@ 静音成员回退、@ 未知名字、历史回退（跳过第二阶段）、失效的已存名字、全部静音。
+- 过期修订返回 RECORD_STALE_VIEW；空消息拒绝；扫描与 MVU 重放预算、预先取消分别失败且不写入；租约 0。浏览器中旧 state、活动会话、makeId、persistState 及旧发言者函数一访问即抛错。
+- 变异检查：忽略 titleCustom、复制错误成员卡片、历史回退不跳过第二阶段、_wiBudgetWarning 写成 true，4 处记录路径修改均被发现。
+- 核心 93 项通过；record-application、record-message-mvu、record-message-edit、record-conversation-controller、record-mvu-snapshots 浏览器回归通过。
+
+日志：`/tmp/ot-record-user-send.log`、`/tmp/ot-record-user-send-core.log`、`/tmp/ot-record-user-send-regression.log`。

@@ -1325,3 +1325,11 @@ effects 返回生成事务需要提交的 stLocalVars、commitTimed／wiTimedEff
 旧计划在 JSON 深拷贝的会话上运行，传入的第一阶段消息对象在副本中按身份永远找不到：“上一轮正文”实际是整个历史最后一条主阶段 assistant（通常就是第一阶段回复本身），关联第二阶段输出按其 id 与 parentId 匹配（无 id 时旧代码临时生成新 id，因此不匹配），“当前用户消息”为最后一条 user。记录读取器按此实际行为倒序扫描，只读取被选中三行的正文。
 
 第二阶段历史后提示词为 twoStagePostHistoryInstructions 或角色卡字段（群组按成员拼接并以成员为 extras.character），不使用主阶段 postHistoryInstructions 覆盖；readRecordPromptCharacters 新增 includePostHistory，在主阶段覆盖存在时仍读取卡片字段。所有替换使用请求内宏会话（只读宏、getwi 多轮）。诊断按旧行为 contextLength=0、无历史窗口；计划不产生宏或定时状态，commitRecordPromptPlan 只检查修订。见验证 99。
+
+## 114. 记录发送用户消息（2026-10-26）
+
+上一批提交 `81ba7a5`。新增 src/record-user-send.mjs（planRecordUserMessage）、application.enqueueUserMessage 与宿主 enqueueRecordUserMessage／emitRecordMessageSent，对应 sendMessage 在开始生成前的全部持久化改变：追加带首个用户版本的 user 行（含图片附件）、存在 MVU 时 rebuildMvuSnapshots（在预览中重放到新行并写 mvu.current）、updated、_wiBudgetWarning=false、非自定义占位标题改为前 50 字（纯图片用调用方给出的三语标题），群组中按 setActiveGroupSpeaker 规则（点选或 @ 解析的名字 → 已存 activeSpeakerName → 最后主回复发言者 → 第一位未静音成员）写 activeSpeakerName，并用 copy 操作把该成员卡片复制到 _nextGroupSpeaker（不物化头像等大字段），无可用成员时写空名与 null。
+
+@ 解析按 parseGroupMention：第一个 @name，先精确后不区分大小写，含静音成员；匹配到静音成员时随后选择失败并回退到既有发言者。id 与时间由调用方提供，保存重试使用同一行；所有写入作为一个批次按 expectedRevision 入队。MESSAGE_SENT 在持久提交后由 emitRecordMessageSent 发出，携带消息副本。
+
+生成请求与回复写入仍待下一批（finishAssistantMessage：回复行、待重新生成的版本合并、版本记录与用户版本关联、第二阶段对父回复的同步、MVU 增量更新与事件）。见验证 100。
