@@ -1389,3 +1389,17 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 新增 src/record-startup-state.mjs 与 OpenTavernRecords.openRecordStateSession(application)：在一个读租约内完整读取小型分区（schema 版本、activeConvId、两个顺序、charactersMigrated、settings、characters、worldBooks），并为每个会话读取除规划器字段以外的全部字段作为外壳；规划器字段为 messages、summaries、mvu、stLocalVars、_wiTimedEffects、_pendingResponseRegeneration、_wiCache（后两者含整份消息副本或旧缓存）。返回的同步器以读取值为基线，首次保存只写编辑。默认读取预算 256 MiB，可取消。
 
 这为正式记录启动提供内存 state 的形状：旧代码中只依赖设置、角色、世界书与会话头部的功能可直接运行并通过同步保存；凡读取 conv.messages 等规划器字段的功能必须改用记录视图／规划器。见验证 107。
+
+## 122. 页面记录存储模式的启动与保存（2026-10-26）
+
+上一批提交 `5286bcd`。页面新增可选的记录存储模式（localStorage `opentavern_record_storage_v1` = '1'，默认关闭）。initState 在该模式下调用 loadRecordStorageState：先以当前版本打开数据库（不升级）探测是否已有记录 head；没有时按原快照启动逻辑检查全部旧来源（IndexedDB main、OPFS、localStorage，选择最新的完整快照），再由记录存储打开同名数据库并升级到 schema 3：IndexedDB main 走既有迁移；选中的快照来自 OPFS／localStorage 时，在新建的空 head 上逐分区写入；全部为空时初始化空 head。之后 openRecordStateSession 读入设置、角色库、世界书、顺序字段和会话外壳。已有 head 时只读记录存储，不再检查旧来源。
+
+该模式下 IDBStorage._open 拒绝（RECORD_MODE），避免旧代码以 schema 2 打开已升级的数据库；queueStatePersistence 的保存改为 saveRecordStorageState（同步计划 → enqueue → flush → commit），保存队列、写协调器、回调与失败提示沿用原路径。启动时不在内存中归一化活动会话，也不恢复流式草稿（二者需要消息历史，属于后续记录规划器接线）；保存在记录 head 读取完成后即视为可用。
+
+当前限制：聊天渲染、发送／生成、消息动作、会话创建与删除、导出／导入等仍读取 conv.messages，在该模式下尚不可用，因此该模式只供验证使用，不能对用户开启。后续各批逐项接入记录窗格与规划器。见验证 108。
+
+## 123. 记录模式聊天区：记录窗格与外壳刷新（2026-10-26）
+
+记录模式下 renderMessages 改为 renderRecordConversationMessages：聊天区挂载 mountRecordConversationPane，控制器使用既有规划器生命周期（编辑／版本切换与 MESSAGE_UPDATED、删除确认与 MESSAGE_DELETED、打开会话时的 MVU 初始化），显示适配器为 prepareRecordConversationDisplay（富文本、头像、图片、前端帧与正则显示）。活动会话变化时打开对应记录会话；写操作经 backupAccessCoordinator.write 执行，生成期间禁止。
+
+每次规划器提交后 refreshRecordConversationShell 先保存内存中待写的外壳修改，再从记录读回该会话的非规划器字段替换内存外壳，并以 sync.refresh 更新同步基线，避免之后把旧外壳字段写回。发送／生成、续写、重新生成、收藏、swipe、摘要、会话创建／删除、导出／导入等界面入口在该模式下仍未接入。见验证 108。

@@ -1068,3 +1068,14 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项与 record-application、record-conversation-view 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-startup-state.log`、`/tmp/ot-record-state-sync.log`、`/tmp/ot-record-startup-state-core.log`、`/tmp/ot-record-startup-state-regression.log`。
+
+## 108. 页面记录存储模式启动、保存与聊天窗格（2026-10-26）
+
+- 新增 record-storage-mode-browser（完整 index.html）：先在默认模式写入设置、带 200 KB 用户正文的会话与角色卡并确认未打开记录存储；开启开关后重新加载，迁移状态为 migrated，内存中的设置、会话标题与角色与原数据一致，会话外壳不含消息历史；修改设置、会话标题并删除角色后保存，旧 IDBStorage 打开被 RECORD_MODE 拒绝；再次加载状态为 current，修改均保留，记录中的用户正文完整；数据库版本为 3 且同时含 control 与 snapshots。
+- 迁移后聊天区由记录窗格显示原消息；在窗格中编辑并“仅保存”后，记录中的正文更新、内存外壳的 updated 与记录一致、窗格显示新正文；重新加载后仍为编辑后的正文。
+- 新配置文件从首次启动即开启该模式：初始化空 head，修改设置并重新加载后保持；全程无页面错误。
+- 首轮回归发现单独提取旧函数的核心测试与 storage-metadata-index 因未定义 recordStorageRuntime 失败，已改为 typeof 守卫后复测通过。
+- record-rich-pane-browser 自 `b0e0929`（编辑与 MVU 回放原子提交）起已失败：其控制器仍用无解释器的默认编辑规划器（git bisect 确认，非本批引入）；测试改为传入带真实 MVU 解释器的 planEdit／planSwitch 后通过。
+- 默认模式回归：storage-concurrency、storage-metadata-index、prompt-phase2、message-edit、global-world-book-binding、settings-interaction、blank-conversation-create 浏览器测试与核心 93 项通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-storage-mode.log`、`/tmp/ot-record-storage-mode-core.log`、`/tmp/ot-record-storage-mode-regression.log`。

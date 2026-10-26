@@ -81,7 +81,7 @@ try {
         IDBObjectStore.prototype.get = function(key) { if (this.name === 'chunks' && large.has(key[0])) { largeReads++; throw Error('Unneeded rich-pane payload'); } return get.call(this, key); };
         let pane; const errors = [], effects = [], ready = new Set();
         window.addEventListener('message', event => { if (event.data?.paneReady) ready.add(event.data.paneReady); });
-        const controller = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, onCommitted: receipt => effects.push(receipt.id), pageOptions: { limit: 5, maxBodyBytes: 4096 } });
+        const controller = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, planEdit: request => app.enqueueMessageEdit({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), planSwitch: request => app.enqueueResponseSwitch({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), onCommitted: receipt => effects.push(receipt.id), pageOptions: { limit: 5, maxBodyBytes: 4096 } });
         const container = document.createElement('section'); document.body.appendChild(container);
         pane = OpenTavernRecords.mountRecordConversationPane({ controller, container, onError: error => errors.push(error),
             prepareDisplay: input => prepareRecordConversationDisplay(input, app, { onRefresh: () => pane.refresh() }),
@@ -135,7 +135,7 @@ try {
         // Superseded preparation must dispose its registered entries before navigation completes.
         let entered, unblock, firstPreparation = true, staleDisplay;
         const started = new Promise(resolve => entered = resolve), gate = new Promise(resolve => unblock = resolve);
-        const raceController = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, onCommitted: () => {} });
+        const raceController = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, planEdit: request => app.enqueueMessageEdit({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), planSwitch: request => app.enqueueResponseSwitch({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), onCommitted: () => {} });
         const raceContainer = document.createElement('section'); document.body.appendChild(raceContainer);
         const racePane = OpenTavernRecords.mountRecordConversationPane({ controller: raceController, container: raceContainer,
             prepareDisplay: async input => {

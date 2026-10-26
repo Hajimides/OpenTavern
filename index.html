@@ -21504,6 +21504,8 @@ const IDBStorage = {
 
     _open(options = {}) {
         if (!('indexedDB' in window)) return Promise.reject(new Error('IndexedDB not supported'));
+        // The record store owns this database (schema 3) in record storage mode.
+        if (typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime) return Promise.reject(Object.assign(new Error('Snapshot storage is replaced by record storage'), { code: 'RECORD_MODE' }));
         if (options.fresh) this._resetConnection();
         if (this._db) return Promise.resolve(this._db);
         if (this._dbPromise) return this._dbPromise;
@@ -26656,6 +26658,92 @@ function renderCharacterUI() {
     renderTopBar();
 }
 
+// ==================== Record storage mode ====================
+// Opt-in: the snapshot database is upgraded to the record store; memory keeps
+// settings, the character library, world books and conversation shells while
+// message histories stay in records (read and written by record planners).
+var RECORD_STORAGE_FLAG = 'opentavern_record_storage_v1';
+var recordStorageRuntime = null;
+
+function isRecordStorageModeRequested() {
+    try { return localStorage.getItem(RECORD_STORAGE_FLAG) === '1'; } catch (_) { return false; }
+}
+
+function createEmptyRecordStorageSnapshot() {
+    return { stateSchemaVersion: STATE_SCHEMA_VERSION, messageHistoryVersion: MESSAGE_HISTORY_VERSION, settings: {}, conversations: {},
+        conversationOrder: [], worldBookOrder: [], activeConvId: null, worldBooks: {}, characters: {} };
+}
+
+// Opens the database at its current version only to see whether a record head
+// already exists; it never performs the schema upgrade itself.
+function probeRecordStorageHead(name) {
+    return new Promise(function(resolve, reject) {
+        var req = indexedDB.open(name);
+        req.onerror = function() { reject(req.error); };
+        req.onsuccess = function() {
+            var db = req.result;
+            if (!db.objectStoreNames.contains('control')) { db.close(); resolve(false); return; }
+            var tx = db.transaction('control', 'readonly'), get = tx.objectStore('control').get('active');
+            tx.oncomplete = function() { db.close(); resolve(!!get.result); };
+            tx.onerror = tx.onabort = function() { db.close(); reject(tx.error); };
+        };
+    });
+}
+
+// Before the first upgrade every legacy source is inspected exactly as the
+// snapshot startup does; IndexedDB main is migrated by the record store, and a
+// newer snapshot chosen from OPFS or localStorage replaces it section by
+// section. Once a record head exists only the record store is read.
+async function loadRecordStorageState() {
+    var hasHead = await probeRecordStorageHead(IDBStorage._dbName), legacy = null, backend = null;
+    if (!hasHead) {
+        legacy = await StorageService.loadAll();
+        backend = StorageService._lastLoadedBackend;
+    }
+    IDBStorage._resetConnection();
+    recordStorageRuntime = { pending: true };
+    var application;
+    try {
+        try {
+            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
+                confirmedEmpty: !legacy, createInitialSnapshot: createEmptyRecordStorageSnapshot });
+        } catch (error) {
+            // A legacy snapshot exists outside IndexedDB main.
+            if (!legacy || error.code !== 'RECORD_EMPTY_UNCONFIRMED') throw error;
+            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
+                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot });
+        }
+        if (legacy && backend !== 'idb') {
+            var imported = preparePersistableSnapshot(legacy).data;
+            application.enqueue(Object.keys(imported).filter(function(key) { return key !== 'storageCommit' && key !== '_loadedFrom'; }).map(function(key) {
+                return { op: 'set', path: [key], value: imported[key] };
+            }), { expectedRevision: application.status().revision });
+            await application.flush();
+        }
+        var session = await OpenTavernRecords.openRecordStateSession(application);
+        recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields };
+        console.log('[Storage] record storage mode: state read', session.bytesRead, 'bytes, migration', application.status().migration.status);
+        return session.state;
+    } catch (error) {
+        recordStorageRuntime = null;
+        if (application) try { await application.close(); } catch (_) {}
+        throw error;
+    }
+}
+
+// The record counterpart of StorageService.saveAll: only changed sections and
+// conversation fields are written; message histories are planner-owned.
+async function saveRecordStorageState(data) {
+    var runtime = recordStorageRuntime, application = runtime.application;
+    var plan = runtime.sync.plan(data);
+    if (plan.operations.length) {
+        application.enqueue(plan.operations, { expectedRevision: application.status().revision });
+        await application.flush();
+    }
+    plan.commit();
+    return true;
+}
+
 async function initState() {
     // =====================================================
     // Safe startup: pick the newest substantial snapshot across IndexedDB,
@@ -26665,9 +26753,12 @@ async function initState() {
     let migrationResult = { backend: 'idb', attempted: false, success: false };
 
     let saved = null;
+    const recordMode = typeof isRecordStorageModeRequested === 'function' && isRecordStorageModeRequested();
 
     // StorageService avoids loading every full snapshot into memory.
-    try {
+    if (recordMode) {
+        saved = await loadRecordStorageState();
+    } else try {
         saved = await StorageService.loadAll();
         if (saved) {
             console.log('[Storage] initState: loaded via StorageService, backend=', StorageService.getBackend());
@@ -26677,7 +26768,7 @@ async function initState() {
     }
 
     // 最后兜底走兼容的 loadAll（优先读 LS）
-    if (!saved) {
+    if (!saved && !recordMode) {
         const lsData = loadAll();
         if (lsData) saved = lsData;
     }
@@ -26713,10 +26804,12 @@ async function initState() {
         ? state.conversations[state.activeConvId]
         : null;
     const startupNormalization = { recoverPendingRegeneration: true };
-    if (startupConversation) normalizeConversation(startupConversation, startupNormalization);
+    // Record mode keeps message histories out of memory; their repair and draft
+    // recovery belong to record planners.
+    if (startupConversation && !recordMode) normalizeConversation(startupConversation, startupNormalization);
 
     // Promote any in-flight stream drafts left by a crash/refresh mid-generation.
-    try {
+    if (!recordMode) try {
         var persistedStreamDrafts = typeof loadPersistedStreamDraftsIntoState === 'function'
             ? await loadPersistedStreamDraftsIntoState()
             : [];
@@ -26903,7 +26996,10 @@ async function initState() {
         }
     }
 
-    if (typeof StorageService !== 'undefined' && StorageService) {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime) {
+        StorageService._savesArmed = true;
+        StorageService._loadStatus = 'hydrated';
+    } else if (typeof StorageService !== 'undefined' && StorageService) {
         var startupInspection = StorageService._lastInspection;
         if (StorageService._lastLoadedBackend && StorageService._lastLoadedBackend !== 'idb') {
             StorageService._savesArmed = false;
@@ -27048,7 +27144,8 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit, staged) {
                 // Build inside the shared queue: no queued autosave can replay an
                 // older copy of the active library after a preset commit.
                 const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
-                const saved = await StorageService.saveAll(dataToSave, saveOptions || {});
+                const saved = typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime ? await saveRecordStorageState(dataToSave)
+                    : await StorageService.saveAll(dataToSave, saveOptions || {});
                 if (saved === true) {
                     if (onCommit) onCommit();
                     _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
@@ -47855,8 +47952,64 @@ function createMessageDisplayElement(conv, msg, actualIdx, depth, options) {
     return template.content.firstElementChild;
 }
 
+// Record storage mode: the chat area is the record conversation pane. Its
+// controller uses the record planners; a commit refreshes the memory shell.
+function renderRecordConversationMessages() {
+    var runtime = recordStorageRuntime, container = dom.messagesContainer, key = state.activeConvId;
+    if (!container) return;
+    if (!runtime.pane) createRecordConversationPane(runtime, container);
+    if (dom.emptyState) dom.emptyState.style.display = 'none';
+    if (!key || !state.conversations[key] || runtime.paneKey === key) return;
+    runtime.paneKey = key;
+    runtime.paneOpening = runtime.pane.open(key).catch(function(error) { console.error('[Record] conversation open failed', error); });
+}
+
+function createRecordConversationPane(runtime, container) {
+    var application = runtime.application, lang = state.settings.lang || 'zh-CN';
+    var mutation = createRecordMessageMutationLifecycle(application, {});
+    var deletion = createRecordMessageDeletionLifecycle(application, { lang: lang, stopSpeech: function() { if (typeof stopSpeaking === 'function') stopSpeaking(); } });
+    var mvu = createRecordMvuInitializationLifecycle(application, {});
+    var controller = OpenTavernRecords.createRecordConversationController({ app: application,
+        runMutation: function(work) { return backupAccessCoordinator.write(work); },
+        canMutate: function() { return !state.isGenerating; },
+        onCommitted: function() { return refreshRecordConversationShell(runtime.paneKey); },
+        planEdit: mutation.planEdit, planSwitch: mutation.planSwitch, onMessageUpdated: mutation.onMessageUpdated,
+        planDeletion: deletion.planDeletion, confirmDelete: deletion.confirmDelete, onDeleted: deletion.onDeleted,
+        initializeConversation: mvu.initializeConversation, onInitialized: mvu.onInitialized });
+    runtime.controller = controller;
+    runtime.pane = OpenTavernRecords.mountRecordConversationPane({ controller: controller, container: container,
+        prepareDisplay: function(input) { return prepareRecordConversationDisplay(input, application, { onRefresh: function() { return runtime.pane.refresh(); } }); },
+        renderBody: function(input) { return '<pre class="record-full-body">' + escapeHtml(String(input.body && input.body.data && input.body.data.content || '')) + '</pre>'; },
+        onError: function(error) { console.error('[Record] conversation pane', error); } });
+}
+
+// Replaces one conversation shell with its stored non-planner fields after a
+// planner commit. Pending shell edits are saved first so none are lost.
+async function refreshRecordConversationShell(key) {
+    var runtime = recordStorageRuntime;
+    if (!runtime || !runtime.application || !key) return;
+    await persistState(true);
+    var lease = await runtime.application.acquireRead(), shell;
+    try {
+        var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
+        var handle = collection && await snapshot.field(collection, key);
+        if (handle && handle.kind === 'object') {
+            var names = (await snapshot.fields(handle)).filter(function(name) { return runtime.plannerFields.indexOf(name) < 0; });
+            shell = {};
+            for (var i = 0; i < names.length; i += 200) {
+                var part = (await snapshot.readFields(handle, names.slice(i, i + 200), { maxBytes: 64 * 1024 * 1024 })).data;
+                names.slice(i, i + 200).forEach(function(name) { if (Object.prototype.hasOwnProperty.call(part, name)) shell[name] = part[name]; });
+            }
+        }
+    } finally { await lease.release(); }
+    if (shell) state.conversations[key] = shell; else delete state.conversations[key];
+    runtime.sync.refresh('conversations', key, shell);
+    if (typeof renderConversationListOnly === 'function') renderConversationListOnly();
+}
+
 function renderMessages() {
     if (deferBackupRender(renderMessages, arguments)) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.application) { renderRecordConversationMessages(); return; }
     var conv = getActiveConv();
     if (!conv) return;
     var container = dom.messagesContainer;
