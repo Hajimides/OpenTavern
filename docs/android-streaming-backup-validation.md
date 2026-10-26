@@ -1220,3 +1220,9 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - seed huge（约 1.15 GiB）在快照模式下由页面一次写入时渲染进程崩溃，与第 33 节 /tmp/ot-apk-huge-seed* 的既有失败相同：快照模式本身无法写入该规模的库，故升级迁移以 large 验收；huge 已在计划 136 经正式恢复入口验收。
 - 原始报告：`/tmp/ot-apk-large-{snapshot-only,seed,record-default,export}-default.json`，原生日志 `/tmp/ot-apk-large-default-native.log`，导出 `/tmp/ot-apk-large-default-export.json`。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（783 秒）；build:check 与 CRLF 检查通过。
+
+## 126. 记录模式保存中断回复（2026-10-26）
+
+- 新增 record-storage-partial-browser（完整 index.html，独立 Node 服务器在流式输出一段后断开连接）：快照模式与记录模式各运行一次：发送后只收到“Partial reply”即断开，保存为 incomplete 回复；重新生成只收到“Second partial”即断开，回复变为第二个 incomplete 版本；再次重新生成在任何输出前网络失败，回复恢复为“Second partial”。三步之后记录中的历史与快照模式历史（经 normalizeConversation／syncActiveResponseVersion）掩码后完全一致；快照模式出错后的重试提示在测试中选择取消；无页面错误。
+- 首轮差异：保存的部分回复缺少说话人（旧版取流式气泡标签），已补。
+- 变异：不保存部分文本、不设说话人、无文本时不恢复均被捕获。

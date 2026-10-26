@@ -57747,9 +57747,13 @@ async function runRecordGeneration(key, kind, hooks) {
     }
     // handlePrimaryAssistantComplete's speaker for a group reply.
     var speakerName = conv && isGroupChat(conv) ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv)) : null;
+    var streamed = '', streamedCot = '';
     await new Promise(function(resolve) {
         streamChatWithMessages(plan.messages,
-            function onToken(token, fullContent, fullCot) { updateStreamingBubble(fullContent, state.conversations[key], speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), fullCot); },
+            function onToken(token, fullContent, fullCot) {
+                streamed = fullContent || ''; streamedCot = fullCot || '';
+                updateStreamingBubble(fullContent, state.conversations[key], speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), fullCot);
+            },
             function onComplete(fullContent, fullCot, usageMeta) {
                 var failure = null;
                 saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'main', speaker: speakerName })
@@ -57763,7 +57767,11 @@ async function runRecordGeneration(key, kind, hooks) {
             function onError(error) {
                 state.isGenerating = false; appStore.notify('isGenerating');
                 clearStreamingMessageDom();
-                Promise.resolve(hooks.onUnsaved ? hooks.onUnsaved() : null).catch(function(restoreError) { console.error('[Record] regeneration restore failed', restoreError); })
+                // salvagePartialAssistantOnError: streamed text is kept as an
+                // incomplete reply; without any, a regeneration is restored.
+                var salvage = streamed || streamedCot ? saveRecordGeneratedReply(key, { content: streamed, cot: streamedCot, stage: 'main', speaker: speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), incomplete: true }) : Promise.resolve(null);
+                salvage.then(function(saved) { return saved || !hooks.onUnsaved ? null : hooks.onUnsaved(); })
+                    .catch(function(saveError) { console.error('[Record] partial reply was not saved', saveError); })
                     .finally(function() { reportChatRequestError(error, 'Error: '); endChatGenerationTurn(generationTurn); resolve(); });
             }, {});
         updateInputState();

@@ -1557,3 +1557,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 升级验收发现并修复迁移时的 OOM：已安装用户的旧库在首次以记录存储启动时迁移。loadRecordStorageState 迁移前用 StorageService.loadAll 判断旧数据所在的后端，而它的检查摘要（_lastInspection.backends）保留了每个后端读到的完整快照（IndexedDB 与 OPFS 镜像各一份），迁移又自行读一次 IndexedDB main，576 MiB 的旧库因此同时存在三份，渲染进程 V8 OOM。现在选定来源后把检查摘要中的快照替换为“有／无”标记，来源为 IndexedDB 时也丢弃 loadAll 返回的副本（迁移只需要“存在旧数据”的结论），峰值回到与旧版启动相同的一份。见验证 125。
 
 工具：android-streaming-roundtrip.mjs 新增 snapshot-only（写入 '0' 并删除重建数据库，以便在快照模式下写入旧库样本）与 record-default（清除开关，按默认启动并核对迁移与 schema 3）。
+
+## 141. 记录模式保存中断回复的已输出文本（2026-10-26）
+
+上一批提交 `94a8bda`。主回复（发送与重新生成）的请求在已流式输出部分文本后出错时，旧版 salvagePartialAssistantOnError 把这些文本保存为 incomplete 回复（说话人取流式气泡的标签），没有文本时才恢复重新生成前的回复；记录模式原先一律恢复，已输出的文本丢失。runRecordGeneration 现在记录已收到的正文与推理，出错时有内容就以 saveRecordGeneratedReply（incomplete，说话人同流式标签）保存，保存的回复会消耗待恢复的重新生成；没有内容才执行 onUnsaved 恢复。续写的部分保存已由计划 117 处理。仍未接入：出错后的“重试”对话框（旧版依赖内存会话指纹），用户可手动重新生成或续写。见验证 126。
