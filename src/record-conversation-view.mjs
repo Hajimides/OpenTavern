@@ -4,6 +4,7 @@ import { readRecordPromptPreset } from './record-prompt-preset.mjs';
 import { countRecordUserTurns, readRecordPromptMacros } from './record-prompt-macros.mjs';
 import { readRecordScanMessages, readRecordWorldInfoSources } from './record-world-info-activation.mjs';
 import { readRecordSecondStageContext } from './record-second-stage.mjs';
+import { prepareRecordSummaryRequest } from './record-summaries.mjs';
 import { readRecordSummaryCoverage } from './record-summary-coverage.mjs';
 import { createRecordDisplayReader } from './record-display-reader.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
@@ -102,6 +103,10 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
             'twoStagePostHistoryInstructions'], { maxBytes }) : { data: {}, bytesRead: 0 };
         return Object.freeze({ ...value.data });
     });
+    const prepareSummaryRequest = (key, options = {}) => {
+        const captured = { ...options, indices: Array.isArray(options.indices) ? options.indices.slice() : options.indices, coverage: { ...options.coverage } };
+        return run(captured.signal, async () => prepareRecordSummaryRequest(snapshot, await conversation(key), captured));
+    };
     const readSecondStageContext = (key, options = {}) => {
         const captured = { ...options };
         return run(captured.signal, async () => readRecordSecondStageContext(snapshot, await conversation(key), captured));
@@ -417,7 +422,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

@@ -17,6 +17,7 @@ import { planRecordAssistantMessage } from './record-assistant-message.mjs';
 import { planRecordRegenerationRestore, planRecordRegenerationStart } from './record-regeneration.mjs';
 import { planRecordContinue } from './record-continue.mjs';
 import { planRecordFavoriteToggle, planRecordGreetingSwipe } from './record-message-actions.mjs';
+import { planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryDelete, planRecordSummaryEdit } from './record-summaries.mjs';
 import { readRecordMessageEvent as readMessageEvent } from './record-message-event.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
@@ -173,6 +174,11 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     const enqueueFavoriteToggle = options => enqueuePlannedChange(planRecordFavoriteToggle, { ...options });
     const enqueueGreetingSwipe = options => enqueuePlannedChange(planRecordGreetingSwipe, { ...options, mvu: { ...options?.mvu, worldInfo: { ...options?.mvu?.worldInfo },
         replay: { ...options?.mvu?.replay } }, preview: { ...options?.preview } });
+    const enqueueSummaryCommit = options => enqueuePlannedChange(planRecordSummaryCommit, { ...options, sources: Array.isArray(options?.sources) ? structuredClone(options.sources) : options?.sources,
+        generatedWith: options?.generatedWith && structuredClone(options.generatedWith), coverage: { ...options?.coverage }, preview: { ...options?.preview } });
+    const enqueueSummaryConfirm = options => enqueuePlannedChange(planRecordSummaryConfirm, { ...options, coverage: { ...options?.coverage }, preview: { ...options?.preview } });
+    const enqueueSummaryEdit = options => enqueuePlannedChange(planRecordSummaryEdit, { ...options });
+    const enqueueSummaryDelete = options => enqueuePlannedChange(planRecordSummaryDelete, { ...options });
     const enqueueMvuReplace = options => {
         const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -260,7 +266,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

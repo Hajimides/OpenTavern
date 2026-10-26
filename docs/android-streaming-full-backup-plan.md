@@ -1367,3 +1367,11 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 为使初始化规划器能读取计划中的状态，record-snapshot-preview 新增 scalarTextWindows、scalarTextFingerprint 与 objectEntries：未改动子树直接委托固定快照，计划中的字面值按相同文本规则（非字符串标量 String(value||'')）、相同 FNV 指纹与 Object.keys 键序计算。这样“修改＋重新初始化”可作为一个原子批次。
 
 同时修正 planRecordMvuInitialization 新建 MVU 时的键顺序：旧 buildMvuInitialData 先写 mvuInitVarGreetingIndex 再赋值 conv.mvu。见验证 104。
+
+## 119. 记录摘要生成、确认、编辑与删除（2026-10-26）
+
+上一批提交 `db2fcea`。新增 src/record-summaries.mjs、view.prepareSummaryRequest 及 application.enqueueSummaryCommit／enqueueSummaryConfirm／enqueueSummaryEdit／enqueueSummaryDelete。
+
+请求前（prepareRecordSummaryRequest）按 performSummarization 的规则校验所选消息下标：至少两条、最新主阶段 user 不能在内、全部为摘要候选（user／assistant、非第二阶段、无图片、有正文）、严格递增、范围内没有遗漏的候选、范围内没有任何图片消息；返回含 summaryMessageRevision 的来源列表、generateSummary 需要的转写行（{label, text}），以及与已有有效摘要来源完全相同时的 alreadyCovered。generateSummary 新增 options.transcript，记录路径据此构造与旧代码完全相同的请求。
+
+结果提交（planRecordSummaryCommit）复现 finish() 的检查：来源仍是候选且修订未变、正文非空、仅含新摘要时覆盖仍有效（预览中替换 summaries 后用 readRecordSummaryCoverage 判断）、finishReason 不是截断或非文本结束；随后把与新来源重叠的有效摘要标为 superseded、追加 v2 摘要、写 updated／_lastRenderedVisibleCount／_wiCache，已有定时状态时清空为 {}。拒绝返回 RECORD_SUMMARY_REJECTED，消息与旧错误相同。确认（confirmSummary）、编辑保存（去除首尾空白）与删除（同 id 全部删除）分别对应旧函数。见验证 105。

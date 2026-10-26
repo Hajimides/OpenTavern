@@ -1042,3 +1042,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-mvu-initialize、record-mvu-opening、record-mvu-empty-state（含新键顺序）、record-message-delete、record-message-edit、record-snapshot-patch、record-application、record-continue、record-assistant-message 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-message-actions.log`、`/tmp/ot-record-message-actions-core.log`、`/tmp/ot-record-message-actions-regression.log`。
+
+## 105. 记录摘要差分（2026-10-26）
+
+- 新增 record-summaries-browser：Node vm 运行真实 performSummarization（generateSummary 替换为返回给定文本／结束原因，可在请求期间修改来源）、confirmSummary、editSummary 的保存与 deleteSummary；浏览器中真实记录库执行 prepareSummaryRequest＋enqueueSummaryCommit 及确认／编辑／删除，比较结果（含错误消息）与完整会话 JSON（含键顺序）。
+- 20 个场景通过：多轮范围并取代重叠摘要、两条消息、已被覆盖、包含最新 user、遗漏候选、包含第二阶段、跨图片、单条、空摘要、截断、内容过滤、请求期间来源改变、原本没有 summaries、没有定时状态、确认、确认并取代、确认无效来源、状态不符、编辑、重复 id 删除。
+- 8 组转写分别交给真实 generateSummary（旧的消息映射与新的 transcript 选项），请求负载逐字节相同。
+- 变异检查：提交不取代重叠摘要、不检查遗漏候选、不清空定时状态、确认不做单独覆盖检查、只删除第一个同 id 摘要，5 处均被发现。
+- 核心 93 项通过；record-message-delete、record-message-edit、record-prompt-history、record-conversation-view、record-application、summary-xss 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-summaries.log`、`/tmp/ot-record-summaries-core.log`、`/tmp/ot-record-summaries-regression.log`。
