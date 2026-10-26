@@ -1052,3 +1052,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-message-delete、record-message-edit、record-prompt-history、record-conversation-view、record-application、summary-xss 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-summaries.log`、`/tmp/ot-record-summaries-core.log`、`/tmp/ot-record-summaries-regression.log`。
+
+## 106. 小型状态分区同步（2026-10-26）
+
+- 新增 record-state-sync-browser：在真实记录库安装含 300 KB 预设、头像和世界书条目的数据，依次执行 11 步修改（无改动、单项设置、增删设置键、编辑／增删角色、世界书条目与顺序、普通分区修改与删除、清空角色库、删除与重建世界书分区、只改会话消息），每步检查操作数量为最小值，并在保存后读回所有分区与内存值逐字节一致（含键顺序）。
+- 修订冲突的保存失败后不更新基线，下一次计划重新包含未保存的设置修改；非对象映射分区、保留分区名分别拒绝；租约 0。
+- 核心 93 项与 record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-state-sync.log`、`/tmp/ot-record-state-sync-core.log`、`/tmp/ot-record-state-sync-regression.log`。

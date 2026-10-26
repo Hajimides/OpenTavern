@@ -17,6 +17,7 @@ import { planRecordAssistantMessage } from './record-assistant-message.mjs';
 import { planRecordRegenerationRestore, planRecordRegenerationStart } from './record-regeneration.mjs';
 import { planRecordContinue } from './record-continue.mjs';
 import { planRecordFavoriteToggle, planRecordGreetingSwipe } from './record-message-actions.mjs';
+import { createRecordStateSync as createStateSync } from './record-state-sync.mjs';
 import { planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryDelete, planRecordSummaryEdit } from './record-summaries.mjs';
 import { readRecordMessageEvent as readMessageEvent } from './record-message-event.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
@@ -26,6 +27,7 @@ import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './
 
 export function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
 export function readRecordMessageEvent(snapshot, target, options) { return readMessageEvent(snapshot, target, options); }
+export function createRecordStateSync(options) { return createStateSync(options); }
 
 export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 

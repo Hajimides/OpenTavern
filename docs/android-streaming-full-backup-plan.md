@@ -1375,3 +1375,9 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 请求前（prepareRecordSummaryRequest）按 performSummarization 的规则校验所选消息下标：至少两条、最新主阶段 user 不能在内、全部为摘要候选（user／assistant、非第二阶段、无图片、有正文）、严格递增、范围内没有遗漏的候选、范围内没有任何图片消息；返回含 summaryMessageRevision 的来源列表、generateSummary 需要的转写行（{label, text}），以及与已有有效摘要来源完全相同时的 alreadyCovered。generateSummary 新增 options.transcript，记录路径据此构造与旧代码完全相同的请求。
 
 结果提交（planRecordSummaryCommit）复现 finish() 的检查：来源仍是候选且修订未变、正文非空、仅含新摘要时覆盖仍有效（预览中替换 summaries 后用 readRecordSummaryCoverage 判断）、finishReason 不是截断或非文本结束；随后把与新来源重叠的有效摘要标为 superseded、追加 v2 摘要、写 updated／_lastRenderedVisibleCount／_wiCache，已有定时状态时清空为 {}。拒绝返回 RECORD_SUMMARY_REJECTED，消息与旧错误相同。确认（confirmSummary）、编辑保存（去除首尾空白）与删除（同 id 全部删除）分别对应旧函数。见验证 105。
+
+## 120. 小型状态分区的记录同步（2026-10-26）
+
+上一批提交 `b5c7ee1`。新增 src/record-state-sync.mjs（OpenTavernRecords.createRecordStateSync）：正式记录模式下设置、角色库、世界书与各顺序／id 字段仍完整驻留内存，保存时与已确认的存储基线比较，只生成变化部分的记录操作。普通分区（stateSchemaVersion、messageHistoryVersion、activeConvId、conversationOrder、worldBookOrder、charactersMigrated）整体替换或删除；映射分区（settings、characters、worldBooks）逐项比较，只写改变或新增的条目、删除消失的条目，因此修改一个角色或一项设置不会重写其他条目或预设库。基线只在应用确认保存后（plan.commit）更新，失败或修订冲突后的下一次计划会重复未保存的改变。lastSaved 由记录存储自身维护，不属于同步分区；会话及其消息历史由前面各批规划器负责。
+
+键顺序与旧整库保存一致的前提：未变条目保持原位置，新增条目追加在后；同一 id 在两次保存之间被删除又以相同内容加回时，旧代码会把该键移到末尾，记录路径保持原位置（仅影响 JSON 键序，不影响按 order 字段显示）。见验证 106。
