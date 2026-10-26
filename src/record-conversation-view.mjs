@@ -106,11 +106,11 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         return Object.freeze({ ...value.data });
     });
     const prepareSummaryRequest = (key, options = {}) => {
-        const captured = { ...options, indices: Array.isArray(options.indices) ? options.indices.slice() : options.indices, coverage: { ...options.coverage } };
+        const captured = { ...options, indices: Array.isArray(options.indices) ? options.indices.slice() : options.indices, coverage: { ...options.coverage }, conversationKey: key };
         return run(captured.signal, async () => prepareRecordSummaryRequest(snapshot, await conversation(key), captured));
     };
     const readSummaryOverview = (key, options = {}) => {
-        const captured = { ...options, coverage: { ...options.coverage } };
+        const captured = { ...options, coverage: { ...options.coverage }, conversationKey: key };
         return run(captured.signal, async () => readRecordSummaryOverview(snapshot, await conversation(key), captured));
     };
     // Searches several conversations of this pinned snapshot in the given order.

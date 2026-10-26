@@ -13,7 +13,7 @@ function extract(name) {
     return html.slice(start, start + end.index + end[0].length);
 }
 const legacyScript = ['performSummarization', 'getSummaryCandidateMessages', 'getSummaryMessageImages', 'getSummaryMessageRevision', 'captureSummarySources',
-    'getValidSummaryCoverage', 'ensureMessageIdentity', 'confirmSummary', 'editSummary', 'deleteSummary', 'generateSummary', 'getMessagePlainText',
+    'getValidSummaryCoverage', 'ensureMessageIdentity', 'confirmSummary', 'editSummary', 'deleteSummary', 'getSummaryApiConfig', 'generateSummary', 'getMessagePlainText',
     'buildSummarySystemPrompt', 'getBuiltInSummaryPrompt', 'normalizeSummaryPromptStyle', 'resolveSummaryMaxTokens', 'normalizeSummaryTemperature',
     'getSummaryApiProtocol'].map(extract).join('\n');
 const msg = (id, role, content, extra = {}) => ({ id, role, content, ...extra });

@@ -1259,7 +1259,14 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 
 - record-mvu-empty-carry 增加每轮外壳保存会写的 _wiBudgetWarning 与 title；“未列入的会话字段清除证据”一步改用 worldBookIds（name 已确认不被扫描）。另加 _historyScrollHandler。变异：去掉 _wiBudgetWarning、去掉 title、去掉 _historyScrollHandler，均被捕获。
 - 本机诊断（在临时副本中记录证据清除原因）：修复前发送后出现 drop `_wiBudgetWarning`，在会话间切换时出现 drop `_historyScrollHandler`；补入后发送、编辑、切换和切回全部直接使用证据，只有每个会话的首次打开扫描（手机视口经抽屉切换 6 次，每次约 1,000 次分块读取、约 1 秒，无增长）。
-- APK：Android 15／4 GiB 模拟器，WebView 已被系统自动更新为 155.0.8059.46（之前的验收为 124；更新过程中曾强制结束测试应用一次，重做）。清空应用数据后以记录存储默认路径经正式恢复入口导入 576 MiB 样本（/tmp/ot-apk-large-backup.json，3 个对话），再运行 record-edit large。修复后的诊断构建（带 [carry] 日志）：新启动时每个会话扫描一次（apk-large-0、apk-large-1），之后四轮编辑与切换中初始化均直接返回（日志只有 shortcut），无 drop／clear。新启动首次打开 6.3 秒（分块读取 4,750），切回已编辑会话 4.3 秒（1,620）。
+- APK：Android 15 模拟器（Pixel_7_Android_15，本轮启动未像验证 121 那样指定 -memory 4096，按 AVD 默认配置运行，MemTotal 2,531,992 kB，即低内存配置），WebView 已被系统自动更新为 155.0.8059.46（之前的验收为 124；更新过程中曾强制结束测试应用一次，重做）。清空应用数据后以记录存储默认路径经正式恢复入口导入 576 MiB 样本（/tmp/ot-apk-large-backup.json，3 个对话），再运行 record-edit large。修复后的诊断构建（带 [carry] 日志）：新启动时每个会话扫描一次（apk-large-0、apk-large-1），之后四轮编辑与切换中初始化均直接返回（日志只有 shortcut），无 drop／clear。新启动首次打开 6.3 秒（分块读取 4,750），切回已编辑会话 4.3 秒（1,620）。
 - APK 交替打开两个大会话（重启应用后，日志显示每个会话首次打开扫描一次，之后均直接使用证据）：首次打开 20.9／22.6 秒（5,390／5,719 次分块读取），之后 9.1、9.7、12.5、14.0 秒（1,650、2,098、2,795、3,092 次）；即每次免去约 3,500 次分块读取的标记扫描。
-- 未解决的观察：在 APK 上，同一会话进程内每次打开的分块读取与耗时持续增长（另一轮 652→3,888 次、2.7→13.8 秒；另有一次 32 秒），而初始化均已直接返回；桌面 Chromium 中以相同代码、手机视口和抽屉操作复现时无增长。读取栈止于记录正文的异步窗口迭代，未定位调用方。这是记录窗格／显示在设备上的独立性能问题，需要单独排查。正式（无日志）构建 SHA-256 `ff5b410c…`；报告 `/tmp/ot-apk-large-{restore-record146,record-edit-record146-*,record-edit-diag*}.json`。
+- 观察（已在验证 132 定位并修复：自动总结检查）：在 APK 上，同一会话进程内每次打开的分块读取与耗时持续增长（另一轮 652→3,888 次、2.7→13.8 秒；另有一次 32 秒），而初始化均已直接返回；桌面 Chromium 中以相同代码、手机视口和抽屉操作复现时无增长。读取栈止于记录正文的异步窗口迭代，未定位调用方。这是记录窗格／显示在设备上的独立性能问题，需要单独排查。正式（无日志）构建 SHA-256 `ff5b410c…`；报告 `/tmp/ot-apk-large-{restore-record146,record-edit-record146-*,record-edit-diag*}.json`。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（1,007 秒）；补入 _historyScrollHandler 后，record-mvu-empty-carry、record-mvu-empty-state 与全部 record-storage 页面测试复跑通过；build:check 与 CRLF 检查通过。APK 报告 `/tmp/ot-apk-large-{restore-record146,record-edit-record146-*,record-edit-diag*}.json`。
+
+## 132. 自动总结检查的重复读取（2026-10-27）
+
+- 新增 record-summary-info-cache-browser（打包记录应用，含约 750 KB 正文的会话，统计读取该正文分块）：首次概况读取长正文；同一 head 的新窗口再读概况与准备总结请求均不读取，结果一致；另一会话单独读取；修改一条消息后新 head 重新读取，且该消息的修订值变化、其他消息不变；新 head 第二次不再读取。变异：关闭缓存、范围不含 head、范围不含会话键且不核对消息 id、窗口不传会话键，均被捕获。
+- 新增 record-storage-auto-summary-browser（完整页面，快照与记录模式）：开启自动总结、没有 API 配置时两次 autoSummarize 的警告首行与快照模式一致；新会话保存后的自动检查读取一次历史，之后两次检查读取长正文 0 次。变异：去掉无 API 跳过、去掉缓存，均被捕获。record-summaries 的函数提取列表加入 getSummaryApiConfig。
+- APK（同验证 131 的模拟器、576 MiB 恢复库，重启应用后交替打开两个大会话）：首次打开 5.6／5.6 秒（3,962／3,946 次分块读取；修复前 20.9／22.6 秒），之后 1.4、2.4、1.7、1.8 秒（1,552–2,147 次；修复前 9.1–14.0 秒且持续增长），不再增长。
+- 回归：核心 93 项、全部 record／json-record／snapshot-record 浏览器测试、相关回归及 reasoning-effort、summary-prompt-style、summary-request-params 通过（852 秒）；build:check 与 CRLF 检查通过。
