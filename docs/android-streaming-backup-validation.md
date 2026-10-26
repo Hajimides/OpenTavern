@@ -1200,3 +1200,9 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-prompt-viewer-browser（完整 index.html）：快照模式保存一个带角色、第二阶段回复、开启两阶段与最近上下文、上下文长度 3 的会话，打开提示词预览读取第一阶段与第二阶段的正文与诊断；迁移到记录模式后再次读取，两者完全相同，且包含最新的用户消息与最新主回复；无页面错误。
 - 变异：记录模式仍走内存预览、第二阶段取最早而非最新的主回复均被捕获。上次实际发送模式的对比与此共用计划，未单独测试。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（806 秒）；build:check 与 CRLF 检查通过。
+
+## 123. 记录模式复制会话、启动开场白与图片消息（2026-10-26）
+
+- 新增 record-storage-copies-browser（完整 index.html，ComfyUI 服务器由路由模拟）：快照模式与记录模式各运行一次相同的会话（角色、开场白、带用户版本的提问、回复）：生成图片时两边请求的工作流相同，正向提示词为“Ada: A quiet harbour at dawn”（取最新回复）；图片消息保存后，记录中的历史与快照模式历史经 normalizeConversation／syncActiveResponseVersion 后的结果一致（掩码生成的 id 与时间）；复制会话后新会话位于顺序最前、标题相同、id 字段为新 id，副本的历史与原会话一致。另一场景：快照模式保存一个有角色但无消息的会话，迁移到记录模式启动后，记录中写入开场白；无页面错误。
+- 变异：复制走内存、复制后不刷新外壳（外壳保存覆盖副本）、图片消息写入内存、图片消息不关联用户版本、启动开场白只写内存均被捕获。backup-image-generation（核心）通过。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（828 秒）；build:check 与 CRLF 检查通过。

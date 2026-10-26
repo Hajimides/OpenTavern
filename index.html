@@ -37865,10 +37865,11 @@ function setComfyNodeInput(workflow, nodeId, inputName, value) {
     return true;
 }
 
-function buildComfyPromptText(conv) {
+// latestReply: the latest assistant text when it comes from record storage.
+function buildComfyPromptText(conv, latestReply) {
     ensureComfySettings();
-    var latestAssistant = '';
-    if (conv && Array.isArray(conv.messages)) {
+    var latestAssistant = latestReply === undefined ? '' : String(latestReply || '');
+    if (latestReply === undefined && conv && Array.isArray(conv.messages)) {
         for (var i = conv.messages.length - 1; i >= 0; i--) {
             if (conv.messages[i] && conv.messages[i].role === 'assistant' && conv.messages[i].content) {
                 latestAssistant = conv.messages[i].content;
@@ -38010,7 +38011,8 @@ async function generateComfyImageForCurrentChat() {
         if (!conv) return;
 
         var server = normalizeComfyServer(state.settings.comfyServer);
-        var promptText = buildComfyPromptText(conv);
+        var promptText = buildComfyPromptText(conv, typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()
+            ? await readRecordLatestAssistantText(conv.id) : undefined);
         var workflow = cloneComfyWorkflow();
         applyComfyPromptToWorkflow(workflow, promptText);
 
@@ -38055,10 +38057,14 @@ async function generateComfyImageForCurrentChat() {
                     createdAt: Date.now()
                 }]
             };
-            conv.messages.push(msg);
-            conv.updated = Date.now();
-            conv._lastRenderedVisibleCount = 0;
-            persistState();
+            if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+                msg = await recordAppendImageMessage(conv.id, msg);
+            } else {
+                conv.messages.push(msg);
+                conv.updated = Date.now();
+                conv._lastRenderedVisibleCount = 0;
+                persistState();
+            }
             emitTavernEvent(frontendEventNames.MESSAGE_RECEIVED, { chatId: conv.id, messageId: msg.id || null, message: cloneJsonData(msg) });
             renderMessagesOnly();
             renderConversationListOnly();
@@ -41322,6 +41328,10 @@ function archiveCurrentConversation() {
     if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        recordArchiveConversation(state.activeConvId, conv).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+        return;
+    }
     var hasMessages = conv.messages.some(function(m) { return m.role !== 'system'; });
     if (!hasMessages) { alert(t('nothing_to_archive')); return; }
     var clone = JSON.parse(JSON.stringify(conv));
@@ -57377,6 +57387,87 @@ async function prepareRecordPromptViewerPlan(key, stage) {
     return prepareRecordGenerationPlan(key, 'second', { firstStageMessage: { content: content } });
 }
 
+// ==================== Record storage mode: copies and appended messages ====================
+// archiveCurrentConversation: the stored conversation is copied by reference
+// under a new id; its shell is read back (and becomes the sync baseline)
+// before the order changes, so the shell save never rewrites the copy.
+async function recordArchiveConversation(key, conv) {
+    if (!conversationHasMessages(conv)) { alert(t('nothing_to_archive')); return; }
+    var application = recordStorageApplication(), id = makeId(), now = Date.now();
+    await persistState(true);
+    await backupAccessCoordinator.write(async function() {
+        var base = ['conversations', id];
+        application.enqueue([{ op: 'copy', from: ['conversations', key], path: base },
+            { op: 'set', path: base.concat('id'), value: id },
+            { op: 'set', path: base.concat('title'), value: conv.title + ' ' + t('copy_of') },
+            { op: 'set', path: base.concat('created'), value: now },
+            { op: 'set', path: base.concat('updated'), value: now }], { expectedRevision: application.status().revision });
+        await application.flush();
+    });
+    await refreshRecordConversationShell(id);
+    state.conversationOrder.unshift(id);
+    persistState();
+    renderConversationList();
+}
+
+// buildComfyPromptText's latest assistant message with text, from records.
+async function readRecordLatestAssistantText(key) {
+    var lease = await recordStorageApplication().acquireRead();
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var list = conv && await snapshot.field(conv, 'messages'), count = list && list.kind === 'array' ? await snapshot.arrayLength(list) : 0;
+        for (var end = count; end > 0; end -= 200) {
+            var start = Math.max(0, end - 200), items = (await snapshot.arrayPage(list, { offset: start, limit: end - start })).items;
+            for (var i = items.length - 1; i >= 0; i--) {
+                if (items[i].kind !== 'object') continue;
+                if ((await snapshot.readFields(items[i], ['role'], { maxBytes: 16384 })).data.role !== 'assistant') continue;
+                var content = (await snapshot.readFields(items[i], ['content'], { maxBytes: 64 * 1024 * 1024 })).data.content;
+                if (content) return content;
+            }
+        }
+        return '';
+    } finally { await lease.release(); }
+}
+
+// An assistant message without text (a generated image) appended in the form
+// normalizeConversation gives it: identity, main stage and one active response
+// version linked to the latest user message's active version.
+async function recordAppendImageMessage(key, msg) {
+    var application = recordStorageApplication(), now = Date.now();
+    await persistState(true);
+    var stored = await backupAccessCoordinator.write(async function() {
+        var expected = application.status().revision, lease = await application.acquireRead(), index = 0, link = null;
+        try {
+            var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+            var list = await snapshot.field(conv, 'messages');
+            index = await snapshot.arrayLength(list);
+            for (var end = index; end > 0 && !link; end -= 200) {
+                var start = Math.max(0, end - 200), items = (await snapshot.arrayPage(list, { offset: start, limit: end - start })).items;
+                for (var i = items.length - 1; i >= 0; i--) {
+                    if (items[i].kind !== 'object') continue;
+                    var header = (await snapshot.readFields(items[i], ['id', 'role', 'activeUserVersion'], { maxBytes: 16384 })).data;
+                    if (header.role !== 'user') continue;
+                    var versions = (await snapshot.readFields(items[i], ['userVersions'], { maxBytes: 64 * 1024 * 1024 })).data.userVersions;
+                    var active = Array.isArray(versions) ? versions[header.activeUserVersion] : null;
+                    link = active ? { userMessageId: header.id, userVersionId: active.id, userContent: active.content } : {};
+                    break;
+                }
+            }
+        } finally { await lease.release(); }
+        var message = Object.assign({ id: makeId() }, msg, { stage: 'main' });
+        var version = Object.assign({ id: makeId(), createdAt: now, message: createResponseMessageSnapshot(message), linkedMessages: [] }, link || {});
+        message.responseVersions = [version];
+        message.activeResponseVersion = 0;
+        application.enqueue([{ op: 'splice', path: ['conversations', key, 'messages'], index: index, deleteCount: 0, items: [message] },
+            { op: 'set', path: ['conversations', key, 'updated'], value: now },
+            { op: 'set', path: ['conversations', key, '_lastRenderedVisibleCount'], value: 0 }], { expectedRevision: expected });
+        await application.flush();
+        return message;
+    });
+    await afterRecordConversationCommit(key);
+    return stored;
+}
+
 // ==================== Record storage mode: summaries ====================
 async function readRecordSummaryOverview(key, options) {
     var view = await recordStorageApplication().acquireConversationView();
@@ -60019,9 +60110,12 @@ async function init() {
 
         // Migrate empty active conversation with character's first_mes
         var conv = getActiveConv();
-        if (conv && conv.character && conv.messages.length === 0) {
+        var recordMode = typeof recordStorageRuntime !== 'undefined' && recordStorageApplication();
+        if (conv && conv.character && (recordMode ? !conversationHasMessages(conv) : conv.messages.length === 0)) {
             var greetingMessage = createGreetingMessage(conv.character, false);
-            if (greetingMessage) {
+            if (greetingMessage && recordMode) {
+                recordWriteGreetingIfEmpty(conv.id, [greetingMessage]).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+            } else if (greetingMessage) {
                 conv.messages.push(greetingMessage);
                 persistState();
                 renderAll();

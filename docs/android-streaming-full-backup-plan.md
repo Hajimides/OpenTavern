@@ -1537,3 +1537,11 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 137. 记录模式提示词预览（2026-10-26）
 
 上一批提交 `ef2f7f5`。提示词预览（下一次请求、第二阶段、上次实际发送的对比）原先用 preparePromptAssembly 读取内存历史，记录模式下看不到任何历史。refreshPromptViewer 拆为计划与渲染：promptViewerPlanNeeded 判断是否需要计划（下一次请求，或对比当前会话的实际请求），旧路径同步构建，记录模式由 prepareRecordPromptViewerPlan 在固定 view 上构建（第一阶段同 prepareRecordGenerationPlan('normal')；第二阶段从末尾按页查找最新的非第二阶段助手回复，取其正文作为第一阶段内容，找不到时为空，与 findLatestMainAssistantMessage 为 null 时相同），以序号丢弃过期结果；渲染与错误显示共用。见验证 122。
+
+## 138. 记录模式复制会话、启动开场白与 ComfyUI 图片消息（2026-10-26）
+
+上一批提交 `f4c76cd`。三个入口原先读写内存中的 conv.messages：
+- 复制会话（archiveCurrentConversation）：记录模式下以 conversationHasMessages 判断（旧版判断有非 system 消息；只有 system 消息的会话这一极少情况会有差异），以一次修改把已存会话按引用 copy 到新 id 并设置 id、标题（“ (copy)” 后缀同旧版）、created／updated；先 refreshRecordConversationShell 读回新外壳并作为同步基线，再把新 id 放到会话顺序最前，避免外壳保存以无消息的外壳整条覆盖副本。
+- 启动时为无消息的角色会话补开场白（init）：记录模式下按已存消息数判断，开场白经 recordWriteGreetingIfEmpty 写入记录。
+- ComfyUI 按当前对话生成图片：提示词中的最新助手回复（buildComfyPromptText 新增 latestReply 参数）由 readRecordLatestAssistantText 从记录末尾读取；生成的图片消息由 recordAppendImageMessage 以 normalizeConversation 处理后的形态追加（id、main 阶段、一个活动回复版本、消息快照、空关联列表、关联最新用户消息的活动版本），写入以读取前的修订为 CAS，随后刷新外壳与窗格。原先这里会因外壳没有 messages 而抛错，生成的图片丢失。
+见验证 123。
