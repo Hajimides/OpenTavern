@@ -33,20 +33,26 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
     const token = number => { const result = Object.freeze({ revision: number }); tokens.set(result, number); return result; };
     const ensureOpen = () => { if (closed) throw fail('RECORD_CLOSED', 'Edit session is closed'); };
     const ensureWritable = () => { ensureOpen(); if (reloading) throw fail('RECORD_BUSY', 'Session reload is in progress'); };
+    // Edits enqueued with preserveViews (the state sync of fields no planner
+    // reads positions from) keep earlier tokens valid; any other edit makes
+    // every older token stale.
+    let viewFloor = 0;
     function validateToken(expectedRevision) {
-        if (!expectedRevision || tokens.get(expectedRevision) !== revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
+        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
+        if (number === undefined || number < viewFloor || number > revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
     }
     function status() {
         return Object.freeze({ head, revision: token(revision), committedRevision: committed, pendingBatches: pending.length,
             pendingOperations, saving: !!pump, closed, lastError, cleanupError, pendingReleases: retired.size });
     }
-    function enqueue(operations, { expectedRevision, inherit = true } = {}) {
+    function enqueue(operations, { expectedRevision, inherit = true, preserveViews = false } = {}) {
         ensureWritable(); validateToken(expectedRevision);
-        if (typeof inherit !== 'boolean') throw new TypeError('Expected inheritance policy');
+        if (typeof inherit !== 'boolean' || typeof preserveViews !== 'boolean') throw new TypeError('Expected inheritance policy');
         const captured = captureRecordSnapshotEdits(operations);
         if (captured.length) {
             if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
             pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+            if (!preserveViews) viewFloor = revision;
         }
         return token(revision);
     }
@@ -100,7 +106,7 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
     function discardPending({ expectedRevision } = {}) {
         ensureWritable(); validateToken(expectedRevision);
         if (pump) throw fail('RECORD_BUSY', 'Finish the current save before discarding edits');
-        pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+        pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
         return token(revision);
     }
     async function reload({ expectedRevision, discardPending: discard = false } = {}) {
@@ -113,7 +119,7 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
             const next = await store.readHead();
             if (!next) throw fail('RECORD_MISSING', 'Published snapshot is unavailable');
             snapshot = await openRecordSnapshot(store, { head: next }); await snapshot.close(); snapshot = null;
-            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
             return token(revision);
         } catch (error) {
             if (snapshot) { retired.add(snapshot); cleanupError = error; }

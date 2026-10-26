@@ -21,7 +21,7 @@ const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
 const metadataFields = ['id', 'role', 'stage', 'speaker', 'created', 'createdAt', 'timestamp', 'edited', 'editedAt',
-    'activeResponseVersion', 'activeUserVersion'];
+    'activeResponseVersion', 'activeUserVersion', 'swipe_id'];
 function positive(value, maximum, name) {
     if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
 }
@@ -146,6 +146,11 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         if (value.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Message versions require normalization');
         return Object.freeze({ handle: value, count: await snapshot.arrayLength(value) });
     }
+    // Greeting alternatives; switchGreetingSwipe ignores a non-array value.
+    async function countSwipes(handle) {
+        const value = await snapshot.field(handle, 'swipes');
+        return value?.kind === 'array' ? await snapshot.arrayLength(value) : 0;
+    }
     async function body(handle, maximum, signal) {
         let bytesRead = 0; const data = {}, present = [], deferred = [], handles = {};
         for (const name of ['content', 'cot']) {
@@ -193,7 +198,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
                 if (metadata.data.role === 'system' || hiddenMessageId && metadata.data.id === hiddenMessageId) continue;
                 const projection = await body(handle, maxBodyBytes - bodyBytes, signal); bodyBytes += projection.bytesRead;
                 const item = Object.freeze({ index, handle, revision, metadata, body: projection,
-                    responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+                    responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
                     attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
                 messages.set(item, { conversationKey, index, handle }); items.push(item);
             }
@@ -334,7 +339,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Frontend message not found');
         const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
         const item = Object.freeze({ index: saved.index, handle, revision, metadata, body: await body(handle, 0, signal),
-            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
             attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
         messages.set(item, { conversationKey: saved.conversationKey, index: saved.index, handle });
         return item;
@@ -355,7 +360,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Message not found');
         const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
         const item = Object.freeze({ index, handle, revision, metadata, body: await body(handle, maxBodyBytes, signal),
-            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
             attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
         messages.set(item, { conversationKey, index, handle }); return item;
     });

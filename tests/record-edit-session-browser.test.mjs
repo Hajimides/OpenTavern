@@ -124,15 +124,26 @@ try {
         const raw = await new Promise(resolve => { const r = indexedDB.open('record-edit-queue'); r.onsuccess = () => resolve(r.result); });
         const all = table => new Promise(resolve => { const r = raw.transaction(table).objectStore(table).getAll(); r.onsuccess = () => resolve(r.result); });
         check((await all('readers')).length === 0 && (await all('generations')).every(g => g.status === 'published'), 'queue left owned readers or failed staging'); raw.close();
-        token = session.enqueue([{ op: 'set', path: ['settings', 'discarded'], value: true }], { expectedRevision: token });
-        session.discardPending({ expectedRevision: token });
+        // A preserving edit (state sync) leaves the older view token valid; a
+        // regular edit or a discard makes both tokens stale.
+        const viewToken = token;
+        const synced = session.enqueue([{ op: 'set', path: ['settings', 'synced'], value: 1 }], { expectedRevision: token, preserveViews: true });
+        token = session.enqueue([{ op: 'set', path: ['settings', 'afterSync'], value: 2 }], { expectedRevision: viewToken });
+        await rejects(() => session.enqueue([], { expectedRevision: viewToken }), 'RECORD_STALE_VIEW');
+        await rejects(() => session.enqueue([], { expectedRevision: synced }), 'RECORD_STALE_VIEW');
+        await rejects(() => session.enqueue([], { expectedRevision: token, preserveViews: 'yes' }), 'TypeError');
+        const beforeDiscard = session.enqueue([{ op: 'set', path: ['settings', 'synced2'], value: 3 }], { expectedRevision: token, preserveViews: true });
+        await session.flush();
+        session.enqueue([{ op: 'set', path: ['settings', 'discarded'], value: true }], { expectedRevision: beforeDiscard, preserveViews: true });
+        token = session.discardPending({ expectedRevision: beforeDiscard });
+        await rejects(() => session.enqueue([], { expectedRevision: beforeDiscard }), 'RECORD_STALE_VIEW');
         check(session.status().pendingOperations === 0, 'explicit discard failed'); session.close();
         await rejects(() => session.flush(), 'RECORD_CLOSED');
         store.close();
         const reopenedStore = await openRecordGenerationStore({ databaseName: 'record-edit-queue' });
         const reopened = await openRecordEditSession(reopenedStore), read = await reopened.acquireRead();
         const persistedSettings = await read.snapshot.read(await read.snapshot.field(read.snapshot.root, 'settings'));
-        check(persistedSettings.userName === 'saved-before-export' && !('discarded' in persistedSettings), 'reopen lost acknowledged edits or saved discarded edits');
+        check(persistedSettings.userName === 'saved-before-export' && !('discarded' in persistedSettings) && persistedSettings.synced === 1 && persistedSettings.afterSync === 2 && persistedSettings.synced2 === 3, 'reopen lost acknowledged edits or saved discarded edits');
         await read.release(); reopened.close(); reopenedStore.close();
         return { captured: true, messages: exported.conversations[0].messages.length, largeReads, stages };
     });

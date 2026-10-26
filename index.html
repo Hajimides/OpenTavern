@@ -10465,20 +10465,26 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
     const token = number => { const result = Object.freeze({ revision: number }); tokens.set(result, number); return result; };
     const ensureOpen = () => { if (closed) throw fail('RECORD_CLOSED', 'Edit session is closed'); };
     const ensureWritable = () => { ensureOpen(); if (reloading) throw fail('RECORD_BUSY', 'Session reload is in progress'); };
+    // Edits enqueued with preserveViews (the state sync of fields no planner
+    // reads positions from) keep earlier tokens valid; any other edit makes
+    // every older token stale.
+    let viewFloor = 0;
     function validateToken(expectedRevision) {
-        if (!expectedRevision || tokens.get(expectedRevision) !== revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
+        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
+        if (number === undefined || number < viewFloor || number > revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
     }
     function status() {
         return Object.freeze({ head, revision: token(revision), committedRevision: committed, pendingBatches: pending.length,
             pendingOperations, saving: !!pump, closed, lastError, cleanupError, pendingReleases: retired.size });
     }
-    function enqueue(operations, { expectedRevision, inherit = true } = {}) {
+    function enqueue(operations, { expectedRevision, inherit = true, preserveViews = false } = {}) {
         ensureWritable(); validateToken(expectedRevision);
-        if (typeof inherit !== 'boolean') throw new TypeError('Expected inheritance policy');
+        if (typeof inherit !== 'boolean' || typeof preserveViews !== 'boolean') throw new TypeError('Expected inheritance policy');
         const captured = captureRecordSnapshotEdits(operations);
         if (captured.length) {
             if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
             pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+            if (!preserveViews) viewFloor = revision;
         }
         return token(revision);
     }
@@ -10532,7 +10538,7 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
     function discardPending({ expectedRevision } = {}) {
         ensureWritable(); validateToken(expectedRevision);
         if (pump) throw fail('RECORD_BUSY', 'Finish the current save before discarding edits');
-        pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+        pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
         return token(revision);
     }
     async function reload({ expectedRevision, discardPending: discard = false } = {}) {
@@ -10545,7 +10551,7 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
             const next = await store.readHead();
             if (!next) throw fail('RECORD_MISSING', 'Published snapshot is unavailable');
             snapshot = await openRecordSnapshot(store, { head: next }); await snapshot.close(); snapshot = null;
-            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; lastError = null;
+            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
             return token(revision);
         } catch (error) {
             if (snapshot) { retired.add(snapshot); cleanupError = error; }
@@ -12706,7 +12712,7 @@ const frontendIdentities = new WeakMap();
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Conversation view cancelled', 'AbortError'); };
 const metadataFields = ['id', 'role', 'stage', 'speaker', 'created', 'createdAt', 'timestamp', 'edited', 'editedAt',
-    'activeResponseVersion', 'activeUserVersion'];
+    'activeResponseVersion', 'activeUserVersion', 'swipe_id'];
 function positive(value, maximum, name) {
     if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new RangeError('Invalid ' + name);
 }
@@ -12831,6 +12837,11 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         if (value.kind !== 'array') throw fail('RECORD_SNAPSHOT_FORMAT', 'Message versions require normalization');
         return Object.freeze({ handle: value, count: await snapshot.arrayLength(value) });
     }
+    // Greeting alternatives; switchGreetingSwipe ignores a non-array value.
+    async function countSwipes(handle) {
+        const value = await snapshot.field(handle, 'swipes');
+        return value?.kind === 'array' ? await snapshot.arrayLength(value) : 0;
+    }
     async function body(handle, maximum, signal) {
         let bytesRead = 0; const data = {}, present = [], deferred = [], handles = {};
         for (const name of ['content', 'cot']) {
@@ -12878,7 +12889,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
                 if (metadata.data.role === 'system' || hiddenMessageId && metadata.data.id === hiddenMessageId) continue;
                 const projection = await body(handle, maxBodyBytes - bodyBytes, signal); bodyBytes += projection.bytesRead;
                 const item = Object.freeze({ index, handle, revision, metadata, body: projection,
-                    responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+                    responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
                     attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
                 messages.set(item, { conversationKey, index, handle }); items.push(item);
             }
@@ -13019,7 +13030,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Frontend message not found');
         const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
         const item = Object.freeze({ index: saved.index, handle, revision, metadata, body: await body(handle, 0, signal),
-            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
             attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
         messages.set(item, { conversationKey: saved.conversationKey, index: saved.index, handle });
         return item;
@@ -13040,7 +13051,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         if (handle?.kind !== 'object') throw fail('RECORD_MISSING', 'Message not found');
         const metadata = await snapshot.readFields(handle, metadataFields, { maxBytes: 16384 });
         const item = Object.freeze({ index, handle, revision, metadata, body: await body(handle, maxBodyBytes, signal),
-            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'),
+            responseVersions: await countVersions(handle, 'responseVersions'), userVersions: await countVersions(handle, 'userVersions'), swipes: await countSwipes(handle),
             attachmentsHandle: await snapshot.field(handle, 'attachments'), usageHandle: await snapshot.field(handle, 'usage') });
         messages.set(item, { conversationKey, index, handle }); return item;
     });
@@ -26737,7 +26748,8 @@ async function saveRecordStorageState(data) {
     var runtime = recordStorageRuntime, application = runtime.application;
     var plan = runtime.sync.plan(data);
     if (plan.operations.length) {
-        application.enqueue(plan.operations, { expectedRevision: application.status().revision });
+        // The sync never writes planner-owned fields, so open planner views stay valid.
+        application.enqueue(plan.operations, { expectedRevision: application.status().revision, preserveViews: true });
         await application.flush();
     }
     plan.commit();
@@ -47985,7 +47997,13 @@ function createRecordConversationPane(runtime, container) {
         initializeConversation: mvu.initializeConversation, onInitialized: mvu.onInitialized });
     runtime.controller = controller;
     runtime.pane = OpenTavernRecords.mountRecordConversationPane({ controller: controller, container: container,
-        prepareDisplay: function(input) { return prepareRecordConversationDisplay(input, application, { onRefresh: function() { return runtime.pane.refresh(); } }); },
+        prepareDisplay: async function(input) {
+            var display = await prepareRecordConversationDisplay(input, application, { onRefresh: function() { return runtime.pane.refresh(); } });
+            return Object.assign({}, display, { renderFragments: function(fragment) {
+                return Object.assign({}, display.renderFragments(fragment), { actionsHtml: renderRecordMessageActions(fragment.row, input.rows) });
+            } });
+        },
+        onAction: function(event) { return handleRecordMessageAction(event.action, event.row); },
         renderBody: function(input) { return '<pre class="record-full-body">' + escapeHtml(String(input.body && input.body.data && input.body.data.content || '')) + '</pre>'; },
         onError: function(error) { console.error('[Record] conversation pane', error); } });
 }
@@ -55618,6 +55636,146 @@ function impersonateUser() {
 }
 
 // ==================== Send Message ====================
+// Message actions the record pane does not draw itself (edit, history and
+// delete are built in). Planners validate each action again on commit.
+function renderRecordMessageActions(row, rows) {
+    var data = row.metadata.data, conv = getActiveConv(), html = '';
+    if (data.role === 'system') return '';
+    var on = !!(conv && Array.isArray(conv.favoriteMessageIds) && data.id && conv.favoriteMessageIds.indexOf(String(data.id)) !== -1);
+    var label = t(on ? 'unfavorite_msg' : 'favorite_msg');
+    html += '<button type="button" class="msg-action-btn fav-btn msg-fav-btn' + (on ? ' is-on' : '') + '" data-action="favorite" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>';
+    if (data.role !== 'assistant') return html;
+    if (row.swipes >= 2) {
+        html += '<button type="button" class="msg-action-btn" data-action="greeting-prev" title="' + escapeHtml(t('greeting_prev')) + '">' + otIcon('chevron-left', 14) + '</button>' +
+            '<span class="msg-swipe-count">' + (Math.min(row.swipes, Math.max(0, Number(data.swipe_id) || 0)) + 1) + ' / ' + row.swipes + '</span>' +
+            '<button type="button" class="msg-action-btn" data-action="greeting-next" title="' + escapeHtml(t('greeting_next')) + '">' + otIcon('chevron-right', 14) + '</button>';
+    }
+    var lastMain = rows.filter(function(item) { return item.metadata.data.role === 'assistant' && item.metadata.data.stage !== 'second'; }).pop();
+    if (lastMain === row && !state.isGenerating) html += '<button type="button" class="msg-action-btn continue-btn" data-action="continue" title="' + escapeHtml(t('continue_msg')) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg></button>';
+    html += '<button type="button" class="msg-action-btn retry-btn" data-action="retry" title="' + escapeHtml(t('regenerate')) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
+    return html;
+}
+
+async function handleRecordMessageAction(action, row) {
+    if (state.isGenerating || backupMutationBlocked()) return;
+    var application = recordStorageApplication(), key = recordStorageRuntime.paneKey, index = row.index;
+    try {
+        if (action === 'favorite') {
+            await backupAccessCoordinator.write(async function() {
+                await application.enqueueFavoriteToggle({ conversationKey: key, messageIndex: index, expectedRevision: application.status().revision, now: Date.now() });
+                await application.flush();
+            });
+            await afterRecordConversationCommit(key);
+            updateFavoritesManagerButton();
+        } else if (action === 'greeting-prev' || action === 'greeting-next') {
+            var change = await backupAccessCoordinator.write(async function() {
+                var now = Date.now(), result = await enqueueRecordGreetingSwipe(application, { conversationKey: key, messageIndex: index,
+                    delta: action === 'greeting-next' ? 1 : -1, expectedRevision: application.status().revision, initializedAt: now, now: now });
+                await application.flush();
+                return result;
+            });
+            completeRecordGreetingSwipe(change);
+            await afterRecordConversationCommit(key);
+        } else if (action === 'continue') await recordContinueMessage(key, index);
+        else if (action === 'retry') await recordRegenerateMessage(key, index);
+    } catch (error) {
+        reportChatRequestError(error, 'Error: ');
+    }
+}
+
+// regenerateMessage: the pending regeneration is committed first; a saved reply
+// consumes it, while a failed or empty request restores the original rows.
+async function recordRegenerateMessage(key, index) {
+    var application = recordStorageApplication();
+    var change = await backupAccessCoordinator.write(async function() {
+        var result = await enqueueRecordRegeneration(application, { conversationKey: key, messageIndex: index, expectedRevision: application.status().revision, now: Date.now() });
+        await application.flush();
+        return result;
+    });
+    await afterRecordConversationCommit(key);
+    if (change.effects.blocked) return;
+    async function restore() {
+        await backupAccessCoordinator.write(async function() {
+            await enqueueRecordRegenerationRestore(application, { conversationKey: key, expectedRevision: application.status().revision, now: Date.now() });
+            await application.flush();
+        });
+        await afterRecordConversationCommit(key);
+    }
+    if (change.effects.stage === 'second') {
+        if (!change.effects.parentId) return;
+        var parent = await readRecordMessageById(key, change.effects.parentId);
+        try { await runRecordSecondStage(key, { messageId: parent.id, content: parent.content, speaker: parent.speaker || null }); }
+        catch (error) { await restore(); throw error; }
+        return;
+    }
+    await runRecordGeneration(key, 'regenerate', { onUnsaved: restore });
+}
+
+async function readRecordMessageById(key, id) {
+    var lease = await recordStorageApplication().acquireRead();
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var list = await snapshot.field(conv, 'messages'), count = await snapshot.arrayLength(list);
+        for (var offset = 0; offset < count; offset += 200) {
+            var page = (await snapshot.arrayPage(list, { offset: offset, limit: Math.min(200, count - offset) })).items;
+            for (var i = 0; i < page.length; i++) {
+                if (page[i].kind !== 'object') continue;
+                var header = (await snapshot.readFields(page[i], ['id'], { maxBytes: 16384 })).data;
+                if (header.id === id) return (await snapshot.readFields(page[i], ['id', 'content', 'speaker'], { maxBytes: 64 * 1024 * 1024 })).data;
+            }
+        }
+        throw Object.assign(new Error('Message not found'), { code: 'RECORD_MISSING' });
+    } finally { await lease.release(); }
+}
+
+// continueMessage: the stored reply stays unchanged while streaming; one batch
+// saves the completed, partially streamed or failed outcome.
+async function recordContinueMessage(key, index) {
+    var application = recordStorageApplication(), conv = state.conversations[key];
+    var view = await application.acquireConversationView(), row, plan;
+    try {
+        row = await view.messageAt({ conversationKey: key, index: index, maxBodyBytes: 64 * 1024 * 1024 });
+        plan = await prepareRecordPromptPlan(view, key, 'continue', { rewriteReplacement: rewriteRegexRemoteHtmlReplacement });
+    } finally { await view.release(); }
+    var prefix = String(row.body && row.body.data && row.body.data.content || ''), startedAt = Date.now(), streamed = '', streamedCot = '';
+    var label = row.metadata.data.role === 'user' ? (state.settings.userName || 'User') : (row.metadata.data.speaker || (conv && conv.character && conv.character.name) || t('sender_assistant'));
+    var generationTurn = beginChatGenerationTurn(conv), versionId = makeId();
+    async function save(outcome, extra) {
+        var change = await backupAccessCoordinator.write(async function() {
+            var result = await enqueueRecordContinue(application, Object.assign({ conversationKey: key, messageIndex: index, expectedRevision: application.status().revision,
+                outcome: outcome, twoStageEnabled: !!state.settings.twoStageEnabled, versionId: versionId, startedAt: startedAt, updatedAt: Date.now() }, extra));
+            await application.flush();
+            return result;
+        });
+        var second = await completeRecordContinue(application, change, { mvuInitialization: { now: Date.now() } });
+        await afterRecordConversationCommit(key);
+        return second;
+    }
+    var failure = null;
+    await new Promise(function(resolve) {
+        streamChatWithMessages(plan.messages,
+            function onToken(token, fullContent, fullCot) {
+                streamed = fullContent || ''; streamedCot = fullCot || '';
+                updateStreamingBubble(prefix + fullContent, state.conversations[key], label, fullCot, { committedPrefix: prefix, continueMsgId: row.metadata.data.id });
+            },
+            function onComplete(fullContent, fullCot, usageMeta) {
+                state.isGenerating = false; appStore.notify('isGenerating'); clearStreamingMessageDom();
+                save('complete', { text: fullContent || '', cot: fullCot || '', usageMeta: usageMeta }).then(function(second) {
+                    return second && state.settings.twoStageEnabled ? runRecordSecondStage(key, { messageId: second.messageId, content: prefix + (fullContent || ''), speaker: row.metadata.data.speaker || null }) : null;
+                }).catch(function(error) { failure = error; reportChatRequestError(error, 'Error: '); })
+                    .finally(function() { completeRecordGenerationTurn(key, failure); endChatGenerationTurn(generationTurn); resolve(); });
+            },
+            function onError(error) {
+                state.isGenerating = false; appStore.notify('isGenerating'); clearStreamingMessageDom();
+                var outcome = streamed || streamedCot ? save('salvaged', { text: prefix + streamed, cot: streamedCot }) : save('failed', {});
+                outcome.catch(function(saveError) { console.error('[Record] continuation save failed', saveError); })
+                    .finally(function() { reportChatRequestError(error, 'Error: '); endChatGenerationTurn(generationTurn); resolve(); });
+            }, {});
+        updateInputState();
+    });
+}
+
 // ==================== Record storage mode: send and generation ====================
 function recordStorageApplication() {
     return typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.application || null;
@@ -55673,7 +55831,8 @@ async function recordSendMessage() {
 
 // Shared by sending and later regeneration: plan, request, save the reply and
 // run the second stage when enabled.
-async function runRecordGeneration(key, kind) {
+async function runRecordGeneration(key, kind, hooks) {
+    hooks = hooks || {};
     var application = recordStorageApplication(), conv = state.conversations[key];
     var generationTurn = beginChatGenerationTurn(conv), plan;
     try { plan = await prepareRecordGenerationPlan(key, kind); }
@@ -55690,15 +55849,18 @@ async function runRecordGeneration(key, kind) {
             function onComplete(fullContent, fullCot, usageMeta) {
                 var failure = null;
                 saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'main', speaker: speakerName })
-                    .then(function(saved) { return saved && state.settings.twoStageEnabled ? runRecordSecondStage(key, saved) : null; })
+                    .then(function(saved) {
+                        if (!saved) return hooks.onUnsaved ? hooks.onUnsaved() : null;
+                        return state.settings.twoStageEnabled ? runRecordSecondStage(key, saved) : null;
+                    })
                     .catch(function(error) { failure = error; reportChatRequestError(error, 'Error: '); })
                     .finally(function() { completeRecordGenerationTurn(key, failure); endChatGenerationTurn(generationTurn); resolve(); });
             },
             function onError(error) {
                 state.isGenerating = false; appStore.notify('isGenerating');
                 clearStreamingMessageDom();
-                reportChatRequestError(error, 'Error: ');
-                endChatGenerationTurn(generationTurn); resolve();
+                Promise.resolve(hooks.onUnsaved ? hooks.onUnsaved() : null).catch(function(restoreError) { console.error('[Record] regeneration restore failed', restoreError); })
+                    .finally(function() { reportChatRequestError(error, 'Error: '); endChatGenerationTurn(generationTurn); resolve(); });
             }, {});
         updateInputState();
     });
@@ -55760,7 +55922,7 @@ function completeRecordGenerationTurn(key, error) {
 function sendMessage() {
     if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
-    if (recordStorageApplication()) { recordSendMessage(); return; }
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) { recordSendMessage(); return; }
     var text = dom.messageInput.value.trim();
     if (!text && !pendingComposerImages.length) return;
     var conv = getActiveConv();

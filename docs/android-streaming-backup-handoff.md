@@ -677,3 +677,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 ## 记录模式发送续作（2026-10-26，计划 124／验证 109）
 
 recordSendMessage → runRecordGeneration → saveRecordGeneratedReply → runRecordSecondStage 已在页面中接通。下一步：消息动作入口（续写、重新生成、收藏、开场白 swipe、摘要）在记录模式下改接 117–119 的规划器；请求失败时保留部分文本与重试；然后会话切换／删除／重命名、角色卡库与世界书编辑在记录模式下的行为核对，导出（record-backup-source）与导入恢复（record-backup-merge）接入，最后 APK 原 1.125 GiB 样本验收。
+
+## 记录模式消息动作续作（2026-10-26，计划 125／验证 110）
+
+收藏、开场白 swipe、重新生成（含失败恢复与第二阶段行）、续写已在记录窗格接通，入口为 handleRecordMessageAction。下一步：摘要管理界面与自动摘要改接 119 的规划器；会话创建／删除／重命名／切换在记录模式下核对；角色卡、世界书、预设与设置编辑核对；导出（record-backup-source）与导入恢复（record-backup-merge）接入；记录模式设为默认启动路径；APK 原 1.125 GiB 样本验收。

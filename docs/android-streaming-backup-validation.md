@@ -1087,3 +1087,12 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项与 record-storage-mode、prompt-phase2、prompt-phase2-acceptance、message-edit、chat-error-retry、blank-conversation-create 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-storage-send.log`、`/tmp/ot-record-storage-send-core.log`、`/tmp/ot-record-storage-send-regression.log`。
+
+## 110. 记录模式消息动作（2026-10-26）
+
+- 新增 record-storage-actions-browser（完整 index.html，记录模式新配置）：开场白 swipe 切到第二条开场白（swipe_id=1）；发送一轮后收藏用户行再取消；重新生成成功替换回复并保留旧版本（2 个版本，活动版本 1）；请求失败（500）弹出错误提示并恢复原回复；续写在回复末尾追加并记录第 3 个版本，续写请求包含已存回复；窗格显示续写结果；重新加载后仍在；无页面错误。
+- 首轮失败原因：收藏在规划器读取期间被外壳同步的防抖保存推进了修订，提交以 RECORD_STALE_VIEW 失败（约 3/4 次）。加入 preserveViews 后连续 5 次通过。
+- record-edit-session-browser 新增：保留视图的编辑后旧令牌仍可提交；普通编辑后旧令牌与同步令牌均失效；非布尔 preserveViews 被拒；discardPending 使保留期间的令牌失效；重新打开后同步与普通编辑都已保存。
+- 变异：收藏行号偏移、重新生成不恢复、续写空文本、swipe 方向反转、提交后不重新打开窗格、续写用普通提示词均被 actions 测试捕获；viewFloor 总是前移／从不前移／discard 不前移／不检查下限均被 edit-session 测试捕获。
+- record-user-send-browser 发现 sendMessage 中未加 typeof 守卫的 recordStorageApplication 调用（批次 124 引入，单独提取函数时 ReferenceError），已修复。
+- 核心 93 项与全部 70 个 record／json-record 浏览器测试、prompt-phase2、storage-concurrency、storage-metadata-index、global-world-book-binding 浏览器回归通过；build:check 与 CRLF 检查通过。prompt-phase2-acceptance、chat-error-retry、message-edit、blank-conversation-create、settings-interaction 在并行负载下超时，空闲时单独串行重跑全部通过。

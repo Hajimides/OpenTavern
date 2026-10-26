@@ -1409,3 +1409,18 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 上一批提交 `32c7875`。记录模式下 sendMessage 改走 recordSendMessage：在写协调器内以 enqueueRecordUserMessage 提交用户行（点选或 @ 解析的群组发言者、纯图片标题、附件），flush 后发 MESSAGE_SENT 并刷新外壳与窗格；随后 runRecordGeneration 在新的固定 view 上 prepareRecordPromptPlan，经现有 streamChatWithMessages 发请求。commitPromptAssembly 遇到记录计划时改为 commitRecordPromptPlan（按修订提交 stLocalVars／定时状态，修订过期即请求失败）。回复由 saveRecordGeneratedReply（enqueueRecordAssistantMessage＋completeRecordAssistantMessage）保存；开启两阶段时 runRecordSecondStage 以保存的回复为第一阶段内容规划并请求第二阶段，同样保存为 second 回复。completeRecordGenerationTurn 对外壳执行 completeGenerationTurn 的发言者与 updated 更新。
 
 每次提交后 afterRecordConversationCommit 刷新会话外壳、重新打开窗格（refresh 只重绘固定窗口，必须 open 才能读到新修订）与顶栏。当前限制：请求失败不提供旧的“重试”入口（旧重试依赖内存消息历史），流式草稿不持久化，错误时不保留部分流式文本，自动摘要在记录模式下暂不触发；这些在后续批次接入。见验证 109。
+
+## 125. 记录模式消息动作：收藏、开场白 swipe、重新生成与续写（2026-10-26）
+
+上一批提交 `6cf7ce0`。记录窗格的显示适配器为每行生成动作按钮（renderRecordMessageActions）：收藏；助手行有 swipe 时显示上一个／下一个与计数；最后一条主回复显示续写；助手行显示重新生成。会话视图的行头新增 swipes 计数（countSwipes），元数据读取包含 swipe_id。按钮经 handleRecordMessageAction 分派，生成期间或备份读取期间忽略：
+
+- 收藏：写协调器内 enqueueFavoriteToggle，flush 后刷新外壳与窗格、收藏管理入口。
+- 开场白 swipe：enqueueRecordGreetingSwipe（含强制 MVU 初始化），completeRecordGreetingSwipe 发出事件。
+- 重新生成（recordRegenerateMessage）：先提交待恢复的 regeneration 记录；主回复经 runRecordGeneration(key, 'regenerate', { onUnsaved })，保存的回复消耗该记录，空回复或请求失败时 enqueueRecordRegenerationRestore 恢复原行；第二阶段行按 parentId 读取父回复后只重做第二阶段，失败同样恢复。
+- 续写（recordContinueMessage）：在固定 view 上规划 continue 提示词，流式期间记录不变；完成、部分流式（salvaged）或失败三种结果各以一次 enqueueRecordContinue 保存，完成后按需运行第二阶段。
+
+请求错误仍由 reportChatRequestError 弹出提示。
+
+修订冲突：外壳同步（saveRecordStorageState）的保存与规划器提交原先共用同一修订令牌，生成结束后的防抖保存会在规划器读取期间推进修订，使收藏等提交以 RECORD_STALE_VIEW 失败。编辑会话的 enqueue 新增 preserveViews：此类编辑不使之前发出的令牌失效（viewFloor 不前移），普通编辑、discardPending 与 reload 仍使所有旧令牌失效。外壳同步从不写规划器字段（消息、摘要、MVU 等），不会移动任何消息位置，因此只有它使用 preserveViews。sendMessage 中对 recordStorageApplication 的调用补上 typeof 守卫（单独提取函数的测试未定义它，批次 124 引入）。
+
+尚未接入：摘要界面与自动摘要、旧的请求重试入口、流式草稿持久化。见验证 110。
