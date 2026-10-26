@@ -701,3 +701,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 扮演续作（2026-10-26，计划 130／验证 115）
 
 扮演用户改用记录提示词计划。已发现的数据问题（批次 131 处理）：pruneConversationFavorites 以内存消息过滤收藏 id，记录模式下内存消息为空，会把外壳 favoriteMessageIds 清空，下一次外壳保存即写入空数组；handleRecordMessageAction 在收藏后调用 updateFavoritesManagerButton 就会触发。收藏管理列表、跳转与会话内搜索也需改读记录。
+
+## 收藏续作（2026-10-26，计划 131／验证 116）
+
+收藏剪除导致的数据丢失已修复，收藏管理读取记录，跳转用控制器 focusIndex。下一步（批次 132）：会话内搜索改读记录（src/record-search.mjs 与 tests/record-search-browser.test.mjs 已起草，会话视图与页面接入未做）；之后导出／导入、默认启动、APK 验收。

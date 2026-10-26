@@ -88,8 +88,10 @@ export function createRecordConversationController({ app, runMutation, canMutate
             throw error;
         }
     }
-    const open = (key, { beforeOpen } = {}) => perform(async signal => {
+    // focusIndex opens the window ending at that message instead of the latest.
+    const open = (key, { beforeOpen, focusIndex } = {}) => perform(async signal => {
         if (beforeOpen !== undefined && typeof beforeOpen !== 'function') throw new TypeError('Invalid opening lifecycle');
+        if (focusIndex !== undefined && (!Number.isSafeInteger(focusIndex) || focusIndex < 0)) throw new TypeError('Invalid focus index');
         const attempt = opening = { key, phase: 'opening', error: null };
         try {
             if (beforeOpen) await beforeOpen({ signal });
@@ -109,7 +111,7 @@ export function createRecordConversationController({ app, runMutation, canMutate
                 check(signal);
                 if (opening !== attempt) return current(); // Commit already refreshed the window.
             }
-            await replaceView(key, signal);
+            await replaceView(key, signal, focusIndex);
             opening = null; return current();
         } catch (error) {
             if (opening === attempt) { attempt.phase = 'failed'; attempt.error = error; }

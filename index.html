@@ -11570,6 +11570,55 @@ async function readRecordSummaryExcerpts(snapshot, conversation, indices, { sign
 }
 return Object.freeze({ prepareRecordSummaryRequest, planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryEdit, planRecordSummaryDelete, readRecordSummaryOverview, readRecordSummaryExcerpts });
 })();
+modules["record-favorites.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+
+// getFavoritePreviewText on a message's content value.
+function previewText(value) {
+    let raw = String(value || '');
+    raw = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (raw.length > 96) raw = raw.slice(0, 96) + '…';
+    return raw;
+}
+
+// listConversationFavoriteEntries for a stored conversation, without pruning:
+// record planners keep favoriteMessageIds in step with the history. Only the
+// favorited messages' contents are read; preview is '' for empty text.
+async function readRecordFavoriteEntries(snapshot, conversation, { maxScan = 100000, maxPreviewBytes = 16 * 1024 * 1024, signal } = {}) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Favorite entries cancelled', 'AbortError'); };
+    const favorites = await snapshot.field(conversation, 'favoriteMessageIds');
+    const wanted = new Set();
+    if (favorites?.kind === 'array') for (const id of await snapshot.read(favorites, { maxBytes: 4 * 1024 * 1024 })) { const key = String(id || ''); if (key) wanted.add(key); }
+    const history = await snapshot.field(conversation, 'messages'), entries = [];
+    if (!wanted.size || history?.kind !== 'array') return Object.freeze(entries);
+    const count = await snapshot.arrayLength(history);
+    if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'Favorite scan limit exceeded');
+    let bubbleNo = 0, previewBytes = 0;
+    for (let offset = 0; offset < count; offset += 200) {
+        const page = (await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) })).items;
+        for (let i = 0; i < page.length; i++) {
+            check();
+            if (page[i].kind !== 'object') continue;
+            const header = (await snapshot.readFields(page[i], ['id', 'role', 'speaker'], { maxBytes: 16384 })).data;
+            if (header.role === 'system') continue;
+            bubbleNo += 1;
+            const index = offset + i, id = header.id ? String(header.id) : String(index);
+            if (!wanted.has(id)) continue;
+            const content = await snapshot.field(page[i], 'content');
+            let value = '';
+            if (content) {
+                if (previewBytes >= maxPreviewBytes) throw fail('RECORD_READ_BUDGET', 'Favorite preview budget exceeded');
+                const read = await snapshot.readWithStats(content, { maxBytes: maxPreviewBytes - previewBytes });
+                previewBytes += read.bytesRead; value = read.value;
+            }
+            entries.push(Object.freeze({ id, index, bubbleNo, role: header.role, speaker: header.speaker || null, preview: previewText(value) }));
+        }
+    }
+    return Object.freeze(entries);
+}
+return Object.freeze({ readRecordFavoriteEntries });
+})();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -12804,6 +12853,7 @@ const { countRecordUserTurns, readRecordPromptMacros } = modules["record-prompt-
 const { readRecordScanMessages, readRecordWorldInfoSources } = modules["record-world-info-activation.mjs"];
 const { readRecordSecondStageContext } = modules["record-second-stage.mjs"];
 const { prepareRecordSummaryRequest, readRecordSummaryOverview, readRecordSummaryExcerpts } = modules["record-summaries.mjs"];
+const { readRecordFavoriteEntries } = modules["record-favorites.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12906,6 +12956,10 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     const readSummaryOverview = (key, options = {}) => {
         const captured = { ...options, coverage: { ...options.coverage } };
         return run(captured.signal, async () => readRecordSummaryOverview(snapshot, await conversation(key), captured));
+    };
+    const readFavoriteEntries = (key, options = {}) => {
+        const captured = { ...options };
+        return run(captured.signal, async () => readRecordFavoriteEntries(snapshot, await conversation(key), captured));
     };
     const readSummaryExcerpts = (key, indices, options = {}) => {
         const captured = { ...options }, rows = Array.isArray(indices) ? indices.slice() : indices;
@@ -13231,7 +13285,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, readFavoriteEntries, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -13381,8 +13435,10 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
             throw error;
         }
     }
-    const open = (key, { beforeOpen } = {}) => perform(async signal => {
+    // focusIndex opens the window ending at that message instead of the latest.
+    const open = (key, { beforeOpen, focusIndex } = {}) => perform(async signal => {
         if (beforeOpen !== undefined && typeof beforeOpen !== 'function') throw new TypeError('Invalid opening lifecycle');
+        if (focusIndex !== undefined && (!Number.isSafeInteger(focusIndex) || focusIndex < 0)) throw new TypeError('Invalid focus index');
         const attempt = opening = { key, phase: 'opening', error: null };
         try {
             if (beforeOpen) await beforeOpen({ signal });
@@ -13402,7 +13458,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
                 check(signal);
                 if (opening !== attempt) return current(); // Commit already refreshed the window.
             }
-            await replaceView(key, signal);
+            await replaceView(key, signal, focusIndex);
             opening = null; return current();
         } catch (error) {
             if (opening === attempt) { attempt.phase = 'failed'; attempt.error = error; }
@@ -13801,11 +13857,11 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
         if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
     }
-    async function openConversation(key) {
+    async function openConversation(key, { focusIndex } = {}) {
         if (disposed) throw new Error('Conversation pane is closed');
         const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
         try {
-            await controller.open(key, { beforeOpen: async () => {
+            await controller.open(key, { focusIndex, beforeOpen: async () => {
                 await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
             } });
             if (request === navigationEpoch) { historyVisible = false; await draw(); }
@@ -37277,6 +37333,9 @@ function setMessageFavorited(conv, msg, actualIdx, on) {
 
 function pruneConversationFavorites(conv) {
     var ids = ensureConversationFavorites(conv);
+    // Record storage: shells hold no messages; the record planners prune
+    // favorites when messages are deleted.
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) return ids;
     if (!conv || !Array.isArray(conv.messages)) {
         if (conv) conv.favoriteMessageIds = [];
         return [];
@@ -37519,7 +37578,7 @@ function updateFavoritesManagerButton() {
     var badge = document.getElementById('favoritesCountBadge');
     var button = dom.favoritesManagerBtn;
     var conv = getActiveConv();
-    var count = listConversationFavoriteEntries(conv).length;
+    var count = typeof recordStorageRuntime !== 'undefined' && recordStorageApplication() ? (conv ? ensureConversationFavorites(conv).length : 0) : listConversationFavoriteEntries(conv).length;
     if (badge) {
         badge.textContent = String(count);
         badge.classList.toggle('hidden', count < 1);
@@ -37536,7 +37595,16 @@ function renderFavoritesManagerList() {
     var empty = dom.favoritesManagerEmpty;
     if (!list || !empty) return;
     var conv = getActiveConv();
-    var entries = listConversationFavoriteEntries(conv);
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        renderRecordFavoritesManagerList(conv).catch(function(error) { console.error('[Record] favorites list failed', error); });
+        return;
+    }
+    fillFavoritesManagerList(listConversationFavoriteEntries(conv));
+}
+
+function fillFavoritesManagerList(entries) {
+    var list = dom.favoritesManagerList;
+    var empty = dom.favoritesManagerEmpty;
     if (!entries.length) {
         empty.classList.remove('hidden');
         list.classList.add('hidden');
@@ -37590,6 +37658,10 @@ function openFavoritesManager() {
 
 function toggleMessageFavorite(actualIdx) {
     if (backupMutationBlocked()) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        recordToggleFavorite(state.activeConvId, actualIdx).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+        return;
+    }
     var conv = getActiveConv();
     if (!conv || !conv.messages[actualIdx]) return;
     var msg = conv.messages[actualIdx];
@@ -37688,6 +37760,12 @@ function scrollToFavoritedMessage(messageId) {
     var conv = getActiveConv();
     if (!conv) return;
     closeFavoritesManager();
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        var cached = recordStorageRuntime.favoriteEntries, key = state.activeConvId;
+        var entry = cached && cached.key === key && cached.entries.find(function(item) { return item.id === String(messageId); });
+        if (entry) recordScrollToMessage(key, entry.actualIdx, 'msg-fav-flash').catch(function(error) { console.error('[Record] favorite jump failed', error); });
+        return;
+    }
     scrollToConversationMessage(conv, messageId, null, { flashClass: 'msg-fav-flash' });
 }
 
@@ -55905,14 +55983,8 @@ async function handleRecordMessageAction(action, row) {
     if (state.isGenerating || backupMutationBlocked()) return;
     var application = recordStorageApplication(), key = recordStorageRuntime.paneKey, index = row.index;
     try {
-        if (action === 'favorite') {
-            await backupAccessCoordinator.write(async function() {
-                await application.enqueueFavoriteToggle({ conversationKey: key, messageIndex: index, expectedRevision: application.status().revision, now: Date.now() });
-                await application.flush();
-            });
-            await afterRecordConversationCommit(key);
-            updateFavoritesManagerButton();
-        } else if (action === 'greeting-prev' || action === 'greeting-next') {
+        if (action === 'favorite') await recordToggleFavorite(key, index);
+        else if (action === 'greeting-prev' || action === 'greeting-next') {
             var change = await backupAccessCoordinator.write(async function() {
                 var now = Date.now(), result = await enqueueRecordGreetingSwipe(application, { conversationKey: key, messageIndex: index,
                     delta: action === 'greeting-next' ? 1 : -1, expectedRevision: application.status().revision, initializedAt: now, now: now });
@@ -56018,6 +56090,51 @@ async function recordContinueMessage(key, index) {
             }, {});
         updateInputState();
     });
+}
+
+// ==================== Record storage mode: favorites ====================
+// renderFavoritesManagerList from the stored history; the entries are kept for
+// jumping to a favorite.
+async function renderRecordFavoritesManagerList(conv) {
+    var runtime = recordStorageRuntime, key = state.activeConvId;
+    var serial = runtime.favoriteRender = (runtime.favoriteRender || 0) + 1;
+    if (!conv || !key) { fillFavoritesManagerList([]); return; }
+    var view = await recordStorageApplication().acquireConversationView(), rows;
+    try { rows = await view.readFavoriteEntries(key); }
+    finally { await view.release(); }
+    if (runtime.favoriteRender !== serial || state.activeConvId !== key) return;
+    var entries = rows.map(function(row) {
+        return { id: row.id, actualIdx: row.index, bubbleNo: row.bubbleNo, role: row.role,
+            sender: getMessageSenderName({ role: row.role, speaker: row.speaker }, conv),
+            preview: row.preview || (typeof t === 'function' && t('favorite_empty_preview')) || '' };
+    });
+    runtime.favoriteEntries = { key: key, entries: entries };
+    fillFavoritesManagerList(entries);
+}
+
+function isFavoritesManagerOpen() {
+    return !!(dom.favoritesManagerDialog && (dom.favoritesManagerDialog.open || dom.favoritesManagerDialog.classList.contains('is-fallback-open')));
+}
+
+async function recordToggleFavorite(key, index) {
+    var application = recordStorageApplication();
+    await backupAccessCoordinator.write(async function() {
+        await application.enqueueFavoriteToggle({ conversationKey: key, messageIndex: index, expectedRevision: application.status().revision, now: Date.now() });
+        await application.flush();
+    });
+    await afterRecordConversationCommit(key);
+    updateFavoritesManagerButton();
+    if (isFavoritesManagerOpen()) renderFavoritesManagerList();
+}
+
+// scrollToConversationMessage: the pane opens its window ending at the message.
+async function recordScrollToMessage(key, index, flashClass) {
+    var runtime = recordStorageRuntime;
+    if (!runtime.pane || runtime.paneKey !== key) return false;
+    await runtime.pane.open(key, { focusIndex: index });
+    var el = dom.messagesContainer && dom.messagesContainer.querySelector('.ot-message[data-mesid="' + index + '"]');
+    if (el) flashAndScrollToMessageElement(el, flashClass);
+    return !!el;
 }
 
 // ==================== Record storage mode: summaries ====================

@@ -1134,3 +1134,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-impersonate-browser（完整 index.html，记录模式）：带开场白的角色会话发送一轮后，在输入框写提示“be brave”并点击扮演，回复填入输入框；扮演请求包含记录中的开场白、用户消息、回复、提示与扮演指令；记录中的历史不变；无页面错误。
 - 变异：记录模式走旧 preparePromptAssembly、不传提示均被捕获。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（660 秒）；build:check 与 CRLF 检查通过。
+
+## 116. 记录模式收藏管理（2026-10-26）
+
+- 新增 record-favorites-browser（差分）：7 组数据（标签与空白、system 行、超长与空正文、重复／空／失效收藏 id、数组正文、无收藏、群组发言者）分别交给旧 listConversationFavoriteEntries 与记录 readFavoriteEntries，id、行号、气泡序号、角色、发送者、预览逐项一致；预览预算超出报 RECORD_READ_BUDGET；无租约泄漏。
+- 新增 record-storage-favorites-browser（完整 index.html，记录模式）：发送两轮后在窗格收藏两条消息，调用 updateFavoritesManagerButton 并保存外壳后记录中收藏仍在（复现并验证数据丢失修复）、徽标为 2；重新加载后仍在；收藏管理列出两条（发送者、气泡序号、去标签预览）；在管理器中取消一条后记录与徽标更新；追加 60 条使收藏移出最新窗口后跳转，窗格以该消息为窗口重新打开并闪烁；无页面错误。
+- 变异：按内存剪除收藏、徽标按内存列表、列表按内存、管理器取消走旧路径、跳转不带 focusIndex、跳过跳转均被捕获（“跳转不带 focusIndex”在加入 60 条填充消息后捕获）。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归通过；prompt-phase2-acceptance、chat-error-retry、blank-conversation-create 在机器高负载（load average 约 6，整轮 2242 秒）下超时，空闲时单独重跑通过；build:check 与 CRLF 检查通过。

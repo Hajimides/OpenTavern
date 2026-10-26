@@ -197,11 +197,11 @@ export function mountRecordConversationPane({ controller, container, historyCont
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
         if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
     }
-    async function openConversation(key) {
+    async function openConversation(key, { focusIndex } = {}) {
         if (disposed) throw new Error('Conversation pane is closed');
         const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
         try {
-            await controller.open(key, { beforeOpen: async () => {
+            await controller.open(key, { focusIndex, beforeOpen: async () => {
                 await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
             } });
             if (request === navigationEpoch) { historyVisible = false; await draw(); }

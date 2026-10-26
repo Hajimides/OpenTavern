@@ -1480,3 +1480,13 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 130. 记录模式扮演用户（2026-10-26）
 
 上一批提交 `110f07e`。impersonateUser 原先用 preparePromptAssembly('impersonate')，在记录模式下读的是空的内存历史。改为记录模式下以 prepareRecordGenerationPlan(会话, 'impersonate', { hint }) 在固定 view 上规划提示词（与 112 批次的 impersonate 计划相同，含用户提示），再经同一个 streamChatWithMessages 请求；结果仍只填入输入框，不写记录，也不提交提示词计划的状态。见验证 115。
+
+## 131. 记录模式收藏管理（2026-10-26）
+
+上一批提交 `56ac063`。修复数据丢失：pruneConversationFavorites 以内存消息过滤收藏 id，记录模式下外壳没有消息，会把 favoriteMessageIds 清空，下一次外壳保存即写入空数组；批次 125 的收藏动作之后调用 updateFavoritesManagerButton 就会触发（当时测试只在切换后立即检查，未覆盖其后的保存）。记录模式下：
+- pruneConversationFavorites 只做去重，不按内存消息过滤；删除消息时由删除规划器剪除收藏（已有）。
+- updateFavoritesManagerButton 的计数取外壳中去重后的 favoriteMessageIds。
+- 新增 record-favorites（会话视图 readFavoriteEntries）：按 listConversationFavoriteEntries 的规则遍历消息头（跳过 system、气泡序号、无 id 时以行号为 id），只读取被收藏消息的正文生成 getFavoritePreviewText 预览（预算 16 MiB）；发送者由页面用 getMessageSenderName 计算。
+- renderFavoritesManagerList 改为读取记录后填充（fillFavoritesManagerList 与旧版共用），并缓存条目供跳转；列表内取消收藏走 enqueueFavoriteToggle（recordToggleFavorite，与消息动作共用）。
+- 跳转：会话控制器 open 新增 focusIndex（窗口以该消息结尾，replaceView 原已支持），窗格 open 透传；recordScrollToMessage 打开后闪烁定位该行。
+见验证 116。
