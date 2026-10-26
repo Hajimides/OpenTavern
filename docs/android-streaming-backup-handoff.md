@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）、115（保存助手回复）、116（重新生成）、117（续写）、118（收藏／开场白 swipe／预览扩展）、119（摘要）、120（小型分区同步）、121（启动读取与会话外壳同步）、122／123（页面记录模式启动、保存与聊天窗格）。完整目标仍未完成。** 最新接续细节见文末“页面记录模式续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）、115（保存助手回复）、116（重新生成）、117（续写）、118（收藏／开场白 swipe／预览扩展）、119（摘要）、120（小型分区同步）、121（启动读取与会话外壳同步）、122／123（页面记录模式启动、保存与聊天窗格）与 124（记录模式发送与生成）。完整目标仍未完成。** 最新接续细节见文末“记录模式发送续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 123 节）、[验证记录](android-streaming-backup-validation.md)（最新第 108 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 124 节）、[验证记录](android-streaming-backup-validation.md)（最新第 109 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -673,3 +673,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 ## 页面记录模式续作（2026-10-26，计划 122–123／验证 108）
 
 开关：localStorage `opentavern_record_storage_v1`='1'（默认关闭，仅供验证）。recordStorageRuntime = {application, sync, plannerFields, controller, pane, paneKey}。共享旧函数中对 recordStorageRuntime 的引用必须用 typeof 守卫（单独提取函数的测试不定义它）。下一步：发送／生成管线（enqueueRecordUserMessage → prepareRecordPromptPlan → commitRecordPromptPlan → 现有流式请求 → enqueueRecordAssistantMessage／completeRecordAssistantMessage → 第二阶段），流式气泡在记录窗格上的显示，然后续写／重新生成／收藏／swipe／摘要入口、会话创建／删除／切换、导出／导入。
+
+## 记录模式发送续作（2026-10-26，计划 124／验证 109）
+
+recordSendMessage → runRecordGeneration → saveRecordGeneratedReply → runRecordSecondStage 已在页面中接通。下一步：消息动作入口（续写、重新生成、收藏、开场白 swipe、摘要）在记录模式下改接 117–119 的规划器；请求失败时保留部分文本与重试；然后会话切换／删除／重命名、角色卡库与世界书编辑在记录模式下的行为核对，导出（record-backup-source）与导入恢复（record-backup-merge）接入，最后 APK 原 1.125 GiB 样本验收。

@@ -1079,3 +1079,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 默认模式回归：storage-concurrency、storage-metadata-index、prompt-phase2、message-edit、global-world-book-binding、settings-interaction、blank-conversation-create 浏览器测试与核心 93 项通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-storage-mode.log`、`/tmp/ot-record-storage-mode-core.log`、`/tmp/ot-record-storage-mode-regression.log`。
+
+## 109. 记录模式发送与生成（2026-10-26）
+
+- 新增 record-storage-send-browser（完整 index.html，记录模式新配置）：以页面 newConversation 创建带开场白的角色会话，在输入框输入并点击发送，模型接口由路由替身返回；记录中依次为开场白、用户行、主回复（用量、用户版本链接）与第二阶段回复（parentId 指向主回复）；有名字的会话保持原标题；两次请求负载分别包含记录中的开场白、角色描述与用户正文，以及保存后的主回复；窗格显示本轮消息；重新加载后四条消息仍在；无页面错误。
+- 首轮发现窗格提交后只调用 refresh 不会读取新修订，改为重新 open 后通过。
+- 核心 93 项与 record-storage-mode、prompt-phase2、prompt-phase2-acceptance、message-edit、chat-error-retry、blank-conversation-create 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-storage-send.log`、`/tmp/ot-record-storage-send-core.log`、`/tmp/ot-record-storage-send-regression.log`。

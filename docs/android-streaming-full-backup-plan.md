@@ -1403,3 +1403,9 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 记录模式下 renderMessages 改为 renderRecordConversationMessages：聊天区挂载 mountRecordConversationPane，控制器使用既有规划器生命周期（编辑／版本切换与 MESSAGE_UPDATED、删除确认与 MESSAGE_DELETED、打开会话时的 MVU 初始化），显示适配器为 prepareRecordConversationDisplay（富文本、头像、图片、前端帧与正则显示）。活动会话变化时打开对应记录会话；写操作经 backupAccessCoordinator.write 执行，生成期间禁止。
 
 每次规划器提交后 refreshRecordConversationShell 先保存内存中待写的外壳修改，再从记录读回该会话的非规划器字段替换内存外壳，并以 sync.refresh 更新同步基线，避免之后把旧外壳字段写回。发送／生成、续写、重新生成、收藏、swipe、摘要、会话创建／删除、导出／导入等界面入口在该模式下仍未接入。见验证 108。
+
+## 124. 记录模式发送、生成与第二阶段（2026-10-26）
+
+上一批提交 `32c7875`。记录模式下 sendMessage 改走 recordSendMessage：在写协调器内以 enqueueRecordUserMessage 提交用户行（点选或 @ 解析的群组发言者、纯图片标题、附件），flush 后发 MESSAGE_SENT 并刷新外壳与窗格；随后 runRecordGeneration 在新的固定 view 上 prepareRecordPromptPlan，经现有 streamChatWithMessages 发请求。commitPromptAssembly 遇到记录计划时改为 commitRecordPromptPlan（按修订提交 stLocalVars／定时状态，修订过期即请求失败）。回复由 saveRecordGeneratedReply（enqueueRecordAssistantMessage＋completeRecordAssistantMessage）保存；开启两阶段时 runRecordSecondStage 以保存的回复为第一阶段内容规划并请求第二阶段，同样保存为 second 回复。completeRecordGenerationTurn 对外壳执行 completeGenerationTurn 的发言者与 updated 更新。
+
+每次提交后 afterRecordConversationCommit 刷新会话外壳、重新打开窗格（refresh 只重绘固定窗口，必须 open 才能读到新修订）与顶栏。当前限制：请求失败不提供旧的“重试”入口（旧重试依赖内存消息历史），流式草稿不持久化，错误时不保留部分流式文本，自动摘要在记录模式下暂不触发；这些在后续批次接入。见验证 109。

@@ -32219,6 +32219,13 @@ function preparePromptAssembly(kind, options) {
 
 function commitPromptAssembly(plan) {
     if (!plan || plan.committed) return;
+    // Record plans compare their pinned revision instead of a state fingerprint.
+    if (plan.revision && typeof recordStorageApplication === 'function' && recordStorageApplication()) {
+        var application = recordStorageApplication();
+        commitRecordPromptPlan(application, plan);
+        application.flush().catch(function(error) { console.error('[Record] prompt effects save failed', error); });
+        return;
+    }
     if (state.activeConvId !== plan.convId ||
         promptAssemblyFingerprint(plan.convId, plan.kind) !== plan.fingerprint) {
         throw new Error('Conversation changed after prompt assembly; please retry.');
@@ -55611,9 +55618,149 @@ function impersonateUser() {
 }
 
 // ==================== Send Message ====================
+// ==================== Record storage mode: send and generation ====================
+function recordStorageApplication() {
+    return typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.application || null;
+}
+
+// After a planner commit: refresh the shell, the open pane and the list.
+async function afterRecordConversationCommit(key) {
+    await refreshRecordConversationShell(key);
+    var runtime = recordStorageRuntime;
+    // refresh() redraws the pinned window; reopening reads the new revision.
+    if (runtime.pane && runtime.paneKey === key) await runtime.pane.open(key);
+    renderTopBar();
+}
+
+async function prepareRecordGenerationPlan(key, kind, options) {
+    var application = recordStorageApplication(), view = await application.acquireConversationView();
+    try {
+        if (kind === 'second') return await prepareRecordSecondStagePlan(view, key, options);
+        return await prepareRecordPromptPlan(view, key, kind, Object.assign({ rewriteReplacement: rewriteRegexRemoteHtmlReplacement }, options));
+    } finally { await view.release(); }
+}
+
+// sendMessage for record storage: the user row is committed first, then the
+// prompt is planned from the pinned result and the reply is saved by planner.
+async function recordSendMessage() {
+    var application = recordStorageApplication(), key = state.activeConvId, conv = getActiveConv();
+    var text = dom.messageInput.value.trim();
+    if (!conv || (!text && !pendingComposerImages.length)) return;
+    closeComposerPlusMenu();
+    var attachments = takePendingComposerAttachments(), createdAt = Date.now();
+    var mention = pendingGroupMention && pendingGroupMention.name ? pendingGroupMention.name : null;
+    clearPendingGroupMention();
+    dom.messageInput.value = '';
+    dom.messageInput.style.height = 'auto';
+    var change;
+    try {
+        change = await backupAccessCoordinator.write(async function() {
+            var result = await enqueueRecordUserMessage(application, { conversationKey: key, expectedRevision: application.status().revision,
+                text: text, attachments: attachments, messageId: makeId(), versionId: makeId(), createdAt: createdAt, updatedAt: Date.now(),
+                mention: mention, parseMention: !mention, imageOnlyTitle: t('composer_image_only_title') });
+            await application.flush();
+            return result;
+        });
+    } catch (error) {
+        dom.messageInput.value = text;
+        reportChatRequestError(error, 'Error: ');
+        return;
+    }
+    emitRecordMessageSent(change);
+    await afterRecordConversationCommit(key);
+    await runRecordGeneration(key, 'normal');
+}
+
+// Shared by sending and later regeneration: plan, request, save the reply and
+// run the second stage when enabled.
+async function runRecordGeneration(key, kind) {
+    var application = recordStorageApplication(), conv = state.conversations[key];
+    var generationTurn = beginChatGenerationTurn(conv), plan;
+    try { plan = await prepareRecordGenerationPlan(key, kind); }
+    catch (error) {
+        endChatGenerationTurn(generationTurn);
+        reportChatRequestError(new Error('构建提示词时出错：' + (error.message || error)), 'Error: ');
+        return;
+    }
+    // handlePrimaryAssistantComplete's speaker for a group reply.
+    var speakerName = conv && isGroupChat(conv) ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv)) : null;
+    await new Promise(function(resolve) {
+        streamChatWithMessages(plan.messages,
+            function onToken(token, fullContent, fullCot) { updateStreamingBubble(fullContent, state.conversations[key], speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), fullCot); },
+            function onComplete(fullContent, fullCot, usageMeta) {
+                var failure = null;
+                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'main', speaker: speakerName })
+                    .then(function(saved) { return saved && state.settings.twoStageEnabled ? runRecordSecondStage(key, saved) : null; })
+                    .catch(function(error) { failure = error; reportChatRequestError(error, 'Error: '); })
+                    .finally(function() { completeRecordGenerationTurn(key, failure); endChatGenerationTurn(generationTurn); resolve(); });
+            },
+            function onError(error) {
+                state.isGenerating = false; appStore.notify('isGenerating');
+                clearStreamingMessageDom();
+                reportChatRequestError(error, 'Error: ');
+                endChatGenerationTurn(generationTurn); resolve();
+            }, {});
+        updateInputState();
+    });
+}
+
+async function saveRecordGeneratedReply(key, reply) {
+    var application = recordStorageApplication();
+    state.isGenerating = false; appStore.notify('isGenerating');
+    clearStreamingMessageDom();
+    if (!reply.content && !(reply.incomplete && reply.cot)) return null;
+    var change = await backupAccessCoordinator.write(async function() {
+        var createdAt = Date.now();
+        var result = await enqueueRecordAssistantMessage(application, { conversationKey: key, expectedRevision: application.status().revision,
+            content: reply.content, cot: reply.cot || '', speaker: reply.speaker || null, stage: reply.stage, parentId: reply.parentId || null,
+            usageMeta: reply.usageMeta, incomplete: !!reply.incomplete, generationId: null, messageId: makeId(), versionId: makeId(),
+            createdAt: createdAt, versionCreatedAt: createdAt, updatedAt: Date.now() });
+        await application.flush();
+        return result;
+    });
+    await completeRecordAssistantMessage(application, change, { mvuInitialization: { now: Date.now() } });
+    await afterRecordConversationCommit(key);
+    return { messageId: change.effects.messageReceived.messageId, content: reply.content, speaker: reply.speaker || null };
+}
+
+async function runRecordSecondStage(key, firstStage) {
+    var plan = await prepareRecordGenerationPlan(key, 'second', { firstStageMessage: { content: firstStage.content } });
+    await new Promise(function(resolve, reject) {
+        streamChatWithMessages(plan.messages,
+            function onToken(token, fullContent, fullCot) { updateStreamingBubble(fullContent, state.conversations[key], t('two_stage_sender') || '第二阶段', fullCot); },
+            function onComplete(fullContent, fullCot, usageMeta) {
+                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'second', parentId: firstStage.messageId, speaker: firstStage.speaker })
+                    .then(resolve, reject);
+            },
+            function onError(error) {
+                state.isGenerating = false; appStore.notify('isGenerating');
+                clearStreamingMessageDom();
+                reject(Object.assign(error, { message: '第二阶段生成失败：' + (error.message || error) }));
+            },
+            { temperature: typeof state.settings.twoStageTemperature === 'number' ? state.settings.twoStageTemperature : 0.3,
+                topP: typeof state.settings.twoStageTopP === 'number' ? state.settings.twoStageTopP : 0.85,
+                maxTokens: Math.min(state.settings.maxTokens || 8192, 32768) });
+    });
+}
+
+// completeGenerationTurn on the shell. Automatic summaries read message
+// histories and are not yet planned for record storage.
+function completeRecordGenerationTurn(key, error) {
+    var conv = state.conversations[key];
+    state.isGenerating = false;
+    appStore.notify('isGenerating');
+    if (!conv) return;
+    if (isGroupChat(conv)) conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, conv.group.activeSpeakerName);
+    else delete conv._nextGroupSpeaker;
+    conv.updated = Date.now();
+    persistState();
+    renderTokenBar();
+}
+
 function sendMessage() {
     if (backupMutationBlocked()) return;
     if (state.isGenerating || presetCommitInProgress()) return;
+    if (recordStorageApplication()) { recordSendMessage(); return; }
     var text = dom.messageInput.value.trim();
     if (!text && !pendingComposerImages.length) return;
     var conv = getActiveConv();
