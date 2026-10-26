@@ -4,6 +4,7 @@ import { completeRecordMessageMutation } from './record-message-completion.mjs';
 import { openOwnedRecordStore } from './record-store-owner.mjs';
 import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
+import { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } from './record-snapshot-normalize.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
 import { createRecordConversationView } from './record-conversation-view.mjs';
 import { renderConversationDirectoryRows as renderDirectoryRows } from './conversation-directory.mjs';
@@ -58,7 +59,7 @@ const dictionary = value => value && typeof value === 'object' && !Array.isArray
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
 export async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, writerId = '', readCache, signal } = {}) {
+    createInitialSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -83,10 +84,14 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
                 !dictionary(seed.settings)) throw fail('RECORD_INITIAL_INVALID', 'Initial snapshot must contain empty application collections');
             initialStage = await store.createStaging({ expectedHead: null, writerId });
             const writer = createJsonRecordTreeWriter(initialStage, { signal });
-            await writer.finish(await writer.value(seed)); check(signal);
+            // An empty shell has nothing to normalize.
+            await writer.finish(await writer.value({ ...seed, recordNormalizationVersion: RECORD_NORMALIZATION_VERSION })); check(signal);
             const head = await initialStage.publish(); initialPublished = true;
             migration = { status: 'initialized', head, legacyRetained: false };
         }
+        // Conversations are normalized once, after migration and before any edit.
+        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal }); check(signal);
+        if (normalized) migration = { ...migration, head: normalized, normalized: true };
         session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
     } catch (error) {
         if (initialStage && !initialPublished) {

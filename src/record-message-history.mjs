@@ -24,8 +24,10 @@ export async function restoreRecordPendingRegeneration(conv) {
 // Restore-time history normalization, in the same order as normalizeConversationSteps.
 // Headers/group migration must run first; summary recovery runs afterward. Text
 // and historical snapshots stay as immutable references throughout this pass.
+// syncActiveVersions also applies syncActiveResponseVersion to every assistant
+// message afterwards, as the page does before exporting.
 export async function normalizeRecordMessageHistory(conv, { makeId = () => crypto.randomUUID(), now = () => Date.now(), signal, yieldAfterMs = 8,
-    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
+    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)), syncActiveVersions = false } = {}) {
     if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
     let deadline = performance.now() + yieldAfterMs;
     async function checkpoint() {
@@ -222,6 +224,19 @@ export async function normalizeRecordMessageHistory(conv, { makeId = () => crypt
             await ensureResponses(msg);
         }
         if (roles.get(msg) === 'user') await ensureUsers(msg);
+    }
+    // In message order, so a parent's linked snapshots carry the second-stage
+    // versions created above.
+    if (syncActiveVersions) for (const msg of messages) {
+        await checkpoint();
+        if (!await msg.truthy() || roles.get(msg) !== 'assistant') continue;
+        const versions = await msg.get('responseVersions');
+        const active = versions?.kind === 'array' ? (await versions.items())[await number(await msg.get('activeResponseVersion'))] : undefined;
+        if (!active) continue;
+        await active.set('message', await snapshot(msg));
+        const children = [];
+        if (stages.get(msg) !== 'second') for (const child of await linkedMessages(msg)) children.push(await snapshot(child, true));
+        await active.set('linkedMessages', literal(children));
     }
     // Preserve original favorite values (the old filter normalizes only its key).
     const favorites = await conv.get('favoriteMessageIds'), seen = new Set(), live = new Set(), kept = [];

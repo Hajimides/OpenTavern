@@ -1156,3 +1156,12 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 变异：全量导出走内存、单会话导出走内存、忽略已存 charactersMigrated 均被捕获。record-backup-source 与 record-backup-source-browser 原有测试通过。
 - 回归：核心首轮 3 项失败（android-export-download、android-export-protocol、multi-preset-library：单独提取 exportAllConversations 的测试找不到拆出的顶层 downloadFullBackupBlob，源码断言也要求 recordBackupMade 在函数内），改为 exportAllConversations 的内部函数后核心 93 项通过。全部 record／json-record／snapshot-record 浏览器测试与相关默认模式回归通过（728 秒）。
 - multi-preset-library-browser 间歇性超时（删除最后一个预设后等待选项数为 1）：在本轮工作开始前的提交 6cf7ce0 上 4 次只过 1 次，各批次提交上结果也随机，属既有不稳定，不是本批引入。
+
+## 119. 迁移后的记录规范化（2026-10-26）
+
+- 新增 record-storage-normalize-browser（完整 index.html）：快照模式保存一个未规范化的会话（无版本、无 stage、第二阶段回复、旧版摘要），并以快照模式导出全量备份；切换到记录模式重新加载后迁移状态为 migrated 且 normalized，根上标记为 1；记录中的会话与页面对同一会话执行 normalizeConversation＋syncActiveResponseVersion 的结果一致（新生成的 id 与时间戳掩码后比对，下划线开头的运行时字段除外）；记录模式导出与快照模式导出（同样掩码）一致；再次启动状态为 current、不再规范化，记录不变；无页面错误。
+- 首轮差异：父回复版本中关联的第二阶段快照缺少其自身的版本字段（页面导出前的同步会带上），加入 syncActiveVersions 后一致。
+- 变异：不执行规范化、不同步活动版本、忽略标记、关联快照不带版本均被捕获。
+- record-application-browser 首轮失败：新建空应用后规范化又发布了一代且未带 writerId；改为种子直接写入标记、规范化暂存带 writerId 后通过。record-message-history、record-backup-settings、snapshot-record-migration 浏览器测试通过。
+- 未覆盖：从非 IndexedDB 来源（OPFS／localStorage）导入后重开应用的路径没有页面测试。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（884 秒）。record-state-sync-browser 比对整个已存根，新种子带的 recordNormalizationVersion 标记属存储内部字段，与 lastSaved 一样在比对时剔除（同时修正差异格式化遇到缺失键时的崩溃）后通过。

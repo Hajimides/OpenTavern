@@ -1504,3 +1504,13 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - record-backup-source 的 charactersMigrated 原先只读根上的 _charactersMigrated（内存字段名），而快照保存的键是 charactersMigrated，从快照迁移的数据因此导出为 false；改为两者任一为真。
 
 已知差异（批次 134 处理）：旧导出前会在内存中规范化会话（normalizeConversation／syncActiveResponseVersion），记录存储从快照迁移时不做规范化；未规范化的旧数据在两种模式下导出会不同。见验证 118。
+
+## 134. 迁移后的记录规范化（2026-10-26）
+
+上一批提交 `accda15`。快照迁移把已存 JSON 原样复制进记录，而页面一向在载入会话时规范化（normalizeConversation），导出前还会对每条助手回复执行 syncActiveResponseVersion。新增 record-snapshot-normalize：
+- normalizeRecordSnapshot(store, head)：读取发布的根，若根上 recordNormalizationVersion 已达当前版本则不做任何事；否则以 createRecordConversationPreparation 逐个规范化会话（会话头、消息历史、摘要；键不符合会话 id 规则的原样保留），其余根字段按引用复制，写入标记后一次发布（CAS 于原 head）。中途失败不发布，下次启动重做。
+- normalizeRecordMessageHistory 新增 syncActiveVersions（默认关闭，导入路径与既有差分保持不变）：在全部消息补齐版本后按顺序刷新每条助手回复活动版本的 message 与 linkedMessages（主回复的关联快照带上第二阶段自己的版本，与页面导出前的 syncActiveResponseVersion 相同）。迁移规范化开启它，因此记录存储的是页面导出时的形态。
+- openRecordApplication 在迁移之后、打开编辑会话之前执行，传入页面的 makeId 与 writerId；status().migration.normalized 表示本次启动做了规范化。空应用的初始种子直接带标记，不再多发布一代。
+- 页面从非 IndexedDB 来源导入旧快照（先打开应用再写入）时，导入同时删除标记，随后关闭并重新打开应用，使导入的会话得到规范化。
+
+见验证 119。

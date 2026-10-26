@@ -18,7 +18,7 @@ try {
             if (JSON.stringify(a) === JSON.stringify(b)) return;
             const keys = [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])].filter(key => JSON.stringify(a?.[key]) !== JSON.stringify(b?.[key]));
             throw Error(message + ' at ' + JSON.stringify(keys) + ' order ' + JSON.stringify([Object.keys(a || {}), Object.keys(b || {})]) + '\n' +
-                keys.map(key => JSON.stringify(a?.[key]).slice(0, 600) + ' | ' + JSON.stringify(b?.[key]).slice(0, 600)).join('\n'));
+                keys.map(key => String(JSON.stringify(a?.[key])).slice(0, 600) + ' | ' + String(JSON.stringify(b?.[key])).slice(0, 600)).join('\n'));
         };
         async function rejects(work, code) { let error; try { await work(); } catch (e) { error = e; } check(error?.code === code || error?.name === code, 'Expected ' + code + ', got ' + error?.code); }
         const big = 'A'.repeat(300000);
@@ -36,7 +36,8 @@ try {
             nested: [{ section: 'conversations', exclude: ['messages', 'summaries', 'mvu'] }] });
         sync.prime(structuredClone(data));
         const live = structuredClone(data);
-        const sections = value => { const copy = structuredClone(value); delete copy.lastSaved; return copy; };
+        // lastSaved and the normalization marker are maintained by the store.
+        const sections = value => { const copy = structuredClone(value); delete copy.lastSaved; delete copy.recordNormalizationVersion; return copy; };
         async function stored() {
             const lease = await app.acquireRead(), snapshot = lease.snapshot;
             const out = await snapshot.read(snapshot.root, { maxBytes: 64 * 1024 * 1024 });
@@ -46,7 +47,7 @@ try {
             const plan = sync.plan(sections(live));
             check(plan.operations.length === expect, 'Operation count ' + plan.operations.length + ' != ' + expect + ' ' + JSON.stringify(plan.operations.map(o => [o.op, o.path])));
             app.enqueue(plan.operations, { expectedRevision: app.status().revision }); await app.flush(); plan.commit();
-            const value = await stored(); delete value.lastSaved;
+            const value = sections(await stored());
             equal(value, sections(live), 'Stored sections mismatch');
         }
         const steps = [

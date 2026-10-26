@@ -10623,6 +10623,526 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
 }
 return Object.freeze({ openRecordEditSession });
 })();
+modules["record-message-history.mjs"] = (function() {
+const { RecordValue: V, recordString, recordStringWindows, recordStringsEqual, firstTruthy } = modules["record-value.mjs"];
+// Run before group speaker selection, which may inspect a recovered assistant.
+// Calling this again during the history pass is safe: successful recovery removes
+// the pending marker. Keep references rather than spreading an unbounded list.
+async function restoreRecordPendingRegeneration(conv) {
+    let list = await conv.get('messages');
+    if (list?.kind !== 'array') list = V.value([]);
+    const pending = await conv.get('_pendingResponseRegeneration');
+    const pendingMessages = await pending?.get('messages');
+    if (pendingMessages?.kind === 'array') {
+        const messages = await list.items();
+        const index = await pending.get('insertIndex');
+        const number = !index ? NaN : Number(await (index.kind === 'scalar' ? index.native() : (await recordString(index)).native()));
+        const insertAt = Math.max(0, Math.min(number || 0, messages.length));
+        const recovered = (await pendingMessages.items()).map(item => item.clone());
+        list = V.value(messages.slice(0, insertAt).concat(recovered, messages.slice(insertAt)));
+        await conv.delete('_pendingResponseRegeneration');
+    }
+    await conv.set('messages', list);
+    return list;
+}
+
+// Restore-time history normalization, in the same order as normalizeConversationSteps.
+// Headers/group migration must run first; summary recovery runs afterward. Text
+// and historical snapshots stay as immutable references throughout this pass.
+// syncActiveVersions also applies syncActiveResponseVersion to every assistant
+// message afterwards, as the page does before exporting.
+async function normalizeRecordMessageHistory(conv, { makeId = () => crypto.randomUUID(), now = () => Date.now(), signal, yieldAfterMs = 8,
+    yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)), syncActiveVersions = false } = {}) {
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint() {
+        check();
+        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
+    }
+    const check = () => { if (signal?.aborted) throw new DOMException('History normalization cancelled', 'AbortError'); };
+    const native = async value => value ? value.native() : undefined;
+    const truthy = async value => value ? value.truthy() : false;
+    const field = (value, key) => value ? value.get(key) : undefined;
+    const scalarNative = async value => value?.kind === 'scalar' ? native(value) : undefined;
+    const number = async value => !value ? NaN : value.kind !== 'scalar' ? Number(await (await recordString(value)).native()) : Number(await native(value));
+    const literal = V.value;
+    const empty = () => literal('');
+    if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
+    check();
+    const list = await restoreRecordPendingRegeneration(conv);
+    const messages = await list.items();
+    const positions = new Map(messages.map((msg, i) => [msg, i]));
+    const roles = new Map(), stages = new Map(), byId = new Map(), linked = new Map(), userBefore = [];
+    const idKey = async value => value?.kind === 'scalar' ? native(value) : value;
+    function addIndex(map, key, position) {
+        if (!map.has(key)) map.set(key, []);
+        const values = map.get(key);
+        if (!values.length || values[values.length - 1] < position) { values.push(position); return; }
+        let low = 0, high = values.length;
+        while (low < high) { const middle = (low + high) >>> 1; if (values[middle] < position) low = middle + 1; else high = middle; }
+        if (values[low] !== position) values.splice(low, 0, position);
+    }
+    let previousUser = null;
+    for (let i = 0; i < messages.length; i++) {
+        await checkpoint(); const msg = messages[i];
+        const role = await scalarNative(await field(msg, 'role')), stage = await scalarNative(await field(msg, 'stage'));
+        roles.set(msg, role); stages.set(msg, stage); userBefore[i] = previousUser;
+        if (role === 'user') previousUser = msg;
+        addIndex(byId, await idKey(await field(msg, 'id')), i);
+        if (role === 'assistant' && stage === 'second') addIndex(linked, await idKey(await field(msg, 'parentId')), i);
+    }
+    async function ensureIdentity(msg, stage) {
+        if (!msg || !await msg.truthy()) return;
+        if (!await truthy(await msg.get('id'))) {
+            await msg.set('id', makeId());
+            if (positions.has(msg)) addIndex(byId, await idKey(await msg.get('id')), positions.get(msg));
+        }
+        if (stage && await stage.truthy() && !await truthy(await msg.get('stage'))) {
+            await msg.set('stage', stage);
+            stages.set(msg, await native(stage));
+        }
+    }
+    // Avoid eager makeId/now calls: their ordering is observable in migrated ids.
+    async function idOrNew(value) { return await truthy(value) ? value : literal(makeId()); }
+    async function timeOrNow(...values) {
+        for (const value of values) if (await truthy(value)) return value;
+        return literal(now());
+    }
+    async function userRecord(record, fallbackTime) {
+        if (await record.type() === 'string') return literal({ id: makeId(), content: record, createdAt: fallbackTime || now() });
+        if (record.kind === 'scalar' || !await record.has('content')) return null;
+        const createdAt = await number(await timeOrNow(await record.get('createdAt'), await record.get('editedAt'), literal(fallbackTime)));
+        return literal({ id: await idOrNew(await record.get('id')),
+            content: await recordString(await firstTruthy(await record.get('content'), empty())),
+            createdAt: Number.isFinite(createdAt) ? createdAt : now() });
+    }
+    async function ensureUsers(msg) {
+        if (roles.get(msg) !== 'user') return [];
+        await ensureIdentity(msg);
+        let fallback = await number(await timeOrNow(await msg.get('createdAt'), await conv.get('updated'), await conv.get('created')));
+        if (!Number.isFinite(fallback)) fallback = now();
+        if (!await truthy(await msg.get('createdAt'))) await msg.set('createdAt', fallback);
+        let source = await msg.get('userVersions');
+        if (source?.kind !== 'array' || !(await source.items()).length) source = await msg.get('editHistory');
+        const versions = [];
+        for (const record of source?.kind === 'array' ? await source.items() : []) {
+            await checkpoint(); const value = await userRecord(record, fallback); if (value) versions.push(value);
+        }
+        let active = await number(await msg.get('activeUserVersion'));
+        if (Number.isInteger(active) && active >= 0 && active < versions.length) {
+            await versions[active].set('content', await recordString(await firstTruthy(await msg.get('content'), await versions[active].get('content'), empty())));
+        } else {
+            const current = await recordString(await firstTruthy(await msg.get('content'), empty()));
+            active = -1;
+            for (let i = 0; i < versions.length; i++) {
+                await checkpoint(); if (await recordStringsEqual(await versions[i].get('content'), current, { signal, checkpoint })) { active = i; break; }
+            }
+            if (active < 0) { versions.push(literal({ id: makeId(), content: current, createdAt: fallback })); active = versions.length - 1; }
+        }
+        await msg.set('userVersions', literal(versions)); await msg.set('activeUserVersion', active);
+        await msg.set('content', versions[active] ? await versions[active].get('content') : await recordString(await firstTruthy(await msg.get('content'), empty())));
+        await msg.delete('editHistory');
+        const editedAt = await msg.get('editedAt');
+        if (editedAt && await editedAt.type() !== 'null') {
+            const value = await number(editedAt);
+            if (Number.isFinite(value)) await msg.set('editedAt', value); else await msg.delete('editedAt');
+        }
+        return versions;
+    }
+    async function snapshot(msg, includeVersions = false) {
+        const result = literal({});
+        // JSON data normally has object messages. Match Object.keys for legacy
+        // array/string records as well, rather than silently dropping them.
+        async function* entries() {
+            if (msg?.kind === 'scalar' && await msg.type() === 'string') {
+                let index = 0;
+                for await (const window of recordStringWindows(msg)) {
+                    check();
+                    for (let i = 0; i < window.length; i++) yield [String(index++), literal(window[i])];
+                }
+            } else if (msg) yield* await msg.fields();
+        }
+        for await (const [key, value] of entries()) {
+            if (key === 'responseVersions' || key === 'activeResponseVersion' || key.startsWith('_')) continue;
+            await result.set(key, value.clone());
+        }
+        if (includeVersions && msg) {
+            const versions = await msg.get('responseVersions');
+            if (versions?.kind === 'array') await result.set('responseVersions', versions.clone());
+            const active = await msg.get('activeResponseVersion');
+            if (Number.isInteger(await scalarNative(active))) await result.set('activeResponseVersion', active.clone());
+        }
+        return result;
+    }
+    async function linkedMessages(msg) {
+        await ensureIdentity(msg, literal('main'));
+        const key = await idKey(await msg.get('id'));
+        // JS strict equality never matches NaN, unlike a Map's SameValueZero.
+        return typeof key === 'number' && Number.isNaN(key) ? [] : (linked.get(key) || []).map(i => messages[i]);
+    }
+    async function userLink(msg) {
+        let anchor = positions.get(msg);
+        const parent = await msg.get('parentId');
+        if (stages.get(msg) === 'second' && await truthy(parent)) {
+            const key = await idKey(parent);
+            if (!(typeof key === 'number' && Number.isNaN(key)) && byId.get(key)?.length) anchor = byId.get(key)[0];
+        }
+        const user = userBefore[anchor];
+        if (!user) return null;
+        const versions = await ensureUsers(user), active = await number(await user.get('activeUserVersion'));
+        if (!versions[active]) return null;
+        return { userMessageId: await user.get('id'), userVersionId: await versions[active].get('id'), userContent: await versions[active].get('content') };
+    }
+    async function responseRecord(record, msg) {
+        if (await record.type() === 'string') {
+            const message = await snapshot(msg); await message.set('content', record);
+            return literal({ id: makeId(), createdAt: now(), message, linkedMessages: [] });
+        }
+        if (record.kind === 'scalar') record = literal({});
+        const existing = await record.get('message');
+        const message = await snapshot(existing && existing.kind !== 'scalar' ? existing : msg);
+        const id = await idOrNew(await record.get('id'));
+        const createdAt = await number(await timeOrNow(await record.get('createdAt'), await record.get('created')));
+        const linkedRecords = await record.get('linkedMessages'), children = [];
+        if (linkedRecords?.kind === 'array') for (const child of await linkedRecords.items()) children.push(await snapshot(child, true));
+        const normalized = literal({ id, createdAt, message, linkedMessages: children });
+        for (const key of ['userMessageId', 'userVersionId']) {
+            const value = await record.get(key); if (await truthy(value)) await normalized.set(key, await recordString(value));
+        }
+        if (await record.has('userContent')) await normalized.set('userContent', await recordString(await firstTruthy(await record.get('userContent'), empty())));
+        return normalized;
+    }
+    async function ensureResponses(msg) {
+        await ensureIdentity(msg, await firstTruthy(await msg.get('stage'), literal('main')));
+        const current = await msg.get('responseVersions'), source = current?.kind === 'array' ? await current.items() : [];
+        let versions = [], active;
+        if (!source.length) {
+            const id = makeId();
+            const createdAt = await timeOrNow(await msg.get('createdAt'), await conv.get('updated'), await conv.get('created'));
+            const message = await snapshot(msg), children = [];
+            if (stages.get(msg) !== 'second') for (const child of await linkedMessages(msg)) children.push(await snapshot(child, true));
+            const record = literal({ id, createdAt, message, linkedMessages: children });
+            const link = await userLink(msg);
+            if (link) for (const [key, value] of Object.entries(link)) await record.set(key, value);
+            versions = [record]; active = 0;
+        } else {
+            for (const record of source) { await checkpoint(); versions.push(await responseRecord(record, msg)); }
+            active = await number(await msg.get('activeResponseVersion'));
+            if (!Number.isInteger(active) || active < 0 || active >= versions.length) active = versions.length - 1;
+        }
+        await msg.set('responseVersions', literal(versions)); await msg.set('activeResponseVersion', active);
+    }
+    for (const msg of messages) {
+        await checkpoint(); if (!await msg.truthy()) continue;
+        await ensureIdentity(msg);
+        if (roles.get(msg) === 'assistant') {
+            const swipes = await msg.get('swipes');
+            if (swipes?.kind === 'array') {
+                const choices = [];
+                for (const item of await swipes.items()) if (await item.type() === 'string') choices.push(item);
+                if (choices.length) {
+                    let active = await number(await msg.get('swipe_id'));
+                    if (!Number.isInteger(active) || active < 0 || active >= choices.length) active = 0;
+                    await msg.set('swipes', literal(choices)); await msg.set('swipe_id', active); await msg.set('content', choices[active]);
+                } else { await msg.delete('swipes'); await msg.delete('swipe_id'); }
+            }
+            await ensureResponses(msg);
+        }
+        if (roles.get(msg) === 'user') await ensureUsers(msg);
+    }
+    // In message order, so a parent's linked snapshots carry the second-stage
+    // versions created above.
+    if (syncActiveVersions) for (const msg of messages) {
+        await checkpoint();
+        if (!await msg.truthy() || roles.get(msg) !== 'assistant') continue;
+        const versions = await msg.get('responseVersions');
+        const active = versions?.kind === 'array' ? (await versions.items())[await number(await msg.get('activeResponseVersion'))] : undefined;
+        if (!active) continue;
+        await active.set('message', await snapshot(msg));
+        const children = [];
+        if (stages.get(msg) !== 'second') for (const child of await linkedMessages(msg)) children.push(await snapshot(child, true));
+        await active.set('linkedMessages', literal(children));
+    }
+    // Preserve original favorite values (the old filter normalizes only its key).
+    const favorites = await conv.get('favoriteMessageIds'), seen = new Set(), live = new Set(), kept = [];
+    for (const msg of messages) {
+        await checkpoint();
+        if (!await msg.truthy() || roles.get(msg) === 'system') continue;
+        for (const key of ['id', 'messageId']) {
+            const value = await msg.get(key);
+            if (await truthy(value)) live.add(await (await recordString(value)).native());
+        }
+    }
+    if (favorites?.kind === 'array') for (const item of await favorites.items()) {
+        await checkpoint();
+        const key = await (await recordString(await firstTruthy(item, empty()))).native();
+        if (!key || seen.has(key)) continue;
+        seen.add(key); if (live.has(key)) kept.push(item);
+    }
+    await conv.set('favoriteMessageIds', literal(kept));
+    check(); return conv;
+}
+return Object.freeze({ restoreRecordPendingRegeneration, normalizeRecordMessageHistory });
+})();
+modules["record-conversation-header.mjs"] = (function() {
+const { RecordValue: V, recordString } = modules["record-value.mjs"];
+const { restoreRecordPendingRegeneration } = modules["record-message-history.mjs"];
+// Matches the header/group part of normalizeConversationSteps. Card bodies and
+// message bodies remain immutable references; only names and control fields are
+// decoded. Run history normalization after this pass, then summary recovery.
+async function normalizeRecordConversationHeader(conv, {
+    makeId = () => crypto.randomUUID(), now = () => Date.now(), signal,
+    yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0))
+} = {}) {
+    if (!(conv instanceof V) || conv.kind !== 'object') throw new TypeError('Expected conversation object');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid normalization yield budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Header normalization cancelled', 'AbortError'); };
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint() {
+        check();
+        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
+    }
+    const field = async (value, key) => value?.get(key);
+    const truthy = async value => !!value && await value.truthy();
+    const scalar = async value => value?.kind === 'scalar' ? value.native() : undefined;
+    const text = async value => (await recordString(value)).native();
+    async function key(character) {
+        const name = await field(character, 'name');
+        if (!await truthy(name)) return '';
+        // The legacy registry requires a string name (it calls .trim directly).
+        if (await name.type() !== 'string') throw Object.assign(new TypeError('Character name must be a string'), { code: 'RECORD_INVALID_CONVERSATION' });
+        return (await name.native()).trim().toLowerCase();
+    }
+    async function addedAt(member) {
+        const added = await field(member, 'addedAt');
+        if (await truthy(added)) return added;
+        const created = await conv.get('created');
+        return await truthy(created) ? created : V.value(now());
+    }
+    async function memberCharacter(member) {
+        const character = await field(member, 'character');
+        return await truthy(character) ? character : member;
+    }
+    check();
+    const messages = await restoreRecordPendingRegeneration(conv);
+    if (!await conv.has('group')) await conv.set('group', null);
+    let group = await conv.get('group');
+    let members = await field(group, 'members');
+    if (!await truthy(group) || members?.kind !== 'array') {
+        const participants = await conv.get('participants'), characters = await conv.get('characters');
+        const legacy = participants?.kind === 'array' ? await participants.items() : characters?.kind === 'array' ? await characters.items() : [];
+        const character = await conv.get('character');
+        const items = await truthy(character) ? [V.value({ character })].concat(legacy) : legacy;
+        const seen = new Set(), migrated = [];
+        for (let i = 0; i < items.length; i++) {
+            await checkpoint();
+            const item = items[i], card = await memberCharacter(item), registryKey = await key(card);
+            if (!registryKey || seen.has(registryKey)) continue;
+            seen.add(registryKey);
+            const order = await field(item, 'order');
+            migrated.push(V.value({ character: card.clone(), muted: await truthy(await field(item, 'muted')),
+                order: await order?.type() === 'number' ? order : i, addedAt: await addedAt(item) }));
+        }
+        if (migrated.length === 1) await conv.set('character', await migrated[0].get('character'));
+        else if (migrated.length >= 2) {
+            group = V.value({ members: migrated }); await conv.set('group', group);
+        }
+        members = await field(group, 'members');
+    }
+    if (await truthy(group) && members?.kind === 'array') {
+        const seen = new Set(), normalized = [], originals = await members.items();
+        for (let i = 0; i < originals.length; i++) {
+            await checkpoint();
+            const member = originals[i], character = await memberCharacter(member), registryKey = await key(character);
+            if (!registryKey || seen.has(registryKey)) continue;
+            seen.add(registryKey);
+            // Object.assign({}, member) retains wrapper metadata, including array
+            // indices; do not clone or materialize a character's large fields.
+            const next = V.value({});
+            if (await truthy(await field(member, 'character'))) {
+                for (const [name, value] of await member.fields()) await next.set(name, value);
+            }
+            await next.set('character', character);
+            await next.set('muted', await truthy(await field(member, 'muted')));
+            await next.set('order', i); // Original index, including gaps after deduplication.
+            await next.set('addedAt', await addedAt(member));
+            normalized.push(next);
+        }
+        await group.set('members', normalized);
+        if (normalized.length === 1) {
+            await conv.set('character', await normalized[0].get('character')); await conv.set('group', null);
+        } else if (!normalized.length) await conv.set('group', null);
+        else {
+            await conv.set('character', null);
+            if (!await truthy(await group.get('id'))) await group.set('id', makeId());
+            if (!await truthy(await group.get('name'))) {
+                const names = [];
+                for (const member of normalized) names.push(await scalar(await (await member.get('character')).get('name')));
+                await group.set('name', names.join(' + '));
+            }
+            const strategy = await group.get('replyStrategy');
+            if (!await truthy(strategy) || await scalar(strategy) === 'list_order') await group.set('replyStrategy', 'sticky');
+            if (!await truthy(await group.get('generationMode'))) await group.set('generationMode', 'switch');
+            const activeName = await group.get('activeSpeakerName');
+            const storedName = await truthy(activeName) ? (await text(activeName)).trim() : '';
+            const available = new Map();
+            for (const member of normalized) {
+                await checkpoint();
+                if (await truthy(await member.get('muted'))) continue;
+                const character = await member.get('character');
+                available.set(await key(character), character);
+            }
+            let active = available.get(storedName.toLowerCase());
+            if (!active && !storedName && available.size) {
+                const history = await messages.items();
+                for (let i = history.length - 1; i >= 0; i--) {
+                    await checkpoint();
+                    const msg = history[i];
+                    if (await scalar(await msg.get('role')) !== 'assistant' || await scalar(await msg.get('stage')) === 'second') continue;
+                    const speaker = await msg.get('speaker');
+                    if (!await truthy(speaker)) continue;
+                    const name = await speaker.type() === 'string' ? speaker : await speaker.get('name');
+                    const match = await truthy(name) ? (await text(name)).trim().toLowerCase() : '';
+                    active = available.get(match);
+                    if (active) break;
+                }
+            }
+            if (!active) active = available.values().next().value;
+            await group.set('activeSpeakerName', active ? await active.get('name') : '');
+            if (!storedName && active) await conv.set('_nextGroupSpeaker', active);
+        }
+    }
+    await conv.set('schemaVersion', 2);
+    await conv.delete('characters'); await conv.delete('participants');
+    if (await conv.has('worldInfoActivationOverride')) {
+        const override = await scalar(await conv.get('worldInfoActivationOverride'));
+        if (override !== 'constant' && override !== 'off') await conv.delete('worldInfoActivationOverride');
+    }
+    check();
+    return conv;
+}
+return Object.freeze({ normalizeRecordConversationHeader });
+})();
+modules["record-conversation-prepare.mjs"] = (function() {
+const { RecordValue } = modules["record-value.mjs"];
+const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { normalizeRecordConversationHeader } = modules["record-conversation-header.mjs"];
+const { normalizeRecordMessageHistory } = modules["record-message-history.mjs"];
+const { normalizeRecordSummaries } = modules["record-summary.mjs"];
+// Owns only the derived private stages/readers. Incoming/local readers belong to
+// the caller. close() is required after merge projection, and also on cancellation
+// or planning failure. No prepared conversation is ever published as a head.
+function createRecordConversationPreparation(store, { expectedHead, ...options } = {}) {
+    if (expectedHead === undefined) throw new TypeError('Observed head required');
+    const resources = new Set();
+    let busy = false, closed = false;
+    const check = signal => { if (signal?.aborted) throw new DOMException('Conversation preparation cancelled', 'AbortError'); };
+    async function release(resource) {
+        if (resource.reader) { await resource.reader.close(); resource.reader = null; }
+        await resource.stage.discard(); resources.delete(resource);
+    }
+    async function prepareConversation({ id, reader, ref, signal = options.signal } = {}) {
+        if (closed) throw new Error('Conversation preparation is closed');
+        if (busy) throw new Error('Conversation preparation is already running');
+        check(signal);
+        if (ref?.kind !== 'object') return false;
+        if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id)) throw new TypeError('Expected normalized conversation ID');
+        busy = true; let resource;
+        try {
+            // Sanitize on metadata access, before fingerprinting attachments.
+            // Untouched subtrees are sanitized by writer.copy during projection.
+            const value = RecordValue.from(reader, ref, { sanitize: true });
+            if ((await value.get('messages'))?.kind !== 'array') return false;
+            await value.set('id', id);
+            const normalization = { ...options, signal };
+            await normalizeRecordConversationHeader(value, normalization);
+            await normalizeRecordMessageHistory(value, normalization);
+            const { summaryCoverageRecovered } = await normalizeRecordSummaries(value, normalization);
+            check(signal);
+            resource = { stage: await store.createStaging({ expectedHead }), reader: null }; resources.add(resource);
+            const writer = createJsonRecordTreeWriter(resource.stage, { signal });
+            const preparedRef = await value.emit(writer); await writer.finish(preparedRef);
+            check(signal);
+            resource.reader = await resource.stage.openReader();
+            check(signal);
+            return { reader: resource.reader, ref: preparedRef, summaryCoverageRecovered };
+        } catch (failure) {
+            if (!resource && failure.code === 'RECORD_INVALID_CONVERSATION') return false;
+            if (resource) {
+                try { await release(resource); } catch (cleanupError) { failure.cleanupError = cleanupError; }
+            }
+            throw failure;
+        } finally { busy = false; }
+    }
+    async function close() {
+        if (busy) throw new Error('Cannot close running conversation preparation');
+        closed = true;
+        const errors = [];
+        for (const resource of resources) {
+            try { await release(resource); } catch (error) { errors.push(error); }
+        }
+        if (errors.length) throw new AggregateError(errors, 'Conversation preparation cleanup incomplete');
+    }
+    return Object.freeze({ prepareConversation, close });
+}
+return Object.freeze({ createRecordConversationPreparation });
+})();
+modules["record-snapshot-normalize.mjs"] = (function() {
+const { createJsonRecordTreeReader, createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { createRecordConversationPreparation } = modules["record-conversation-prepare.mjs"];
+const RECORD_NORMALIZATION_VERSION = 1;
+const marker = 'recordNormalizationVersion';
+const conversationId = /^[a-z0-9][a-z0-9-]{0,80}$/i;
+
+// Snapshot migration copies the stored JSON as it is, while the page has
+// always normalized a conversation when loading it into memory. Record storage
+// does that once: one generation with every conversation normalized (header,
+// message history with active versions synced as the page exports them,
+// summaries) and all other fields shared by reference. The
+// root marker lets an interrupted pass run again; null means nothing to do.
+async function normalizeRecordSnapshot(store, head, { makeId, now, writerId = '', signal, onProgress } = {}) {
+    if (!head) throw new TypeError('Published head required');
+    const check = () => { if (signal?.aborted) throw new DOMException('Snapshot normalization cancelled', 'AbortError'); };
+    const reader = await store.openReader(head), tree = createJsonRecordTreeReader(reader);
+    let preparation = null, stage = null;
+    try {
+        const root = await tree.root();
+        if (root.kind !== 'object') throw Object.assign(new Error('Snapshot root requires an object'), { code: 'RECORD_NORMALIZATION_REQUIRED' });
+        const done = await tree.get(root, marker);
+        if (done?.kind === 'scalar' && await tree.materialize(done, { maxBytes: 64 }) >= RECORD_NORMALIZATION_VERSION) return null;
+        preparation = createRecordConversationPreparation(store, { expectedHead: head, ...(makeId ? { makeId } : {}), ...(now ? { now } : {}),
+            syncActiveVersions: true, signal });
+        stage = await store.createStaging({ expectedHead: head, writerId });
+        const writer = createJsonRecordTreeWriter(stage, { signal }), fields = [];
+        let normalized = 0;
+        for await (const { key, child } of tree.properties(root)) {
+            check();
+            if (key === marker) continue;
+            if (key !== 'conversations' || child.kind !== 'object') { fields.push({ key, child: await writer.copy(reader, child) }); continue; }
+            const entries = [];
+            for await (const { key: id, child: conv } of tree.properties(child)) {
+                check();
+                // Keys the preparation cannot own stay as they are.
+                const prepared = conversationId.test(id) ? await preparation.prepareConversation({ id, reader, ref: conv, signal }) : false;
+                entries.push({ key: id, child: prepared ? await writer.copy(prepared.reader, prepared.ref) : await writer.copy(reader, conv) });
+                if (typeof onProgress === 'function') onProgress(++normalized);
+            }
+            fields.push({ key, child: await writer.object(entries) });
+        }
+        fields.push({ key: marker, child: await writer.value(RECORD_NORMALIZATION_VERSION) });
+        await writer.finish(await writer.object(fields)); check();
+        const published = await stage.publish(); stage = null;
+        return published;
+    } catch (error) {
+        if (stage) try { await stage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; }
+        throw error;
+    } finally {
+        if (preparation) await preparation.close();
+        await reader.close();
+    }
+}
+return Object.freeze({ RECORD_NORMALIZATION_VERSION, normalizeRecordSnapshot });
+})();
 modules["record-prompt-history.mjs"] = (function() {
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
@@ -15715,6 +16235,7 @@ const { completeRecordMessageMutation } = modules["record-message-completion.mjs
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
 const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
 const { openRecordEditSession } = modules["record-edit-session.mjs"];
+const { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } = modules["record-snapshot-normalize.mjs"];
 const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
 const { createRecordConversationView } = modules["record-conversation-view.mjs"];
 const { renderConversationDirectoryRows: renderDirectoryRows } = modules["conversation-directory.mjs"];
@@ -15768,7 +16289,7 @@ const dictionary = value => value && typeof value === 'object' && !Array.isArray
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
 async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, writerId = '', readCache, signal } = {}) {
+    createInitialSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -15793,10 +16314,14 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
                 !dictionary(seed.settings)) throw fail('RECORD_INITIAL_INVALID', 'Initial snapshot must contain empty application collections');
             initialStage = await store.createStaging({ expectedHead: null, writerId });
             const writer = createJsonRecordTreeWriter(initialStage, { signal });
-            await writer.finish(await writer.value(seed)); check(signal);
+            // An empty shell has nothing to normalize.
+            await writer.finish(await writer.value({ ...seed, recordNormalizationVersion: RECORD_NORMALIZATION_VERSION })); check(signal);
             const head = await initialStage.publish(); initialPublished = true;
             migration = { status: 'initialized', head, legacyRetained: false };
         }
+        // Conversations are normalized once, after migration and before any edit.
+        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal }); check(signal);
+        if (normalized) migration = { ...migration, head: normalized, normalized: true };
         session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
     } catch (error) {
         if (initialStage && !initialPublished) {
@@ -26974,19 +27499,27 @@ async function loadRecordStorageState() {
     try {
         try {
             application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: !legacy, createInitialSnapshot: createEmptyRecordStorageSnapshot });
+                confirmedEmpty: !legacy, createInitialSnapshot: createEmptyRecordStorageSnapshot,
+                normalization: { makeId: makeId } });
         } catch (error) {
             // A legacy snapshot exists outside IndexedDB main.
             if (!legacy || error.code !== 'RECORD_EMPTY_UNCONFIRMED') throw error;
             application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot });
+                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot,
+                normalization: { makeId: makeId } });
         }
         if (legacy && backend !== 'idb') {
             var imported = preparePersistableSnapshot(legacy).data;
+            // Clearing the normalization marker makes the reopen below normalize
+            // the imported conversations.
             application.enqueue(Object.keys(imported).filter(function(key) { return key !== 'storageCommit' && key !== '_loadedFrom'; }).map(function(key) {
                 return { op: 'set', path: [key], value: imported[key] };
-            }), { expectedRevision: application.status().revision });
+            }).concat([{ op: 'remove', path: ['recordNormalizationVersion'] }]), { expectedRevision: application.status().revision });
             await application.flush();
+            await application.close();
+            application = null;
+            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
+                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot, normalization: { makeId: makeId } });
         }
         var session = await OpenTavernRecords.openRecordStateSession(application);
         recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,

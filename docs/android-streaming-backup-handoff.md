@@ -713,3 +713,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 导出续作（2026-10-26，计划 133／验证 118）
 
 全量备份（原生流与浏览器下载）与单会话导出改读记录。下一步（批次 134）：迁移后的记录规范化（src/record-snapshot-normalize.mjs 已起草：以 createRecordConversationPreparation 规范化每个会话、其余字段按引用共享、根上 recordNormalizationVersion 标记，在 openRecordApplication 迁移后执行），用未规范化的旧数据比对两种模式的导出。另：multi-preset-library-browser 测试本身不稳定（基线即如此），可另行处理。
+
+## 规范化续作（2026-10-26，计划 134／验证 119）
+
+迁移后的记录规范化已接入。下一步（批次 135）：记录模式的全量备份导入恢复——在 JSON.parse 之前拦截文件，以 stageJsonRecordTree 流式写入记录树，createRecordConversationPreparation（syncActiveVersions）规范化，planRecordBackupRestore／stageRecordBackupMerge（record-backup-settings 处理设置）合并发布，编辑会话 reload 后刷新页面状态；确认、摘要与重载提示沿用 restoreFullBackup 的流程。
