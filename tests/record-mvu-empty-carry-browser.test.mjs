@@ -63,6 +63,9 @@ try {
             // Marker-free messages, unscanned fields and other conversations keep the evidence.
             edit([{ op: 'splice', path: ['conversations', 'chat', 'messages'], index: 1, deleteCount: 0, items: [{ id: 'b', role: 'user', content: 'plain question' }] },
                 { op: 'set', path: ['conversations', 'chat', 'updated'], value: 2 }, { op: 'set', path: ['conversations', 'chat', 'messages', 0, 'incomplete'], value: true },
+                // The per-turn shell save writes these.
+                { op: 'set', path: ['conversations', 'chat', '_wiBudgetWarning'], value: false }, { op: 'set', path: ['conversations', 'chat', 'title'], value: 'Chat' },
+                { op: 'set', path: ['conversations', 'chat', '_historyScrollHandler'], value: null },
                 { op: 'set', path: ['conversations', 'other', 'messages', 0, 'content'], value: '<UpdateVariable>' },
                 // Switching or reordering chats, other settings and the character library are not scanned.
                 { op: 'set', path: ['activeConvId'], value: 'other' }, { op: 'set', path: ['conversationOrder'], value: ['other', 'chat'] },
@@ -81,7 +84,7 @@ try {
                 ['pendingCopy', [{ op: 'set', path: ['conversations', 'chat', '_pendingResponseRegeneration'], value: { messages: [{ id: 'c', role: 'assistant', content: 'kept' }] } },
                     { op: 'splice', path: ['conversations', 'chat', 'messages'], index: 2, deleteCount: 0, items: [{}] },
                     { op: 'copy', from: ['conversations', 'chat', '_pendingResponseRegeneration', 'messages', 0], path: ['conversations', 'chat', 'messages', 2] }]],
-                ['conversation', [{ op: 'set', path: ['conversations', 'chat', 'name'], value: 'renamed' }]]
+                ['worldBookIds', [{ op: 'set', path: ['conversations', 'chat', 'worldBookIds'], value: [] }]]
             ];
             for (const [name, operations] of unsafe) {
                 edit([{ op: 'set', path: ['conversations', 'chat', 'messages', 1, 'content'], value: 'plain again' }, ...operations]);
@@ -100,6 +103,6 @@ try {
         } finally { IDBObjectStore.prototype.get = get; raw.close(); await app.close(); }
         return steps;
     });
-    assert.deepEqual(result, { repeat: false, append: false, historyCopy: false, versionCopy: true, settings: true, worldBooks: true, card: true, pendingCopy: true, conversation: true, marker: true });
+    assert.deepEqual(result, { repeat: false, append: false, historyCopy: false, versionCopy: true, settings: true, worldBooks: true, card: true, pendingCopy: true, worldBookIds: true, marker: true });
     console.log('record MVU empty evidence carry:', JSON.stringify(result));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

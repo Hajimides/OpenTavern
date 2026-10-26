@@ -112,6 +112,28 @@ try {
     } else if (action === 'record-edit') {
         // The real chat list (in the phone drawer) and record pane; no product hooks.
         if ((await status()).dialog) await page.evaluate(() => document.getElementById('appDialogOkBtn').click());
+        // Cleared app data shows the disclaimer and onboarding first.
+        if (await page.locator('#announceModal').isVisible()) {
+            await page.evaluate(() => {
+                localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+                localStorage.setItem('opentavern_onboarding_completed_v1', '1');
+            });
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.waitForFunction(() => document.readyState === 'complete');
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            if ((await status()).dialog) await page.evaluate(() => document.getElementById('appDialogOkBtn').click());
+        }
+        // Stored chunk reads per step: a full MVU marker scan reads the whole
+        // history, a display only its window.
+        const chunkReads = () => page.evaluate(() => {
+            if (!window.__apkChunkReads) {
+                window.__apkChunkReads = 0; const get = IDBObjectStore.prototype.get;
+                IDBObjectStore.prototype.get = function(...args) { if (this.name === 'chunks') window.__apkChunkReads++; return get.apply(this, args); };
+            }
+            return window.__apkChunkReads;
+        });
+        report.chunkReads = {}; let readsBefore = await chunkReads();
+        const countReads = async step => { const now = await chunkReads(); report.chunkReads[step] = now - readsBefore; readsBefore = now; };
         const item = page.getByText('APK roundtrip 0', { exact: true }).first();
         if (!await item.evaluate(node => { const box = node.getBoundingClientRect(); return box.right > 0 && box.left < innerWidth; })) await page.locator('[data-i18n-aria-label="open_menu"]:visible').first().click();
         const opened = Date.now();
@@ -119,7 +141,7 @@ try {
         const last = `#messagesContainer .ot-message[data-mesid="${fixtureCount * 2 - 1}"]`;
         await page.locator(last).waitFor({ timeout: 120_000 });
         const idle = () => page.waitForFunction(() => document.getElementById('messagesContainer').getAttribute('aria-busy') !== 'true', null, { timeout: 120_000 });
-        await idle(); report.openMs = Date.now() - opened;
+        await idle(); report.openMs = Date.now() - opened; await countReads('open');
         await page.locator(`${last} [data-action="record-edit"]`).click();
         await page.locator('#messagesContainer textarea').waitFor();
         await page.locator('#messagesContainer textarea').fill('Edited on device 编辑😀');
@@ -127,7 +149,19 @@ try {
         await page.locator('#messagesContainer .msg-edit-btn.primary').click();
         await idle();
         await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes('Edited on device'), last, { timeout: 120_000 });
-        report.editMs = Date.now() - opened - report.openMs;
+        report.editMs = Date.now() - opened - report.openMs; await countReads('edit');
+        // Switching chats and back: the edited history keeps its MVU scan result.
+        async function openChat(name, index) {
+            const entry = page.getByText(name, { exact: true }).first();
+            if (!await entry.evaluate(node => { const box = node.getBoundingClientRect(); return box.right > 0 && box.left < innerWidth; })) await page.locator('[data-i18n-aria-label="open_menu"]:visible').first().click();
+            const started = Date.now();
+            await entry.click();
+            await page.locator(`#messagesContainer .ot-message[data-mesid="${index}"]`).waitFor({ timeout: 120_000 });
+            await idle(); return Date.now() - started;
+        }
+        report.otherOpenMs = await openChat('APK roundtrip 1', fixtureCount * 2 - 1); await countReads('otherOpen');
+        report.reopenMs = await openChat('APK roundtrip 0', fixtureCount * 2 - 1); await countReads('reopen');
+        await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes('Edited on device'), last, { timeout: 120_000 });
         await new Promise(resolve => setTimeout(resolve, 3000));
         report.status = await status();
     } else if (action === 'record-on') {

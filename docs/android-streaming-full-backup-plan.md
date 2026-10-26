@@ -1581,3 +1581,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 上一批提交 `ba650cd`。记录窗格每次打开（包括每次提交后 afterRecordConversationCommit 的重新打开）都调用 initializeConversation；没有 MVU 也没有标记的会话会扫描全部消息正文与 swipes、世界书和角色卡后得到“空 MVU”证据，但证据只对得到它的那一个修订有效，因此大对话每发送一条消息都要重新完整扫描（APK 上约 12 秒／600 MB）。
 
 record-application 现在把所有写入（规划器变更、外壳同步与直接 enqueue）经 enqueueEdits 提交：修订前进一步时，证据只保留给这批编辑不可能引入标记的会话。判断按扫描实际读取的范围：settings.globalWorldBookIds、整个 settings、worldBooks、版本号等其余顶层写入、整个 conversations 或会话本身的替换、会话的角色卡／群组／世界书／mvu 等字段都会清除证据；activeConvId、conversationOrder、worldBookOrder、characters 角色库和其余单项 settings（外壳同步按键写入）以及会话的 updated、收藏、摘要、待定重新生成、_nextGroupSpeaker、stLocalVars 等扫描不读取的字段保留证据，因此切换会话不会使证据失效；消息内除 content／swipes 外的字段（版本历史、incomplete、usage 等）保留证据；写入消息正文、swipes 或整行时，字面值须不含标记（与扫描相同的正则），复制来源须是同一会话已扫描的消息行或其正文／swipes，从版本历史、待定记录或其他会话复制都清除证据。证据无法跨 reload／discardPending（修订不经 enqueue 前进时不延续）。enqueueMvuInitialization 在证据覆盖当前修订且未要求 force 时直接返回空状态，不再扫描；只读窗口按原方式获得同一证据。见验证 130。
+
+## 146. 空 MVU 证据：补全每轮外壳保存写入的会话字段（2026-10-27）
+
+上一批提交 `9ecce49`。APK 实测时，大对话编辑并切换会话后重新打开仍完整扫描。用带日志的诊断构建定位到：每轮生成后的外壳保存会写会话的 _wiBudgetWarning（世界书预算提示标记），它不在不扫描字段列表中，证据因此在每次发送后失效。核对宿主对会话赋值的全部字段，扫描只读取 character、group、worldBookIds、worldInfo、messages、mvu；现把 created、name、title、titleCustom、autoPlaceholder、userPersonaId、authorsNote、participantsUpdatedAt、worldInfoActivationOverride、_historyWindow、_showAllMessages、_wiBudgetWarning，以及切换会话时外壳保存会写出的运行时字段 _historyScrollHandler（值为 null）补入不扫描字段（mvuInitVarGreetingIndex 与 MVU 初始化相关，仍保守地清除证据）。harness 的 record-edit 在编辑后切到另一会话再切回，报告 otherOpenMs／reopenMs 与各步存储分块读取次数；清空数据后先关闭免责声明与引导。见验证 131。
