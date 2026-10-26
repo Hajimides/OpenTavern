@@ -693,3 +693,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 记录模式会话生命周期续作（2026-10-26，计划 128／验证 113）
 
 占位判断改用记录中的消息数；会话创建、清理、重命名、切换、删除与重新加载已有页面测试。下一步：角色卡库、世界书、预设与设置编辑在记录模式下核对（这些是外壳同步的小分区，重点检查读取 conv.messages 的旁路，如令牌条、会话预览、搜索、收藏管理）；随后导出（单会话导出与全量备份读取记录）与导入恢复，默认启动，APK 验收。
+
+## 导入与角色编辑续作（2026-10-26，计划 129／验证 114）
+
+导入角色卡与会话角色编辑在记录模式下只向已存为空的会话写入开场白。仍以内存消息为准、记录模式下会读到空数组的入口（下一批核对）：收藏管理（listConversationFavoriteEntries／findFavoriteMessage）、会话内搜索（searchConversationBubbles）、令牌条／getConversationMessageCount、扮演用户（impersonateUser）、朗读（speakMessageText）、ComfyUI 生图提示、archiveCurrentConversation（复制会话）、单会话与全部导出、全量备份读取。导出／备份应改读记录（record-backup-source），属于导出阶段。

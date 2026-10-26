@@ -108,7 +108,7 @@ vm.runInContext("var CHARACTER_CARD_V3_SPEC = 'chara_card_v3';", context);
     'getActiveConv',
     'defaultConversation',
     'conversationCharacterFromRegistry',
-    'attachImportedCharacterToChat',
+    'attachImportedCharacterToChat', 'conversationHasMessages',
     'registerImportedCharacter',
     'forEachConversationCopyOfCharacter',
     'getCharacterLibraryDeletionPlan',

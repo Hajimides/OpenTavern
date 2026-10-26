@@ -1121,3 +1121,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 变异：isPlaceholderConversation 忽略消息数、刷新不更新消息数、同步不记录新会话消息数、启动消息数全为 0、取消也报错、仍清空容器、saveCurrentConversation 不判断消息数组均被捕获（前三项最初漏检：先前测试中的会话都有非占位标题，补充占位标题有消息的两个场景后捕获）。
 - 回归首轮：blank-conversation-create（核心，提取函数）缺少 clearLegacyMessageDom，加入提取列表；record-storage-actions 新建会话后窗格打开先于保存（Conversation not found），改为先保存后打开后通过。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 串行通过（579 秒）；build:check 与 CRLF 检查通过。
+
+## 114. 记录模式导入角色卡与会话角色编辑（2026-10-26）
+
+- 新增 record-storage-editors-browser（完整 index.html，记录模式）：在自动空白会话中发送一轮后导入角色卡，新建会话（Imp + 开场白），原会话角色仍为空、消息不变；用户新建的空白会话（已保存、消息数 0）复用导入，记录中写入开场白，窗格显示开场白；未保存的新会话（消息数未知）导入时不复用；对有消息的会话直接调用 recordWriteGreetingIfEmpty 返回 false 且不改动；会话角色编辑器把有消息的会话角色改为 Eve 时不加开场白，把空会话设为 Fay 时写入开场白；重新加载后四个会话的角色与消息全部保留；无页面错误。
+- 变异：导入以内存判断消息、导入不写开场白、编辑器不写开场白、写入不检查已存历史、未知数量当作空均被捕获。“编辑器以内存判断”未被捕获：误判时 recordWriteGreetingIfEmpty 会在提交修订上重新检查已存历史并拒绝写入，两层判断重叠，记录数据不会出错。
+- character-world-book-link（核心，提取函数）加入 conversationHasMessages 后通过；character-editor-create、character-editor-image 通过。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（597 秒）；build:check 与 CRLF 检查通过。

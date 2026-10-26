@@ -28060,7 +28060,7 @@ function attachImportedCharacterToChat(character) {
         conv = getActiveConv();
     }
 
-    var hasMsgs = !!(conv && conv.messages && conv.messages.some(function(m) { return m.role !== 'system'; }));
+    var hasMsgs = conversationHasMessages(conv);
     if (hasMsgs) {
         saveCurrentConversation();
         var newConv = defaultConversation();
@@ -28090,6 +28090,11 @@ function attachImportedCharacterToChat(character) {
     if (greetingMessage) conv.messages.push(greetingMessage);
 
     conv.updated = Date.now();
+    // Record storage: a reused (stored, empty) conversation gets its greeting
+    // through a record write; a new one is saved whole with it.
+    if (!hasMsgs && typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        recordWriteGreetingIfEmpty(conv.id, conv.messages).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+    }
     return { conv: conv, embeddedBook: embeddedBook };
 }
 
@@ -48147,6 +48152,41 @@ function createMessageDisplayElement(conv, msg, actualIdx, depth, options) {
     return template.content.firstElementChild;
 }
 
+// Record storage: whether a conversation has messages comes from the stored
+// count; an unknown count (not yet saved) is treated as non-empty.
+function conversationHasMessages(conv) {
+    if (!conv) return false;
+    var counts = typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.messageCounts;
+    if (counts) return counts[conv.id] !== 0;
+    return Array.isArray(conv.messages) && conv.messages.some(function(m) { return m.role !== 'system'; });
+}
+
+// A shell save never writes messages of an existing conversation. A greeting
+// for one is written here, only while its stored history is still empty at
+// the revision of the write.
+async function recordWriteGreetingIfEmpty(key, messages) {
+    var application = recordStorageApplication();
+    if (!application || !key || !Array.isArray(messages) || !messages.length) return false;
+    await persistState(true);
+    var written = await backupAccessCoordinator.write(async function() {
+        var expected = application.status().revision, lease = await application.acquireRead(), empty = false;
+        try {
+            var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
+            var conv = collection && await snapshot.field(collection, key);
+            if (conv && conv.kind === 'object') {
+                var history = await snapshot.field(conv, 'messages');
+                empty = !history || (history.kind === 'array' && await snapshot.arrayLength(history) === 0);
+            }
+        } finally { await lease.release(); }
+        if (!empty) return false;
+        application.enqueue([{ op: 'set', path: ['conversations', key, 'messages'], value: cloneJsonData(messages) }], { expectedRevision: expected });
+        await application.flush();
+        return true;
+    });
+    if (written) await afterRecordConversationCommit(key);
+    return written;
+}
+
 // The record pane owns the chat area and replaces its own rows; clearing the
 // container would detach it.
 function clearLegacyMessageDom() {
@@ -49036,9 +49076,16 @@ async function saveCharacterEdits() {
         var canAutoTitle = isAutoManagedConversationTitle(conv) || (wasNew && !conv.titleCustom);
         writeConversationCharacter(conv, previous, character);
 
-        if (wasNew && conv.messages.length === 0) {
+        var recordMode = typeof recordStorageRuntime !== 'undefined' && !!recordStorageApplication();
+        if (wasNew && (recordMode ? !conversationHasMessages(conv) : conv.messages.length === 0)) {
             var greetingMessage = createGreetingMessage(character, false);
-            if (greetingMessage) conv.messages.push(greetingMessage);
+            if (greetingMessage) {
+                if (!Array.isArray(conv.messages)) conv.messages = [];
+                conv.messages.push(greetingMessage);
+                if (recordMode) {
+                    recordWriteGreetingIfEmpty(conv.id, [greetingMessage]).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+                }
+            }
         }
 
         if (canAutoTitle) {

@@ -1465,3 +1465,14 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - 新建会话后立即打开窗格时会话尚未由外壳同步写入，窗格报“Conversation not found”且不再重试（原先由清空容器的副作用掩盖）。renderRecordConversationMessages 在消息数未知（尚未保存）时先 persistState(true) 再打开。
 
 会话列表、重命名、删除与 activeConvId 仍由外壳同步保存。单个会话导出（exportConversation）读取内存消息，在记录模式下仍为空，属于导出阶段。见验证 113。
+
+## 129. 记录模式导入角色卡与会话角色编辑（2026-10-26）
+
+上一批提交 `3395221`。记录模式下会话外壳没有消息，外壳同步也从不写既有会话的 messages，两个编辑入口因此会出错：
+- attachImportedCharacterToChat（导入角色卡）以内存消息判断当前会话是否为空：外壳看起来总是空的，会把导入的角色绑定到已有消息的会话上，开场白也只留在内存。
+- saveCharacterEdits（会话角色编辑器，原角色为空或 Unnamed 时）同样只把开场白放进内存。
+
+修复：
+- conversationHasMessages：记录模式下按 messageCounts 判断，未知数量按非空处理（宁可新建会话，也不把已存会话当成空的）；非记录模式与原表达式相同。saveCharacterEdits 在非记录模式下仍用原来的 conv.messages.length === 0。
+- recordWriteGreetingIfEmpty：先 persistState(true) 保存外壳，再在写协调器内读取该会话已保存的 messages；只有仍为空时才以读取前的修订令牌写入开场白（期间若有非保留视图的提交则修订过期，写入失败而不覆盖），提交后刷新外壳与窗格。导入复用空会话、编辑器为空会话设置角色时调用；导入时新建的会话由外壳同步整条写入，不需要它。
+见验证 114。
