@@ -416,7 +416,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
         }
         async function recordInfo(key) {
             begin();
-            try { const { meta } = await lookup(key); return { bytes: meta.bytes, chunks: meta.chunks }; }
+            try { const { meta } = await lookup(key); return { bytes: meta.bytes, chunks: meta.chunks, payloadId: meta.payloadId }; }
             finally { operations--; }
         }
         async function close() {

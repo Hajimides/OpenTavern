@@ -1603,3 +1603,13 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 - record-summaries 的 readHistory 按“已发布 head（generationId＋commitId）＋会话键”缓存每条消息的 summaryMessageInfo 结果（最多 4 个 head，按消息 id 与是否参与核对），再次读取时只翻页读取消息头，缓存的字节数仍计入来源预算；acquireRead 先 flush，读取的总是已发布 head，因此同一 head 内容不变。概况、请求准备和总结提交都传入会话键。
 - recordAutoSummarize 在概况选出待总结范围后、准备请求前检查总结用 API 配置；缺少时与旧版相同地输出 `[autoSummarize]` 无 API 警告并返回，不再读取请求正文。generateSummary 与该检查共用新的 getSummaryApiConfig。
 见验证 132。
+
+## 149. 总结修订缓存改按消息记录标识（2026-10-27）
+
+上一批提交 `254f4f9`。批次 148 后在 APK 上再做 CPU 采样，打开会话仍计算 recordSummaryMessageRevision：切换会话会写 activeConvId，产生新的已发布 head，按 head 的缓存在每次切换后都失效。
+
+记录树中对象由容器记录与逐项的边记录组成，任何字段变化都会以新的容器节点重写该对象，未变化的消息在后续提交中按引用共享。节点键不能作为标识：恢复与迁移的暂存树按序号命名（`json:<序号>`），不同暂存会出现相同键而内容不同。每个记录载荷写入时分配随机 payloadId 且不再改写，因此容器记录的 payloadId 唯一对应一个不可变的消息值，并在共享它的各个 head 中保持不变。
+
+- record-generation-store 的 recordInfo 返回 payloadId；record-snapshot-reader 新增 recordIdentity（仅容器）。
+- record-summaries 的 readHistory 改为按“消息 payloadId＋是否参与核对”缓存 summaryMessageInfo 结果（最近 20,000 条），取消按 head 与会话键的缓存及相应传参；缓存的字节数仍计入来源预算。
+见验证 133。

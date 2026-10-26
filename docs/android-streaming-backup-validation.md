@@ -1270,3 +1270,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-auto-summary-browser（完整页面，快照与记录模式）：开启自动总结、没有 API 配置时两次 autoSummarize 的警告首行与快照模式一致；新会话保存后的自动检查读取一次历史，之后两次检查读取长正文 0 次。变异：去掉无 API 跳过、去掉缓存，均被捕获。record-summaries 的函数提取列表加入 getSummaryApiConfig。
 - APK（同验证 131 的模拟器、576 MiB 恢复库，重启应用后交替打开两个大会话）：首次打开 5.6／5.6 秒（3,962／3,946 次分块读取；修复前 20.9／22.6 秒），之后 1.4、2.4、1.7、1.8 秒（1,552–2,147 次；修复前 9.1–14.0 秒且持续增长），不再增长。
 - 回归：核心 93 项、全部 record／json-record／snapshot-record 浏览器测试、相关回归及 reasoning-effort、summary-prompt-style、summary-request-params 通过（852 秒）；build:check 与 CRLF 检查通过。
+
+## 133. 总结修订缓存按消息记录标识（2026-10-27）
+
+- record-summary-info-cache 改为：修改另一条消息后只重读该消息（长正文不再读取，且被改消息的修订值变化、其他不变）；写入 activeConvId 产生新 head 后不再读取；修改长消息本身后重新读取。变异：不返回标识、从不写入缓存，均被捕获。
+- 新增 record-summary-identity-browser（直接加载 src 模块）：两个数据库分别以相同结构、不同文本暂存树并发布，消息节点键相同，recordIdentity 不同，总结请求的修订值不同。变异：以节点键作为标识，被捕获（证实不同暂存会复用节点键）。
+- APK（同验证 131 的低内存模拟器与 576 MiB 恢复库，重启应用后交替打开两个大会话）：首次打开 25.3 秒（含启动后的 MVU 扫描与首次总结读取，8,226 次分块读取）与 5.4 秒（3,952 次），之后 1.45、1.39、1.34、1.44 秒，每次只有 30–39 次分块读取（批次 148 为 1,552–2,147 次）。
+- 回归：核心 93 项、全部 record／json-record／snapshot-record 浏览器测试、相关回归及 summary 相关测试通过（841 秒）；build:check 与 CRLF 检查通过。

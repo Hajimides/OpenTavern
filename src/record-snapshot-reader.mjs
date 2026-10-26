@@ -235,6 +235,16 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
                 ...(edgeCodeUnits ? { codeUnits, head, tail } : {}) });
         });
     };
+    // Containers are written once under a new record whenever any field
+    // below them changes, so the payload id of a container's record names one
+    // immutable value, also across heads that share it.
+    async function recordIdentity(value) {
+        return operation(async () => {
+            const ref = reference(value);
+            if (ref.kind !== 'object' && ref.kind !== 'array') throw new TypeError('Expected container handle');
+            return (await reader.recordInfo(ref.node)).payloadId || null;
+        });
+    }
     async function textPreview(value, { maxCodeUnits = 256, signal: requestedSignal = signal } = {}) {
         if (!Number.isInteger(maxCodeUnits) || maxCodeUnits < 0 || maxCodeUnits > 65536) throw new RangeError('Invalid text preview size');
         return operation(async () => {
@@ -351,5 +361,5 @@ export async function openRecordSnapshot(store, { head, signal } = {}) {
         return closing;
     }
     return Object.freeze({ head: reader.head, root: rootHandle, field, fields, read, readWithStats, readFields, objectEntries,
-        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, summaryText, valueInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, collection, scalarChunks, project, fork, close });
+        arrayPage, arrayLength, summaryTextPresent, summaryMessageInfo, summaryText, valueInfo, scalarBytes, scalarTextFingerprint, scalarTextWindows, textPreview, textEquals, recordIdentity, collection, scalarChunks, project, fork, close });
 }

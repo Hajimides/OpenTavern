@@ -1,4 +1,4 @@
-/** The summary overview reuses per-message text results for the same published head, so each chat open's autoSummarize check does not read the whole history again; a new head or another conversation reads it. */
+/** The summary overview reuses per-message text results by message record identity, so each chat open's autoSummarize check does not read the whole history again, also after unrelated commits; a changed message or another conversation is read. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -21,6 +21,11 @@ try {
         const raw = await idb(indexedDB.open('record-summary-cache'));
         const payloads = await idb(raw.transaction('payloads').objectStore('payloads').getAll()), keys = await idb(raw.transaction('payloads').objectStore('payloads').getAllKeys());
         const huge = new Set(keys.filter((_, i) => payloads[i].bytes > 65536)), get = IDBObjectStore.prototype.get; let largeReads = 0;
+        async function findLarge() {
+            const tx = raw.transaction('payloads'), store = tx.objectStore('payloads');
+            const [values, ids] = await Promise.all([idb(store.getAll()), idb(store.getAllKeys())]);
+            ids.forEach((id, i) => { if (values[i].bytes > 65536) huge.add(id); });
+        }
         IDBObjectStore.prototype.get = function(key) { if (this.name === 'chunks' && huge.has(key[0])) largeReads++; return get.call(this, key); };
         // Each call uses its own view, as each chat open does.
         async function overview(key = 'chat') {
@@ -42,13 +47,18 @@ try {
             const sources = await request(); steps.request = sources.read; check(sources.sources.length === 5, 'Request lost sources');
             steps.other = (await overview('other')).read;
             app.enqueue([{ op: 'set', path: ['conversations', 'chat', 'messages', 3, 'content'], value: 'changed turn' }], { expectedRevision: app.status().revision }); await app.flush();
-            const changed = await overview(); steps.newHead = changed.read;
+            // Another message changed: only its own text is read again.
+            steps.otherMessage = (await overview()).read;
             const revised = await request();
-            check(revised.sources[1].revision !== sources.sources[1].revision && revised.sources[0].revision === sources.sources[0].revision, 'New head reused the old revision');
-            steps.newHeadAgain = (await overview()).read;
+            check(revised.sources[1].revision !== sources.sources[1].revision && revised.sources[0].revision === sources.sources[0].revision, 'Changed message reused the old revision');
+            // Switching chats publishes a new head without touching the history.
+            app.enqueue([{ op: 'set', path: ['activeConvId'], value: 'other' }], { expectedRevision: app.status().revision }); await app.flush();
+            steps.unrelated = (await overview()).read;
+            app.enqueue([{ op: 'set', path: ['conversations', 'chat', 'messages', 1, 'content'], value: 'long '.repeat(150001) }], { expectedRevision: app.status().revision }); await app.flush();
+            await findLarge(); steps.longChanged = (await overview()).read;
         } finally { IDBObjectStore.prototype.get = get; raw.close(); await app.close(); }
         return steps;
     });
-    assert.deepEqual(result, { first: true, again: false, request: false, other: true, newHead: true, newHeadAgain: false });
+    assert.deepEqual(result, { first: true, again: false, request: false, other: true, otherMessage: false, unrelated: false, longChanged: true });
     console.log('record summary info cache:', JSON.stringify(result));
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

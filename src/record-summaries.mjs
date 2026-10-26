@@ -14,31 +14,32 @@ async function open(snapshot, conversationKey) {
 }
 
 // summaryMessageInfo reads every message's whole text. Opening a chat runs
-// autoSummarize, so the same published head is read again and again: its
-// per-message results are kept for a few heads (a published head never
-// changes) and charged to the source budget as if read.
+// autoSummarize, and switching chats alone publishes a new head, so results
+// are kept per message record identity (one immutable message value) and
+// charged to the source budget as if read.
 const infoCache = new Map();
-function cachedInfos(snapshot, conversationKey) {
-    const head = snapshot.head;
-    if (typeof conversationKey !== 'string' || !head?.generationId || !head?.commitId) return null;
-    const scope = head.generationId + '\n' + head.commitId + '\n' + conversationKey;
-    let infos = infoCache.get(scope);
-    if (infos) infoCache.delete(scope);
-    else infos = new Map();
-    infoCache.set(scope, infos);
-    while (infoCache.size > 4) infoCache.delete(infoCache.keys().next().value);
-    return infos;
+async function cachedInfo(snapshot, handle, eligible, read) {
+    const identity = typeof snapshot.recordIdentity === 'function' ? await snapshot.recordIdentity(handle) : null;
+    const key = identity && identity + '\n' + eligible;
+    const known = key && infoCache.get(key);
+    if (known) { infoCache.delete(key); infoCache.set(key, known); return known; }
+    const info = await read();
+    if (key) {
+        infoCache.set(key, { bytesRead: info.bytesRead, hasImages: info.hasImages, hasText: info.hasText, revision: info.revision });
+        while (infoCache.size > 20000) infoCache.delete(infoCache.keys().next().value);
+    }
+    return info;
 }
 
 // summaryCandidateMessages with revisions; images are recorded for every row
 // because a summary range may not contain any image message.
-async function readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal, conversationKey }) {
+async function readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal }) {
     const history = await snapshot.field(conv, 'messages');
     if (history?.kind !== 'array') throw normalize('History requires normalization');
     const count = await snapshot.arrayLength(history);
     if (count > maxScan) throw fail('RECORD_READ_BUDGET', 'Summary scan limit exceeded');
     let sourceBytes = 0;
-    const rows = [], infos = cachedInfos(snapshot, conversationKey);
+    const rows = [];
     for (let offset = 0; offset < count; offset += 200) {
         for (const handle of (await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) })).items) {
             if (signal?.aborted) throw new DOMException('Summary preparation cancelled', 'AbortError');
@@ -46,13 +47,9 @@ async function readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal, co
             const header = (await snapshot.readFields(handle, ['id', 'role', 'stage', 'speaker'], { maxBytes: 16384 })).data;
             const eligible = (header.role === 'user' || header.role === 'assistant') && header.stage !== 'second';
             if (sourceBytes >= maxSourceBytes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
-            const known = infos?.get(rows.length);
-            let info = known && known.id === header.id && known.eligible === eligible ? known.info : null;
-            if (info && info.bytesRead > maxSourceBytes - sourceBytes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
-            if (!info) {
-                info = await snapshot.summaryMessageInfo(handle, { includeText: eligible, includeRevision: eligible, maxBytes: maxSourceBytes - sourceBytes, signal });
-                infos?.set(rows.length, { id: header.id, eligible, info: { bytesRead: info.bytesRead, hasImages: info.hasImages, hasText: info.hasText, revision: info.revision } });
-            }
+            const info = await cachedInfo(snapshot, handle, eligible, () => snapshot.summaryMessageInfo(handle,
+                { includeText: eligible, includeRevision: eligible, maxBytes: maxSourceBytes - sourceBytes, signal }));
+            if (info.bytesRead > maxSourceBytes - sourceBytes) throw fail('RECORD_READ_BUDGET', 'Summary source budget exceeded');
             sourceBytes += info.bytesRead;
             rows.push({ index: rows.length, handle, ...header, eligible, images: !!info.hasImages,
                 candidate: eligible && !info.hasImages && !!info.hasText, revision: info.revision });
@@ -64,10 +61,10 @@ async function readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal, co
 // performSummarization's checks before the request, the captured sources and
 // the transcript generateSummary sends. alreadyCovered means nothing to do.
 export async function prepareRecordSummaryRequest(snapshot, conversation, { indices, userName = 'User', maxScan = 100000,
-    maxSourceBytes = 256 * 1024 * 1024, maxTranscriptBytes = 16 * 1024 * 1024, coverage = {}, conversationKey, signal } = {}) {
+    maxSourceBytes = 256 * 1024 * 1024, maxTranscriptBytes = 16 * 1024 * 1024, coverage = {}, signal } = {}) {
     if (!Array.isArray(indices) || indices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Summary range required');
     if (indices.length < 2) throw reject('Invalid subset');
-    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal, conversationKey });
+    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal });
     const subset = indices.map(index => rows[index]);
     if (subset.some(row => !row)) throw reject('Invalid subset');
     const latest = rows.filter(row => (row.role === 'user' || row.role === 'assistant') && row.stage !== 'second').at(-1);
@@ -128,7 +125,7 @@ export async function planRecordSummaryCommit(snapshot, { conversationKey, sourc
     maxScan = 100000, maxSourceBytes = 256 * 1024 * 1024, coverage = {}, preview = {}, signal } = {}) {
     if (!Array.isArray(sources) || !sources.length || typeof summaryId !== 'string' || !summaryId || !Number.isFinite(created) || !Number.isFinite(updatedAt)) throw new TypeError('Invalid summary commit');
     const { conv, base } = await open(snapshot, conversationKey);
-    const rows = await readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal, conversationKey });
+    const rows = await readHistory(snapshot, conv, { maxScan, maxSourceBytes, signal });
     const current = new Map();
     rows.forEach(row => { if (row.candidate) current.set(row.id, row); });
     if (sources.some(source => { const row = current.get(source.id); return !row || row.revision !== source.revision; })) throw reject('Summary sources changed during request');
@@ -216,9 +213,9 @@ export async function planRecordSummaryDelete(snapshot, { conversationKey, summa
 // selects and, with a threshold, autoSummarize's range. Bodies are only
 // inspected for text, images and revisions.
 export async function readRecordSummaryOverview(snapshot, conversation, { threshold = null, maxScan = 100000, maxSourceBytes = 256 * 1024 * 1024,
-    maxSummaryBytes = 64 * 1024 * 1024, coverage = {}, conversationKey, signal } = {}) {
+    maxSummaryBytes = 64 * 1024 * 1024, coverage = {}, signal } = {}) {
     if (threshold !== null && (!Number.isSafeInteger(threshold) || threshold < 1)) throw new RangeError('Invalid summary threshold');
-    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal, conversationKey });
+    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal });
     const list = await snapshot.field(conversation, 'summaries');
     if (list && list.kind !== 'array') throw normalize('Summaries require an array');
     const summaries = list ? await snapshot.read(list, { maxBytes: maxSummaryBytes }) : [];
