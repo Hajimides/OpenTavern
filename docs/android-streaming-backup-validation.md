@@ -1194,3 +1194,9 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 原始报告：`/tmp/ot-apk-huge-{record-on-record,restore-record,export-record,record-edit-record,export-record-edited,record-on-record-merge,merge-record,export-record-merged}.json`，原生日志 `/tmp/ot-apk-huge-{restore,merge,export}-record-native.log`，导出文件 `/tmp/ot-apk-huge-record-export{,-edited,-merged}.json`。
 - 未测：4 GB 级真机、低内存配置与其他 WebView 版本。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、message-edit、storage-concurrency、blank-conversation-create、settings-interaction、streaming-backup-button 通过（752 秒）；build:check 与 CRLF 检查通过。两处 index.html 修复没有新增浏览器测试，证据为本节 APK 运行。
+
+## 122. 记录模式提示词预览（2026-10-26）
+
+- 新增 record-storage-prompt-viewer-browser（完整 index.html）：快照模式保存一个带角色、第二阶段回复、开启两阶段与最近上下文、上下文长度 3 的会话，打开提示词预览读取第一阶段与第二阶段的正文与诊断；迁移到记录模式后再次读取，两者完全相同，且包含最新的用户消息与最新主回复；无页面错误。
+- 变异：记录模式仍走内存预览、第二阶段取最早而非最新的主回复均被捕获。上次实际发送模式的对比与此共用计划，未单独测试。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（806 秒）；build:check 与 CRLF 检查通过。

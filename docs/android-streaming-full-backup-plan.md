@@ -1533,3 +1533,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 工具：scripts/android-streaming-roundtrip.mjs 新增 record-on（开启记录模式并确认 schema 3）、record-edit（经真实会话列表与记录窗格编辑大对话最后一条回复，仅保存），restore 采样 JS 堆与进程 PSS。新增 scripts/verify-android-backup-export.mjs：以 readJsonRecords 流式读取导出文件，按原始 JSON 字节哈希逐条核对 small／large／huge 样本的消息、活动回复版本副本、用户版本、会话顺序与设置（--merge、--edited 对应合并与编辑后的预期）；对改坏一个字符的样本会失败。
 
 计划中的 4 GB 级真机本机没有，未测；设备矩阵其余项（低内存配置、更多 WebView 版本）仍待测。记录模式仍为可选开关，下一步是将其设为默认启动路径。
+
+## 137. 记录模式提示词预览（2026-10-26）
+
+上一批提交 `ef2f7f5`。提示词预览（下一次请求、第二阶段、上次实际发送的对比）原先用 preparePromptAssembly 读取内存历史，记录模式下看不到任何历史。refreshPromptViewer 拆为计划与渲染：promptViewerPlanNeeded 判断是否需要计划（下一次请求，或对比当前会话的实际请求），旧路径同步构建，记录模式由 prepareRecordPromptViewerPlan 在固定 view 上构建（第一阶段同 prepareRecordGenerationPlan('normal')；第二阶段从末尾按页查找最新的非第二阶段助手回复，取其正文作为第一阶段内容，找不到时为空，与 findLatestMainAssistantMessage 为 null 时相同），以序号丢弃过期结果；渲染与错误显示共用。见验证 122。

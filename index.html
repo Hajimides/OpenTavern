@@ -57353,6 +57353,30 @@ async function recordRestoreFullBackup(file) {
     return true;
 }
 
+// ==================== Record storage mode: prompt viewer ====================
+// refreshPromptViewer's plan: the normal prompt, or the second stage after the
+// latest main reply (findLatestMainAssistantMessage), both from records.
+async function prepareRecordPromptViewerPlan(key, stage) {
+    if (stage !== 'second') return prepareRecordGenerationPlan(key, 'normal');
+    var lease = await recordStorageApplication().acquireRead(), content = '', found = false;
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var list = conv && await snapshot.field(conv, 'messages'), count = list && list.kind === 'array' ? await snapshot.arrayLength(list) : 0;
+        for (var end = count; end > 0 && !found; end -= 200) {
+            var start = Math.max(0, end - 200), items = (await snapshot.arrayPage(list, { offset: start, limit: end - start })).items;
+            for (var i = items.length - 1; i >= 0; i--) {
+                if (items[i].kind !== 'object') continue;
+                var header = (await snapshot.readFields(items[i], ['role', 'stage'], { maxBytes: 16384 })).data;
+                if (header.role !== 'assistant' || header.stage === 'second') continue;
+                content = String((await snapshot.readFields(items[i], ['content'], { maxBytes: 64 * 1024 * 1024 })).data.content || '');
+                found = true;
+                break;
+            }
+        }
+    } finally { await lease.release(); }
+    return prepareRecordGenerationPlan(key, 'second', { firstStageMessage: { content: content } });
+}
+
 // ==================== Record storage mode: summaries ====================
 async function readRecordSummaryOverview(key, options) {
     var view = await recordStorageApplication().acquireConversationView();
@@ -59511,7 +59535,47 @@ function bindEvents() {
         }
     }
 
+    // The plan the viewer previews: the first stage, or the second stage after
+    // the latest main reply. Record storage plans it from a pinned record view.
+    function promptViewerPlanNeeded() {
+        var actual = lastActualPromptRequest;
+        return currentPromptViewerMode !== 'actual' || !!(actual && actual.kind === 'chat' && actual.convId === state.activeConvId);
+    }
+
+    function preparePromptViewerPlan() {
+        if (currentPromptViewerStage === 'second') {
+            return preparePromptAssembly('second', { firstStageMessage: findLatestMainAssistantMessage(getActiveConv()) });
+        }
+        return preparePromptAssembly('normal');
+    }
+
+    var promptViewerSerial = 0;
     function refreshPromptViewer() {
+        var serial = ++promptViewerSerial;
+        if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+            var key = state.activeConvId, stage = currentPromptViewerStage;
+            (promptViewerPlanNeeded() ? prepareRecordPromptViewerPlan(key, stage) : Promise.resolve(null)).then(function(plan) {
+                if (serial === promptViewerSerial) renderPromptViewer(plan);
+            }).catch(function(err) {
+                if (serial === promptViewerSerial) renderPromptViewerError(err);
+            });
+            return;
+        }
+        try {
+            renderPromptViewer(promptViewerPlanNeeded() ? preparePromptViewerPlan() : null);
+        } catch (err) {
+            renderPromptViewerError(err);
+        }
+    }
+
+    function renderPromptViewerError(err) {
+        console.error('showFullPrompt error:', err);
+        dom.promptViewerDiagnostics.textContent = '无法生成提示词预览：' + (err.message || err);
+        setPromptViewerDiagnosticsOverview(null, null, '预览失败');
+        dom.promptViewerContent.textContent = '';
+    }
+
+    function renderPromptViewer(plan) {
         try {
             if (currentPromptViewerMode === 'actual') {
                 if (dom.promptViewerPresetLabel) dom.promptViewerPresetLabel.textContent = t('preset_actual_snapshot');
@@ -59532,10 +59596,8 @@ function bindEvents() {
                     '；模型：' + (actual.payload.model || '') + '；端点：' + actual.endpoint +
                     '；' + (actual.attempt === 'fallback' ? '非流式降级' : '首次请求');
                 var comparison = '';
-                if (actual.kind === 'chat' && actual.convId === state.activeConvId) {
-                    var nextPlan = preparePromptAssembly(currentPromptViewerStage === 'second' ? 'second' : 'normal', {
-                        firstStageMessage: findLatestMainAssistantMessage(getActiveConv())
-                    });
+                if (plan) {
+                    var nextPlan = plan;
                     var nextMessages = prepareChatRequestMessages(nextPlan.messages, state.settings, nextPlan.kind,
                         { webllm: isWebLLMBackend() });
                     var diff = OpenTavernPromptPhase2.comparePromptMessages(actualMessages, nextMessages);
@@ -59549,15 +59611,8 @@ function bindEvents() {
                 dom.promptViewerContent.textContent = formatPromptMessages(actualMessages);
                 return;
             }
-            var plan;
             if (dom.promptViewerPresetLabel) dom.promptViewerPresetLabel.textContent = t('preset_next_request') + ': ' +
                 (getActiveSillyTavernPreset().name || t('settings_st_preset_default_name'));
-            if (currentPromptViewerStage === 'second') {
-                var conv = getActiveConv();
-                plan = preparePromptAssembly('second', { firstStageMessage: findLatestMainAssistantMessage(conv) });
-            } else {
-                plan = preparePromptAssembly('normal');
-            }
             var previewMessages = prepareChatRequestMessages(plan.messages, state.settings, plan.kind,
                 { webllm: isWebLLMBackend(), keepMetadata: true });
             var historyWindow = plan.diagnostics.historyWindow || {};
@@ -59575,10 +59630,7 @@ function bindEvents() {
             setPromptViewerDiagnosticsOverview(previewDiagnostics, previewCapacity);
             dom.promptViewerContent.textContent = formatPromptMessages(previewMessages) || t('no_messages_to_send');
         } catch (err) {
-            console.error('showFullPrompt error:', err);
-            dom.promptViewerDiagnostics.textContent = '无法生成提示词预览：' + (err.message || err);
-            setPromptViewerDiagnosticsOverview(null, null, '预览失败');
-            dom.promptViewerContent.textContent = '';
+            renderPromptViewerError(err);
         }
     }
 
