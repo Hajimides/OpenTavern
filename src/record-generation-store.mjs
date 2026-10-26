@@ -1,6 +1,7 @@
 // P5 storage primitive. Explicit database name: importing this module never
 // upgrades the application's legacy database. No whole-record read API exists.
 export const RECORD_CHUNK_BYTES = 240 * 1024;
+const LOOKUP_CACHE_ENTRIES = 32768, CACHED_CHUNK_BYTES = 64 * 1024, CHUNK_CACHE_BYTES = 8 * 1024 * 1024;
 export const MAX_RECORD_BASE_DEPTH = 16;
 const BLOOM_WORDS = 64;
 function bloomBits(key) {
@@ -100,7 +101,7 @@ async function inheritedEntry(s, chain, key) {
 
 export const recordOwnerLockName = (databaseName, ownerId) => 'opentavern-record-owner:' + JSON.stringify([databaseName, ownerId]);
 
-export async function openRecordGenerationStore({ databaseName, version = 1, owner } = {}) {
+export async function openRecordGenerationStore({ databaseName, version = 1, owner, readCache } = {}) {
     if (!databaseName || typeof databaseName !== 'string') throw new TypeError('Explicit record database name required');
     // Schema integration with OpenTavernSnapshotDB belongs to the migration adapter.
     if (databaseName === 'OpenTavernSnapshotDB') throw new TypeError('Legacy database requires the migration adapter');
@@ -116,15 +117,42 @@ export async function openRecordGenerationStore({ databaseName, version = 1, own
         req.onblocked = () => { abandoned = true; reject(failure('RECORD_BLOCKED', 'Record database upgrade blocked')); };
     });
     db.onversionchange = () => db.close();
-    return connectRecordGenerationStore(db, { owner });
+    return connectRecordGenerationStore(db, { owner, readCache });
 }
 
 // The caller owns schema/version selection. This never opens or upgrades a DB;
 // close() transfers through to this connection, so callers must not reuse it.
-export function connectRecordGenerationStore(db, { owner } = {}) {
+// readCache sets the shared read budgets; zero disables that cache.
+export function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
     if (!db || TABLES.some(table => !db.objectStoreNames.contains(table))) throw new TypeError('Record tables are not initialized');
+    const { lookupEntries = LOOKUP_CACHE_ENTRIES, chunkBytes = CHUNK_CACHE_BYTES } = readCache;
+    if (![lookupEntries, chunkBytes].every(value => Number.isSafeInteger(value) && value >= 0)) throw new TypeError('Invalid read cache budget');
     const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
+    // A published generation's entries and a sealed payload's chunks never
+    // change, so every reader on this connection shares key lookups and small
+    // single-chunk payloads. Staging lookups are never cached; callers get
+    // their own copy of a cached chunk.
+    const sharedLookups = new Map(), sharedChunks = new Map();
+    let sharedChunkBytes = 0;
+    function rememberLookup(cacheKey, meta) {
+        sharedLookups.delete(cacheKey); sharedLookups.set(cacheKey, meta);
+        while (sharedLookups.size > lookupEntries) sharedLookups.delete(sharedLookups.keys().next().value);
+    }
+    function cachedChunk(payloadId) {
+        const chunk = sharedChunks.get(payloadId);
+        if (!chunk) return undefined;
+        sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk);
+        return chunk.slice();
+    }
+    function rememberChunk(payloadId, chunk) {
+        if (sharedChunks.has(payloadId) || chunk.byteLength > CACHED_CHUNK_BYTES || chunk.byteLength > chunkBytes) return;
+        sharedChunks.set(payloadId, chunk.slice()); sharedChunkBytes += chunk.byteLength;
+        while (sharedChunkBytes > chunkBytes) {
+            const [oldest, old] = sharedChunks.entries().next().value;
+            sharedChunks.delete(oldest); sharedChunkBytes -= old.byteLength;
+        }
+    }
 
     async function createStaging({ expectedHead, writerId = '', baseReader } = {}) {
         if (expectedHead === undefined) throw new TypeError('Observed head required, including null for an empty store');
@@ -321,14 +349,31 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
         });
         let closed = false, operations = 0;
         const begin = () => { if (closed) throw failure('RECORD_READER', 'Reader has been released'); operations++; };
-        async function lookup(key) {
+        // One transaction resolves the entry and, for a small single-chunk
+        // payload, also reads its chunk.
+        async function lookup(key, { firstChunk = false } = {}) {
             keyCheck(key);
-            return tx(['entries', 'payloads'], 'readonly', async s => {
-                const entry = await inheritedEntry(s, chain, key);
-                const payload = entry && await request(s.payloads.get(entry.payloadId));
-                if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
-                return { payloadId: entry.payloadId, ...payload };
+            const cacheKey = staging ? null : head.generationId + '\u0000' + key;
+            let meta = cacheKey && sharedLookups.get(cacheKey);
+            if (meta) {
+                rememberLookup(cacheKey, meta);
+                const first = firstChunk ? cachedChunk(meta.payloadId) : undefined;
+                if (first || !firstChunk || meta.chunks !== 1 || meta.bytes > CACHED_CHUNK_BYTES) return { meta, first };
+            }
+            const found = await tx(['entries', 'payloads', 'chunks'], 'readonly', async s => {
+                let current = meta;
+                if (!current) {
+                    const entry = await inheritedEntry(s, chain, key);
+                    const payload = entry && await request(s.payloads.get(entry.payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+                    current = Object.freeze({ payloadId: entry.payloadId, chunks: payload.chunks, bytes: payload.bytes });
+                }
+                const first = firstChunk && current.chunks === 1 && current.bytes <= CACHED_CHUNK_BYTES
+                    ? await request(s.chunks.get([current.payloadId, 0])) : undefined;
+                return { meta: current, first };
             });
+            if (cacheKey) rememberLookup(cacheKey, found.meta);
+            return found;
         }
         async function* keys() {
             begin();
@@ -353,13 +398,15 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
         async function* readRecord(key, { signal } = {}) {
             begin();
             try {
-                const payload = await lookup(key); let bytes = 0;
+                const { meta: payload, first } = await lookup(key, { firstChunk: true }); let bytes = 0;
                 for (let sequence = 0; sequence < payload.chunks; sequence++) {
                     abortCheck(signal);
-                    const chunk = await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
+                    const chunk = sequence === 0 && first !== undefined ? first
+                        : await tx(['chunks'], 'readonly', s => request(s.chunks.get([payload.payloadId, sequence])));
                     if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
                         throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
                     }
+                    if (payload.chunks === 1 && chunk.byteLength === payload.bytes) rememberChunk(payload.payloadId, chunk);
                     bytes = safeAdd(bytes, chunk.byteLength);
                     yield chunk;
                 }
@@ -369,7 +416,7 @@ export function connectRecordGenerationStore(db, { owner } = {}) {
         }
         async function recordInfo(key) {
             begin();
-            try { const p = await lookup(key); return { bytes: p.bytes, chunks: p.chunks }; }
+            try { const { meta } = await lookup(key); return { bytes: meta.bytes, chunks: meta.chunks }; }
             finally { operations--; }
         }
         async function close() {

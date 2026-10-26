@@ -4,7 +4,7 @@ import { openSnapshotRecordStore } from './snapshot-record-migration.mjs';
 // Own a unique, never-reused lifetime lock before recording any durable pins or
 // staging. Unsupported browsers still work, but leave records unowned and never
 // automatically reclaim them as abandoned.
-export async function openOwnedRecordStore({ databaseName, openStore = openSnapshotRecordStore } = {}) {
+export async function openOwnedRecordStore({ databaseName, openStore = openSnapshotRecordStore, readCache } = {}) {
     if (typeof databaseName !== 'string' || !databaseName) throw new TypeError('Explicit database name required');
     const locks = globalThis.navigator?.locks, supported = !!locks?.request;
     const ownerId = supported ? crypto.randomUUID() : null, inFlight = new Set();
@@ -29,7 +29,7 @@ export async function openOwnedRecordStore({ databaseName, openStore = openSnaps
         return operation;
     } });
     let store;
-    try { store = await openStore({ databaseName, owner }); }
+    try { store = await openStore({ databaseName, owner, readCache }); }
     catch (error) { live = false; releaseLock?.(); if (lockTask) await lockTask; throw error; }
     return Object.freeze({ ...store, ownerId, ownerRecoverySupported: supported,
         close() {

@@ -1104,3 +1104,12 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 变异：子集行号偏移、回合结束不触发自动摘要、编辑保存旧文本、跳过删除、提交后不刷新列表、记录模式走旧 autoSummarize 均被页面测试捕获；保留比例、未验证摘要不比对修订、图片不打断连续段、最少 5 条改为 2、选中改为全部有效摘要均被差分测试捕获。
 - 首次运行发现：测试直接写入历史时窗格打开中的 MVU 初始化以 RECORD_STALE_VIEW 失败（测试先等窗格打开完成再写入）；窗格每次提交后重新打开需 8–10 秒（CPU 剖析显示主要时间为等待 IndexedDB，每行多次独立事务读取），页面测试等待时间放宽，读取缓存在批次 127 处理。
 - 核心 93 项与全部 72 个 record／json-record 浏览器测试、prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 浏览器回归串行运行全部通过；build:check 与 CRLF 检查通过。
+
+## 112. 记录读取缓存（2026-10-26）
+
+- 新增 record-read-cache-browser（直接加载 record-generation-store 模块，计数 IDBDatabase.transaction）：第二个读取者读取同代小记录 0 个事务、recordInfo 0 个事务；调用方改写命中或填充时得到的块不影响其他读取者；100 KiB 单块只缓存查找（第二次 1 个事务）；多块记录正确；缺失记录两次都报 RECORD_MISSING；继承上一代的新代覆盖一个键后，新代读到新值、旧代固定读取者仍读到旧值、继承键正确；暂存读取者两次读取各 1 个事务（不缓存查找）；160 个 60 KiB 记录超过 8 MiB 后最早的记录重新读取（1 个事务）且内容正确，最近的仍命中。
+- 变异：缓存键不含代 id、缓存暂存查找、命中不复制、填充不复制、不淘汰、大块也缓存、查找事务不带首块均被捕获。
+- 页面计时（record-storage-summaries 流程，加时间戳）：摘要提交后外壳刷新加窗格重新打开由约 10 秒降到 86 毫秒，其中显示准备与绘制由约 8.3 秒降到 48 毫秒。
+- 零预算（lookupEntries 0、chunkBytes 0）时两次读取各 1 个事务；负数与非整数预算报 TypeError。
+- 首轮回归：record-message-edit、record-display-macros 的中途取消依赖 entries 请求（命中缓存后不发生），改为关闭缓存后通过；record-storage-send 在窗格重新打开期间检查，改为等待空闲后连续 3 次通过。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 串行通过（整轮 662 秒）；build:check 与 CRLF 检查通过。

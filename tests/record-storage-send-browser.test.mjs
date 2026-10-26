@@ -84,7 +84,9 @@ try {
     const mainPrompt = JSON.stringify(requests[0].messages);
     assert.ok(mainPrompt.includes('Hello there') && mainPrompt.includes('Hi, I am Ada.') && mainPrompt.includes('Fixture Ada'), 'main prompt from records');
     assert.ok(JSON.stringify(requests[1].messages).includes('Reply from Ada'), 'second stage prompt uses the saved reply');
-    await page.waitForFunction(() => !window.__recordModeTest.state.isGenerating && window.__recordModeTest.saved(), null, { timeout: 20000 });
+    // A commit reopens the pane; wait until it is idle again.
+    await page.waitForFunction(() => { const api = window.__recordModeTest, runtime = api.runtime();
+        return !api.state.isGenerating && api.saved() && api.dom.messagesContainer.getAttribute('aria-busy') !== 'true' && !runtime.controller.current().busy; }, null, { timeout: 20000 });
     const pane = await page.evaluate(() => Array.from(window.__recordModeTest.dom.messagesContainer.querySelectorAll('.ot-message')).map(node => node.textContent.slice(0, 30)));
     assert.ok(pane.length >= 3 && pane.some(text => text.includes('Hello there')) && pane.some(text => text.includes('Reply from Ada')), 'pane shows the turn ' + JSON.stringify(pane));
     await load(page);

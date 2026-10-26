@@ -9,7 +9,7 @@ const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot 
 
 // Explicit same-database migration entry point. Importing this module does not
 // touch storage. The page must close its schema-2 connection before calling it.
-export async function openSnapshotRecordStore({ databaseName, owner } = {}) {
+export async function openSnapshotRecordStore({ databaseName, owner, readCache } = {}) {
     if (typeof databaseName !== 'string' || !databaseName) throw new TypeError('Explicit snapshot database name required');
     const db = await new Promise((resolve, reject) => {
         let abandoned = false;
@@ -26,7 +26,7 @@ export async function openSnapshotRecordStore({ databaseName, owner } = {}) {
     });
     db.onversionchange = () => db.close();
     let store;
-    try { store = connectRecordGenerationStore(db, { owner }); }
+    try { store = connectRecordGenerationStore(db, { owner, readCache }); }
     catch (failure) { db.close(); throw failure; }
     // One readonly transaction selects either a record head or the old snapshot.
     // Once head exists, main is not even requested, regardless of its contents.

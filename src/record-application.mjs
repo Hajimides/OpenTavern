@@ -58,9 +58,9 @@ const dictionary = value => value && typeof value === 'object' && !Array.isArray
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
 export async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, writerId = '', signal } = {}) {
+    createInitialSnapshot, writerId = '', readCache, signal } = {}) {
     check(signal);
-    const store = await openOwnedRecordStore({ databaseName });
+    const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
     try {
         check(signal);

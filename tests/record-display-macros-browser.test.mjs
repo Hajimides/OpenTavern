@@ -72,7 +72,9 @@ try {
             check(error?.code === code || error?.name === code || error?.message === code, 'Expected ' + code + ', got ' + (error?.code || error?.message)); }
         const request = req => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
         const seed = () => ({ settings: {}, conversations: {}, conversationOrder: [], characters: {}, worldBooks: {}, worldBookOrder: [], activeConvId: null });
-        const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'record-display-macros', confirmedEmpty: true, createInitialSnapshot: seed });
+        const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'record-display-macros', confirmedEmpty: true, createInitialSnapshot: seed,
+            // Cancellation is triggered from IndexedDB requests, which cached reads skip.
+            readCache: { lookupEntries: 0, chunkBytes: 0 } });
         async function install(value) { app.enqueue(Object.entries(value).map(([key, value]) => ({ op: 'set', path: [key], value })), { expectedRevision: app.status().revision }); await app.flush(); }
         for (const key of ['state', 'getActiveConv', 'getMvuDataForMessage', 'getEffectiveAuthorsNote', 'ensureAuthorsNoteSettings',
             'resolveSillyTavernCharacterPromptText', 'getCharacterDepthPrompt', 'lookupWorldInfoEntryContent', 'activePromptAssemblySeed']) {

@@ -74,7 +74,9 @@ try {
             check(error && (error.code === code || error.name === code), 'Expected ' + code + ', got ' + (error?.code || error?.name)); return error;
         };
         const seed = () => ({ conversations: {}, conversationOrder: [], characters: {}, worldBooks: {}, worldBookOrder: [], activeConvId: null, settings: {} });
-        const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'message-edit', confirmedEmpty: true, createInitialSnapshot: seed });
+        const app = await OpenTavernRecords.openRecordApplication({ databaseName: 'message-edit', confirmedEmpty: true, createInitialSnapshot: seed,
+            // Cancellation is triggered from IndexedDB requests, which cached reads skip.
+            readCache: { lookupEntries: 0, chunkBytes: 0 } });
         async function install(input) {
             app.enqueue([{ op: 'set', path: ['conversations', 'chat'], value: input }], { expectedRevision: app.status().revision }); await app.flush();
         }

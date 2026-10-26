@@ -685,3 +685,7 @@ recordSendMessage → runRecordGeneration → saveRecordGeneratedReply → runRe
 ## 记录模式摘要续作（2026-10-26，计划 126／验证 111）
 
 摘要管理器、范围预览、生成、确认、编辑、删除与自动摘要在记录模式下接通。下一步（批次 127）：记录读取性能——每次 readRecord 先一次查找事务再逐块事务，窗格每行多次读取，12 行打开 4–8 秒。计划在 generation store 连接级共享已发布代的键查找与小型单块负载（不可变），一次事务内完成查找与首块读取。之后：会话创建／删除／重命名／切换核对，编辑器核对，导出／导入，默认启动，APK 验收。
+
+## 记录读取缓存续作（2026-10-26，计划 127／验证 112）
+
+generation store 连接级缓存已接入（readCache 预算可配置）。窗格提交后重新打开会先清空再绘制，界面上会短暂闪空，后续可改为原地替换。下一步（批次 128）：记录模式下 isPlaceholderConversation 以记录中的消息数判断（外壳没有消息，normalizeConversation 还会补上空数组）；未知数量按非空处理，避免 pruneDisposablePlaceholderConversations 删除用户已写入的自动空白对话。随后核对会话创建／重命名／切换／删除。

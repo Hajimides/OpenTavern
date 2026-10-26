@@ -1437,3 +1437,15 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 - autoSummarize 改走 recordAutoSummarize；completeRecordGenerationTurn 在无错误且启用摘要时 500 ms 后触发，与 completeGenerationTurn 相同。
 
 已知性能问题：窗格每行显示需多次独立的 IndexedDB 事务读取，12 行打开约 4–8 秒，下一批处理。见验证 111。
+
+## 127. 记录读取缓存（2026-10-26）
+
+上一批提交 `714596b`。原读取路径中每次 readRecord 先开一个事务查找条目与负载，再为每个块各开一个事务；窗格每行显示要读取多次，12 行窗格打开约 8 秒，几乎全部时间在等待 IndexedDB。
+
+generation store 连接级新增两个共享缓存（已发布代的条目与已封存负载的块都不可变）：
+- 键查找：以“代 id + 键”为键，最多 32768 项，LRU；暂存（未发布）读取者不缓存查找；未命中（RECORD_MISSING）不缓存。
+- 小型单块负载：负载 id → 块，单块不超过 64 KiB，总量不超过 8 MiB，LRU 淘汰；存入与命中都复制，调用方改写自己的块不会影响缓存。
+
+未命中时一次事务同时读取条目、负载与（小型单块的）首块。读取者固定的代被淘汰或回收不影响正确性：被回收的负载只在没有任何读取者固定其代后才删除，届时不会再查到它。预算可配置：openRecordApplication／openOwnedRecordStore／openSnapshotRecordStore／openRecordGenerationStore 接受 readCache: { lookupEntries, chunkBytes }，0 关闭对应缓存，非法值报 TypeError；低内存设备可据此调小。效果：同一页面测试中提交后重新打开窗格从约 10 秒降到约 0.1 秒，记录与相关浏览器测试整轮由约 25 分钟降到约 10 分钟。
+
+测试调整：record-message-edit 与 record-display-macros 以 IndexedDB 的 entries 请求触发“读取中途取消”，命中缓存时没有该请求，因此这两个测试关闭读取缓存（缓存命中路径本身不做 IO）；record-storage-send 改为等待窗格空闲后再检查（提交后重新打开窗格会先清空再绘制，读取变快后时序改变）。
