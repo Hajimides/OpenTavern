@@ -1165,3 +1165,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - record-application-browser 首轮失败：新建空应用后规范化又发布了一代且未带 writerId；改为种子直接写入标记、规范化暂存带 writerId 后通过。record-message-history、record-backup-settings、snapshot-record-migration 浏览器测试通过。
 - 未覆盖：从非 IndexedDB 来源（OPFS／localStorage）导入后重开应用的路径没有页面测试。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（884 秒）。record-state-sync-browser 比对整个已存根，新种子带的 recordNormalizationVersion 标记属存储内部字段，与 lastSaved 一样在比对时剔除（同时修正差异格式化遇到缺失键时的崩溃）后通过。
+
+## 120. 记录模式全量备份导入恢复（2026-10-26）
+
+- 新增 record-storage-restore-browser（完整 index.html，两个独立配置）：快照应用保存相同的本地数据（会话 local1、卡片 ada、世界书 wl），一个配置保持快照模式，另一个切换到记录模式（迁移）；导入同一份备份（新会话 restored，未规范化且含第二阶段回复；与本地同 id 的会话；无消息的无效会话；新卡片与同名卡片；新世界书；含 API 密钥与新全局正则的设置），按相同顺序回答四个对话框（恢复设置是、API 密钥否、全局正则是、稍后重载）。两边看到的问题相同；内存中的会话顺序、卡片、世界书、上下文长度相同，API 密钥未恢复、接受的设置已生效；记录模式下导入的会话消息不进入内存；两边随后导出的全量备份在掩码生成的 id、人设 id、时间戳与运行时字段后完全相同；无页面错误。
+- 首轮差异仅为各配置自行生成的人设 id、预设库时间戳、快照导出带出的 _lastRenderedVisibleCount，以及夹具直接写入 userName 后记录模式重新加载由人设推导出不同用户名（夹具问题，已去掉）。
+- 变异：记录模式仍整体解析文件、恢复后不刷新内存、忽略全局正则选择、不同步活动版本、总是恢复 API 密钥均被捕获（最后一项在加入内存 apiKey 断言后捕获）。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归串行通过（803 秒）；build:check 与 CRLF 检查通过。

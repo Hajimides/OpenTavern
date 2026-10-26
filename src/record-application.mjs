@@ -2,7 +2,10 @@ import { openRecordSnapshot } from './record-snapshot-reader.mjs';
 import { createRecordMessageEventConsumer as createMessageEventConsumer } from './record-message-event.mjs';
 import { completeRecordMessageMutation } from './record-message-completion.mjs';
 import { openOwnedRecordStore } from './record-store-owner.mjs';
-import { createJsonRecordTreeWriter } from './json-record-tree.mjs';
+import { createJsonRecordTreeReader, createJsonRecordTreeWriter, stageJsonRecordTree } from './json-record-tree.mjs';
+import { planRecordBackupRestore, stageRecordBackupMerge } from './record-backup-merge.mjs';
+import { compareRecordBackupRegex, createRecordBackupSettingsResolver } from './record-backup-settings.mjs';
+import { createRecordConversationPreparation } from './record-conversation-prepare.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
 import { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } from './record-snapshot-normalize.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
@@ -285,7 +288,57 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    // Merges a full backup (JSON bytes) into the stored data, as the page's
+    // restoreFullBackup does: new conversations (normalized), cards and books
+    // only, settings only when decide() accepts them. decide(plan) answers
+    // { settings, apiKeys, globalRegex } or null to cancel; writes wait until
+    // it returns. One publication; the edit session then reloads it.
+    // presets are the backup's preset settings, read only when accepted.
+    async function restoreBackup({ source, decide, makeId, stateSchemaVersion, messageHistoryVersion, maxPresetBytes = 64 * 1024 * 1024, signal } = {}) {
+        ensureWritable();
+        if (typeof decide !== 'function' || !Number.isSafeInteger(stateSchemaVersion) || !Number.isSafeInteger(messageHistoryVersion)) throw new TypeError('Explicit restore policy required');
+        await session.flush({ signal }); check(signal);
+        const status = session.status();
+        if (acquiring || status.saving || status.pendingOperations) throw fail('RECORD_BUSY', 'Finish pending application work before restoring');
+        maintaining = true;
+        let incoming = null, incomingReader = null, localReader = null, preparation = null;
+        try {
+            incoming = await stageJsonRecordTree(store, source, { expectedHead: status.head, writerId, signal });
+            incomingReader = await incoming.stage.openReader(); localReader = await store.openReader(status.head);
+            preparation = createRecordConversationPreparation(store, { expectedHead: status.head, ...(makeId ? { makeId } : {}), syncActiveVersions: true, signal });
+            const plan = await planRecordBackupRestore({ incomingReader, localReader, prepareConversation: preparation.prepareConversation,
+                compareRegex: compareRecordBackupRegex, ...(makeId ? { makeId } : {}), signal });
+            const summary = Object.freeze({ conversations: plan.conversations.length, existingConversations: plan.existingConversations,
+                invalidConversations: plan.invalidConversations, characters: plan.characters.length, existingCharacters: plan.existingCharacters,
+                worldBooks: plan.worldBooks.length, existingWorldBooks: plan.existingWorldBooks, settings: !!plan.settings, hasPresetLibrary: plan.hasPresetLibrary,
+                hasApiKeys: plan.hasApiKeys, globalRegexNew: plan.globalRegexNew, globalRegexWasOn: plan.globalRegexWasOn, hasContent: plan.hasContent, changesData: plan.changesData });
+            if (!plan.hasContent) return { summary, choices: null, restored: false };
+            const choices = await decide(summary); check(signal);
+            if (!choices) return { summary, choices: null, restored: false };
+            const settings = !!(choices.settings && plan.settings);
+            let presets = null;
+            if (settings && plan.hasPresetLibrary) {
+                const tree = createJsonRecordTreeReader(incomingReader); presets = {};
+                for (const key of ['sillyTavernPresetLibrary', 'sillyTavernPreset']) {
+                    const ref = await tree.get(plan.settings, key);
+                    if (ref) presets[key] = await tree.materialize(ref, { maxBytes: maxPresetBytes });
+                }
+            }
+            if (!plan.changesData && !settings) return { summary, choices, restored: false, presets };
+            const merged = await stageRecordBackupMerge(store, plan, { settings, signal, stateSchemaVersion, messageHistoryVersion,
+                ...(settings ? { resolveSettings: createRecordBackupSettingsResolver({ apiKeys: choices.apiKeys === true, globalRegex: choices.globalRegex === true }) } : {}) });
+            try { await merged.stage.publish(); }
+            catch (error) { try { await merged.stage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; } throw error; }
+            await session.reload({ expectedRevision: session.status().revision });
+            return { summary, choices, restored: true, presets };
+        } finally {
+            maintaining = false;
+            const cleanup = [preparation && (() => preparation.close()), incomingReader && (() => incomingReader.close()),
+                incoming && (() => incoming.stage.discard()), localReader && (() => localReader.close())].filter(Boolean);
+            for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
+        }
+    }
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

@@ -1514,3 +1514,10 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - 页面从非 IndexedDB 来源导入旧快照（先打开应用再写入）时，导入同时删除标记，随后关闭并重新打开应用，使导入的会话得到规范化。
 
 见验证 119。
+
+## 135. 记录模式全量备份导入恢复（2026-10-26）
+
+上一批提交 `da27d13`。快照模式的导入先把整个备份文件读成 JSON 对象（大备份的内存瓶颈），再在内存中合并。记录模式改为：
+- 应用 restoreBackup({ source, decide, makeId, stateSchemaVersion, messageHistoryVersion })：先 flush，期间以 maintaining 阻止写入；stageJsonRecordTree 把备份字节流写成记录树（不整体解析）；createRecordConversationPreparation（syncActiveVersions）规范化新会话；planRecordBackupRestore（compareRecordBackupRegex）得到与旧 planFullBackupRestore 相同的计数；decide(summary) 返回设置／API 密钥／全局正则的选择或取消；stageRecordBackupMerge（接受设置时用 createRecordBackupSettingsResolver）一次发布，编辑会话 reload 到新头部；接受设置且备份含预设库时只把备份的预设字段（上限 64 MiB）读出交给页面。临时暂存、准备与读取者在 finally 中释放。
+- 页面 importConversations：记录模式下识别为全量备份时不再解析文件，以 File.stream 分块交给 recordRestoreFullBackup；三个确认问题、摘要文本（fullBackupRestoreSummary）、预设导入（importPresetLibraryData）与重载提示沿用 restoreFullBackup 的流程。恢复后 reloadRecordStorageSections 重读启动状态，替换内存中的会话外壳、顺序、卡片库与世界书（接受设置时合入设置），更新同步基线与消息数，否则之后的外壳保存会按旧顺序写回。
+见验证 120。

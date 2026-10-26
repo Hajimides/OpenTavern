@@ -717,3 +717,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 规范化续作（2026-10-26，计划 134／验证 119）
 
 迁移后的记录规范化已接入。下一步（批次 135）：记录模式的全量备份导入恢复——在 JSON.parse 之前拦截文件，以 stageJsonRecordTree 流式写入记录树，createRecordConversationPreparation（syncActiveVersions）规范化，planRecordBackupRestore／stageRecordBackupMerge（record-backup-settings 处理设置）合并发布，编辑会话 reload 后刷新页面状态；确认、摘要与重载提示沿用 restoreFullBackup 的流程。
+
+## 导入恢复续作（2026-10-26，计划 135／验证 120）
+
+记录模式的全量备份导入恢复已接通（流式写入记录、规范化、合并后单次发布）。下一步（批次 136）：在 Android 15 4 GiB 模拟器上以记录模式验收原 1.125 GiB 样本（/tmp/ot-apk-huge-input.json，SHA-256 8e0d8730…）：重新构建 backupInstrumentation APK，清空后开启记录模式，经系统选择器导入、记录内存，强制停止重启，再通过导出拉回文件逐条核对消息哈希；scripts/android-streaming-roundtrip.mjs 需增加记录模式与基于导出的核对。通过后再把记录模式设为默认启动路径。

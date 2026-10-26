@@ -10317,311 +10317,371 @@ async function openOwnedRecordStore({ databaseName, openStore = openSnapshotReco
 }
 return Object.freeze({ openOwnedRecordStore });
 })();
-modules["record-backup-source.mjs"] = (function() {
-const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
-const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
-const { RecordValue, recordString, recordStringWindows } = modules["record-value.mjs"];
-const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
-const fail = (code, details) => Object.assign(new Error(code), { exportCode: code, exportDetails: details });
-const checkAbort = signal => { if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError'); };
-const literal = value => ({ literal: value });
-const record = ref => ref ? { ref } : literal(null);
-const object = entries => ({ object: entries });
-const array = items => ({ array: items });
+modules["record-backup-merge.mjs"] = (function() {
+const { createJsonRecordTreeReader, createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const SCALAR_BYTES = 256 * 1024 * 1024;
+const unsafe = key => ['__proto__', 'prototype', 'constructor'].includes(key);
+const omitted = key => unsafe(key) || ['mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft'].includes(key);
+const safeId = id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/i.test(id);
+const fail = (code, policy) => Object.assign(new Error(code), { code, policy });
+const abortCheck = signal => { if (signal?.aborted) throw new DOMException('Restore cancelled', 'AbortError'); };
+async function source(reader) {
+    if (!reader) return null;
+    const tree = createJsonRecordTreeReader(reader), root = await tree.root();
+    if (root.kind !== 'object') throw fail('BACKUP_NOT_FULL');
+    const field = key => tree.get(root, key);
+    const scalar = async ref => ref?.kind === 'scalar' ? tree.materialize(ref, { maxBytes: SCALAR_BYTES }) : undefined;
+    const truthy = async ref => ref ? ref.kind !== 'scalar' || !!await scalar(ref) : false;
+    async function* entries(ref) {
+        if (!ref || ref.kind === 'scalar') return;
+        if (ref.kind === 'object') yield* tree.properties(ref);
+        else for await (const { key, child } of tree.members(ref)) yield { key: String(key), child };
+    }
+    async function strings(ref) {
+        const values = [];
+        if (ref?.kind === 'array') for await (const { child } of tree.members(ref)) {
+            const value = await scalar(child); if (typeof value === 'string') values.push(value);
+        }
+        return values;
+    }
+    async function map(fieldName, { truthyOnly = false } = {}) {
+        const result = new Map();
+        for await (const entry of entries(await field(fieldName))) {
+            if (!unsafe(entry.key) && (!truthyOnly || await truthy(entry.child))) result.set(entry.key, entry.child);
+        }
+        return result;
+    }
+    return { reader, tree, root, field, scalar, truthy, entries, strings, map };
+}
 
-// The application must first flush explicit edits and finish business migrations.
-// head identifies that prepared publication, not a live or partially loaded state.
-// The read-only preset policy must come from that same prepared application view.
-async function acquireRecordBackupSource(store, { head, stateSchemaVersion, messageHistoryVersion,
-    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), signal,
-    yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
-    if (!head || !Number.isSafeInteger(stateSchemaVersion) || stateSchemaVersion < 1 || !Number.isSafeInteger(messageHistoryVersion)
-        || messageHistoryVersion < 1 || typeof presetLibraryReadOnly !== 'boolean' || typeof includeApiKeys !== 'boolean'
-        || typeof exportedAt !== 'string') throw new TypeError('A prepared head and explicit backup policies are required');
-    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0 || typeof yieldToHost !== 'function') throw new RangeError('Invalid export scheduling budget');
-    checkAbort(signal);
-    const reader = await store.openReader(head);
-    const checkedReader = { ...reader, async *readRecord(key, options) {
-        checkAbort(signal);
-        for await (const chunk of reader.readRecord(key, { signal, ...options })) { checkAbort(signal); yield chunk; }
-    } };
-    const tree = createJsonRecordTreeReader(checkedReader);
-    const value = ref => ref ? RecordValue.from(checkedReader, ref) : RecordValue.value(undefined);
-    const truthy = async ref => !!ref && await value(ref).truthy();
-    let released = false, active = false, started = false, completed = false;
-    const ensureOpen = extraSignal => { checkAbort(signal); checkAbort(extraSignal); if (released) throw fail('EXPORT_SOURCE_UNAVAILABLE'); };
-    let deadline = performance.now() + yieldAfterMs;
-    async function checkpoint(extraSignal) {
-        ensureOpen(extraSignal);
-        if (performance.now() >= deadline) { await yieldToHost(); ensureOpen(extraSignal); deadline = performance.now() + yieldAfterMs; }
+/**
+ * Plan using metadata/references, not a materialized backup. prepareConversation
+ * is mandatory: the application must run its history/schema normalization before
+ * returning {reader, ref}; return false only for an invalid conversation. Storage
+ * errors must throw, not masquerade as skipped data. Prepared sources stay pinned
+ * until projection finishes. This module never invents normalized histories.
+ */
+async function planRecordBackupRestore({ incomingReader, localReader = null,
+    prepareConversation, compareRegex, makeId = () => crypto.randomUUID(), signal } = {}) {
+    abortCheck(signal);
+    if (typeof prepareConversation !== 'function') throw fail('RECORD_POLICY_REQUIRED', 'prepareConversation');
+    const incoming = await source(incomingReader), local = await source(localReader);
+    if (!incoming) throw fail('BACKUP_NOT_FULL');
+    const typeRef = await incoming.field('type');
+    const type = await incoming.scalar(typeRef);
+    const conversationsRef = await incoming.field('conversations');
+    const settingsRef = await incoming.field('settings');
+    const charactersRef = await incoming.field('characters');
+    const booksRef = await incoming.field('worldBooks');
+    const full = type === 'opentavern-full-export' ||
+        !await incoming.truthy(typeRef) && conversationsRef?.kind === 'object' &&
+        (await incoming.truthy(settingsRef) || await incoming.truthy(charactersRef) || await incoming.truthy(booksRef));
+    if (!full) throw fail('BACKUP_NOT_FULL');
+    const localConversations = local ? await local.map('conversations', { truthyOnly: true }) : new Map();
+    const localCharacters = local ? await local.map('characters', { truthyOnly: true }) : new Map();
+    const localBooks = local ? await local.map('worldBooks', { truthyOnly: true }) : new Map();
+    const plan = { incoming, local, expectedHead: localReader?.head || null,
+        conversations: [], existingConversations: 0, invalidConversations: 0,
+        characters: [], existingCharacters: 0, worldBooks: [], existingWorldBooks: 0,
+        worldBookOrder: [], settings: settingsRef?.kind === 'object' ? settingsRef : null,
+        hasPresetLibrary: false, hasApiKeys: false, globalRegexNew: 0, globalRegexWasOn: false };
+    const seen = new Set();
+    async function consider(ref, mapKey) {
+        abortCheck(signal);
+        if (ref.kind !== 'object') { plan.invalidConversations++; return; }
+        const idRef = await incoming.tree.get(ref, 'id');
+        let id = await incoming.scalar(idRef);
+        // Object/array ids were truthy in the old path and were rekeyed. Maps
+        // supply their key only when the conversation has a falsey/missing id.
+        if (idRef && idRef.kind !== 'scalar') id = {};
+        if (!id && mapKey !== undefined) id = mapKey;
+        const messages = await incoming.tree.get(ref, 'messages');
+        if (!id || messages?.kind !== 'array') { plan.invalidConversations++; return; }
+        if (!safeId(id)) { id = makeId(); if (!safeId(id)) throw fail('RECORD_INVALID_ID_FACTORY'); }
+        if (localConversations.has(id) || seen.has(id)) { plan.existingConversations++; return; }
+        const prepared = await prepareConversation({ id, reader: incoming.reader, tree: incoming.tree, ref, messages, signal });
+        if (prepared === false) { plan.invalidConversations++; return; }
+        if (!prepared?.reader || prepared.ref?.kind !== 'object') throw fail('RECORD_POLICY_RESULT', 'prepareConversation');
+        seen.add(id); plan.conversations.push({ ...prepared, id });
     }
-    async function scalarId(ref) {
-        if (ref?.kind !== 'scalar' || (await reader.recordInfo(ref.node)).bytes > 1024) return undefined;
-        const id = await tree.materialize(ref, { maxBytes: 1024 });
-        return typeof id === 'string' ? id : undefined;
+    if (conversationsRef?.kind === 'array') {
+        for await (const { child } of incoming.tree.members(conversationsRef)) await consider(child);
+    } else if (conversationsRef?.kind === 'object') {
+        const map = await incoming.map('conversations'), listed = new Set();
+        for (const key of await incoming.strings(await incoming.field('conversationOrder'))) {
+            if (listed.has(key) || !map.has(key)) continue;
+            listed.add(key); await consider(map.get(key), key);
+        }
+        for (const [key, ref] of map) if (!listed.has(key)) await consider(ref, key);
     }
-    async function placeholder(ref) {
-        if (ref?.kind !== 'object') return true;
-        const messages = await tree.get(ref, 'messages');
-        if (messages?.kind === 'array' && (await tree.metadata(messages)).count) return false;
-        if (await truthy(await tree.get(ref, 'character'))) return false;
-        const group = await tree.get(ref, 'group'), members = group?.kind === 'object' && await tree.get(group, 'members');
-        if (members?.kind === 'array' && (await tree.metadata(members)).count) return false;
-        const title = await tree.get(ref, 'title');
-        if (!await truthy(title)) return true;
-        const titles = ['new chat', '新对话', '新對話']; let prefix = '', space = '';
-        for await (const part of recordStringWindows(await recordString(value(title)))) {
-            await checkpoint();
-            for (const char of part.toLowerCase()) {
-                if (!char.trim()) { if (prefix && space.length < 10) space += char; continue; }
-                prefix += space + char; space = '';
-                if (!titles.some(item => item.startsWith(prefix))) return false;
+    const plannedCharacters = new Set();
+    function character(key, ref, reader) {
+        if (!key || unsafe(key) || plannedCharacters.has(key)) return;
+        plannedCharacters.add(key);
+        if (localCharacters.has(key)) plan.existingCharacters++;
+        else plan.characters.push({ key, ref, reader });
+    }
+    for await (const { key, child } of incoming.entries(charactersRef)) {
+        abortCheck(signal);
+        if (child.kind !== 'scalar') character(key, child, incoming.reader);
+    }
+    // Only normalized candidate conversations participate in legacy card recovery.
+    // A modern explicit library never resurrects a card deleted from that library.
+    if (!await incoming.truthy(await incoming.field('charactersMigrated'))) {
+        for (const conv of plan.conversations) {
+            const tree = createJsonRecordTreeReader(conv.reader);
+            async function add(ref) {
+                if (ref?.kind !== 'object') return;
+                const nameRef = await tree.get(ref, 'name');
+                const name = nameRef?.kind === 'scalar' ? await tree.materialize(nameRef, { maxBytes: SCALAR_BYTES }) : null;
+                if (typeof name === 'string') character(name.trim().toLowerCase(), ref, conv.reader);
+            }
+            await add(await tree.get(conv.ref, 'character'));
+            const group = await tree.get(conv.ref, 'group');
+            const members = group?.kind === 'object' ? await tree.get(group, 'members') : null;
+            if (members?.kind === 'array') for await (const { child } of tree.members(members)) {
+                if (child.kind === 'object') await add(await tree.get(child, 'character'));
             }
         }
-        return !prefix || titles.includes(prefix);
     }
+    for await (const { key, child } of incoming.entries(booksRef)) {
+        abortCheck(signal);
+        if (!safeId(key) || child.kind === 'scalar') continue;
+        if (localBooks.has(key)) plan.existingWorldBooks++;
+        else plan.worldBooks.push({ id: key, ref: child, reader: incoming.reader });
+    }
+    const addedBooks = new Set(plan.worldBooks.map(book => book.id));
+    const orderedBooks = new Set();
+    for (const id of await incoming.strings(await incoming.field('worldBookOrder'))) {
+        if (addedBooks.has(id) && !orderedBooks.has(id)) { plan.worldBookOrder.push(id); orderedBooks.add(id); }
+    }
+    for (const id of addedBooks) if (!orderedBooks.has(id)) plan.worldBookOrder.push(id);
+    if (plan.settings) {
+        const get = key => incoming.tree.get(plan.settings, key);
+        plan.hasPresetLibrary = await incoming.truthy(await get('sillyTavernPresetLibrary')) || await incoming.truthy(await get('sillyTavernPreset'));
+        for (const key of ['apiKey', 'summarizeApiKey', 'ttsApiKey']) if (await incoming.truthy(await get(key))) plan.hasApiKeys = true;
+        const localSettings = local && await local.field('settings');
+        const enabled = localSettings?.kind === 'object' ? await local.tree.get(localSettings, 'regexScriptsEnabled') : null;
+        plan.globalRegexWasOn = local && await local.scalar(enabled) === true || false;
+        const scripts = await get('regexScripts');
+        if (scripts?.kind === 'array' && (await incoming.tree.metadata(scripts)).count) {
+            if (typeof compareRegex !== 'function') throw fail('RECORD_POLICY_REQUIRED', 'compareRegex');
+            const count = await compareRegex({ incoming, incomingScripts: scripts, local, localSettings, signal });
+            if (!Number.isSafeInteger(count) || count < 0) throw fail('RECORD_POLICY_RESULT', 'compareRegex');
+            plan.globalRegexNew = count;
+        }
+    }
+    plan.hasContent = plan.conversations.length + plan.existingConversations + plan.characters.length +
+        plan.existingCharacters + plan.worldBooks.length + plan.existingWorldBooks > 0 || !!plan.settings;
+    plan.changesData = plan.conversations.length + plan.characters.length + plan.worldBooks.length > 0;
+    abortCheck(signal); return plan;
+}
+
+// The application still owns settings/key/regex/preset confirmations. It must
+// supply a resolver when settings were accepted; there is no unsafe raw overwrite.
+// Result is sealed only. Caller publishes after final revision/semantic checks.
+async function stageRecordBackupMerge(store, plan, { settings = false, resolveSettings,
+    signal, now = Date.now(), stateSchemaVersion = 5, messageHistoryVersion = 3 } = {}) {
+    if (!plan.hasContent) throw fail('BACKUP_NOT_FULL');
+    if (settings && (!plan.settings || typeof resolveSettings !== 'function')) throw fail('RECORD_POLICY_REQUIRED', 'resolveSettings');
+    abortCheck(signal);
+    const stage = await store.createStaging({ expectedHead: plan.expectedHead });
+    const writer = createJsonRecordTreeWriter(stage, { signal });
+    const local = plan.local;
     try {
-        const root = await tree.root();
-        if (root.kind !== 'object') throw fail('EXPORT_SOURCE_UNAVAILABLE');
-        const settings = await tree.get(root, 'settings'), conversations = await tree.get(root, 'conversations');
-        const order = await tree.get(root, 'conversationOrder');
-        if (settings?.kind !== 'object' || conversations?.kind !== 'object' || order?.kind !== 'array') throw fail('EXPORT_SOURCE_UNAVAILABLE');
-        const selected = [], conversationMap = new Map();
-        for await (const { key, child } of tree.properties(conversations)) { ensureOpen(); conversationMap.set(key, child); }
-        // Preserve the prepared order's entries (including duplicates), matching
-        // the existing v4 view rather than adding unlisted conversations.
-        for await (const { child } of tree.members(order)) {
-            ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
-            if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+        const root = new Map();
+        if (local) for await (const { key, child } of local.tree.properties(local.root)) {
+            if (omitted(key)) continue;
+            if (['settings', 'conversations', 'conversationOrder', 'worldBooks', 'worldBookOrder', 'characters',
+                'lastSaved', 'storageCommit', 'activeConvId', 'stateSchemaVersion', 'messageHistoryVersion'].includes(key)) continue;
+            root.set(key, await writer.copy(local.reader, child));
         }
-        const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
-        if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
-        const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
-        if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
-            ensureOpen(); const id = await scalarId(child);
-            if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
-            seen.add(id); globalIds.push(literal(id));
-        }
-        const settingEntries = new Map();
-        for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
-        settingEntries.set('globalWorldBookIds', array(globalIds));
-        if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
-            settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
-        }
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
-        const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
-        const descriptor = object(new Map([
-            ['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
-            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)],
-            ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
-            ['conversationOrder', array(selected.map(item => record(item.id)))],
-            ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
-            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
-        ensureOpen();
-        async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
-            maxDepth = 256, signal: streamSignal } = {}) {
-            ensureOpen(streamSignal);
-            if (started) throw fail('EXPORT_SOURCE_UNAVAILABLE');
-            if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > 240 * 1024 || !Number.isSafeInteger(maxScalarBytes)
-                || maxScalarBytes < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid record export budget');
-            started = true; active = true;
-            const encoder = new TextEncoder(), encode = text => encoder.encode(text);
-            const options = { chunkBytes, maxScalarBytes, maxDepth, signal: streamSignal || signal, yieldAfterMs, yieldToHost };
-            async function* walk(node, depth, path) {
-                ensureOpen(streamSignal);
-                if (node.ref?.kind === 'scalar') {
-                    if ((await reader.recordInfo(node.ref.node)).bytes > maxScalarBytes) throw fail('EXPORT_ENTRY_TOO_LARGE', { path, limitBytes: maxScalarBytes });
-                    // Stored scalar tokens are validated JSON. Copy their bytes;
-                    // no body, attachment or full conversation is materialized.
-                    for await (const bytes of tree.scalarChunks(node.ref, { signal: streamSignal || signal })) { await checkpoint(streamSignal); yield bytes; }
-                    return;
-                }
-                if (Object.hasOwn(node, 'literal')) { yield* createFullBackupByteStream(node.literal, options); return; }
-                if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
-                const isArray = !!node.array || node.ref?.kind === 'array';
-                yield encode(isArray ? '[' : '{'); let first = true, index = 0;
-                async function* entries() {
-                    if (node.array) { for (const item of node.array) yield [index++, item]; }
-                    else if (node.object) yield* node.object;
-                    else if (isArray) { for await (const item of tree.members(node.ref)) yield [item.key, record(item.child)]; }
-                    else { for await (const item of tree.properties(node.ref)) yield [item.key, record(item.child)]; }
-                }
-                for await (const [key, item] of entries()) {
-                    ensureOpen(streamSignal); if (!isArray && omitted.has(key)) continue;
-                    if (!first) yield encode(','); first = false;
-                    if (!isArray) { yield* createFullBackupByteStream(key, options); yield encode(':'); }
-                    yield* walk(item, depth + 1, isArray ? path + '[' + key + ']' : path + '.' + key.slice(0, 80));
-                }
-                yield encode(isArray ? ']' : '}');
-            }
-            try {
-                let buffer = new Uint8Array(chunkBytes), used = 0;
-                for await (const bytes of walk(descriptor, 0, '')) {
-                    for (let offset = 0; offset < bytes.length;) {
-                        ensureOpen(streamSignal);
-                        const count = Math.min(bytes.length - offset, chunkBytes - used);
-                        buffer.set(bytes.subarray(offset, offset + count), used); used += count; offset += count;
-                        if (used === chunkBytes) { yield buffer; buffer = new Uint8Array(chunkBytes); used = 0; }
+        async function collection(name, added, keyOf) {
+            const entries = new Map(), localEntries = local ? await local.map(name) : new Map();
+            for (const [key, ref] of localEntries) entries.set(key, await writer.copy(local.reader, ref));
+            for (const entry of added) {
+                abortCheck(signal);
+                const key = keyOf(entry);
+                // Plans are made against a pinned revision. Still keep a local
+                // truthy collision if a caller supplies an inconsistent plan.
+                if (localEntries.has(key) && await local.truthy(localEntries.get(key))) continue;
+                let ref;
+                if (name === 'conversations') {
+                    const tree = createJsonRecordTreeReader(entry.reader), fields = [];
+                    for await (const field of tree.properties(entry.ref)) {
+                        if (field.key !== 'id' && !omitted(field.key)) fields.push({ key: field.key, child: await writer.copy(entry.reader, field.child) });
                     }
-                }
-                ensureOpen(streamSignal); if (used) yield buffer.slice(0, used);
-                ensureOpen(streamSignal); completed = true;
-            } finally { active = false; }
+                    fields.push({ key: 'id', child: await writer.value(key) });
+                    ref = await writer.object(fields);
+                } else ref = await writer.copy(entry.reader, entry.ref);
+                entries.set(key, ref);
+            }
+            return writer.object(Array.from(entries, ([key, child]) => ({ key, child })));
         }
-        return Object.freeze({ head: reader.head, conversationCount: selected.length, createByteStream,
-            async validate() { ensureOpen(); if (!completed) return false; await reader.recordInfo('json:root'); ensureOpen(); return true; },
-            async release() { if (released) return; if (active) throw fail('EXPORT_SOURCE_BUSY'); await reader.close(); released = true; }
-        });
-    } catch (error) { await reader.close(); throw error; }
+        root.set('conversations', await collection('conversations', plan.conversations, item => item.id));
+        root.set('characters', await collection('characters', plan.characters, item => item.key));
+        root.set('worldBooks', await collection('worldBooks', plan.worldBooks, item => item.id));
+        const localOrder = local ? await local.strings(await local.field('conversationOrder')) : [];
+        const addedIds = plan.conversations.map(conv => conv.id), added = new Set(addedIds);
+        const order = addedIds.concat(localOrder.filter(id => !added.has(id)));
+        root.set('conversationOrder', await writer.value(order));
+        const localBooks = local ? await local.strings(await local.field('worldBookOrder')) : [];
+        const newBooks = new Set(plan.worldBookOrder);
+        root.set('worldBookOrder', await writer.value(plan.worldBookOrder.concat(localBooks.filter(id => !newBooks.has(id)))));
+        const active = local && await local.field('activeConvId');
+        root.set('activeConvId', active && await local.truthy(active) ? await writer.copy(local.reader, active) : await writer.value(order[0] || null));
+        const localSettings = local && await local.field('settings');
+        root.set('settings', settings ? await resolveSettings({ writer, plan, signal })
+            : localSettings ? await writer.copy(local.reader, localSettings) : await writer.value({}));
+        if (!root.has('charactersMigrated')) root.set('charactersMigrated', await writer.value(false));
+        root.set('stateSchemaVersion', await writer.value(stateSchemaVersion));
+        root.set('messageHistoryVersion', await writer.value(messageHistoryVersion));
+        root.set('lastSaved', await writer.value(now));
+        const ref = await writer.object(Array.from(root, ([key, child]) => ({ key, child })));
+        const result = await writer.finish(ref);
+        return { stage, ...result };
+    } catch (error) {
+        try { await stage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; }
+        throw error;
+    }
 }
-return Object.freeze({ acquireRecordBackupSource });
+return Object.freeze({ planRecordBackupRestore, stageRecordBackupMerge });
 })();
-modules["record-edit-session.mjs"] = (function() {
-const { captureRecordSnapshotEdits, stageRecordSnapshotPatch } = modules["record-snapshot-patch.mjs"];
-const { openRecordSnapshot } = modules["record-snapshot-reader.mjs"];
-const { acquireRecordBackupSource } = modules["record-backup-source.mjs"];
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const check = signal => { if (signal?.aborted) throw new DOMException('Session wait cancelled', 'AbortError'); };
-const sameHead = (left, right) => !!left && !!right && left.generationId === right.generationId
-    && left.revision === right.revision && left.commitId === right.commitId;
-function waitFor(promise, signal) {
-    check(signal);
-    if (!signal) return promise;
-    return new Promise((resolve, reject) => {
-        const abort = () => reject(new DOMException('Session wait cancelled', 'AbortError'));
-        signal.addEventListener('abort', abort, { once: true });
-        Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-        if (signal.aborted) abort();
-    });
+modules["record-backup-settings.mjs"] = (function() {
+const { RecordValue: V, recordString } = modules["record-value.mjs"];
+const { recordJsonText } = modules["record-summary.mjs"];
+function checkpoints({ signal, yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0) throw new RangeError('Invalid settings yield budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Settings restoration cancelled', 'AbortError'); };
+    let deadline = performance.now() + yieldAfterMs;
+    check();
+    return async () => {
+        check();
+        if (performance.now() >= deadline) { await yieldToHost(); check(); deadline = performance.now() + yieldAfterMs; }
+    };
+}
+const scalar = async value => value?.kind === 'scalar' ? value.native() : undefined;
+const truthy = async value => !!value && await value.truthy();
+async function fingerprint(value, checkpoint) {
+    let length = 0, hash = 2166136261;
+    for await (const part of recordJsonText(value, { checkpoint })) {
+        length += part.length;
+        for (let i = 0; i < part.length; i++) hash = Math.imul(hash ^ part.charCodeAt(i), 16777619);
+    }
+    return length + ':' + (hash >>> 0);
+}
+async function equal(left, right, checkpoint) {
+    const a = recordJsonText(left, { checkpoint })[Symbol.asyncIterator]();
+    const b = recordJsonText(right, { checkpoint })[Symbol.asyncIterator]();
+    let av = '', bv = '', adone = false, bdone = false;
+    try {
+        for (;;) {
+            await checkpoint();
+            if (!av && !adone) { const next = await a.next(); av = next.value || ''; adone = !!next.done; }
+            if (!bv && !bdone) { const next = await b.next(); bv = next.value || ''; bdone = !!next.done; }
+            if (adone || bdone) return adone === bdone && !av && !bv;
+            const count = Math.min(av.length, bv.length);
+            if (av.slice(0, count) !== bv.slice(0, count)) return false;
+            av = av.slice(count); bv = bv.slice(count);
+        }
+    } finally { await a.return(); await b.return(); }
 }
 
-// Only explicit operations enter this queue. Partial read projections are never
-// persisted as complete entities. A UI keeps the returned revision token with
-// its loaded/optimistic view; stale views cannot silently edit shifted indexes.
-async function openRecordEditSession(store, { head: expectedHead, writerId = '' } = {}) {
-    if (typeof writerId !== 'string') throw new TypeError('Expected writer identity');
-    let head = await store.readHead();
-    if (!head) throw fail('RECORD_MISSING', 'Initialize a snapshot before opening an edit session');
-    if (expectedHead !== undefined && !sameHead(head, expectedHead)) throw fail('STORAGE_CONFLICT', 'Storage revision changed');
-    const probe = await openRecordSnapshot(store, { head }); await probe.close();
-    head = Object.freeze({ ...head });
-    const tokens = new WeakMap(), pending = [], retired = new Set();
-    let revision = 0, committed = 0, pendingOperations = 0, pump = null, closed = false, reloading = false;
-    let lastError = null, cleanupError = null;
-    const token = number => { const result = Object.freeze({ revision: number }); tokens.set(result, number); return result; };
-    const ensureOpen = () => { if (closed) throw fail('RECORD_CLOSED', 'Edit session is closed'); };
-    const ensureWritable = () => { ensureOpen(); if (reloading) throw fail('RECORD_BUSY', 'Session reload is in progress'); };
-    // Edits enqueued with preserveViews (the state sync of fields no planner
-    // reads positions from) keep earlier tokens valid; any other edit makes
-    // every older token stale.
-    let viewFloor = 0;
-    function validateToken(expectedRevision) {
-        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
-        if (number === undefined || number < viewFloor || number > revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
+// Local entries remain in their original order, including legacy malformed local
+// entries. Incoming entries must be objects; IDs win, otherwise content excluding
+// id is compared exactly in JSON property order. Hashes only select candidates.
+async function mergeRecordRegexScripts(local, incoming, options = {}) {
+    const checkpoint = checkpoints(options), list = local?.kind === 'array' ? (await local.items()).slice() : [];
+    const ids = new Set(), content = new Map();
+    async function inspect(script) {
+        const id = await script.get('id');
+        const idText = !id || await id.type() === 'null' || await id.type() === 'undefined' ? '' : await (await recordString(id)).native();
+        const view = script.clone(); await view.delete('id');
+        return { id: idText, view, hash: await fingerprint(view, checkpoint) };
     }
-    function status() {
-        return Object.freeze({ head, revision: token(revision), committedRevision: committed, pendingBatches: pending.length,
-            pendingOperations, saving: !!pump, closed, lastError, cleanupError, pendingReleases: retired.size });
+    function remember(entry) {
+        if (entry.id !== '') ids.add(entry.id);
+        if (!content.has(entry.hash)) content.set(entry.hash, []);
+        content.get(entry.hash).push(entry.view);
     }
-    function enqueue(operations, { expectedRevision, inherit = true, preserveViews = false } = {}) {
-        ensureWritable(); validateToken(expectedRevision);
-        if (typeof inherit !== 'boolean' || typeof preserveViews !== 'boolean') throw new TypeError('Expected inheritance policy');
-        const captured = captureRecordSnapshotEdits(operations);
-        if (captured.length) {
-            if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
-            pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
-            if (!preserveViews) viewFloor = revision;
-        }
-        return token(revision);
-    }
-    async function saveBatch() {
-        // This finite batch excludes edits arriving while disk IO is in flight.
-        // Later flush callers wait for their own watermark, then start a new batch.
-        const batch = pending.slice(), edits = batch.flatMap(item => item.operations);
-        let snapshot, staged, published = false;
-        try {
-            snapshot = await openRecordSnapshot(store, { head });
-            staged = await stageRecordSnapshotPatch(store, snapshot, edits, { writerId, inherit: batch.every(item => item.inherit) });
-            const next = await staged.stage.publish(); published = true;
-            // Acknowledge the commit before fallible cleanup. A released-reader
-            // failure must never put already-applied splices back in the queue.
-            head = Object.freeze({ ...next }); committed = batch.at(-1).revision;
-            pending.splice(0, batch.length); pendingOperations -= edits.length; lastError = null;
-        } catch (error) {
-            lastError = error;
-            if (staged && !published) try { await staged.stage.discard(); } catch (cleanup) { error.cleanupError = cleanup; }
-            throw error;
-        } finally {
-            if (snapshot) try { await snapshot.close(); } catch (error) { cleanupError = error; retired.add(snapshot); }
-        }
-    }
-    async function flush({ signal } = {}) {
-        ensureWritable(); check(signal); const target = revision;
-        while (committed < target) {
-            ensureWritable(); check(signal);
-            if (!pump) {
-                pump = saveBatch().finally(() => { pump = null; });
-                // Cancelling every waiter does not cancel an accepted save or
-                // leave an unhandled rejection if that save subsequently fails.
-                pump.catch(() => {});
+    for (const script of list) { await checkpoint(); if (script.kind === 'object') remember(await inspect(script)); }
+    let added = 0;
+    for (const script of incoming?.kind === 'array' ? await incoming.items() : []) {
+        await checkpoint();
+        if (script.kind !== 'object') continue;
+        const entry = await inspect(script);
+        if (entry.id !== '') { if (ids.has(entry.id)) continue; }
+        else {
+            let found = false;
+            for (const previous of content.get(entry.hash) || []) {
+                if (await equal(previous, entry.view, checkpoint)) { found = true; break; }
             }
-            await waitFor(pump, signal);
+            if (found) continue;
         }
-        check(signal); return Object.freeze({ head, revision: token(committed) });
+        remember(entry); list.push(script); added++;
     }
-    async function acquireRead({ signal } = {}) {
-        const saved = await flush({ signal });
-        const snapshot = await openRecordSnapshot(store, { head: saved.head, signal });
-        try { check(signal); return Object.freeze({ snapshot, revision: saved.revision, release: () => snapshot.close() }); }
-        catch (error) { await snapshot.close(); throw error; }
-    }
-    async function acquireBackup(options = {}) {
-        const saved = await flush({ signal: options.signal });
-        const source = await acquireRecordBackupSource(store, { ...options, head: saved.head });
-        try { check(options.signal); return source; }
-        catch (error) { await source.release(); throw error; }
-    }
-    function discardPending({ expectedRevision } = {}) {
-        ensureWritable(); validateToken(expectedRevision);
-        if (pump) throw fail('RECORD_BUSY', 'Finish the current save before discarding edits');
-        pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
-        return token(revision);
-    }
-    async function reload({ expectedRevision, discardPending: discard = false } = {}) {
-        ensureWritable(); validateToken(expectedRevision);
-        if (typeof discard !== 'boolean') throw new TypeError('Expected explicit discard policy');
-        if (pump || pending.length && !discard) throw fail('RECORD_BUSY', 'Resolve pending edits before reloading');
-        reloading = true;
-        let snapshot;
-        try {
-            const next = await store.readHead();
-            if (!next) throw fail('RECORD_MISSING', 'Published snapshot is unavailable');
-            snapshot = await openRecordSnapshot(store, { head: next }); await snapshot.close(); snapshot = null;
-            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
-            return token(revision);
-        } catch (error) {
-            if (snapshot) { retired.add(snapshot); cleanupError = error; }
-            throw error;
-        } finally { reloading = false; }
-    }
-    async function retryCleanup() {
-        ensureOpen();
-        for (const snapshot of Array.from(retired)) {
-            try { await snapshot.close(); retired.delete(snapshot); }
-            catch (error) { cleanupError = error; }
-        }
-        if (!retired.size) cleanupError = null;
-        return retired.size === 0;
-    }
-    function close() {
-        if (closed) return;
-        if (pump || pending.length || reloading || retired.size) throw fail('RECORD_BUSY', 'Save or discard pending edits and release owned readers before closing');
-        closed = true;
-    }
-    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
+    return { list: V.value(list), added };
 }
-return Object.freeze({ openRecordEditSession });
+
+// worldBookIds is the set of truthy books in the resulting local-first merge.
+// Independent preset import remains outside this resolver, matching the page.
+async function mergeRecordBackupSettings(local, incoming, {
+    apiKeys = false, globalRegex = false, worldBookIds = new Set(), ...options
+} = {}) {
+    const checkpoint = checkpoints(options), next = V.value({});
+    if (local?.kind !== 'object') local = V.value({});
+    if (incoming?.kind !== 'object') throw new TypeError('Expected backup settings');
+    for (const [key, value] of await local.fields()) { await checkpoint(); await next.set(key, value); }
+    for (const [key, value] of await incoming.fields()) { await checkpoint(); await next.set(key, value); }
+    async function keep(key) {
+        const value = await local.get(key);
+        if (!value || await value.type() === 'undefined') await next.delete(key);
+        else await next.set(key, value);
+    }
+    await keep('sillyTavernPresetLibrary'); await keep('sillyTavernPreset');
+    if (!apiKeys) for (const key of ['apiKey', 'summarizeApiKey', 'ttsApiKey', 'saveApiKey', 'saveTtsApiKey']) await keep(key);
+    for (const key of ['regexScripts', 'regexScriptsEnabled', 'regexScriptsPrompted']) await keep(key);
+    const merged = await mergeRecordRegexScripts(await local.get('regexScripts'), await incoming.get('regexScripts'), options);
+    if (merged.added) {
+        await next.set('regexScripts', merged.list);
+        if (await scalar(await local.get('regexScriptsEnabled')) !== true) {
+            await next.set('regexScriptsEnabled', globalRegex === true); await next.set('regexScriptsPrompted', true);
+        }
+    }
+    const bookIds = [], seen = new Set();
+    for (const source of [await local.get('globalWorldBookIds'), await incoming.get('globalWorldBookIds')]) {
+        for (const entry of source?.kind === 'array' ? await source.items() : []) {
+            await checkpoint();
+            const id = await scalar(entry);
+            if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !worldBookIds.has(id)) continue;
+            seen.add(id); bookIds.push(id);
+        }
+    }
+    await next.set('globalWorldBookIds', bookIds);
+    await next.set('backupIncludeApiKeys', await truthy(await local.get('backupIncludeApiKeys')));
+    return next;
+}
+
+async function compareRecordBackupRegex({ incoming, incomingScripts, local, localSettings, signal }) {
+    const localScripts = localSettings?.kind === 'object' ? await local.tree.get(localSettings, 'regexScripts') : null;
+    const left = localScripts ? V.from(local.reader, localScripts, { sanitize: true }) : V.value([]);
+    const right = V.from(incoming.reader, incomingScripts, { sanitize: true });
+    return (await mergeRecordRegexScripts(left, right, { signal })).added;
+}
+
+function createRecordBackupSettingsResolver({ apiKeys = false, globalRegex = false } = {}) {
+    return async function resolveSettings({ writer, plan, signal }) {
+        const localRef = plan.local && await plan.local.field('settings');
+        const local = localRef?.kind === 'object' ? V.from(plan.local.reader, localRef, { sanitize: true }) : V.value({});
+        const incoming = V.from(plan.incoming.reader, plan.settings, { sanitize: true });
+        const books = plan.local ? await plan.local.map('worldBooks', { truthyOnly: true }) : new Map();
+        const worldBookIds = new Set(books.keys());
+        for (const book of plan.worldBooks) worldBookIds.add(book.id);
+        const merged = await mergeRecordBackupSettings(local, incoming, { apiKeys, globalRegex, worldBookIds, signal });
+        return merged.emit(writer);
+    };
+}
+return Object.freeze({ mergeRecordRegexScripts, mergeRecordBackupSettings, compareRecordBackupRegex, createRecordBackupSettingsResolver });
 })();
 modules["record-message-history.mjs"] = (function() {
 const { RecordValue: V, recordString, recordStringWindows, recordStringsEqual, firstTruthy } = modules["record-value.mjs"];
@@ -11086,6 +11146,312 @@ function createRecordConversationPreparation(store, { expectedHead, ...options }
     return Object.freeze({ prepareConversation, close });
 }
 return Object.freeze({ createRecordConversationPreparation });
+})();
+modules["record-backup-source.mjs"] = (function() {
+const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
+const { RecordValue, recordString, recordStringWindows } = modules["record-value.mjs"];
+const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
+const fail = (code, details) => Object.assign(new Error(code), { exportCode: code, exportDetails: details });
+const checkAbort = signal => { if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError'); };
+const literal = value => ({ literal: value });
+const record = ref => ref ? { ref } : literal(null);
+const object = entries => ({ object: entries });
+const array = items => ({ array: items });
+
+// The application must first flush explicit edits and finish business migrations.
+// head identifies that prepared publication, not a live or partially loaded state.
+// The read-only preset policy must come from that same prepared application view.
+async function acquireRecordBackupSource(store, { head, stateSchemaVersion, messageHistoryVersion,
+    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), signal,
+    yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
+    if (!head || !Number.isSafeInteger(stateSchemaVersion) || stateSchemaVersion < 1 || !Number.isSafeInteger(messageHistoryVersion)
+        || messageHistoryVersion < 1 || typeof presetLibraryReadOnly !== 'boolean' || typeof includeApiKeys !== 'boolean'
+        || typeof exportedAt !== 'string') throw new TypeError('A prepared head and explicit backup policies are required');
+    if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0 || typeof yieldToHost !== 'function') throw new RangeError('Invalid export scheduling budget');
+    checkAbort(signal);
+    const reader = await store.openReader(head);
+    const checkedReader = { ...reader, async *readRecord(key, options) {
+        checkAbort(signal);
+        for await (const chunk of reader.readRecord(key, { signal, ...options })) { checkAbort(signal); yield chunk; }
+    } };
+    const tree = createJsonRecordTreeReader(checkedReader);
+    const value = ref => ref ? RecordValue.from(checkedReader, ref) : RecordValue.value(undefined);
+    const truthy = async ref => !!ref && await value(ref).truthy();
+    let released = false, active = false, started = false, completed = false;
+    const ensureOpen = extraSignal => { checkAbort(signal); checkAbort(extraSignal); if (released) throw fail('EXPORT_SOURCE_UNAVAILABLE'); };
+    let deadline = performance.now() + yieldAfterMs;
+    async function checkpoint(extraSignal) {
+        ensureOpen(extraSignal);
+        if (performance.now() >= deadline) { await yieldToHost(); ensureOpen(extraSignal); deadline = performance.now() + yieldAfterMs; }
+    }
+    async function scalarId(ref) {
+        if (ref?.kind !== 'scalar' || (await reader.recordInfo(ref.node)).bytes > 1024) return undefined;
+        const id = await tree.materialize(ref, { maxBytes: 1024 });
+        return typeof id === 'string' ? id : undefined;
+    }
+    async function placeholder(ref) {
+        if (ref?.kind !== 'object') return true;
+        const messages = await tree.get(ref, 'messages');
+        if (messages?.kind === 'array' && (await tree.metadata(messages)).count) return false;
+        if (await truthy(await tree.get(ref, 'character'))) return false;
+        const group = await tree.get(ref, 'group'), members = group?.kind === 'object' && await tree.get(group, 'members');
+        if (members?.kind === 'array' && (await tree.metadata(members)).count) return false;
+        const title = await tree.get(ref, 'title');
+        if (!await truthy(title)) return true;
+        const titles = ['new chat', '新对话', '新對話']; let prefix = '', space = '';
+        for await (const part of recordStringWindows(await recordString(value(title)))) {
+            await checkpoint();
+            for (const char of part.toLowerCase()) {
+                if (!char.trim()) { if (prefix && space.length < 10) space += char; continue; }
+                prefix += space + char; space = '';
+                if (!titles.some(item => item.startsWith(prefix))) return false;
+            }
+        }
+        return !prefix || titles.includes(prefix);
+    }
+    try {
+        const root = await tree.root();
+        if (root.kind !== 'object') throw fail('EXPORT_SOURCE_UNAVAILABLE');
+        const settings = await tree.get(root, 'settings'), conversations = await tree.get(root, 'conversations');
+        const order = await tree.get(root, 'conversationOrder');
+        if (settings?.kind !== 'object' || conversations?.kind !== 'object' || order?.kind !== 'array') throw fail('EXPORT_SOURCE_UNAVAILABLE');
+        const selected = [], conversationMap = new Map();
+        for await (const { key, child } of tree.properties(conversations)) { ensureOpen(); conversationMap.set(key, child); }
+        // Preserve the prepared order's entries (including duplicates), matching
+        // the existing v4 view rather than adding unlisted conversations.
+        for await (const { child } of tree.members(order)) {
+            ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
+            if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+        }
+        const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
+        if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
+        const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
+        if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
+            ensureOpen(); const id = await scalarId(child);
+            if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
+            seen.add(id); globalIds.push(literal(id));
+        }
+        const settingEntries = new Map();
+        for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
+        settingEntries.set('globalWorldBookIds', array(globalIds));
+        if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
+        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
+            settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
+        }
+        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
+        const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
+        const descriptor = object(new Map([
+            ['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
+            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)],
+            ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
+            ['conversationOrder', array(selected.map(item => record(item.id)))],
+            ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
+            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
+        ensureOpen();
+        async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
+            maxDepth = 256, signal: streamSignal } = {}) {
+            ensureOpen(streamSignal);
+            if (started) throw fail('EXPORT_SOURCE_UNAVAILABLE');
+            if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > 240 * 1024 || !Number.isSafeInteger(maxScalarBytes)
+                || maxScalarBytes < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > 512) throw new RangeError('Invalid record export budget');
+            started = true; active = true;
+            const encoder = new TextEncoder(), encode = text => encoder.encode(text);
+            const options = { chunkBytes, maxScalarBytes, maxDepth, signal: streamSignal || signal, yieldAfterMs, yieldToHost };
+            async function* walk(node, depth, path) {
+                ensureOpen(streamSignal);
+                if (node.ref?.kind === 'scalar') {
+                    if ((await reader.recordInfo(node.ref.node)).bytes > maxScalarBytes) throw fail('EXPORT_ENTRY_TOO_LARGE', { path, limitBytes: maxScalarBytes });
+                    // Stored scalar tokens are validated JSON. Copy their bytes;
+                    // no body, attachment or full conversation is materialized.
+                    for await (const bytes of tree.scalarChunks(node.ref, { signal: streamSignal || signal })) { await checkpoint(streamSignal); yield bytes; }
+                    return;
+                }
+                if (Object.hasOwn(node, 'literal')) { yield* createFullBackupByteStream(node.literal, options); return; }
+                if (depth >= maxDepth) throw new RangeError('Backup nesting limit exceeded');
+                const isArray = !!node.array || node.ref?.kind === 'array';
+                yield encode(isArray ? '[' : '{'); let first = true, index = 0;
+                async function* entries() {
+                    if (node.array) { for (const item of node.array) yield [index++, item]; }
+                    else if (node.object) yield* node.object;
+                    else if (isArray) { for await (const item of tree.members(node.ref)) yield [item.key, record(item.child)]; }
+                    else { for await (const item of tree.properties(node.ref)) yield [item.key, record(item.child)]; }
+                }
+                for await (const [key, item] of entries()) {
+                    ensureOpen(streamSignal); if (!isArray && omitted.has(key)) continue;
+                    if (!first) yield encode(','); first = false;
+                    if (!isArray) { yield* createFullBackupByteStream(key, options); yield encode(':'); }
+                    yield* walk(item, depth + 1, isArray ? path + '[' + key + ']' : path + '.' + key.slice(0, 80));
+                }
+                yield encode(isArray ? ']' : '}');
+            }
+            try {
+                let buffer = new Uint8Array(chunkBytes), used = 0;
+                for await (const bytes of walk(descriptor, 0, '')) {
+                    for (let offset = 0; offset < bytes.length;) {
+                        ensureOpen(streamSignal);
+                        const count = Math.min(bytes.length - offset, chunkBytes - used);
+                        buffer.set(bytes.subarray(offset, offset + count), used); used += count; offset += count;
+                        if (used === chunkBytes) { yield buffer; buffer = new Uint8Array(chunkBytes); used = 0; }
+                    }
+                }
+                ensureOpen(streamSignal); if (used) yield buffer.slice(0, used);
+                ensureOpen(streamSignal); completed = true;
+            } finally { active = false; }
+        }
+        return Object.freeze({ head: reader.head, conversationCount: selected.length, createByteStream,
+            async validate() { ensureOpen(); if (!completed) return false; await reader.recordInfo('json:root'); ensureOpen(); return true; },
+            async release() { if (released) return; if (active) throw fail('EXPORT_SOURCE_BUSY'); await reader.close(); released = true; }
+        });
+    } catch (error) { await reader.close(); throw error; }
+}
+return Object.freeze({ acquireRecordBackupSource });
+})();
+modules["record-edit-session.mjs"] = (function() {
+const { captureRecordSnapshotEdits, stageRecordSnapshotPatch } = modules["record-snapshot-patch.mjs"];
+const { openRecordSnapshot } = modules["record-snapshot-reader.mjs"];
+const { acquireRecordBackupSource } = modules["record-backup-source.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const check = signal => { if (signal?.aborted) throw new DOMException('Session wait cancelled', 'AbortError'); };
+const sameHead = (left, right) => !!left && !!right && left.generationId === right.generationId
+    && left.revision === right.revision && left.commitId === right.commitId;
+function waitFor(promise, signal) {
+    check(signal);
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const abort = () => reject(new DOMException('Session wait cancelled', 'AbortError'));
+        signal.addEventListener('abort', abort, { once: true });
+        Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+        if (signal.aborted) abort();
+    });
+}
+
+// Only explicit operations enter this queue. Partial read projections are never
+// persisted as complete entities. A UI keeps the returned revision token with
+// its loaded/optimistic view; stale views cannot silently edit shifted indexes.
+async function openRecordEditSession(store, { head: expectedHead, writerId = '' } = {}) {
+    if (typeof writerId !== 'string') throw new TypeError('Expected writer identity');
+    let head = await store.readHead();
+    if (!head) throw fail('RECORD_MISSING', 'Initialize a snapshot before opening an edit session');
+    if (expectedHead !== undefined && !sameHead(head, expectedHead)) throw fail('STORAGE_CONFLICT', 'Storage revision changed');
+    const probe = await openRecordSnapshot(store, { head }); await probe.close();
+    head = Object.freeze({ ...head });
+    const tokens = new WeakMap(), pending = [], retired = new Set();
+    let revision = 0, committed = 0, pendingOperations = 0, pump = null, closed = false, reloading = false;
+    let lastError = null, cleanupError = null;
+    const token = number => { const result = Object.freeze({ revision: number }); tokens.set(result, number); return result; };
+    const ensureOpen = () => { if (closed) throw fail('RECORD_CLOSED', 'Edit session is closed'); };
+    const ensureWritable = () => { ensureOpen(); if (reloading) throw fail('RECORD_BUSY', 'Session reload is in progress'); };
+    // Edits enqueued with preserveViews (the state sync of fields no planner
+    // reads positions from) keep earlier tokens valid; any other edit makes
+    // every older token stale.
+    let viewFloor = 0;
+    function validateToken(expectedRevision) {
+        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
+        if (number === undefined || number < viewFloor || number > revision) throw fail('RECORD_STALE_VIEW', 'Refresh the edited view before applying changes');
+    }
+    function status() {
+        return Object.freeze({ head, revision: token(revision), committedRevision: committed, pendingBatches: pending.length,
+            pendingOperations, saving: !!pump, closed, lastError, cleanupError, pendingReleases: retired.size });
+    }
+    function enqueue(operations, { expectedRevision, inherit = true, preserveViews = false } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (typeof inherit !== 'boolean' || typeof preserveViews !== 'boolean') throw new TypeError('Expected inheritance policy');
+        const captured = captureRecordSnapshotEdits(operations);
+        if (captured.length) {
+            if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
+            pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+            if (!preserveViews) viewFloor = revision;
+        }
+        return token(revision);
+    }
+    async function saveBatch() {
+        // This finite batch excludes edits arriving while disk IO is in flight.
+        // Later flush callers wait for their own watermark, then start a new batch.
+        const batch = pending.slice(), edits = batch.flatMap(item => item.operations);
+        let snapshot, staged, published = false;
+        try {
+            snapshot = await openRecordSnapshot(store, { head });
+            staged = await stageRecordSnapshotPatch(store, snapshot, edits, { writerId, inherit: batch.every(item => item.inherit) });
+            const next = await staged.stage.publish(); published = true;
+            // Acknowledge the commit before fallible cleanup. A released-reader
+            // failure must never put already-applied splices back in the queue.
+            head = Object.freeze({ ...next }); committed = batch.at(-1).revision;
+            pending.splice(0, batch.length); pendingOperations -= edits.length; lastError = null;
+        } catch (error) {
+            lastError = error;
+            if (staged && !published) try { await staged.stage.discard(); } catch (cleanup) { error.cleanupError = cleanup; }
+            throw error;
+        } finally {
+            if (snapshot) try { await snapshot.close(); } catch (error) { cleanupError = error; retired.add(snapshot); }
+        }
+    }
+    async function flush({ signal } = {}) {
+        ensureWritable(); check(signal); const target = revision;
+        while (committed < target) {
+            ensureWritable(); check(signal);
+            if (!pump) {
+                pump = saveBatch().finally(() => { pump = null; });
+                // Cancelling every waiter does not cancel an accepted save or
+                // leave an unhandled rejection if that save subsequently fails.
+                pump.catch(() => {});
+            }
+            await waitFor(pump, signal);
+        }
+        check(signal); return Object.freeze({ head, revision: token(committed) });
+    }
+    async function acquireRead({ signal } = {}) {
+        const saved = await flush({ signal });
+        const snapshot = await openRecordSnapshot(store, { head: saved.head, signal });
+        try { check(signal); return Object.freeze({ snapshot, revision: saved.revision, release: () => snapshot.close() }); }
+        catch (error) { await snapshot.close(); throw error; }
+    }
+    async function acquireBackup(options = {}) {
+        const saved = await flush({ signal: options.signal });
+        const source = await acquireRecordBackupSource(store, { ...options, head: saved.head });
+        try { check(options.signal); return source; }
+        catch (error) { await source.release(); throw error; }
+    }
+    function discardPending({ expectedRevision } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (pump) throw fail('RECORD_BUSY', 'Finish the current save before discarding edits');
+        pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
+        return token(revision);
+    }
+    async function reload({ expectedRevision, discardPending: discard = false } = {}) {
+        ensureWritable(); validateToken(expectedRevision);
+        if (typeof discard !== 'boolean') throw new TypeError('Expected explicit discard policy');
+        if (pump || pending.length && !discard) throw fail('RECORD_BUSY', 'Resolve pending edits before reloading');
+        reloading = true;
+        let snapshot;
+        try {
+            const next = await store.readHead();
+            if (!next) throw fail('RECORD_MISSING', 'Published snapshot is unavailable');
+            snapshot = await openRecordSnapshot(store, { head: next }); await snapshot.close(); snapshot = null;
+            head = Object.freeze({ ...next }); pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
+            return token(revision);
+        } catch (error) {
+            if (snapshot) { retired.add(snapshot); cleanupError = error; }
+            throw error;
+        } finally { reloading = false; }
+    }
+    async function retryCleanup() {
+        ensureOpen();
+        for (const snapshot of Array.from(retired)) {
+            try { await snapshot.close(); retired.delete(snapshot); }
+            catch (error) { cleanupError = error; }
+        }
+        if (!retired.size) cleanupError = null;
+        return retired.size === 0;
+    }
+    function close() {
+        if (closed) return;
+        if (pump || pending.length || reloading || retired.size) throw fail('RECORD_BUSY', 'Save or discard pending edits and release owned readers before closing');
+        closed = true;
+    }
+    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
+}
+return Object.freeze({ openRecordEditSession });
 })();
 modules["record-snapshot-normalize.mjs"] = (function() {
 const { createJsonRecordTreeReader, createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
@@ -16233,7 +16599,10 @@ const { openRecordSnapshot } = modules["record-snapshot-reader.mjs"];
 const { createRecordMessageEventConsumer: createMessageEventConsumer } = modules["record-message-event.mjs"];
 const { completeRecordMessageMutation } = modules["record-message-completion.mjs"];
 const { openOwnedRecordStore } = modules["record-store-owner.mjs"];
-const { createJsonRecordTreeWriter } = modules["json-record-tree.mjs"];
+const { createJsonRecordTreeReader, createJsonRecordTreeWriter, stageJsonRecordTree } = modules["json-record-tree.mjs"];
+const { planRecordBackupRestore, stageRecordBackupMerge } = modules["record-backup-merge.mjs"];
+const { compareRecordBackupRegex, createRecordBackupSettingsResolver } = modules["record-backup-settings.mjs"];
+const { createRecordConversationPreparation } = modules["record-conversation-prepare.mjs"];
 const { openRecordEditSession } = modules["record-edit-session.mjs"];
 const { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } = modules["record-snapshot-normalize.mjs"];
 const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
@@ -16515,7 +16884,57 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    // Merges a full backup (JSON bytes) into the stored data, as the page's
+    // restoreFullBackup does: new conversations (normalized), cards and books
+    // only, settings only when decide() accepts them. decide(plan) answers
+    // { settings, apiKeys, globalRegex } or null to cancel; writes wait until
+    // it returns. One publication; the edit session then reloads it.
+    // presets are the backup's preset settings, read only when accepted.
+    async function restoreBackup({ source, decide, makeId, stateSchemaVersion, messageHistoryVersion, maxPresetBytes = 64 * 1024 * 1024, signal } = {}) {
+        ensureWritable();
+        if (typeof decide !== 'function' || !Number.isSafeInteger(stateSchemaVersion) || !Number.isSafeInteger(messageHistoryVersion)) throw new TypeError('Explicit restore policy required');
+        await session.flush({ signal }); check(signal);
+        const status = session.status();
+        if (acquiring || status.saving || status.pendingOperations) throw fail('RECORD_BUSY', 'Finish pending application work before restoring');
+        maintaining = true;
+        let incoming = null, incomingReader = null, localReader = null, preparation = null;
+        try {
+            incoming = await stageJsonRecordTree(store, source, { expectedHead: status.head, writerId, signal });
+            incomingReader = await incoming.stage.openReader(); localReader = await store.openReader(status.head);
+            preparation = createRecordConversationPreparation(store, { expectedHead: status.head, ...(makeId ? { makeId } : {}), syncActiveVersions: true, signal });
+            const plan = await planRecordBackupRestore({ incomingReader, localReader, prepareConversation: preparation.prepareConversation,
+                compareRegex: compareRecordBackupRegex, ...(makeId ? { makeId } : {}), signal });
+            const summary = Object.freeze({ conversations: plan.conversations.length, existingConversations: plan.existingConversations,
+                invalidConversations: plan.invalidConversations, characters: plan.characters.length, existingCharacters: plan.existingCharacters,
+                worldBooks: plan.worldBooks.length, existingWorldBooks: plan.existingWorldBooks, settings: !!plan.settings, hasPresetLibrary: plan.hasPresetLibrary,
+                hasApiKeys: plan.hasApiKeys, globalRegexNew: plan.globalRegexNew, globalRegexWasOn: plan.globalRegexWasOn, hasContent: plan.hasContent, changesData: plan.changesData });
+            if (!plan.hasContent) return { summary, choices: null, restored: false };
+            const choices = await decide(summary); check(signal);
+            if (!choices) return { summary, choices: null, restored: false };
+            const settings = !!(choices.settings && plan.settings);
+            let presets = null;
+            if (settings && plan.hasPresetLibrary) {
+                const tree = createJsonRecordTreeReader(incomingReader); presets = {};
+                for (const key of ['sillyTavernPresetLibrary', 'sillyTavernPreset']) {
+                    const ref = await tree.get(plan.settings, key);
+                    if (ref) presets[key] = await tree.materialize(ref, { maxBytes: maxPresetBytes });
+                }
+            }
+            if (!plan.changesData && !settings) return { summary, choices, restored: false, presets };
+            const merged = await stageRecordBackupMerge(store, plan, { settings, signal, stateSchemaVersion, messageHistoryVersion,
+                ...(settings ? { resolveSettings: createRecordBackupSettingsResolver({ apiKeys: choices.apiKeys === true, globalRegex: choices.globalRegex === true }) } : {}) });
+            try { await merged.stage.publish(); }
+            catch (error) { try { await merged.stage.discard(); } catch (cleanupError) { error.cleanupError = cleanupError; } throw error; }
+            await session.reload({ expectedRevision: session.status().revision });
+            return { summary, choices, restored: true, presets };
+        } finally {
+            maintaining = false;
+            const cleanup = [preparation && (() => preparation.close()), incomingReader && (() => incomingReader.close()),
+                incoming && (() => incoming.stage.discard()), localReader && (() => localReader.close())].filter(Boolean);
+            for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
+        }
+    }
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -48528,6 +48947,16 @@ async function importConversations(file) {
     if (!file) return;
     var rawText;
     var data = null;
+    // Record storage streams a full backup into records instead of parsing it.
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication() && await isFullBackupImportFile(file)) {
+        await runImportExclusively(function() {
+            return recordRestoreFullBackup(file).catch(function(error) {
+                console.error('[Import] record restore failed:', error);
+                alert(t('restore_failed_not_saved'));
+            });
+        });
+        return;
+    }
     if (await isFullBackupImportFile(file)) {
         // Parsed entity by entity before the import queue: reading does not depend on state.
         setImportConvBusy(true, importReadingLabel(0, file.size));
@@ -56836,6 +57265,88 @@ async function readRecordConversationForExport(key) {
         var handle = collection && await snapshot.field(collection, key);
         return handle && handle.kind === 'object' ? await snapshot.read(handle, { maxBytes: 512 * 1024 * 1024 }) : null;
     } finally { await lease.release(); }
+}
+
+// ==================== Record storage mode: restore ====================
+async function* readImportFileChunks(file, onProgress) {
+    var reader = file.stream().getReader(), done = 0;
+    try {
+        for (;;) {
+            var part = await reader.read();
+            if (part.done) return;
+            done += part.value.byteLength;
+            if (typeof onProgress === 'function') onProgress(done, file.size);
+            yield part.value;
+        }
+    } finally { reader.releaseLock(); }
+}
+
+// The memory shells, library and books after a record restore, assigned as
+// initState assigns loaded data; settings only when the restore replaced them.
+async function reloadRecordStorageSections(withSettings) {
+    var runtime = recordStorageRuntime, session = await OpenTavernRecords.openRecordStateSession(runtime.application);
+    var loaded = session.state;
+    state.conversations = loaded.conversations || {};
+    state.conversationOrder = Array.isArray(loaded.conversationOrder) ? loaded.conversationOrder : [];
+    state.characters = loaded.characters || {};
+    state.worldBooks = loaded.worldBooks || {};
+    state.worldBookOrder = Array.isArray(loaded.worldBookOrder) ? loaded.worldBookOrder : [];
+    if (loaded.charactersMigrated) state._charactersMigrated = true;
+    if (withSettings && loaded.settings) assignOwnSafe(state.settings, loaded.settings);
+    if (typeof ensureWorldBookOrder === 'function') ensureWorldBookOrder();
+    state.settings.globalWorldBookIds = getGlobalWorldBookIds();
+    runtime.sync = session.sync;
+    runtime.messageCounts = Object.assign(Object.create(null), session.messageCounts);
+    if (!state.conversations[state.activeConvId]) state.activeConvId = state.conversationOrder[0] || null;
+    renderAll();
+}
+
+// restoreFullBackup for record storage: the same questions, summary and
+// reload offer; the merge itself is one record publication.
+async function recordRestoreFullBackup(file) {
+    await persistState(true);
+    var result;
+    setImportConvBusy(true, importReadingLabel(0, file.size));
+    try {
+        result = await recordStorageApplication().restoreBackup({
+            source: readImportFileChunks(file, function(done, total) { setImportConvBusy(true, importReadingLabel(done, total)); }),
+            makeId: makeId, stateSchemaVersion: STATE_SCHEMA_VERSION, messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+            decide: async function(plan) {
+                setImportConvBusy(false);
+                var choices = { settings: false, apiKeys: false };
+                if (plan.settings) choices.settings = await showGlassConfirm(t('restore_settings_confirm')) === true;
+                if (choices.settings && plan.hasApiKeys) choices.apiKeys = await showGlassConfirm(t('restore_api_keys_confirm'), { danger: true }) === true;
+                if (choices.settings && plan.globalRegexNew && !plan.globalRegexWasOn) {
+                    choices.globalRegex = await showGlassConfirm(t('restore_global_regex_confirm')) === true;
+                }
+                return choices;
+            }
+        });
+    } finally { setImportConvBusy(false); }
+    var summary = result.summary;
+    if (!summary.hasContent) { alert(t('restore_nothing')); return false; }
+    var choices = result.choices;
+    if (result.restored) await reloadRecordStorageSections(!!choices.settings);
+    var presetsImported = false;
+    if (choices.settings && summary.hasPresetLibrary && result.presets) {
+        presetsImported = await importPresetLibraryData({ type: 'opentavern-full-export', settings: result.presets }) === true;
+    }
+    // fullBackupRestoreSummary reads the counts of the planned lists.
+    var plan = { conversations: { length: summary.conversations }, existingConversations: summary.existingConversations,
+        invalidConversations: summary.invalidConversations, characters: { length: summary.characters }, existingCharacters: summary.existingCharacters,
+        worldBooks: { length: summary.worldBooks }, existingWorldBooks: summary.existingWorldBooks, settings: summary.settings,
+        hasApiKeys: summary.hasApiKeys, hasPresetLibrary: summary.hasPresetLibrary, globalRegexNew: summary.globalRegexNew, globalRegexWasOn: summary.globalRegexWasOn };
+    var reloadDeferred = false;
+    if (choices.settings) {
+        reloadDeferred = (summary.hasPresetLibrary && !presetsImported) || !await saveEverythingBeforeReload() || reloadWouldLoseWork();
+    }
+    var text = fullBackupRestoreSummary(plan, choices, presetsImported, reloadDeferred);
+    if (!choices.settings) { alert(text); return true; }
+    if (reloadDeferred) { applySettingsToPage(); alert(text); return true; }
+    if (!await askToReloadAfterRestore(text)) { applySettingsToPage(); return true; }
+    if (reloadWouldLoseWork()) { applySettingsToPage(); alert(t('restore_reload_deferred')); }
+    else location.reload();
+    return true;
 }
 
 // ==================== Record storage mode: summaries ====================
