@@ -1490,3 +1490,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - renderFavoritesManagerList 改为读取记录后填充（fillFavoritesManagerList 与旧版共用），并缓存条目供跳转；列表内取消收藏走 enqueueFavoriteToggle（recordToggleFavorite，与消息动作共用）。
 - 跳转：会话控制器 open 新增 focusIndex（窗口以该消息结尾，replaceView 原已支持），窗格 open 透传；recordScrollToMessage 打开后闪烁定位该行。
 见验证 116。
+
+## 132. 记录模式会话内搜索（2026-10-26）
+
+上一批提交 `0b11b5e`。会话内搜索原先遍历内存中的 conv.messages，记录模式下搜不到任何内容。新增 record-search（会话视图 searchMessages）：按页面给出的会话顺序（当前会话，或 conversationOrder／全部键并过滤不存在的会话）逐条读取消息，按 searchConversationBubbles 的规则跳过 system 行与续写隐藏行（_continueHideMsgId 由页面从外壳传入）、计算气泡序号、去标签折叠空白后不区分大小写匹配，预览与 buildMessageSearchPreview 相同，达到 maxResults（默认 80）即停止；正文读取预算 512 MiB、扫描上限 100 万条。会话标题、角色名与发送者由页面从外壳计算。runMessageSearch 记录模式下异步读取并以序号丢弃过期结果；jumpToMessageSearchResult 切换会话后以 recordScrollToMessage（focusIndex 打开窗口）定位并闪烁。见验证 117。

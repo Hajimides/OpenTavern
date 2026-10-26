@@ -6,6 +6,7 @@ import { readRecordScanMessages, readRecordWorldInfoSources } from './record-wor
 import { readRecordSecondStageContext } from './record-second-stage.mjs';
 import { prepareRecordSummaryRequest, readRecordSummaryOverview, readRecordSummaryExcerpts } from './record-summaries.mjs';
 import { readRecordFavoriteEntries } from './record-favorites.mjs';
+import { searchRecordConversations } from './record-search.mjs';
 import { readRecordSummaryCoverage } from './record-summary-coverage.mjs';
 import { createRecordDisplayReader } from './record-display-reader.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
@@ -111,6 +112,11 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
     const readSummaryOverview = (key, options = {}) => {
         const captured = { ...options, coverage: { ...options.coverage } };
         return run(captured.signal, async () => readRecordSummaryOverview(snapshot, await conversation(key), captured));
+    };
+    // Searches several conversations of this pinned snapshot in the given order.
+    const searchMessages = (options = {}) => {
+        const captured = { ...options, keys: Array.isArray(options.keys) ? options.keys.slice() : options.keys, hidden: { ...options.hidden } };
+        return run(captured.signal, async () => searchRecordConversations(snapshot, captured));
     };
     const readFavoriteEntries = (key, options = {}) => {
         const captured = { ...options };
@@ -440,7 +446,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, readFavoriteEntries, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, readFavoriteEntries, searchMessages, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

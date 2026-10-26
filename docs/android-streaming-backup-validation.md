@@ -1141,3 +1141,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-favorites-browser（完整 index.html，记录模式）：发送两轮后在窗格收藏两条消息，调用 updateFavoritesManagerButton 并保存外壳后记录中收藏仍在（复现并验证数据丢失修复）、徽标为 2；重新加载后仍在；收藏管理列出两条（发送者、气泡序号、去标签预览）；在管理器中取消一条后记录与徽标更新；追加 60 条使收藏移出最新窗口后跳转，窗格以该消息为窗口重新打开并闪烁；无页面错误。
 - 变异：按内存剪除收藏、徽标按内存列表、列表按内存、管理器取消走旧路径、跳转不带 focusIndex、跳过跳转均被捕获（“跳转不带 focusIndex”在加入 60 条填充消息后捕获）。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归通过；prompt-phase2-acceptance、chat-error-retry、blank-conversation-create 在机器高负载（load average 约 6，整轮 2242 秒）下超时，空闲时单独重跑通过；build:check 与 CRLF 检查通过。
+
+## 117. 记录模式会话内搜索（2026-10-26）
+
+- 新增 record-search-browser（差分）：三个会话（标签与换行、system 行、长文本、无 id 而有 messageId、续写隐藏行、数组正文、空正文）上的 8 种查询（全部按顺序、无顺序时用全部键、当前会话、结果上限 3、顺序中含不存在的会话、无匹配、空查询、多词），旧 collectMessageSearchResults 与记录 searchMessages 的结果逐项一致；正文预算超出报 RECORD_READ_BUDGET；不安全键报 TypeError；无租约泄漏。
+- 新增 record-storage-search-browser（完整 index.html，记录模式）：聊天视图中只搜当前会话，命中位于最新窗口之外的早期消息，点击后窗格以该消息为窗口打开并闪烁；卡片库视图中搜索全部会话，按会话顺序列出两条，点击另一会话的结果后切换会话并闪烁定位；无页面错误。
+- 变异：记录模式走内存搜索、跳转走内存定位、当前范围改为全部会话均被捕获；“切换后再请求打开窗格”未被捕获，确认 loadConversation 已开始打开窗格，删去该冗余代码。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（824 秒）；build:check 与 CRLF 检查通过。

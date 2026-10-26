@@ -705,3 +705,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 收藏续作（2026-10-26，计划 131／验证 116）
 
 收藏剪除导致的数据丢失已修复，收藏管理读取记录，跳转用控制器 focusIndex。下一步（批次 132）：会话内搜索改读记录（src/record-search.mjs 与 tests/record-search-browser.test.mjs 已起草，会话视图与页面接入未做）；之后导出／导入、默认启动、APK 验收。
+
+## 搜索续作（2026-10-26，计划 132／验证 117）
+
+会话内搜索改读记录。下一步（批次 133）：全量备份与单会话导出改读记录（application.acquireBackup → record-backup-source 字节流；浏览器下载用同一字节流组装 Blob；单会话导出读取已存会话后走同一规范化），以快照模式与记录模式导出同一数据比对。

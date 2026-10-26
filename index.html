@@ -11619,6 +11619,81 @@ async function readRecordFavoriteEntries(snapshot, conversation, { maxScan = 100
 }
 return Object.freeze({ readRecordFavoriteEntries });
 })();
+modules["record-search.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const unsafe = key => typeof key !== 'string' || !key || ['__proto__', 'prototype', 'constructor'].includes(key);
+
+// getMessageSearchText on a message's content value.
+function searchText(value) {
+    return String(value || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// buildMessageSearchPreview.
+function preview(text, query) {
+    const raw = String(text || ''), q = String(query || '');
+    if (!raw) return '';
+    let idx = q ? raw.toLowerCase().indexOf(q.toLowerCase()) : 0;
+    if (idx < 0) idx = 0;
+    const radius = 42, start = Math.max(0, idx - radius);
+    const end = Math.min(raw.length, Math.max(idx + Math.max(q.length, 1) + radius, start + 72));
+    let snippet = raw.slice(start, end);
+    if (start > 0) snippet = '…' + snippet;
+    if (end < raw.length) snippet += '…';
+    if (snippet.length > 110) snippet = snippet.slice(0, 110) + '…';
+    return snippet;
+}
+
+// collectMessageSearchResults over stored conversations in the given order:
+// searchConversationBubbles for each, stopping at maxResults. hidden maps a
+// conversation key to its _continueHideMsgId. Sender and titles come from the
+// page's conversation shells.
+async function searchRecordConversations(snapshot, { keys, query, hidden = {}, maxResults = 80, maxScan = 1000000,
+    maxTextBytes = 512 * 1024 * 1024, signal } = {}) {
+    if (!Array.isArray(keys) || keys.some(unsafe)) throw new TypeError('Conversation keys required');
+    const q = String(query || '').replace(/\s+/g, ' ').trim();
+    const results = [];
+    if (!q) return Object.freeze(results);
+    const needle = q.toLowerCase(), collection = await snapshot.field(snapshot.root, 'conversations');
+    let scanned = 0, textBytes = 0;
+    for (const key of keys) {
+        const conv = collection && await snapshot.field(collection, key);
+        if (conv?.kind !== 'object') continue;
+        const history = await snapshot.field(conv, 'messages');
+        if (history?.kind !== 'array') continue;
+        const count = await snapshot.arrayLength(history), hide = hidden[key] ? String(hidden[key]) : '';
+        let bubbleNo = 0;
+        for (let offset = 0; offset < count; offset += 200) {
+            const page = (await snapshot.arrayPage(history, { offset, limit: Math.min(200, count - offset) })).items;
+            for (let i = 0; i < page.length; i++) {
+                if (signal?.aborted) throw new DOMException('Message search cancelled', 'AbortError');
+                if (++scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Message search scan limit exceeded');
+                if (page[i].kind !== 'object') continue;
+                const header = (await snapshot.readFields(page[i], ['id', 'messageId', 'role', 'speaker'], { maxBytes: 16384 })).data;
+                if (header.role === 'system' || (hide && header.id && header.id === hide)) continue;
+                bubbleNo += 1;
+                const content = await snapshot.field(page[i], 'content');
+                let value = '';
+                if (content) {
+                    if (textBytes >= maxTextBytes) throw fail('RECORD_READ_BUDGET', 'Message search text budget exceeded');
+                    const read = await snapshot.readWithStats(content, { maxBytes: maxTextBytes - textBytes });
+                    textBytes += read.bytesRead; value = read.value;
+                }
+                const text = searchText(value);
+                if (!text) continue;
+                const matchIndex = text.toLowerCase().indexOf(needle);
+                if (matchIndex < 0) continue;
+                const messageId = header.id || header.messageId || '';
+                results.push(Object.freeze({ convKey: key, index: offset + i, bubbleNo, role: header.role, speaker: header.speaker || null,
+                    messageId: messageId ? String(messageId) : '', preview: preview(text, q), matchIndex }));
+                if (results.length >= maxResults) return Object.freeze(results);
+            }
+        }
+    }
+    return Object.freeze(results);
+}
+return Object.freeze({ searchRecordConversations });
+})();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -12854,6 +12929,7 @@ const { readRecordScanMessages, readRecordWorldInfoSources } = modules["record-w
 const { readRecordSecondStageContext } = modules["record-second-stage.mjs"];
 const { prepareRecordSummaryRequest, readRecordSummaryOverview, readRecordSummaryExcerpts } = modules["record-summaries.mjs"];
 const { readRecordFavoriteEntries } = modules["record-favorites.mjs"];
+const { searchRecordConversations } = modules["record-search.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12956,6 +13032,11 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     const readSummaryOverview = (key, options = {}) => {
         const captured = { ...options, coverage: { ...options.coverage } };
         return run(captured.signal, async () => readRecordSummaryOverview(snapshot, await conversation(key), captured));
+    };
+    // Searches several conversations of this pinned snapshot in the given order.
+    const searchMessages = (options = {}) => {
+        const captured = { ...options, keys: Array.isArray(options.keys) ? options.keys.slice() : options.keys, hidden: { ...options.hidden } };
+        return run(captured.signal, async () => searchRecordConversations(snapshot, captured));
     };
     const readFavoriteEntries = (key, options = {}) => {
         const captured = { ...options };
@@ -13285,7 +13366,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, readFavoriteEntries, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, readFavoriteEntries, searchMessages, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -37852,6 +37933,16 @@ function runMessageSearch(query) {
         renderMessageSearchList();
         return;
     }
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        // Record storage: histories are searched in the record store.
+        var serial = recordStorageRuntime.searchSerial = (recordStorageRuntime.searchSerial || 0) + 1;
+        recordCollectMessageSearchResults(q, scope).then(function(results) {
+            if (recordStorageRuntime.searchSerial !== serial) return;
+            messageSearchResults = results;
+            renderMessageSearchList();
+        }).catch(function(error) { console.error('[Record] message search failed', error); });
+        return;
+    }
     if (scope === 'current') {
         messageSearchResults = collectMessageSearchResults(q, {
             scope: 'current',
@@ -37931,6 +38022,10 @@ async function jumpToMessageSearchResult(result) {
         }
         var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
         if (!conv) return;
+        if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+            await recordScrollToMessage(state.activeConvId, result.actualIdx, 'msg-search-flash');
+            return;
+        }
         scrollToConversationMessage(conv, result.messageId, result.actualIdx, { flashClass: 'msg-search-flash' });
     });
 }
@@ -56130,11 +56225,35 @@ async function recordToggleFavorite(key, index) {
 // scrollToConversationMessage: the pane opens its window ending at the message.
 async function recordScrollToMessage(key, index, flashClass) {
     var runtime = recordStorageRuntime;
+    // loadConversation starts opening the pane for a switched conversation.
+    if (runtime.paneOpening) await runtime.paneOpening;
     if (!runtime.pane || runtime.paneKey !== key) return false;
     await runtime.pane.open(key, { focusIndex: index });
     var el = dom.messagesContainer && dom.messagesContainer.querySelector('.ot-message[data-mesid="' + index + '"]');
     if (el) flashAndScrollToMessageElement(el, flashClass);
     return !!el;
+}
+
+// collectMessageSearchResults for record storage: the same conversations in
+// the same order; titles and senders come from the conversation shells.
+async function recordCollectMessageSearchResults(query, scope) {
+    var conversations = state.conversations || {}, keys;
+    if (scope === 'current') keys = state.activeConvId && conversations[state.activeConvId] ? [state.activeConvId] : [];
+    else {
+        keys = Array.isArray(state.conversationOrder) && state.conversationOrder.length ? state.conversationOrder : Object.keys(conversations);
+        keys = keys.filter(function(key) { return !!conversations[key]; });
+    }
+    var hidden = {};
+    keys.forEach(function(key) { if (conversations[key]._continueHideMsgId) hidden[key] = conversations[key]._continueHideMsgId; });
+    var view = await recordStorageApplication().acquireConversationView(), rows;
+    try { rows = await view.searchMessages({ keys: keys, query: query, hidden: hidden }); }
+    finally { await view.release(); }
+    return rows.map(function(row) {
+        var conv = conversations[row.convKey] || {};
+        return { convId: conv.id || row.convKey, convTitle: conv.title || '', charName: (conv.character && conv.character.name) || '',
+            actualIdx: row.index, bubbleNo: row.bubbleNo, role: row.role, sender: getMessageSenderName({ role: row.role, speaker: row.speaker }, conv),
+            messageId: row.messageId, preview: row.preview, matchIndex: row.matchIndex };
+    });
 }
 
 // ==================== Record storage mode: summaries ====================
