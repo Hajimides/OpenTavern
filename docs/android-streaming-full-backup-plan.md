@@ -1569,3 +1569,9 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 143. 记录模式续写失败后的重试提示（2026-10-26）
 
 上一批提交 `54c6073`。旧版续写请求发出后失败时同样提供“重试／关闭”提示：已保存部分续写文本时，重试把回复重置为续写前的正文与推理，保留部分文本为较早的版本，再从原文续写并新增一个版本；没有文本时直接再续写。recordContinueMessage 现在同样传入 onChatDispatch，失败且请求已发出时不弹错误提示，操作结束后调用 offerRecordRetry（不等待）。重试时若有部分文本，先以 enqueueResponseSwitch 切回续写前的活动版本（序号取自续写开始时的元信息），再调用 recordContinueMessage；新版本追加在末尾，版本顺序与旧版相同。切换规划器新增 restart 选项：旧版重置正文不改变 summaryRevision（摘要覆盖不受影响），而普通版本切换会递增它，restart 时不递增。见验证 128。
+
+## 144. 记录模式启动时恢复中断的生成（2026-10-27）
+
+上一批提交 `06f3e2b`。旧版在流式输出时把正文写入独立草稿库 OpenTavernStreamDraftDB（与快照无关），启动时先对活动会话执行 recoverPendingRegeneration，把被重新生成移走的回复放回原位，再由 recoverStreamingDraft 把每个草稿保存为 incomplete 回复（续写草稿合并回原回复，且不短于原文时才采用）。已带同一 generationId 的消息、或与最后一条助手回复正文和推理相同的草稿不再恢复，恢复保存后删除草稿。记录模式原先跳过这一步：草稿照常写入却从不清除，也不恢复；被关闭页面打断的重新生成一直留在 _pendingResponseRegeneration，回复从历史中消失。
+
+现在 initState 的记录分支调用 recoverRecordStartupState：在一个读租约中找出带 _pendingResponseRegeneration 的会话（全部会话，旧版对其余会话在打开时恢复，结果相同），逐个以 enqueueRecordRegenerationRestore 恢复；再对每个草稿分页读取消息头核对 _streamGenerationId／_streamGenerationIds，续写草稿以 enqueueRecordContinue 的 salvaged 结果保存（twoStageEnabled 为 false，不移动第二阶段），其余以 enqueueRecordAssistantMessage 追加 incomplete 回复（时间取草稿更新时间，说话人取草稿）；之后用新的 reloadRecordConversationShell（refreshRecordConversationShell 去掉启动时不需要的外壳保存）刷新外壳，最后删除草稿。生成时，主回复、第二阶段和续写在流式回调中取得 updateStreamingBubble 分配的 generationId，随回复存入记录；回复保存后才删除对应草稿（保存失败时草稿保留供下次启动恢复），第二阶段失败时删除草稿。与旧版的差异：续写草稿在记录模式下新增一个版本保存（记录模式续写开始时不预先写入版本）；追加的回复按记录规划器更新 MVU 当前值，旧版恢复不更新。见验证 129。

@@ -28055,7 +28055,11 @@ async function initState() {
     if (startupConversation && !recordMode) normalizeConversation(startupConversation, startupNormalization);
 
     // Promote any in-flight stream drafts left by a crash/refresh mid-generation.
-    if (!recordMode) try {
+    if (recordMode) try {
+        await recoverRecordStartupState();
+    } catch (draftErr) {
+        console.warn('[Storage] streaming draft recovery failed:', draftErr);
+    } else try {
         var persistedStreamDrafts = typeof loadPersistedStreamDraftsIntoState === 'function'
             ? await loadPersistedStreamDraftsIntoState()
             : [];
@@ -49424,6 +49428,11 @@ async function refreshRecordConversationShell(key) {
     var runtime = recordStorageRuntime;
     if (!runtime || !runtime.application || !key) return;
     await persistState(true);
+    await reloadRecordConversationShell(key);
+}
+
+async function reloadRecordConversationShell(key) {
+    var runtime = recordStorageRuntime;
     var lease = await runtime.application.acquireRead(), shell, count = 0;
     try {
         var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
@@ -57185,15 +57194,17 @@ async function recordContinueMessage(key, index) {
     } finally { await view.release(); }
     var prefix = String(row.body && row.body.data && row.body.data.content || ''), startedAt = Date.now(), streamed = '', streamedCot = '';
     var label = row.metadata.data.role === 'user' ? (state.settings.userName || 'User') : (row.metadata.data.speaker || (conv && conv.character && conv.character.name) || t('sender_assistant'));
-    var generationTurn = beginChatGenerationTurn(conv), versionId = makeId();
+    var generationTurn = beginChatGenerationTurn(conv), versionId = makeId(), generationId = null;
     async function save(outcome, extra) {
         var change = await backupAccessCoordinator.write(async function() {
             var result = await enqueueRecordContinue(application, Object.assign({ conversationKey: key, messageIndex: index, expectedRevision: application.status().revision,
-                outcome: outcome, twoStageEnabled: !!state.settings.twoStageEnabled, versionId: versionId, startedAt: startedAt, updatedAt: Date.now() }, extra));
+                outcome: outcome, twoStageEnabled: !!state.settings.twoStageEnabled, versionId: versionId, startedAt: startedAt, updatedAt: Date.now(),
+                generationId: outcome === 'failed' ? null : generationId }, extra));
             await application.flush();
             return result;
         });
         var second = await completeRecordContinue(application, change, { mvuInitialization: { now: Date.now() } });
+        await dropRecordStreamDraft(key, generationId);
         await afterRecordConversationCommit(key);
         return second;
     }
@@ -57203,6 +57214,7 @@ async function recordContinueMessage(key, index) {
             function onToken(token, fullContent, fullCot) {
                 streamed = fullContent || ''; streamedCot = fullCot || '';
                 updateStreamingBubble(prefix + fullContent, state.conversations[key], label, fullCot, { committedPrefix: prefix, continueMsgId: row.metadata.data.id });
+                generationId = recordStreamGeneration(key) || generationId;
             },
             function onComplete(fullContent, fullCot, usageMeta) {
                 state.isGenerating = false; appStore.notify('isGenerating'); clearStreamingMessageDom();
@@ -57770,16 +57782,17 @@ async function runRecordGeneration(key, kind, hooks) {
     }
     // handlePrimaryAssistantComplete's speaker for a group reply.
     var speakerName = conv && isGroupChat(conv) ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv)) : null;
-    var streamed = '', streamedCot = '', sent = false, failed = null;
+    var streamed = '', streamedCot = '', sent = false, failed = null, generationId = null;
     await new Promise(function(resolve) {
         streamChatWithMessages(plan.messages,
             function onToken(token, fullContent, fullCot) {
                 streamed = fullContent || ''; streamedCot = fullCot || '';
                 updateStreamingBubble(fullContent, state.conversations[key], speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), fullCot);
+                generationId = recordStreamGeneration(key) || generationId;
             },
             function onComplete(fullContent, fullCot, usageMeta) {
                 var failure = null;
-                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'main', speaker: speakerName })
+                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'main', speaker: speakerName, generationId: generationId })
                     .then(function(saved) {
                         if (!saved) return hooks.onUnsaved ? hooks.onUnsaved() : null;
                         return state.settings.twoStageEnabled ? runRecordSecondStage(key, saved) : null;
@@ -57792,7 +57805,7 @@ async function runRecordGeneration(key, kind, hooks) {
                 clearStreamingMessageDom();
                 // salvagePartialAssistantOnError: streamed text is kept as an
                 // incomplete reply; without any, a regeneration is restored.
-                var salvage = streamed || streamedCot ? saveRecordGeneratedReply(key, { content: streamed, cot: streamedCot, stage: 'main', speaker: speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), incomplete: true }) : Promise.resolve(null);
+                var salvage = streamed || streamedCot ? saveRecordGeneratedReply(key, { content: streamed, cot: streamedCot, stage: 'main', speaker: speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), incomplete: true, generationId: generationId }) : Promise.resolve(null);
                 failed = { error: error, saved: null };
                 salvage.then(function(saved) {
                     failed.saved = saved;
@@ -57845,38 +57858,138 @@ async function recordRegenerateReply(key, messageId) {
     if (index >= 0) await recordRegenerateMessage(key, index);
 }
 
+// The generation id updateStreamingBubble gave the stream's draft.
+function recordStreamGeneration(key) {
+    return activeStreamUiState && activeStreamUiState.convId === key ? activeStreamUiState.generationId : null;
+}
+
+// clearStreamingDraft once the streamed reply is stored. The record id carries
+// the generation id, so a draft left by a failed removal is not recovered twice.
+async function dropRecordStreamDraft(key, generationId) {
+    if (!generationId) return;
+    var conv = state.conversations[key] || { id: key };
+    try { await clearStreamingDraft(conv, false, generationId); }
+    catch (error) { StreamDraftStorage.warn(error); }
+}
+
+// initState's startup recovery for record storage, in the same order: a
+// regeneration cut off by a closed page is restored first
+// (recoverPendingRegeneration), then each streamed draft becomes an incomplete
+// reply (recoverStreamingDraft). The drafts are removed after the recovery is
+// stored, as before.
+async function recoverRecordStartupState() {
+    var application = recordStorageApplication(), drafts = [];
+    try { drafts = await StreamDraftStorage.loadAll(); }
+    catch (error) { StreamDraftStorage.warn(error); }
+    var keys = Object.keys(state.conversations || {}), pending = [], changed = new Set();
+    var lease = await application.acquireRead();
+    try {
+        var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
+        for (var i = 0; i < keys.length; i++) {
+            var conv = collection && await snapshot.field(collection, keys[i]);
+            var marker = conv && conv.kind === 'object' ? await snapshot.field(conv, '_pendingResponseRegeneration') : null;
+            if (marker && (marker.kind !== 'scalar' || (await snapshot.valueInfo(marker)).truthy)) pending.push(keys[i]);
+        }
+    } finally { await lease.release(); }
+    for (var p = 0; p < pending.length; p++) {
+        var restored = await enqueueRecordRegenerationRestore(application, { conversationKey: pending[p], expectedRevision: application.status().revision, now: Date.now() });
+        await application.flush();
+        if (restored.changed) changed.add(pending[p]);
+    }
+    for (var d = 0; d < drafts.length; d++) {
+        var draft = drafts[d];
+        if (!draft || !draft.conversationId || !draft.generationId || !state.conversations[draft.conversationId]) continue;
+        if (await recoverRecordStreamDraft(application, draft)) changed.add(draft.conversationId);
+    }
+    for (var key of changed) await reloadRecordConversationShell(key);
+    if (changed.size) console.log('[Storage] Recovered incomplete streaming draft(s) into records');
+    if (drafts.length) await removePersistedStreamDraftRecords(drafts);
+}
+
+async function recoverRecordStreamDraft(application, draft) {
+    var key = draft.conversationId, content = draft.content == null ? '' : String(draft.content), cot = draft.cot == null ? '' : String(draft.cot);
+    if (!content && !cot) return false;
+    var lease = await application.acquireRead(), count = 0, target = -1, previous = '', last = null;
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var list = conv && conv.kind === 'object' ? await snapshot.field(conv, 'messages') : null;
+        count = list && list.kind === 'array' ? await snapshot.arrayLength(list) : 0;
+        for (var offset = 0; offset < count; offset += 200) {
+            var items = (await snapshot.arrayPage(list, { offset: offset, limit: Math.min(200, count - offset) })).items;
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].kind !== 'object') continue;
+                var header = (await snapshot.readFields(items[i], ['id', '_streamGenerationId', '_streamGenerationIds'], { maxBytes: 65536 })).data;
+                // conversationHasStreamGeneration: this draft is already stored.
+                if (header._streamGenerationId === draft.generationId || Array.isArray(header._streamGenerationIds) && header._streamGenerationIds.indexOf(draft.generationId) >= 0) return false;
+                if (draft.continueMsgId && header.id === draft.continueMsgId) target = offset + i;
+            }
+        }
+        if (target >= 0) previous = String((await readRecordMessageFields(snapshot, list, target, ['content'])).content || '');
+        else if (count) last = await readRecordMessageFields(snapshot, list, count - 1, ['role', 'content', 'cot']);
+    } finally { await lease.release(); }
+    var now = Date.now();
+    if (target >= 0) {
+        // A continuation draft holds the whole text; a shorter one is not kept.
+        if (content.length < previous.length) return false;
+        await enqueueRecordContinue(application, { conversationKey: key, messageIndex: target, expectedRevision: application.status().revision, outcome: 'salvaged',
+            text: content, cot: cot, twoStageEnabled: false, versionId: makeId(), startedAt: draft.updatedAt || now, updatedAt: now, generationId: draft.generationId });
+        await application.flush();
+        return true;
+    }
+    if (last && last.role === 'assistant' && String(last.content || '') === content && String(last.cot || '') === cot) return false;
+    var createdAt = draft.updatedAt || now;
+    await enqueueRecordAssistantMessage(application, { conversationKey: key, expectedRevision: application.status().revision, content: content, cot: cot,
+        speaker: draft.speaker || null, stage: 'main', parentId: null, incomplete: true, generationId: draft.generationId, messageId: makeId(), versionId: makeId(),
+        createdAt: createdAt, versionCreatedAt: createdAt, updatedAt: now });
+    await application.flush();
+    return true;
+}
+
+async function readRecordMessageFields(snapshot, list, index, names) {
+    var item = (await snapshot.arrayPage(list, { offset: index, limit: 1 })).items[0];
+    return item && item.kind === 'object' ? (await snapshot.readFields(item, names, { maxBytes: 64 * 1024 * 1024 })).data : {};
+}
+
 async function saveRecordGeneratedReply(key, reply) {
     var application = recordStorageApplication();
     state.isGenerating = false; appStore.notify('isGenerating');
     clearStreamingMessageDom();
-    if (!reply.content && !(reply.incomplete && reply.cot)) return null;
+    if (!reply.content && !(reply.incomplete && reply.cot)) { await dropRecordStreamDraft(key, reply.generationId); return null; }
     var change = await backupAccessCoordinator.write(async function() {
         var createdAt = Date.now();
         var result = await enqueueRecordAssistantMessage(application, { conversationKey: key, expectedRevision: application.status().revision,
             content: reply.content, cot: reply.cot || '', speaker: reply.speaker || null, stage: reply.stage, parentId: reply.parentId || null,
-            usageMeta: reply.usageMeta, incomplete: !!reply.incomplete, generationId: null, messageId: makeId(), versionId: makeId(),
+            usageMeta: reply.usageMeta, incomplete: !!reply.incomplete, generationId: reply.generationId || null, messageId: makeId(), versionId: makeId(),
             createdAt: createdAt, versionCreatedAt: createdAt, updatedAt: Date.now() });
         await application.flush();
         return result;
     });
     await completeRecordAssistantMessage(application, change, { mvuInitialization: { now: Date.now() } });
+    // A failed save above keeps the draft for startup recovery.
+    await dropRecordStreamDraft(key, reply.generationId);
     await afterRecordConversationCommit(key);
     return { messageId: change.effects.messageReceived.messageId, content: reply.content, speaker: reply.speaker || null };
 }
 
 async function runRecordSecondStage(key, firstStage) {
-    var plan = await prepareRecordGenerationPlan(key, 'second', { firstStageMessage: { content: firstStage.content } });
+    var plan = await prepareRecordGenerationPlan(key, 'second', { firstStageMessage: { content: firstStage.content } }), generationId = null;
     await new Promise(function(resolve, reject) {
         streamChatWithMessages(plan.messages,
-            function onToken(token, fullContent, fullCot) { updateStreamingBubble(fullContent, state.conversations[key], t('two_stage_sender') || '第二阶段', fullCot); },
+            function onToken(token, fullContent, fullCot) {
+                updateStreamingBubble(fullContent, state.conversations[key], t('two_stage_sender') || '第二阶段', fullCot);
+                generationId = recordStreamGeneration(key) || generationId;
+            },
             function onComplete(fullContent, fullCot, usageMeta) {
-                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'second', parentId: firstStage.messageId, speaker: firstStage.speaker })
-                    .then(resolve, reject);
+                saveRecordGeneratedReply(key, { content: fullContent, cot: fullCot, usageMeta: usageMeta, stage: 'second', parentId: firstStage.messageId, speaker: firstStage.speaker,
+                    generationId: generationId }).then(resolve, reject);
             },
             function onError(error) {
                 state.isGenerating = false; appStore.notify('isGenerating');
                 clearStreamingMessageDom();
-                reject(Object.assign(error, { message: '第二阶段生成失败：' + (error.message || error) }));
+                // The failed second stage is not kept, so neither is its draft.
+                dropRecordStreamDraft(key, generationId).finally(function() {
+                    reject(Object.assign(error, { message: '第二阶段生成失败：' + (error.message || error) }));
+                });
             },
             { temperature: typeof state.settings.twoStageTemperature === 'number' ? state.settings.twoStageTemperature : 0.3,
                 topP: typeof state.settings.twoStageTopP === 'number' ? state.settings.twoStageTopP : 0.85,

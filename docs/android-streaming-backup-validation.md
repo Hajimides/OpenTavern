@@ -1240,3 +1240,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 首轮差异：用普通版本切换回到原文会递增回复的 summaryRevision（旧版重置正文不递增），新增 restart 选项后一致。
 - 变异：不提供重试、重试前不切回原文、忽略 restart、同时弹出错误提示均被捕获。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（735 秒）；build:check 与 CRLF 检查通过。
+
+## 129. 记录模式启动时恢复中断的生成（2026-10-27）
+
+- 新增 record-storage-draft-recovery-browser（完整 index.html，独立 Node 服务器按队列返回完整回复或只发送一段后保持连接）：快照模式与记录模式各运行一次，每步在草稿库出现流式文本后关闭页面，再以新页面启动：发送时关闭，“Cut off”恢复为 incomplete 回复；重新生成时关闭，原回复放回原位，草稿“Regenerated cut”追加为新回复；续写时关闭，“ and more”并入该回复；再放入一个带已保存回复 generationId 的草稿和一个与最后回复正文相同的草稿，重启后历史不变。四步后的历史与快照模式掩码后一致，每步后草稿库为空；无页面错误。
+- 测试首轮：页面内异步谓词在 waitForFunction 中返回 Promise（恒为真），改为在 Node 端轮询草稿库；重启后 API 密钥不在保存的状态中，测试每次打开页面重新设置。
+- 变异：不在启动时恢复、不恢复待定的重新生成、恢复后不删除草稿、保存回复时不写 generationId、不核对 generationId、不核对最后回复正文、不恢复续写草稿、保存后不删除草稿、恢复的回复不标记 incomplete，均被捕获。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（772 秒）；build:check 与 CRLF 检查通过。
