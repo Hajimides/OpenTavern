@@ -1359,3 +1359,11 @@ getResponseUserVersionLink 调用的 ensureUserVersions 会改写回合 user 行
 continueMessage 开始时的改变（同步原版本、推入新版本并设为当前、群组 _nextGroupSpeaker、两阶段时移除子回复）旧代码只在内存中，结束后才保存，因此记录路径按结果各写一个批次的净效果：complete（前缀＋新文本、cot、删除 incomplete、用量、MVU 重放、新版本同步、生成 id、updated／_lastRenderedVisibleCount，两阶段时返回 secondStage）；salvaged（错误时保留流式文本：正文、cot、incomplete=true、新版本同步、生成 id，不重放 MVU，子回复保持移除）；failed（restoreAfterContinueFailure：新版本被弹出，但原版本同步、回合 user 行的版本内容同步与群组发言者卡片仍然保存；两阶段时子回复被连续插回回复之后，可能改变原顺序；随后 MESSAGE_UPDATED）。续写目标必须是最后一条可见主回复（跳过 _continueHideMsgId 指向的行）且有正文。
 
 会话没有 MVU 而续写后的正文含标记时，旧代码在发事件时初始化 MVU；记录路径提交后执行 enqueueRecordMvuInitialization 再按旧顺序发事件。群组发言者卡片按 getMessageSpeakerCharacter：成员（含静音）名称精确或不区分大小写匹配，其次角色库 characters[小写名]，最后第一位成员，均用 copy 写入。见验证 103。
+
+## 118. 记录收藏切换、开场白 swipe 与预览读取扩展（2026-10-26）
+
+上一批提交 `356ca2b`。新增 src/record-message-actions.mjs：planRecordFavoriteToggle 对应 toggleMessageFavorite（去重后的收藏列表加入或移除该行 id，写 updated；缺 id 需归一化，system 行拒绝）；planRecordGreetingSwipe 对应 switchGreetingSwipe（必要时记录手动 MVU 数据所属 swipe、swipe_id、正文 copy 自所选 swipe、summaryRevision＋1、使引用该行的有效摘要失效、updated、_wiCache=null），并在同一批次内对计划后的历史执行 MVU 强制重新初始化（存在 MVU 时 force，否则仅在有标记时初始化），随后发 mag_variable_initialized 与 MESSAGE_SWIPED。
+
+为使初始化规划器能读取计划中的状态，record-snapshot-preview 新增 scalarTextWindows、scalarTextFingerprint 与 objectEntries：未改动子树直接委托固定快照，计划中的字面值按相同文本规则（非字符串标量 String(value||'')）、相同 FNV 指纹与 Object.keys 键序计算。这样“修改＋重新初始化”可作为一个原子批次。
+
+同时修正 planRecordMvuInitialization 新建 MVU 时的键顺序：旧 buildMvuInitialData 先写 mvuInitVarGreetingIndex 再赋值 conv.mvu。见验证 104。

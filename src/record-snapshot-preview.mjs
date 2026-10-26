@@ -137,7 +137,49 @@ export async function createRecordSnapshotPreview(snapshot, operations, { signal
         }
         await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: visited.size });
     }
+    // Unchanged subtrees delegate to the pinned snapshot; planned literals use
+    // the same text rules (non-string scalars as String(value || '')).
+    const clean = target => !target.dirty && target.handle;
+    const literalText = target => typeof target.value === 'string' ? target.value : String(target.value || '');
+    async function* scalarTextWindows(value, options = {}) {
+        const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        if (clean(target)) { yield* snapshot.scalarTextWindows(target.handle, { signal, ...options }); return; }
+        const maxBytes = options.maxBytes ?? 64 * 1024 * 1024; budget(maxBytes);
+        await literalSize(target.value, maxBytes);
+        const text = literalText(target);
+        for (let i = 0; i < text.length || i === 0; i += 4096) { draft.check(); yield text.slice(i, i + 4096); if (!text.length) break; }
+    }
+    async function scalarTextFingerprint(value, { prefix = '', edgeCodeUnits = 0, maxBytes = 64 * 1024 * 1024, ...options } = {}) {
+        const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        if (clean(target)) return snapshot.scalarTextFingerprint(target.handle, { prefix, edgeCodeUnits, maxBytes, signal, ...options });
+        budget(maxBytes);
+        if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
+        if (!Number.isInteger(edgeCodeUnits) || edgeCodeUnits < 0 || edgeCodeUnits > 4096) throw new RangeError('Invalid fingerprint edge size');
+        const bytesRead = await literalSize(target.value, maxBytes), text = literalText(target);
+        let hash = 2166136261;
+        for (const part of [prefix, text]) for (let i = 0; i < part.length; i++) hash = Math.imul(hash ^ part.charCodeAt(i), 16777619);
+        draft.check();
+        return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead,
+            ...(edgeCodeUnits ? { codeUnits: text.length, head: text.slice(0, edgeCodeUnits), tail: text.slice(-edgeCodeUnits) } : {}) });
+    }
+    async function objectEntries(value, { maxEntries = 10000, maxBytes = 1024 * 1024 } = {}) {
+        budget(maxBytes);
+        if (!Number.isSafeInteger(maxEntries) || maxEntries < 0 || maxEntries > 1000000) throw new RangeError('Invalid object entry limit');
+        const target = node(value); if (target.kind !== 'object') throw new TypeError('Expected object handle');
+        await draft.expand(target);
+        const keys = [...target.children.keys()];
+        if (keys.length > maxEntries) throw fail('RECORD_READ_BUDGET', 'Object entry limit exceeded');
+        let bytesRead = 0; const encoder = new TextEncoder();
+        for (const key of keys) { bytesRead += encoder.encode(JSON.stringify(key)).byteLength; if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Object key budget exceeded'); }
+        const indexes = [], names = [];
+        for (const key of keys) { const n = Number(key); (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key); }
+        indexes.sort((a, b) => Number(a) - Number(b));
+        const items = [];
+        for (const key of indexes.concat(names)) items.push(Object.freeze({ key, handle: handle(await draft.child(target, key)) }));
+        draft.check(); return Object.freeze({ bytesRead, items: Object.freeze(items) });
+    }
     const summaryTextPresent = (value, options) => inspectSummary(value, { ...options }, true);
     const summaryMessageInfo = (value, options) => inspectSummary(value, { ...options });
-    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo });
+    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo,
+        scalarTextWindows, scalarTextFingerprint, objectEntries });
 }

@@ -9692,9 +9692,51 @@ async function createRecordSnapshotPreview(snapshot, operations, { signal, maxNo
         }
         await checkpoint(); return Object.freeze({ ...data, bytesRead, nodesRead: visited.size });
     }
+    // Unchanged subtrees delegate to the pinned snapshot; planned literals use
+    // the same text rules (non-string scalars as String(value || '')).
+    const clean = target => !target.dirty && target.handle;
+    const literalText = target => typeof target.value === 'string' ? target.value : String(target.value || '');
+    async function* scalarTextWindows(value, options = {}) {
+        const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        if (clean(target)) { yield* snapshot.scalarTextWindows(target.handle, { signal, ...options }); return; }
+        const maxBytes = options.maxBytes ?? 64 * 1024 * 1024; budget(maxBytes);
+        await literalSize(target.value, maxBytes);
+        const text = literalText(target);
+        for (let i = 0; i < text.length || i === 0; i += 4096) { draft.check(); yield text.slice(i, i + 4096); if (!text.length) break; }
+    }
+    async function scalarTextFingerprint(value, { prefix = '', edgeCodeUnits = 0, maxBytes = 64 * 1024 * 1024, ...options } = {}) {
+        const target = node(value); if (target.kind !== 'scalar') throw new TypeError('Expected scalar handle');
+        if (clean(target)) return snapshot.scalarTextFingerprint(target.handle, { prefix, edgeCodeUnits, maxBytes, signal, ...options });
+        budget(maxBytes);
+        if (typeof prefix !== 'string') throw new TypeError('Fingerprint prefix must be text');
+        if (!Number.isInteger(edgeCodeUnits) || edgeCodeUnits < 0 || edgeCodeUnits > 4096) throw new RangeError('Invalid fingerprint edge size');
+        const bytesRead = await literalSize(target.value, maxBytes), text = literalText(target);
+        let hash = 2166136261;
+        for (const part of [prefix, text]) for (let i = 0; i < part.length; i++) hash = Math.imul(hash ^ part.charCodeAt(i), 16777619);
+        draft.check();
+        return Object.freeze({ hash: (hash >>> 0).toString(16).padStart(8, '0'), bytesRead,
+            ...(edgeCodeUnits ? { codeUnits: text.length, head: text.slice(0, edgeCodeUnits), tail: text.slice(-edgeCodeUnits) } : {}) });
+    }
+    async function objectEntries(value, { maxEntries = 10000, maxBytes = 1024 * 1024 } = {}) {
+        budget(maxBytes);
+        if (!Number.isSafeInteger(maxEntries) || maxEntries < 0 || maxEntries > 1000000) throw new RangeError('Invalid object entry limit');
+        const target = node(value); if (target.kind !== 'object') throw new TypeError('Expected object handle');
+        await draft.expand(target);
+        const keys = [...target.children.keys()];
+        if (keys.length > maxEntries) throw fail('RECORD_READ_BUDGET', 'Object entry limit exceeded');
+        let bytesRead = 0; const encoder = new TextEncoder();
+        for (const key of keys) { bytesRead += encoder.encode(JSON.stringify(key)).byteLength; if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Object key budget exceeded'); }
+        const indexes = [], names = [];
+        for (const key of keys) { const n = Number(key); (Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? indexes : names).push(key); }
+        indexes.sort((a, b) => Number(a) - Number(b));
+        const items = [];
+        for (const key of indexes.concat(names)) items.push(Object.freeze({ key, handle: handle(await draft.child(target, key)) }));
+        draft.check(); return Object.freeze({ bytesRead, items: Object.freeze(items) });
+    }
     const summaryTextPresent = (value, options) => inspectSummary(value, { ...options }, true);
     const summaryMessageInfo = (value, options) => inspectSummary(value, { ...options });
-    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo });
+    return Object.freeze({ root: handle(draft.root), field, arrayLength, arrayPage, read, readWithStats, readFields, scalarBytes, summaryTextPresent, summaryMessageInfo,
+        scalarTextWindows, scalarTextFingerprint, objectEntries });
 }
 return Object.freeze({ createRecordSnapshotPreview });
 })();
@@ -14052,8 +14094,9 @@ async function planRecordMvuInitialization(snapshot, { conversationKey, force = 
         current = count ? (await replayRecordMvuInitialization(snapshot, conv,
             { ...replay, maxStateBytes, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal }, data)).states[0].data : structuredClone(data);
         await bounded(current);
-        operations.push({ op: 'set', path: [...base, 'mvu'], value: { version: 1, initial: data, current, initializedAt: now } });
+        // buildMvuInitialData records the greeting index before conv.mvu is assigned.
         if (greetingIndex !== undefined) operations.push({ op: 'set', path: [...base, 'mvuInitVarGreetingIndex'], value: greetingIndex });
+        operations.push({ op: 'set', path: [...base, 'mvu'], value: { version: 1, initial: data, current, initializedAt: now } });
     } else {
         const old = await fields(mvu, ['initial', 'current']);
         data = await bounded(normalizeData(old.initial)); current = await bounded(normalizeData(old.current || old.initial));
@@ -14703,6 +14746,88 @@ async function userVersionLink(snapshot, row, rowPath, operations, fields, signa
 }
 return Object.freeze({ planRecordContinue });
 })();
+modules["record-message-actions.mjs"] = (function() {
+const { createRecordSnapshotPreview } = modules["record-snapshot-preview.mjs"];
+const { planRecordMvuInitialization } = modules["record-mvu-initialize.mjs"];
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const normalize = message => fail('RECORD_NORMALIZATION_REQUIRED', message);
+const unsafe = key => typeof key !== 'string' || !key || ['__proto__', 'prototype', 'constructor'].includes(key);
+
+async function target(snapshot, conversationKey, messageIndex, keys) {
+    if (unsafe(conversationKey) || !Number.isSafeInteger(messageIndex) || messageIndex < 0) throw new TypeError('Invalid message action');
+    const collection = await snapshot.field(snapshot.root, 'conversations'), conv = collection && await snapshot.field(collection, conversationKey);
+    if (conv?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+    const list = await snapshot.field(conv, 'messages');
+    if (list?.kind !== 'array') throw normalize('History requires normalization');
+    const handle = messageIndex < await snapshot.arrayLength(list) ? (await snapshot.arrayPage(list, { offset: messageIndex, limit: 1 })).items[0] : null;
+    if (!handle || handle.kind !== 'object') throw fail('RECORD_MISSING', 'Message not found');
+    return { conv, handle, data: (await snapshot.readFields(handle, keys, { maxBytes: 64 * 1024 })).data, base: ['conversations', conversationKey] };
+}
+
+// toggleMessageFavorite: the deduplicated favorite list with this row's id
+// added or removed, and updated.
+async function planRecordFavoriteToggle(snapshot, { conversationKey, messageIndex, now, maxBytes = 4 * 1024 * 1024, signal } = {}) {
+    if (!Number.isFinite(now)) throw new TypeError('Invalid favorite toggle');
+    const { conv, data, base } = await target(snapshot, conversationKey, messageIndex, ['id', 'role']);
+    if (data.role === 'system') throw fail('RECORD_MUTATION_BLOCKED', 'System rows cannot be favorited');
+    // getMessageFavoriteId would assign a missing id first.
+    if (!data.id) throw normalize('Message identity required');
+    const id = String(data.id), stored = (await snapshot.readFields(conv, ['favoriteMessageIds'], { maxBytes })).data.favoriteMessageIds;
+    if (signal?.aborted) throw new DOMException('Favorite toggle cancelled', 'AbortError');
+    const seen = new Set(), ids = (Array.isArray(stored) ? stored : []).filter(value => {
+        const key = String(value || ''); if (!key || seen.has(key)) return false; seen.add(key); return true;
+    });
+    const position = ids.indexOf(id), on = position === -1;
+    if (on) ids.push(id); else ids.splice(position, 1);
+    return { changed: true, operations: [{ op: 'set', path: [...base, 'favoriteMessageIds'], value: ids }, { op: 'set', path: [...base, 'updated'], value: now }],
+        effects: { conversationKey, messageIndex, messageId: id, favorited: on } };
+}
+
+// switchGreetingSwipe: swipe position/content, the manual MVU owner, summary
+// revision and invalidation, a forced MVU re-initialization on the swiped
+// history (same batch), updated and _wiCache.
+async function planRecordGreetingSwipe(snapshot, { conversationKey, messageIndex, delta, now, initializedAt = now, mvu = {}, preview = {}, signal } = {}) {
+    if (!Number.isSafeInteger(delta) || !Number.isFinite(now) || !Number.isFinite(initializedAt)) throw new TypeError('Invalid greeting swipe');
+    const { conv, handle, data, base } = await target(snapshot, conversationKey, messageIndex, ['id', 'role', 'swipe_id', 'summaryRevision', 'mvuManualData', 'mvuManualSwipeId']);
+    const swipes = await snapshot.field(handle, 'swipes'), length = swipes?.kind === 'array' ? await snapshot.arrayLength(swipes) : 0;
+    if (data.role !== 'assistant' || length < 2) throw fail('RECORD_MUTATION_BLOCKED', 'Only greetings with alternatives can be swiped');
+    const path = [...base, 'messages', messageIndex], operations = [];
+    if (data.mvuManualData && !Number.isInteger(data.mvuManualSwipeId)) {
+        const index = Number(data.swipe_id);
+        operations.push({ op: 'set', path: [...path, 'mvuManualSwipeId'], value: Number.isInteger(index) && index >= 0 && index < length ? index : 0 });
+    }
+    let next = (Number(data.swipe_id) || 0) + delta;
+    next = (next + length) % length;
+    operations.push({ op: 'set', path: [...path, 'swipe_id'], value: next }, { op: 'copy', from: [...path, 'swipes', next], path: [...path, 'content'] },
+        { op: 'set', path: [...path, 'summaryRevision'], value: (Number(data.summaryRevision) || 0) + 1 });
+    // invalidateSummariesForMessage.
+    const summaries = await snapshot.field(conv, 'summaries');
+    if (data.id && summaries?.kind === 'array') {
+        const total = await snapshot.arrayLength(summaries);
+        for (let offset = 0; offset < total; offset += 200) {
+            const page = (await snapshot.arrayPage(summaries, { offset, limit: Math.min(200, total - offset) })).items;
+            for (let i = 0; i < page.length; i++) {
+                if (signal?.aborted) throw new DOMException('Greeting swipe cancelled', 'AbortError');
+                if (page[i].kind !== 'object') continue;
+                const summary = (await snapshot.readFields(page[i], ['status', 'sourceMessages'], { maxBytes: 4 * 1024 * 1024 })).data;
+                if (summary.status === 'valid' && Array.isArray(summary.sourceMessages) && summary.sourceMessages.some(source => source && source.id === data.id)) {
+                    operations.push({ op: 'set', path: [...base, 'summaries', offset + i, 'status'], value: 'invalid' });
+                }
+            }
+        }
+    }
+    // initializeMvuConversation(conv, true) when MVU exists, otherwise only when markers do.
+    const state = await snapshot.field(conv, 'mvu');
+    const present = state && (state.kind !== 'scalar' || (await snapshot.valueInfo(state)).truthy);
+    const view = await createRecordSnapshotPreview(snapshot, operations, { ...preview, signal });
+    const init = await planRecordMvuInitialization(view, { ...mvu, conversationKey, force: !!present, now: initializedAt, signal });
+    operations.push(...init.operations);
+    operations.push({ op: 'set', path: [...base, 'updated'], value: now }, { op: 'set', path: [...base, '_wiCache'], value: null });
+    return { changed: true, operations, effects: { conversationKey, messageIndex, ...init.effects,
+        messageSwiped: { chatId: (await snapshot.readFields(conv, ['id'], { maxBytes: 4096 })).data.id, messageId: data.id, swipeId: next } } };
+}
+return Object.freeze({ planRecordFavoriteToggle, planRecordGreetingSwipe });
+})();
 modules["record-response-switch.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -14977,6 +15102,7 @@ const { planRecordUserMessage } = modules["record-user-send.mjs"];
 const { planRecordAssistantMessage } = modules["record-assistant-message.mjs"];
 const { planRecordRegenerationRestore, planRecordRegenerationStart } = modules["record-regeneration.mjs"];
 const { planRecordContinue } = modules["record-continue.mjs"];
+const { planRecordFavoriteToggle, planRecordGreetingSwipe } = modules["record-message-actions.mjs"];
 const { readRecordMessageEvent: readMessageEvent } = modules["record-message-event.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
 const { planRecordMvuInitialization } = modules["record-mvu-initialize.mjs"];
@@ -15129,6 +15255,9 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
     const enqueueRegenerationStart = options => enqueuePlannedChange(planRecordRegenerationStart, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
     const enqueueRegenerationRestore = options => enqueuePlannedChange(planRecordRegenerationRestore, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
     const enqueueContinue = options => enqueuePlannedChange(planRecordContinue, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
+    const enqueueFavoriteToggle = options => enqueuePlannedChange(planRecordFavoriteToggle, { ...options });
+    const enqueueGreetingSwipe = options => enqueuePlannedChange(planRecordGreetingSwipe, { ...options, mvu: { ...options?.mvu, worldInfo: { ...options?.mvu?.worldInfo },
+        replay: { ...options?.mvu?.replay } }, preview: { ...options?.preview } });
     const enqueueMvuReplace = options => {
         const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -15216,7 +15345,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -53465,6 +53594,21 @@ async function completeRecordContinue(application, change, options) {
         emitTavernEvent(frontendEventNames.MESSAGE_UPDATED, { chatId: detail.chatId, messageId: detail.messageId, message: detail.message });
     }
     return effects.secondStage || null;
+}
+
+// switchGreetingSwipe as one saved batch, including the forced MVU re-initialization.
+function enqueueRecordGreetingSwipe(application, request) {
+    return application.enqueueGreetingSwipe(Object.assign({}, request, { mvu: Object.assign({}, request.mvu, {
+        createData: createEmptyMvuData, normalizeData: normalizeMvuData, applyContent: applyMvuContent, parseStructured: parseMvuStructuredText,
+        unwrap: unwrapMvuInitVarPayload, extractBlocks: extractMvuTaggedBlocks, mergeInit: mergeParsedMvuInit, extractDefaults: extractMvuDefaultsFromZodSchema
+    }) }));
+}
+
+function completeRecordGreetingSwipe(change) {
+    var effects = change.effects;
+    if (effects.mvuInitialized) emitTavernEvent('mag_variable_initialized', { chatId: effects.mvuInitialized.chatId, variables: cloneJsonData(effects.mvuInitialized.variables) });
+    var swiped = effects.messageSwiped;
+    emitTavernEvent(frontendEventNames.MESSAGE_SWIPED, { chatId: swiped.chatId, messageId: swiped.messageId, swipeId: swiped.swipeId });
 }
 
 function createRecordMessageDeletionLifecycle(application, options) {

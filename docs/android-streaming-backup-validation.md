@@ -1032,3 +1032,13 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项通过；record-assistant-message、record-regeneration、record-user-send、record-message-mvu、record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-continue.log`、`/tmp/ot-record-continue-core.log`、`/tmp/ot-record-continue-regression.log`。
+
+## 104. 记录收藏与开场白 swipe 差分（2026-10-26）
+
+- 新增 record-message-actions-browser：Node vm 运行真实 toggleMessageFavorite 与 switchGreetingSwipe（真实 MVU 强制初始化、世界书 initvar、开场白 initvar、摘要失效），浏览器中真实记录库执行 enqueueFavoriteToggle／enqueueRecordGreetingSwipe＋completeRecordGreetingSwipe，比较完整会话 JSON（含键顺序）与事件。
+- 9 个场景通过：收藏加入（含重复与空值清理）、取消、非数组旧值、swipe 下一项、上一项循环、手动 MVU 所属 swipe（越界 swipe_id 归 0）、无 MVU 但有标记（新建 MVU 与开场白索引）、无 MVU 无标记（不初始化）、开场白无 id（不失效摘要）。存在 MVU 的场景经扩展后的预览读取世界书条目（objectEntries、指纹）与 swipe 后正文。
+- system 行收藏、非开场白 swipe、初始化扫描预算分别拒绝；租约 0。
+- 变异检查：收藏不去重、存在 MVU 时不强制初始化、不使摘要失效、不记录手动数据所属 swipe，4 处均被发现。
+- 核心 93 项通过；record-mvu-initialize、record-mvu-opening、record-mvu-empty-state（含新键顺序）、record-message-delete、record-message-edit、record-snapshot-patch、record-application、record-continue、record-assistant-message 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-message-actions.log`、`/tmp/ot-record-message-actions-core.log`、`/tmp/ot-record-message-actions-regression.log`。

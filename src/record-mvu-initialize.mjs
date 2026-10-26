@@ -215,8 +215,9 @@ export async function planRecordMvuInitialization(snapshot, { conversationKey, f
         current = count ? (await replayRecordMvuInitialization(snapshot, conv,
             { ...replay, maxStateBytes, indices: [count - 1], includeCurrent: false, normalizeData, applyContent, signal }, data)).states[0].data : structuredClone(data);
         await bounded(current);
-        operations.push({ op: 'set', path: [...base, 'mvu'], value: { version: 1, initial: data, current, initializedAt: now } });
+        // buildMvuInitialData records the greeting index before conv.mvu is assigned.
         if (greetingIndex !== undefined) operations.push({ op: 'set', path: [...base, 'mvuInitVarGreetingIndex'], value: greetingIndex });
+        operations.push({ op: 'set', path: [...base, 'mvu'], value: { version: 1, initial: data, current, initializedAt: now } });
     } else {
         const old = await fields(mvu, ['initial', 'current']);
         data = await bounded(normalizeData(old.initial)); current = await bounded(normalizeData(old.current || old.initial));

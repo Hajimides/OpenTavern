@@ -16,6 +16,7 @@ import { planRecordUserMessage } from './record-user-send.mjs';
 import { planRecordAssistantMessage } from './record-assistant-message.mjs';
 import { planRecordRegenerationRestore, planRecordRegenerationStart } from './record-regeneration.mjs';
 import { planRecordContinue } from './record-continue.mjs';
+import { planRecordFavoriteToggle, planRecordGreetingSwipe } from './record-message-actions.mjs';
 import { readRecordMessageEvent as readMessageEvent } from './record-message-event.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
 import { planRecordMvuInitialization } from './record-mvu-initialize.mjs';
@@ -169,6 +170,9 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
     const enqueueRegenerationStart = options => enqueuePlannedChange(planRecordRegenerationStart, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
     const enqueueRegenerationRestore = options => enqueuePlannedChange(planRecordRegenerationRestore, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
     const enqueueContinue = options => enqueuePlannedChange(planRecordContinue, { ...options, replay: { ...options?.replay }, preview: { ...options?.preview } });
+    const enqueueFavoriteToggle = options => enqueuePlannedChange(planRecordFavoriteToggle, { ...options });
+    const enqueueGreetingSwipe = options => enqueuePlannedChange(planRecordGreetingSwipe, { ...options, mvu: { ...options?.mvu, worldInfo: { ...options?.mvu?.worldInfo },
+        replay: { ...options?.mvu?.replay } }, preview: { ...options?.preview } });
     const enqueueMvuReplace = options => {
         const captured = { ...options, value: captureRecordMvuValue(options.value), replay: { ...options.replay },
             allowEmpty: preparedEmpty(options.conversationKey, options.expectedRevision) };
@@ -256,7 +260,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

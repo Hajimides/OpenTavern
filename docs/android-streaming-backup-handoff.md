@@ -2,7 +2,7 @@
 
 更新时间：2026-10-26，Asia/Hong_Kong。工作目录：`/Users/joelau/Documents/GitHub/OpenTavern`。
 
-**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）、115（保存助手回复）、116（重新生成）与 117（续写）。完整目标仍未完成。** 最新接续细节见文末“续写续作”。
+**当前状态：用户于 2026-10-26 要求参考本交接与计划继续完成任务；之后用户设定目标“参考计划全部做完，每推进一阶段在本地提交一次”。已完成计划 109（请求内宏会话）、110（记录世界书激活）、111（完整主阶段提示词）、112（提示词计划与按修订提交）、113（第二阶段计划）、114（发送用户消息）、115（保存助手回复）、116（重新生成）、117（续写）与 118（收藏／开场白 swipe／预览扩展）。完整目标仍未完成。** 最新接续细节见文末“收藏与 swipe 续作”。
 
 ## 1. 用户目标与当前结论
 
@@ -12,7 +12,7 @@
 
 只读完整备份窗口、来源 revision 校验、取消、三语言进度和原生 v4 未知长度协议已经用于真正的完整备份按钮。支持新协议的 APK 不再用 512 MiB 作为文件总量门槛；单标量仍有 256 MiB 预算，实际设备资源仍有限制。
 
-必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 117 节）、[验证记录](android-streaming-backup-validation.md)（最新第 103 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
+必读：[实施计划](android-streaming-full-backup-plan.md)（最新第 118 节）、[验证记录](android-streaming-backup-validation.md)（最新第 104 节）。P1–P3 按钮接入和旧存储 APK 结果与后续 P5 记录存储接线是不同范围：前者已做，不代表后者已进入正式启动／生成流程。历史背景仍可在 Git 和计划记录中查阅。
 
 ## 2. Git 与交付边界
 
@@ -651,3 +651,7 @@ getActivatedWorldInfo 已拆出纯函数 computeWorldInfoActivation 与 appendWo
 ## 续写续作（2026-10-26，计划 117／验证 103）
 
 `enqueueRecordContinue(application, {conversationKey, messageIndex, expectedRevision, outcome: 'complete'|'salvaged'|'failed', text, cot, usageMeta, generationId, twoStageEnabled, versionId, startedAt, updatedAt})`，flush 后 `completeRecordContinue(application, change, {mvuInitialization: {now}})` 发事件并返回需要运行的第二阶段。下一步：收藏切换与开场白 swipe；swipe 需要在同一批次内强制重新初始化 MVU，计划扩展快照预览（scalarTextWindows／scalarTextFingerprint／objectEntries）使初始化规划器能直接读取计划中的状态。
+
+## 收藏与 swipe 续作（2026-10-26，计划 118／验证 104）
+
+`application.enqueueFavoriteToggle({conversationKey, messageIndex, expectedRevision, now})`；`enqueueRecordGreetingSwipe(application, {..., delta, initializedAt, now})` 后 `completeRecordGreetingSwipe(change)`。快照预览已支持 scalarTextWindows／scalarTextFingerprint／objectEntries，可在预览上运行 planRecordMvuInitialization 等读取器。下一步：摘要（生成前范围校验与来源捕获、生成结果提交、确认、编辑、删除），然后会话管理、角色／世界书／预设／设置编辑与正式启动。
