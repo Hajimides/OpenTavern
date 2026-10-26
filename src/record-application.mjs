@@ -58,6 +58,40 @@ const startupSettings = ['lang', 'uiTheme', 'lowPowerMode', 'startupView', 'show
     'showMsgTokenUsage', 'submitWithCmdEnter', 'streamEnabled'];
 const dictionary = value => value && typeof value === 'object' && !Array.isArray(value);
 
+// Whether an edit keeps a conversation's empty MVU evidence. The marker scan
+// reads settings.globalWorldBookIds, world books and, in the conversation, its
+// cards, world info, mvu and the content/swipes of messages; anything else
+// cannot add a marker.
+// Text entering those messages must be a marker-free literal or come from text
+// of the same history, which was already scanned.
+const mvuMarker = /<(?:UpdateVariable|JSONPatch|json_patch|initvar)\b/i;
+const unscannedConversationFields = new Set(['updated', '_lastRenderedVisibleCount', '_wiCache', '_wiTimedEffects', 'favoriteMessageIds',
+    'summaries', '_continueHideMsgId', '_pendingResponseRegeneration', '_recordContinueRestore', '_nextGroupSpeaker', 'stLocalVars']);
+const scannedMessageFields = new Set(['content', 'swipes']);
+const unscannedSections = new Set(['activeConvId', 'conversationOrder', 'worldBookOrder', 'charactersMigrated', 'characters']);
+function markerFree(value) {
+    try { return !mvuMarker.test(JSON.stringify(value) ?? ''); } catch { return false; }
+}
+function keepsEmptyMvu(edit, key) {
+    const { path } = edit;
+    if (unscannedSections.has(path[0])) return true;
+    if (path[0] === 'settings') return path.length > 1 && path[1] !== 'globalWorldBookIds';
+    if (path[0] !== 'conversations' || path.length < 2) return false;
+    if (path[1] !== key) return true;
+    if (path.length < 3) return false;
+    if (unscannedConversationFields.has(path[2])) return true;
+    if (path[2] !== 'messages') return false;
+    if (path.length > 4 && !scannedMessageFields.has(path[4])) return true;
+    if (edit.op === 'remove') return true;
+    if (edit.op === 'set') return markerFree(edit.value);
+    if (edit.op === 'splice') return markerFree(edit.items);
+    if (edit.op !== 'copy') return false;
+    const from = edit.from;
+    if (from[0] !== 'conversations' || from[1] !== key || from[2] !== 'messages') return false;
+    // A whole row, or a history text, moved within the scanned history.
+    return from.length === 3 ? path.length === 3 : from.length === 4 ? path.length <= 4 : scannedMessageFields.has(from[4]);
+}
+
 // Explicit application boundary. No import-time DB access and no hydrated state
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
@@ -126,13 +160,24 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         try { return ownLease(await run()); } finally { acquiring--; }
     }
     // Bounded, session-local evidence from explicit initialization. It is valid
-    // only for one revision; generic edits/reload cannot inherit an empty state.
+    // for one revision and moves to the next only through enqueueEdits, for the
+    // conversations those edits cannot give a marker; reload cannot inherit it.
     const emptyMvuKeys = new Set(); let emptyMvuRevision = -1;
     function preparedEmpty(key, revision) { return emptyMvuRevision === revision?.revision && emptyMvuKeys.has(key); }
     function rememberEmpty(key, revision) {
         if (emptyMvuRevision !== revision.revision) { emptyMvuKeys.clear(); emptyMvuRevision = revision.revision; }
         emptyMvuKeys.delete(key); emptyMvuKeys.add(key);
         if (emptyMvuKeys.size > 128) emptyMvuKeys.delete(emptyMvuKeys.values().next().value);
+    }
+    function enqueueEdits(operations, options) {
+        const before = session.status().revision.revision, revision = session.enqueue(operations, options);
+        if (revision.revision !== before) {
+            if (emptyMvuRevision === before) {
+                for (const key of [...emptyMvuKeys]) if (!operations.every(edit => keepsEmptyMvu(edit, key))) emptyMvuKeys.delete(key);
+            } else emptyMvuKeys.clear();
+            emptyMvuRevision = revision.revision;
+        }
+        return revision;
     }
     const acquireRead = options => acquire(() => session.acquireRead(options));
     const acquireCommittedRead = ({ head, signal } = {}) => {
@@ -159,7 +204,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             await lease.release(); lease = null;
             ensureWritable(); check(options.signal);
             if (options.beforeEnqueue && options.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
-            const revision = session.enqueue(plan.operations, { expectedRevision });
+            const revision = enqueueEdits(plan.operations, { expectedRevision });
             return { revision, changed: plan.changed, effects: plan.effects, ...(plan.emptyMvu ? { emptyMvu: true } : {}) };
         } catch (error) {
             if (lease) try { await lease.release(); } catch (cleanupError) { failedReleases.add(lease); error.cleanupError = cleanupError; }
@@ -180,8 +225,14 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         });
     };
     const enqueueResponseSwitch = options => enqueueMessageMutation(planRecordResponseSwitch, options);
-    const enqueueMvuInitialization = options => {
+    const enqueueMvuInitialization = async options => {
         const captured = { ...options, worldInfo: { ...options?.worldInfo }, replay: { ...options?.replay } };
+        // The history was scanned without a marker and has not gained one since.
+        if (captured.force !== true && preparedEmpty(captured.conversationKey, captured.expectedRevision)) {
+            ensureWritable(); const revision = session.enqueue([], { expectedRevision: captured.expectedRevision }); check(captured.signal);
+            if (captured.beforeEnqueue && captured.beforeEnqueue()?.then) throw new TypeError('Synchronous write authorization required');
+            return { revision, changed: false, effects: {}, emptyMvu: true };
+        }
         return enqueuePlannedChange(planRecordMvuInitialization, captured).then(change => {
             if (change.emptyMvu) rememberEmpty(captured.conversationKey, change.revision);
             return change;
@@ -344,7 +395,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
                 activeLeases: leases.size, acquiring, maintaining, pendingLeaseReleases: failedReleases.size, closed, closing: !!closing && !closed });
         },
-        enqueue(operations, options) { ensureWritable(); return session.enqueue(operations, options); },
+        enqueue(operations, options) { ensureWritable(); return enqueueEdits(operations, options); },
         flush(options) { ensureWritable(); return session.flush(options); },
         reload(options) { ensureWritable(); return session.reload(options); },
         discardPending(options) { ensureWritable(); return session.discardPending(options); },

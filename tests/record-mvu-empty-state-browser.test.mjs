@@ -81,7 +81,8 @@ try {
             await fresh.view.release();
         } finally { IDBObjectStore.prototype.get = get; }
         check(largeReads === 0, 'Empty MVU path read large payloads');
-        app.enqueue([{ op: 'set', path: ['settings', 'lang'], value: 'en' }], { expectedRevision: app.status().revision }); await app.flush();
+        // A setting the marker scan reads ends the evidence.
+        app.enqueue([{ op: 'set', path: ['settings', 'globalWorldBookIds'], value: [] }], { expectedRevision: app.status().revision }); await app.flush();
         const invalidated = await open();
         await rejects(() => invalidated.view.readFrontendVariables(invalidated.row, interpreter), 'RECORD_NORMALIZATION_REQUIRED');
         check(!Object.keys((await ready.view.readFrontendVariables(ready.row, interpreter)).data.stat_data).length, 'Pinned empty read lost preparation after later revision');

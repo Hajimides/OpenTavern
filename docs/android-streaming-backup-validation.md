@@ -1247,3 +1247,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 测试首轮：页面内异步谓词在 waitForFunction 中返回 Promise（恒为真），改为在 Node 端轮询草稿库；重启后 API 密钥不在保存的状态中，测试每次打开页面重新设置。
 - 变异：不在启动时恢复、不恢复待定的重新生成、恢复后不删除草稿、保存回复时不写 generationId、不核对 generationId、不核对最后回复正文、不恢复续写草稿、保存后不删除草稿、恢复的回复不标记 incomplete，均被捕获。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（772 秒）；build:check 与 CRLF 检查通过。
+
+## 130. 无 MVU 会话的空状态证据延续（2026-10-27）
+
+- 新增 record-mvu-empty-carry-browser（打包的记录应用与真实 MVU 解释器；会话含约 720 KB 的回复，统计读取该正文分块的次数）：首次初始化扫描；未修改时再次初始化不读取长正文；追加无标记消息、修改 updated、消息 incomplete、其他会话、activeConvId、conversationOrder、settings.lang 与角色库后不再扫描，只读窗口可直接读取空变量；在同一历史内复制正文后不再扫描；从版本历史复制正文、修改 settings.globalWorldBookIds、写入 worldBooks、替换角色卡、从待定重新生成复制整行、修改会话 name（未列入不扫描字段，保守处理）后均清除证据并重新扫描；新消息带 UpdateVariable 时初始化 MVU；reload 后证据失效。
+- 原有 record-mvu-empty-state（修订失效、固定窗口、重启、后续真实初始化）通过；其“后续修订使证据失效”一步原用 settings.lang，该键扫描不读取，现改为 settings.globalWorldBookIds。
+- 变异：不延续证据、初始化不使用证据、所有编辑都保留证据、不检测字面标记、复制一律保留、正文视为不扫描字段、会话外写入保留证据、会话卡片字段保留证据、不保留未扫描的顶层项、全局世界书 ID 保留证据、worldBooks 保留证据，均被捕获。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（879 秒）；build:check 与 CRLF 检查通过。

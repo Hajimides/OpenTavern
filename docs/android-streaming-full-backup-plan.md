@@ -1575,3 +1575,9 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 上一批提交 `06f3e2b`。旧版在流式输出时把正文写入独立草稿库 OpenTavernStreamDraftDB（与快照无关），启动时先对活动会话执行 recoverPendingRegeneration，把被重新生成移走的回复放回原位，再由 recoverStreamingDraft 把每个草稿保存为 incomplete 回复（续写草稿合并回原回复，且不短于原文时才采用）。已带同一 generationId 的消息、或与最后一条助手回复正文和推理相同的草稿不再恢复，恢复保存后删除草稿。记录模式原先跳过这一步：草稿照常写入却从不清除，也不恢复；被关闭页面打断的重新生成一直留在 _pendingResponseRegeneration，回复从历史中消失。
 
 现在 initState 的记录分支调用 recoverRecordStartupState：在一个读租约中找出带 _pendingResponseRegeneration 的会话（全部会话，旧版对其余会话在打开时恢复，结果相同），逐个以 enqueueRecordRegenerationRestore 恢复；再对每个草稿分页读取消息头核对 _streamGenerationId／_streamGenerationIds，续写草稿以 enqueueRecordContinue 的 salvaged 结果保存（twoStageEnabled 为 false，不移动第二阶段），其余以 enqueueRecordAssistantMessage 追加 incomplete 回复（时间取草稿更新时间，说话人取草稿）；之后用新的 reloadRecordConversationShell（refreshRecordConversationShell 去掉启动时不需要的外壳保存）刷新外壳，最后删除草稿。生成时，主回复、第二阶段和续写在流式回调中取得 updateStreamingBubble 分配的 generationId，随回复存入记录；回复保存后才删除对应草稿（保存失败时草稿保留供下次启动恢复），第二阶段失败时删除草稿。与旧版的差异：续写草稿在记录模式下新增一个版本保存（记录模式续写开始时不预先写入版本）；追加的回复按记录规划器更新 MVU 当前值，旧版恢复不更新。见验证 129。
+
+## 145. 无 MVU 会话的空状态证据延续到后续修订（2026-10-27）
+
+上一批提交 `ba650cd`。记录窗格每次打开（包括每次提交后 afterRecordConversationCommit 的重新打开）都调用 initializeConversation；没有 MVU 也没有标记的会话会扫描全部消息正文与 swipes、世界书和角色卡后得到“空 MVU”证据，但证据只对得到它的那一个修订有效，因此大对话每发送一条消息都要重新完整扫描（APK 上约 12 秒／600 MB）。
+
+record-application 现在把所有写入（规划器变更、外壳同步与直接 enqueue）经 enqueueEdits 提交：修订前进一步时，证据只保留给这批编辑不可能引入标记的会话。判断按扫描实际读取的范围：settings.globalWorldBookIds、整个 settings、worldBooks、版本号等其余顶层写入、整个 conversations 或会话本身的替换、会话的角色卡／群组／世界书／mvu 等字段都会清除证据；activeConvId、conversationOrder、worldBookOrder、characters 角色库和其余单项 settings（外壳同步按键写入）以及会话的 updated、收藏、摘要、待定重新生成、_nextGroupSpeaker、stLocalVars 等扫描不读取的字段保留证据，因此切换会话不会使证据失效；消息内除 content／swipes 外的字段（版本历史、incomplete、usage 等）保留证据；写入消息正文、swipes 或整行时，字面值须不含标记（与扫描相同的正则），复制来源须是同一会话已扫描的消息行或其正文／swipes，从版本历史、待定记录或其他会话复制都清除证据。证据无法跨 reload／discardPending（修订不经 enqueue 前进时不延续）。enqueueMvuInitialization 在证据覆盖当前修订且未要求 force 时直接返回空状态，不再扫描；只读窗口按原方式获得同一证据。见验证 130。
