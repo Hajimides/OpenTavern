@@ -1561,3 +1561,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 141. 记录模式保存中断回复的已输出文本（2026-10-26）
 
 上一批提交 `94a8bda`。主回复（发送与重新生成）的请求在已流式输出部分文本后出错时，旧版 salvagePartialAssistantOnError 把这些文本保存为 incomplete 回复（说话人取流式气泡的标签），没有文本时才恢复重新生成前的回复；记录模式原先一律恢复，已输出的文本丢失。runRecordGeneration 现在记录已收到的正文与推理，出错时有内容就以 saveRecordGeneratedReply（incomplete，说话人同流式标签）保存，保存的回复会消耗待恢复的重新生成；没有内容才执行 onUnsaved 恢复。续写的部分保存已由计划 117 处理。仍未接入：出错后的“重试”对话框（旧版依赖内存会话指纹），用户可手动重新生成或续写。见验证 126。
+
+## 142. 记录模式请求失败后的重试提示（2026-10-26）
+
+上一批提交 `0ddaad7`。旧版 runRetryableChatRequest 在请求已发出（onChatDispatch）后失败时，不弹出错误提示，而是以同一错误文本弹出“重试／关闭”确认框；重试时若已保存部分回复，就对该回复重新生成（新增一个版本），否则重新发起原请求；会话已切换、正在生成或状态变化时提示已过期。记录模式原先只弹错误提示。runRecordGeneration 现在向 streamChatWithMessages 传入 onChatDispatch，失败且请求已发出时，在保存部分回复或恢复、操作结束之后调用 offerRecordRetry（不等待其结果，与旧版相同，操作与窗格不因提示而保持忙碌）：同样的确认框（取消“关闭”、确定“重试”、singleActivation）；接受时，若保存了部分回复，就按消息 id 在记录中查找序号（recordRegenerateReply，从末尾分页查找）并调用 recordRegenerateMessage，否则执行调用方给出的 retry（发送：再次 runRecordGeneration('normal')；重新生成：再次 recordRegenerateMessage 同一序号）。请求未发出（如提示词或配置错误）仍只弹错误提示。过期判断用记录模式可得的条件（未在生成、仍是当前会话且会话存在），不比较旧版的内存会话指纹；排队期间过期时显示错误文本加过期说明。续写失败仍只弹错误提示（旧版续写重试会把回复重置为续写前的前缀再请求，记录模式需另做规划器支持），可手动再续写或重新生成。见验证 127。

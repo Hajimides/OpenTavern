@@ -1226,3 +1226,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-partial-browser（完整 index.html，独立 Node 服务器在流式输出一段后断开连接）：快照模式与记录模式各运行一次：发送后只收到“Partial reply”即断开，保存为 incomplete 回复；重新生成只收到“Second partial”即断开，回复变为第二个 incomplete 版本；再次重新生成在任何输出前网络失败，回复恢复为“Second partial”。三步之后记录中的历史与快照模式历史（经 normalizeConversation／syncActiveResponseVersion）掩码后完全一致；快照模式出错后的重试提示在测试中选择取消；无页面错误。
 - 首轮差异：保存的部分回复缺少说话人（旧版取流式气泡标签），已补。
 - 变异：不保存部分文本、不设说话人、无文本时不恢复均被捕获。
+- 回归（批次 141 提交前）：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（800 秒）。
+
+## 127. 记录模式请求失败后的重试提示（2026-10-26）
+
+- 新增 record-storage-retry-browser（完整 index.html，独立 Node 服务器按队列返回中断流、连接失败或完整回复）：快照模式与记录模式各运行一次：发送后只收到“Partial reply”即断开，重试提示的文本两种模式一致，选择重试后回复变为“Retried reply”，第一个版本保留“Partial reply”；第二次发送在任何输出前网络失败，重试后得到“Fresh reply”且没有多余消息；对第 4 条重新生成时网络失败，关闭重试提示后回复恢复为“Fresh reply”。三步后的历史与快照模式掩码后一致；无页面错误。
+- 变异：不提供重试、部分回复重试时重新发送而非重新生成、同时弹出错误提示、发送不提供重试操作、按 id 查找失败均被捕获。
+- 首轮回归：record-storage-actions 超时，原因是重新生成操作等待重试提示的回答，窗格一直忙碌；改为操作结束后再显示提示且不等待（同旧版）。该测试原先点击错误提示的最后一个按钮，现为重试提示，改为点击“关闭”（快照模式同样显示重试提示）。

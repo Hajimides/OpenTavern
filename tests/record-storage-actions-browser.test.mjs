@@ -105,8 +105,8 @@ try {
     // Regenerate failure restores the reply.
     queue.push({ status: 500 });
     await click(2, 'retry');
-    // The request error is reported in the glass alert.
-    await page.locator('#appDialogModal #appDialogActions button').last().click();
+    // The request error comes with the retry offer, as in snapshot mode; dismiss it.
+    await page.locator('#appDialogModal:not(.hidden) #appDialogCancelBtn').click();
     await idle();
     data = await stored();
     assert.equal(data.messages.length, 3); assert.equal(data.messages[2].content, 'Second reply');

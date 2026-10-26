@@ -57142,7 +57142,7 @@ async function recordRegenerateMessage(key, index) {
         catch (error) { await restore(); throw error; }
         return;
     }
-    await runRecordGeneration(key, 'regenerate', { onUnsaved: restore });
+    await runRecordGeneration(key, 'regenerate', { onUnsaved: restore, retry: function() { return recordRegenerateMessage(key, index); } });
 }
 
 async function readRecordMessageContent(key, index) {
@@ -57730,7 +57730,8 @@ async function recordSendMessage() {
     }
     emitRecordMessageSent(change);
     await afterRecordConversationCommit(key);
-    await runRecordGeneration(key, 'normal');
+    var hooks = { retry: function() { return runRecordGeneration(key, 'normal', hooks); } };
+    await runRecordGeneration(key, 'normal', hooks);
 }
 
 // Shared by sending and later regeneration: plan, request, save the reply and
@@ -57747,7 +57748,7 @@ async function runRecordGeneration(key, kind, hooks) {
     }
     // handlePrimaryAssistantComplete's speaker for a group reply.
     var speakerName = conv && isGroupChat(conv) ? (conv._nextGroupSpeaker ? conv._nextGroupSpeaker.name : getCurrentGeneratingSpeakerName(conv)) : null;
-    var streamed = '', streamedCot = '';
+    var streamed = '', streamedCot = '', sent = false, failed = null;
     await new Promise(function(resolve) {
         streamChatWithMessages(plan.messages,
             function onToken(token, fullContent, fullCot) {
@@ -57770,12 +57771,56 @@ async function runRecordGeneration(key, kind, hooks) {
                 // salvagePartialAssistantOnError: streamed text is kept as an
                 // incomplete reply; without any, a regeneration is restored.
                 var salvage = streamed || streamedCot ? saveRecordGeneratedReply(key, { content: streamed, cot: streamedCot, stage: 'main', speaker: speakerName || getCurrentGeneratingSpeakerName(state.conversations[key]), incomplete: true }) : Promise.resolve(null);
-                salvage.then(function(saved) { return saved || !hooks.onUnsaved ? null : hooks.onUnsaved(); })
+                failed = { error: error, saved: null };
+                salvage.then(function(saved) {
+                    failed.saved = saved;
+                    return saved || !hooks.onUnsaved ? null : hooks.onUnsaved();
+                })
                     .catch(function(saveError) { console.error('[Record] partial reply was not saved', saveError); })
-                    .finally(function() { reportChatRequestError(error, 'Error: '); endChatGenerationTurn(generationTurn); resolve(); });
-            }, {});
+                    .finally(function() {
+                        // A request that reached the network is offered again below.
+                        if (!sent) reportChatRequestError(error, 'Error: ');
+                        endChatGenerationTurn(generationTurn); resolve();
+                    });
+            }, { onChatDispatch: function() { sent = true; } });
         updateInputState();
     });
+    if (failed && sent) {
+        // Retrying a kept partial reply regenerates it, as the old retry did.
+        var saved = failed.saved;
+        // Offered after the operation has finished, as runRetryableChatRequest does.
+        offerRecordRetry(key, 'Error: ' + (failed.error && failed.error.message || failed.error),
+            saved ? function() { return recordRegenerateReply(key, saved.messageId); } : hooks.retry)
+            .catch(function(retryError) { console.error('[Record] retry failed', retryError); });
+    }
+}
+
+// The retry offer of runRetryableChatRequest for record storage: the stored
+// operation runs again if the conversation is still open and idle.
+async function offerRecordRetry(key, message, retry) {
+    if (typeof retry !== 'function') { alert(message); return; }
+    var current = function() { return !state.isGenerating && state.activeConvId === key && !!state.conversations[key]; };
+    var expired = false;
+    var accepted = await showGlassConfirm(message, { cancelText: t('chat_request_dismiss'), okText: t('chat_request_retry'), icon: '!',
+        singleActivation: true, shouldShow: function() { if (current()) return true; expired = true; return false; } });
+    if (expired) await showGlassAlert(message + '\n\n' + t('chat_request_retry_stale'), { okText: t('chat_request_dismiss') });
+    else if (accepted && !current()) showToast(t('chat_request_retry_stale'), { type: 'warning' });
+    else if (accepted) await retry();
+}
+
+async function recordRegenerateReply(key, messageId) {
+    var lease = await recordStorageApplication().acquireRead(), index = -1;
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var list = await snapshot.field(conv, 'messages'), count = await snapshot.arrayLength(list);
+        for (var end = count; end > 0 && index < 0; end -= 200) {
+            var start = Math.max(0, end - 200), items = (await snapshot.arrayPage(list, { offset: start, limit: end - start })).items;
+            for (var i = items.length - 1; i >= 0; i--) {
+                if (items[i].kind === 'object' && (await snapshot.readFields(items[i], ['id'], { maxBytes: 16384 })).data.id === messageId) { index = start + i; break; }
+            }
+        }
+    } finally { await lease.release(); }
+    if (index >= 0) await recordRegenerateMessage(key, index);
 }
 
 async function saveRecordGeneratedReply(key, reply) {
