@@ -11463,7 +11463,65 @@ async function planRecordSummaryDelete(snapshot, { conversationKey, summaryId, n
     operations.push({ op: 'set', path: [...base, 'updated'], value: now });
     return { changed: true, operations, effects: { summaryId, removed: remove.length } };
 }
-return Object.freeze({ prepareRecordSummaryRequest, planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryEdit, planRecordSummaryDelete });
+
+// What the summary manager shows: the candidate rows (getSummaryCandidateMessages
+// positions as message indices), every stored summary, the ids the coverage
+// selects and, with a threshold, autoSummarize's range. Bodies are only
+// inspected for text, images and revisions.
+async function readRecordSummaryOverview(snapshot, conversation, { threshold = null, maxScan = 100000, maxSourceBytes = 256 * 1024 * 1024,
+    maxSummaryBytes = 64 * 1024 * 1024, coverage = {}, signal } = {}) {
+    if (threshold !== null && (!Number.isSafeInteger(threshold) || threshold < 1)) throw new RangeError('Invalid summary threshold');
+    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal });
+    const list = await snapshot.field(conversation, 'summaries');
+    if (list && list.kind !== 'array') throw normalize('Summaries require an array');
+    const summaries = list ? await snapshot.read(list, { maxBytes: maxSummaryBytes }) : [];
+    const current = await readRecordSummaryCoverage(snapshot, conversation, { ...coverage, signal });
+    const validIds = current.selected.map(row => summaries[row.index] && summaries[row.index].id);
+    let autoIndices = null;
+    if (threshold !== null) {
+        // autoSummarize: runs of candidates broken by images, covered rows and
+        // rows still matching an unverified summary.
+        const covered = new Set(current.coveredIds), awaiting = new Set(), revisions = new Map();
+        rows.forEach(row => { if (row.id && !revisions.has(row.id)) revisions.set(row.id, row.revision); });
+        summaries.forEach(summary => {
+            if (!summary || summary.status !== 'unverified' || summary.summaryVersion !== 2 || !Array.isArray(summary.sourceMessages)) return;
+            summary.sourceMessages.forEach(source => {
+                if (source && revisions.has(source.id) && revisions.get(source.id) !== undefined && revisions.get(source.id) === source.revision) awaiting.add(source.id);
+            });
+        });
+        const targetKeep = Math.max(4, Math.floor(threshold * 0.38));
+        let run = [], selected = null;
+        const close = () => { if (!selected && run.length >= threshold) selected = run.slice(); run = []; };
+        for (const row of rows) {
+            if (row.images || (row.id && (covered.has(row.id) || awaiting.has(row.id)))) close();
+            else if (row.candidate) run.push(row.index);
+        }
+        close();
+        const chosen = selected ? selected.slice(0, Math.max(0, selected.length - targetKeep)) : [];
+        if (chosen.length >= 5) autoIndices = chosen;
+    }
+    return Object.freeze({ candidates: Object.freeze(rows.filter(row => row.candidate).map(row => Object.freeze({ index: row.index, id: row.id, role: row.role }))),
+        summaries, validIds: Object.freeze(validIds.filter(id => id !== undefined)), autoIndices: autoIndices && Object.freeze(autoIndices) });
+}
+
+// summaryPreviewExcerpt for message rows: the first 60 code units.
+async function readRecordSummaryExcerpts(snapshot, conversation, indices, { signal } = {}) {
+    if (!Array.isArray(indices) || indices.length > 20 || indices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Excerpt rows required');
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw normalize('History requires normalization');
+    const result = [];
+    for (const index of indices) {
+        const handle = (await snapshot.arrayPage(history, { offset: index, limit: 1 })).items[0];
+        if (handle?.kind !== 'object') { result.push(''); continue; }
+        const content = await snapshot.field(handle, 'content');
+        let text = '', truncated = false;
+        if (content?.kind === 'scalar') ({ text, truncated } = await snapshot.textPreview(content, { maxCodeUnits: 64, signal }));
+        else if (content) text = (await snapshot.summaryText(handle, { message: true, maxOutputBytes: 4 * 1024 * 1024, signal })).text;
+        result.push(text.slice(0, 60) + (text.length > 60 || truncated ? '...' : ''));
+    }
+    return Object.freeze(result);
+}
+return Object.freeze({ prepareRecordSummaryRequest, planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryEdit, planRecordSummaryDelete, readRecordSummaryOverview, readRecordSummaryExcerpts });
 })();
 modules["record-message-tag-scripts.mjs"] = (function() {
 
@@ -12698,7 +12756,7 @@ const { readRecordPromptPreset } = modules["record-prompt-preset.mjs"];
 const { countRecordUserTurns, readRecordPromptMacros } = modules["record-prompt-macros.mjs"];
 const { readRecordScanMessages, readRecordWorldInfoSources } = modules["record-world-info-activation.mjs"];
 const { readRecordSecondStageContext } = modules["record-second-stage.mjs"];
-const { prepareRecordSummaryRequest } = modules["record-summaries.mjs"];
+const { prepareRecordSummaryRequest, readRecordSummaryOverview, readRecordSummaryExcerpts } = modules["record-summaries.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
@@ -12797,6 +12855,14 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     const prepareSummaryRequest = (key, options = {}) => {
         const captured = { ...options, indices: Array.isArray(options.indices) ? options.indices.slice() : options.indices, coverage: { ...options.coverage } };
         return run(captured.signal, async () => prepareRecordSummaryRequest(snapshot, await conversation(key), captured));
+    };
+    const readSummaryOverview = (key, options = {}) => {
+        const captured = { ...options, coverage: { ...options.coverage } };
+        return run(captured.signal, async () => readRecordSummaryOverview(snapshot, await conversation(key), captured));
+    };
+    const readSummaryExcerpts = (key, indices, options = {}) => {
+        const captured = { ...options }, rows = Array.isArray(indices) ? indices.slice() : indices;
+        return run(captured.signal, async () => readRecordSummaryExcerpts(snapshot, await conversation(key), rows, captured));
     };
     const readSecondStageContext = (key, options = {}) => {
         const captured = { ...options };
@@ -13118,7 +13184,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     });
     const readFrontendUrls = (context, options = {}) => run(options.signal, () => display.frontendUrls(context, options));
     const readFrontendScripts = (context, options = {}) => run(options.signal, () => display.frontendScripts(context, options));
-    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
+    return Object.freeze({ revision, directoryPage, conversationInfo, readSummaryCoverage, readPromptHistory, readPromptCharacters, readPromptPreset, readPromptMacros, countUserTurns, readWorldInfoSources, readScanMessages, promptRegexContext, readPromptSettings, readSecondStageSettings, readSecondStageContext, prepareSummaryRequest, readSummaryOverview, readSummaryExcerpts, prepareConversationWorldInfoLookup, messagePage, messageAt, versionPage, readBody, readAttachments, previewBody, displayContext, readMacroContext, readMvuSnapshots, prepareWorldInfoLookup, readRegexDepth, readAvatar, readRegex, readMessageTagScripts, readFrontendScripts, readFrontendIdentity, readFrontendUrls, readFrontendMessages, readFrontendVariables, readFrontendVariablesForIdentity, resolveFrontendIdentity, readFrontendWriteTarget, readFrontendRpc, readFrontendBootstrapVariables,
         release() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -39583,6 +39649,7 @@ function isUnderContextPressure(messageCount) {
 
 // Summarize the newest uncompressed text run; an image remains a boundary.
 function autoSummarize() {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) return recordAutoSummarize();
     return backupAccessCoordinator.write(function() {
         if (!state.settings.summaryEnabled) return;
         var conv = getActiveConv();
@@ -39655,8 +39722,8 @@ function summaryRangeLabel(summary, currentMsgCount, options) {
     options = options || {};
     var start = summary && summary.coveredStart;
     var end = summary && summary.coveredEnd;
-    if (summary && summary.summaryVersion === 2 && Array.isArray(summary.sourceMessages) && options.conv) {
-        var candidates = getSummaryCandidateMessages(options.conv);
+    if (summary && summary.summaryVersion === 2 && Array.isArray(summary.sourceMessages) && (options.conv || options.candidates)) {
+        var candidates = options.candidates || getSummaryCandidateMessages(options.conv);
         var positions = summary.sourceMessages.map(function(source) {
             return candidates.findIndex(function(message) { return message.id === source.id; });
         });
@@ -39763,11 +39830,14 @@ function bindSummaryCardActions(container, options) {
     container.querySelectorAll('.summary-confirm-btn').forEach(function(btn) {
         btn.addEventListener('click', function(e) {
             e.stopPropagation();
-            if (!confirmSummary(btn.getAttribute('data-confirm-id'))) {
-                alert(state.settings && state.settings.lang === 'en'
-                    ? 'Source messages changed; generate the summary again.'
-                    : '原消息已变化，请重新生成摘要。');
-            }
+            var id = btn.getAttribute('data-confirm-id');
+            Promise.resolve(typeof recordStorageRuntime !== 'undefined' && recordStorageApplication() ? recordConfirmSummary(id) : confirmSummary(id)).then(function(confirmed) {
+                if (!confirmed) {
+                    alert(state.settings && state.settings.lang === 'en'
+                        ? 'Source messages changed; generate the summary again.'
+                        : '原消息已变化，请重新生成摘要。');
+                }
+            }).catch(function(error) { reportChatRequestError(error, 'Error: '); });
         });
     });
     container.querySelectorAll('.summary-edit-btn').forEach(function(btn) {
@@ -39800,6 +39870,7 @@ function findSummaryTextElement(id) {
 
 function renderSummaryHistory() {
     if (deferBackupRender(renderSummaryHistory, arguments)) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) { renderRecordSummaryLists(); return; }
     var conv = getActiveConv();
     if (!conv || !dom.summaryHistoryList) return;
     var summaries = conv.summaries || [];
@@ -39817,6 +39888,7 @@ function renderSummaryHistory() {
 
 function renderSummaryManagerList() {
     if (deferBackupRender(renderSummaryManagerList, arguments)) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) { renderRecordSummaryLists(); return; }
     var conv = getActiveConv();
     if (!conv || !dom.summaryManagerList) return;
     var summaries = conv.summaries || [];
@@ -39834,6 +39906,7 @@ function renderSummaryManagerList() {
 }
 
 function editSummary(id) {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) { recordEditSummary(id); return; }
     var conv = getActiveConv();
     if (!conv) return;
     var s = (conv.summaries || []).find(function(item) { return item.id === id; });
@@ -39873,6 +39946,7 @@ function editSummary(id) {
 async function deleteSummary(id) {
     if (!await showGlassConfirm(t('summary_delete_confirm'), { title: '\u5220\u9664\u6458\u8981', danger: true, okText: '\u5220\u9664' })) return;
     if (backupMutationBlocked()) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) { await recordDeleteSummary(id); return; }
     var conv = getActiveConv();
     if (!conv) return;
     conv.summaries = conv.summaries.filter(function(s) { return s.id !== id; });
@@ -39888,32 +39962,51 @@ function previewCustomRange() {
     if (!dom.rangePreview) return;
     var conv = getActiveConv();
     if (!conv) return;
-
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        var key = state.activeConvId;
+        readRecordSummaryOverview(key).then(async function(overview) {
+            var range = customSummaryRange(overview.candidates.length);
+            if (!range) { fillCustomRangePreview(null); return; }
+            var rows = overview.candidates.slice(range.start, range.end + 1), shown = rows.slice(0, 2);
+            var view = await recordStorageApplication().acquireConversationView(), excerpts;
+            try { excerpts = await view.readSummaryExcerpts(key, shown.map(function(row) { return row.index; })); }
+            finally { await view.release(); }
+            fillCustomRangePreview(rows.length, shown.map(function(row, i) { return { role: row.role, text: excerpts[i] }; }));
+        }).catch(function(error) { console.error('[Record] summary range preview failed', error); });
+        return;
+    }
     var regularMsgs = getSummaryCandidateMessages(conv);
+    var range = customSummaryRange(regularMsgs.length);
+    if (!range) { fillCustomRangePreview(null); return; }
+    var subset = regularMsgs.slice(range.start, range.end + 1);
+    fillCustomRangePreview(subset.length, subset.slice(0, 2).map(function(item) { return { role: item.role, text: summaryPreviewExcerpt(item) }; }));
+}
+
+function customSummaryRange(count) {
     var start = parseInt(dom.rangeStart.value) || 1;
     var end = parseInt(dom.rangeEnd.value) || 2;
-
     var sIdx = Math.max(0, start - 1);
-    var eIdx = Math.min(regularMsgs.length - 1, end - 1);
-    dom.rangePreview.textContent = '';
+    var eIdx = Math.min(count - 1, end - 1);
+    return sIdx > eIdx || count === 0 ? null : { start: sIdx, end: eIdx };
+}
 
-    if (sIdx > eIdx || regularMsgs.length === 0) {
+// lines: the first rows of the range as { role, text }; null is an invalid range.
+function fillCustomRangePreview(count, lines) {
+    dom.rangePreview.textContent = '';
+    if (count === null) {
         var invalid = document.createElement('span');
         invalid.className = 'text-red-400';
         invalid.textContent = t('summary_range_invalid');
         dom.rangePreview.appendChild(invalid);
         return;
     }
-
-    var subset = regularMsgs.slice(sIdx, eIdx + 1);
-    var count = document.createTextNode(t('summary_preview_count').replace('{n}', String(subset.length)));
-    dom.rangePreview.appendChild(count);
-    subset.slice(0, 2).forEach(function(m) {
+    dom.rangePreview.appendChild(document.createTextNode(t('summary_preview_count').replace('{n}', String(count))));
+    lines.forEach(function(row) {
         dom.rangePreview.appendChild(document.createElement('br'));
         var line = document.createElement('span');
         line.className = 'opacity-70';
-        var who = m.role === 'user' ? 'You' : 'Assistant';
-        line.textContent = who + ': ' + summaryPreviewExcerpt(m);
+        var who = row.role === 'user' ? 'You' : 'Assistant';
+        line.textContent = who + ': ' + row.text;
         dom.rangePreview.appendChild(line);
     });
 }
@@ -39922,8 +40015,20 @@ function doGenerateSummary() {
     if (backupMutationBlocked()) return;
     var conv = getActiveConv();
     if (!conv || !dom.summaryGenerateBtn) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        // Record rows: the subset is mapped back to message indices.
+        var key = state.activeConvId;
+        readRecordSummaryOverview(key).then(function(overview) {
+            generateSummaryFromCandidates(overview.candidates, function(subset, startIdx, endIdx, done) {
+                recordPerformSummarization(key, subset.map(function(row) { return row.index; }), done);
+            });
+        }).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+        return;
+    }
+    generateSummaryFromCandidates(getSummaryCandidateMessages(conv), performSummarization);
+}
 
-    var regularMsgs = getSummaryCandidateMessages(conv);
+function generateSummaryFromCandidates(regularMsgs, summarize) {
     if (regularMsgs.length < 2) {
         alert(t('nothing_to_archive'));
         return;
@@ -39966,7 +40071,7 @@ function doGenerateSummary() {
         return;
     }
 
-    performSummarization(subset, startIdx, endIdx, function(err) {
+    summarize(subset, startIdx, endIdx, function(err) {
         dom.summaryGenerateBtn.disabled = false;
         dom.summaryManagerStatus.textContent = '';
         if (err) {
@@ -39987,8 +40092,17 @@ function doGenerateSummary() {
 function openSummaryManager() {
     var conv = getActiveConv();
     if (!conv) return;
-    var regularMsgs = getSummaryCandidateMessages(conv);
-    if (regularMsgs.length < 2) { alert(t('nothing_to_archive')); return; }
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        readRecordSummaryOverview(state.activeConvId).then(function(overview) {
+            if (getActiveConv() === conv) showSummaryManager(conv, overview.candidates.length);
+        }).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+        return;
+    }
+    showSummaryManager(conv, getSummaryCandidateMessages(conv).length);
+}
+
+function showSummaryManager(conv, candidateCount) {
+    if (candidateCount < 2) { alert(t('nothing_to_archive')); return; }
 
     // 默认进入“最近 N 轮”模式
     if (dom.modeRecentPanel) dom.modeRecentPanel.classList.remove('hidden');
@@ -39998,10 +40112,10 @@ function openSummaryManager() {
 
     // 预填默认值
     if (dom.summaryRecentTurns) {
-        dom.summaryRecentTurns.value = Math.min(8, Math.floor(regularMsgs.length / 2));
+        dom.summaryRecentTurns.value = Math.min(8, Math.floor(candidateCount / 2));
     }
     if (dom.rangeStart) dom.rangeStart.value = 1;
-    if (dom.rangeEnd) dom.rangeEnd.value = Math.min(12, regularMsgs.length);
+    if (dom.rangeEnd) dom.rangeEnd.value = Math.min(12, candidateCount);
 
     if (dom.summaryManagerStatus) dom.summaryManagerStatus.textContent = '';
     if (dom.rangePreview) dom.rangePreview.textContent = '';
@@ -55776,6 +55890,175 @@ async function recordContinueMessage(key, index) {
     });
 }
 
+// ==================== Record storage mode: summaries ====================
+async function readRecordSummaryOverview(key, options) {
+    var view = await recordStorageApplication().acquireConversationView();
+    try { return await view.readSummaryOverview(key, options || {}); }
+    finally { await view.release(); }
+}
+
+// renderSummaryHistory / renderSummaryManagerList: both lists from one
+// overview; a newer render supersedes an older pending read.
+function renderRecordSummaryLists() {
+    var runtime = recordStorageRuntime, key = state.activeConvId;
+    var serial = runtime.summaryRender = (runtime.summaryRender || 0) + 1;
+    if (!key || !state.conversations[key]) return Promise.resolve();
+    return readRecordSummaryOverview(key).then(function(overview) {
+        if (runtime.summaryRender !== serial || state.activeConvId !== key) return;
+        runtime.summaryOverview = { key: key, overview: overview };
+        var shared = { candidates: overview.candidates, validSummaryIds: new Set(overview.validIds) };
+        if (dom.summaryHistoryList) {
+            fillSummaryList(dom.summaryHistoryList, overview.summaries, overview.candidates.length, Object.assign({
+                emptyClass: 'text-sm text-zinc-500 text-center py-12', cardClass: 'glass rounded-xl p-4 group', headerClass: 'flex items-center justify-between mb-2'
+            }, shared));
+            if (overview.summaries.length) bindSummaryCardActions(dom.summaryHistoryList);
+        }
+        if (dom.summaryManagerList) {
+            fillSummaryList(dom.summaryManagerList, overview.summaries, overview.candidates.length, Object.assign({
+                emptyClass: 'text-sm text-zinc-500 text-center py-8', cardClass: 'glass rounded-xl p-3 group', headerClass: 'flex items-center justify-between mb-1.5', legacy: true
+            }, shared));
+            if (overview.summaries.length) bindSummaryCardActions(dom.summaryManagerList, { refreshAfterDelete: true });
+        }
+    }).catch(function(error) { console.error('[Record] summary list failed', error); });
+}
+
+async function afterRecordSummaryCommit(key) {
+    await afterRecordConversationCommit(key);
+    await renderRecordSummaryLists();
+}
+
+async function recordConfirmSummary(id) {
+    if (backupMutationBlocked()) return false;
+    var application = recordStorageApplication(), key = state.activeConvId;
+    var change = await backupAccessCoordinator.write(async function() {
+        var result = await application.enqueueSummaryConfirm({ conversationKey: key, summaryId: id, expectedRevision: application.status().revision, now: Date.now() });
+        await application.flush();
+        return result;
+    });
+    if (change.effects.confirmed) await afterRecordSummaryCommit(key);
+    return !!change.effects.confirmed;
+}
+
+function recordEditSummary(id) {
+    var key = state.activeConvId, cached = recordStorageRuntime.summaryOverview;
+    var s = cached && cached.key === key && cached.overview.summaries.find(function(item) { return item && item.id === id; });
+    var textEl = s && findSummaryTextElement(id);
+    if (!textEl) return;
+    var currentText = s.text, saved = false;
+    textEl.textContent = '';
+    var textarea = document.createElement('textarea');
+    textarea.className = 'summary-edit-textarea w-full min-h-[80px] px-3 py-2 glass rounded-xl text-xs text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all resize-none';
+    textarea.value = currentText == null ? '' : String(currentText);
+    textEl.appendChild(textarea);
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    function save() {
+        if (saved) return;
+        saved = true;
+        var application = recordStorageApplication(), text = textarea.value;
+        return backupAccessCoordinator.write(async function() {
+            await application.enqueueSummaryEdit({ conversationKey: key, summaryId: id, text: text, expectedRevision: application.status().revision, now: Date.now() });
+            await application.flush();
+        }).then(function() {
+            if (typeof updateStorageInfo === 'function') updateStorageInfo();
+            return afterRecordSummaryCommit(key);
+        }).catch(function(error) { reportChatRequestError(error, 'Error: '); });
+    }
+    textarea.addEventListener('blur', save);
+    textarea.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
+        if (e.key === 'Escape') { textarea.value = currentText; save(); }
+    });
+}
+
+async function recordDeleteSummary(id) {
+    var application = recordStorageApplication(), key = state.activeConvId;
+    await backupAccessCoordinator.write(async function() {
+        await application.enqueueSummaryDelete({ conversationKey: key, summaryId: id, expectedRevision: application.status().revision, now: Date.now() });
+        await application.flush();
+    });
+    await afterRecordSummaryCommit(key);
+}
+
+// performSummarization: indices are message rows. The range checks and the
+// transcript come from one pinned view; the commit planner repeats the
+// source, coverage and finish checks against the revision it commits to.
+function recordPerformSummarization(key, indices, onDone) {
+    var callback = typeof onDone === 'function' ? onDone : function() {};
+    if (['preparing', 'reading'].indexOf(backupAccessCoordinator.getState().phase) !== -1) { callback(new Error(t('backup_read_busy'))); return; }
+    if (!state.conversations[key] || !indices || indices.length < 2) { callback(new Error('Invalid subset')); return; }
+    var application = recordStorageApplication(), requestSettings = state.settings || {};
+    var requestConfig = {
+        model: requestSettings.summarizeUseMainAPI !== false ? requestSettings.model : requestSettings.summarizeModel,
+        promptStyle: requestSettings.summaryPromptStyle || 'relaxed',
+        customPrompt: !!String(requestSettings.summaryPrompt || '').trim(),
+        maxWords: requestSettings.summaryMaxWords || 0,
+        temperature: requestSettings.summaryTemperature,
+        language: requestSettings.lang || 'zh-CN'
+    };
+    (async function() {
+        var view = await application.acquireConversationView();
+        try { return await view.prepareSummaryRequest(key, { indices: indices, userName: requestSettings.userName }); }
+        finally { await view.release(); }
+    })().then(function(request) {
+        if (request.alreadyCovered) { callback(null); return; }
+        var taskKey = JSON.stringify(request.sources);
+        if (!state._summaryTasks) state._summaryTasks = new Map();
+        var existing = state._summaryTasks.get(key);
+        if (existing) {
+            if (existing.key === taskKey) existing.callbacks.push(callback);
+            else callback(new Error('A summary is already running for this conversation'));
+            return;
+        }
+        var controller = new AbortController();
+        var task = { key: taskKey, callbacks: [callback], controller: controller, done: false };
+        var releaseBackupWrite;
+        backupAccessCoordinator.write(function() { return new Promise(function(resolve) { releaseBackupWrite = resolve; }); });
+        state._summaryTasks.set(key, task);
+        var timeout = setTimeout(function() { controller.abort(); }, 90000);
+        function finish(err, summaryText, meta) {
+            if (task.done) return;
+            task.done = true;
+            clearTimeout(timeout);
+            if (state._summaryTasks.get(key) === task) state._summaryTasks.delete(key);
+            if (!err && controller.signal.aborted) err = new Error('Summary cancelled or timed out');
+            if (!err && !state.conversations[key]) err = new Error('Conversation was removed or reloaded');
+            var commit = err ? Promise.reject(err) : (async function() {
+                var now = Date.now();
+                await application.enqueueSummaryCommit({ conversationKey: key, expectedRevision: application.status().revision, sources: request.sources,
+                    text: summaryText, finishReason: meta && meta.finishReason, generatedWith: requestConfig, summaryId: makeId(), created: now, updatedAt: now });
+                await application.flush();
+            })();
+            commit.then(function() { return afterRecordSummaryCommit(key); }).then(function() { return null; }, function(error) { return error; })
+                .then(function(error) {
+                    releaseBackupWrite();
+                    task.callbacks.forEach(function(done) { done(error || null); });
+                });
+        }
+        controller.signal.addEventListener('abort', function() { finish(new Error('Summary cancelled or timed out')); }, { once: true });
+        try { generateSummary(null, finish, { signal: controller.signal, transcript: request.transcript }); }
+        catch (err) { finish(err); }
+    }, function(error) { callback(error); });
+}
+
+// autoSummarize's selection is read from the record history.
+function recordAutoSummarize() {
+    return backupAccessCoordinator.write(async function() {
+        if (!state.settings.summaryEnabled) return;
+        var key = state.activeConvId;
+        if (!key || !state.conversations[key]) return;
+        var overview = await readRecordSummaryOverview(key, { threshold: state.settings.summaryThreshold || 12 });
+        if (!overview.autoIndices) return;
+        recordPerformSummarization(key, overview.autoIndices.slice(), function(err) {
+            if (err) {
+                if (!/already running/.test(String(err.message || err))) console.warn('[autoSummarize]', err);
+                return;
+            }
+            renderTokenBar();
+        });
+    }).catch(function(error) { console.warn('[autoSummarize]', error); });
+}
+
 // ==================== Record storage mode: send and generation ====================
 function recordStorageApplication() {
     return typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.application || null;
@@ -55905,8 +56188,7 @@ async function runRecordSecondStage(key, firstStage) {
     });
 }
 
-// completeGenerationTurn on the shell. Automatic summaries read message
-// histories and are not yet planned for record storage.
+// completeGenerationTurn on the shell; autoSummarize reads the record history.
 function completeRecordGenerationTurn(key, error) {
     var conv = state.conversations[key];
     state.isGenerating = false;
@@ -55917,6 +56199,9 @@ function completeRecordGenerationTurn(key, error) {
     conv.updated = Date.now();
     persistState();
     renderTokenBar();
+    if (!error && state.settings.summaryEnabled) {
+        setTimeout(function() { autoSummarize(); }, 500);
+    }
 }
 
 function sendMessage() {

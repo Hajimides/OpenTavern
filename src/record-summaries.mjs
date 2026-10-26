@@ -187,3 +187,61 @@ export async function planRecordSummaryDelete(snapshot, { conversationKey, summa
     operations.push({ op: 'set', path: [...base, 'updated'], value: now });
     return { changed: true, operations, effects: { summaryId, removed: remove.length } };
 }
+
+// What the summary manager shows: the candidate rows (getSummaryCandidateMessages
+// positions as message indices), every stored summary, the ids the coverage
+// selects and, with a threshold, autoSummarize's range. Bodies are only
+// inspected for text, images and revisions.
+export async function readRecordSummaryOverview(snapshot, conversation, { threshold = null, maxScan = 100000, maxSourceBytes = 256 * 1024 * 1024,
+    maxSummaryBytes = 64 * 1024 * 1024, coverage = {}, signal } = {}) {
+    if (threshold !== null && (!Number.isSafeInteger(threshold) || threshold < 1)) throw new RangeError('Invalid summary threshold');
+    const rows = await readHistory(snapshot, conversation, { maxScan, maxSourceBytes, signal });
+    const list = await snapshot.field(conversation, 'summaries');
+    if (list && list.kind !== 'array') throw normalize('Summaries require an array');
+    const summaries = list ? await snapshot.read(list, { maxBytes: maxSummaryBytes }) : [];
+    const current = await readRecordSummaryCoverage(snapshot, conversation, { ...coverage, signal });
+    const validIds = current.selected.map(row => summaries[row.index] && summaries[row.index].id);
+    let autoIndices = null;
+    if (threshold !== null) {
+        // autoSummarize: runs of candidates broken by images, covered rows and
+        // rows still matching an unverified summary.
+        const covered = new Set(current.coveredIds), awaiting = new Set(), revisions = new Map();
+        rows.forEach(row => { if (row.id && !revisions.has(row.id)) revisions.set(row.id, row.revision); });
+        summaries.forEach(summary => {
+            if (!summary || summary.status !== 'unverified' || summary.summaryVersion !== 2 || !Array.isArray(summary.sourceMessages)) return;
+            summary.sourceMessages.forEach(source => {
+                if (source && revisions.has(source.id) && revisions.get(source.id) !== undefined && revisions.get(source.id) === source.revision) awaiting.add(source.id);
+            });
+        });
+        const targetKeep = Math.max(4, Math.floor(threshold * 0.38));
+        let run = [], selected = null;
+        const close = () => { if (!selected && run.length >= threshold) selected = run.slice(); run = []; };
+        for (const row of rows) {
+            if (row.images || (row.id && (covered.has(row.id) || awaiting.has(row.id)))) close();
+            else if (row.candidate) run.push(row.index);
+        }
+        close();
+        const chosen = selected ? selected.slice(0, Math.max(0, selected.length - targetKeep)) : [];
+        if (chosen.length >= 5) autoIndices = chosen;
+    }
+    return Object.freeze({ candidates: Object.freeze(rows.filter(row => row.candidate).map(row => Object.freeze({ index: row.index, id: row.id, role: row.role }))),
+        summaries, validIds: Object.freeze(validIds.filter(id => id !== undefined)), autoIndices: autoIndices && Object.freeze(autoIndices) });
+}
+
+// summaryPreviewExcerpt for message rows: the first 60 code units.
+export async function readRecordSummaryExcerpts(snapshot, conversation, indices, { signal } = {}) {
+    if (!Array.isArray(indices) || indices.length > 20 || indices.some(index => !Number.isSafeInteger(index) || index < 0)) throw new TypeError('Excerpt rows required');
+    const history = await snapshot.field(conversation, 'messages');
+    if (history?.kind !== 'array') throw normalize('History requires normalization');
+    const result = [];
+    for (const index of indices) {
+        const handle = (await snapshot.arrayPage(history, { offset: index, limit: 1 })).items[0];
+        if (handle?.kind !== 'object') { result.push(''); continue; }
+        const content = await snapshot.field(handle, 'content');
+        let text = '', truncated = false;
+        if (content?.kind === 'scalar') ({ text, truncated } = await snapshot.textPreview(content, { maxCodeUnits: 64, signal }));
+        else if (content) text = (await snapshot.summaryText(handle, { message: true, maxOutputBytes: 4 * 1024 * 1024, signal })).text;
+        result.push(text.slice(0, 60) + (text.length > 60 || truncated ? '...' : ''));
+    }
+    return Object.freeze(result);
+}

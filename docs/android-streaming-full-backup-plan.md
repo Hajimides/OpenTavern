@@ -1424,3 +1424,16 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 修订冲突：外壳同步（saveRecordStorageState）的保存与规划器提交原先共用同一修订令牌，生成结束后的防抖保存会在规划器读取期间推进修订，使收藏等提交以 RECORD_STALE_VIEW 失败。编辑会话的 enqueue 新增 preserveViews：此类编辑不使之前发出的令牌失效（viewFloor 不前移），普通编辑、discardPending 与 reload 仍使所有旧令牌失效。外壳同步从不写规划器字段（消息、摘要、MVU 等），不会移动任何消息位置，因此只有它使用 preserveViews。sendMessage 中对 recordStorageApplication 的调用补上 typeof 守卫（单独提取函数的测试未定义它，批次 124 引入）。
 
 尚未接入：摘要界面与自动摘要、旧的请求重试入口、流式草稿持久化。见验证 110。
+
+## 126. 记录模式摘要管理与自动摘要（2026-10-26）
+
+上一批提交 `2d47b7f`。record-summaries 新增 readRecordSummaryOverview（会话视图 readSummaryOverview）：一次读取候选行（getSummaryCandidateMessages 的位置，以消息行号表示）、全部摘要、覆盖选中的摘要 id；给出阈值时按 autoSummarize 的规则（图片、已覆盖行、源修订仍匹配的未验证摘要打断连续段，保留 max(4, ⌊阈值×0.38⌋) 条，少于 5 条不总结）给出自动范围。readRecordSummaryExcerpts（readSummaryExcerpts）读取最多 20 行的 summaryPreviewExcerpt 前 60 个码元。
+
+记录模式下的界面入口：
+- renderSummaryHistory／renderSummaryManagerList 改由 renderRecordSummaryLists 从一次概览填充两个列表；summaryRangeLabel 接受候选行（options.candidates）。
+- openSummaryManager、previewCustomRange、doGenerateSummary 从概览取候选数与范围；选中的候选位置映射回消息行号后交给 recordPerformSummarization。
+- recordPerformSummarization：固定 view 上 prepareSummaryRequest（范围检查与转录），同一会话同一来源的请求合并、不同来源报“已在运行”，持有写协调器直到提交；generateSummary 使用准备好的 transcript；完成时 enqueueSummaryCommit 在提交修订上重做来源、覆盖与结束原因检查。
+- 确认、编辑、删除改用 enqueueSummaryConfirm／Edit／Delete；每次提交后刷新外壳、窗格与摘要列表。
+- autoSummarize 改走 recordAutoSummarize；completeRecordGenerationTurn 在无错误且启用摘要时 500 ms 后触发，与 completeGenerationTurn 相同。
+
+已知性能问题：窗格每行显示需多次独立的 IndexedDB 事务读取，12 行打开约 4–8 秒，下一批处理。见验证 111。

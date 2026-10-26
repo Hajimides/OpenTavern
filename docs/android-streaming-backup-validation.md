@@ -1096,3 +1096,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 变异：收藏行号偏移、重新生成不恢复、续写空文本、swipe 方向反转、提交后不重新打开窗格、续写用普通提示词均被 actions 测试捕获；viewFloor 总是前移／从不前移／discard 不前移／不检查下限均被 edit-session 测试捕获。
 - record-user-send-browser 发现 sendMessage 中未加 typeof 守卫的 recordStorageApplication 调用（批次 124 引入，单独提取函数时 ReferenceError），已修复。
 - 核心 93 项与全部 70 个 record／json-record 浏览器测试、prompt-phase2、storage-concurrency、storage-metadata-index、global-world-book-binding 浏览器回归通过；build:check 与 CRLF 检查通过。prompt-phase2-acceptance、chat-error-retry、message-edit、blank-conversation-create、settings-interaction 在并行负载下超时，空闲时单独串行重跑全部通过。
+
+## 111. 记录模式摘要管理与自动摘要（2026-10-26）
+
+- 新增 record-summary-overview-browser（差分）：11 组固定数据（普通历史、阈值高低、已覆盖前缀、未验证摘要打断与源已变化、superseded／空文本／有缺口／重叠／旧版摘要、图片边界与系统行／第二阶段行／空行／数组内容、短历史、空历史）分别交给旧 autoSummarize（截获 performSummarization 的子集）、getSummaryCandidateMessages、getValidSummaryCoverage、summaryPreviewExcerpt 与记录 readSummaryOverview／readSummaryExcerpts，候选行、选中摘要 id、自动范围、摘要列表与摘录逐项一致（7 组有自动范围）；未给阈值时无自动范围；无租约泄漏。
+- 新增 record-storage-summaries-browser（完整 index.html，记录模式）：十行历史打开摘要管理器（最近 5 轮、范围终点 10）；自定义范围 3–6 的预览显示两行摘录；生成摘要后记录中 sourceMessages 为 h2–h5、状态 valid，摘要请求转录只含该范围，外壳 updated 已刷新且外壳不含 summaries；列表编辑（回车保存，去除首尾空白）与删除（确认对话框）写入记录；开启自动摘要（阈值 6）后发送一轮，回复保存后自动总结 h0–h7；重新加载后仍在；无页面错误。
+- 变异：子集行号偏移、回合结束不触发自动摘要、编辑保存旧文本、跳过删除、提交后不刷新列表、记录模式走旧 autoSummarize 均被页面测试捕获；保留比例、未验证摘要不比对修订、图片不打断连续段、最少 5 条改为 2、选中改为全部有效摘要均被差分测试捕获。
+- 首次运行发现：测试直接写入历史时窗格打开中的 MVU 初始化以 RECORD_STALE_VIEW 失败（测试先等窗格打开完成再写入）；窗格每次提交后重新打开需 8–10 秒（CPU 剖析显示主要时间为等待 IndexedDB，每行多次独立事务读取），页面测试等待时间放宽，读取缓存在批次 127 处理。
+- 核心 93 项与全部 72 个 record／json-record 浏览器测试、prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 浏览器回归串行运行全部通过；build:check 与 CRLF 检查通过。
