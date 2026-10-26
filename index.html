@@ -10417,7 +10417,7 @@ async function acquireRecordBackupSource(store, { head, stateSchemaVersion, mess
             ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
             ['conversationOrder', array(selected.map(item => record(item.id)))],
             ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
-            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, '_charactersMigrated')))]]));
+            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
         ensureOpen();
         async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
             maxDepth = 256, signal: streamSignal } = {}) {
@@ -46137,6 +46137,15 @@ function buildSillyTavernPresetMessageBuckets(charName, userName, env, prepared)
 function exportConversation(id) {
     var conv = state.conversations[id];
     if (!conv) return;
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+        readRecordConversationForExport(id).then(function(stored) { if (stored) exportConversationObject(stored); })
+            .catch(function(error) { alertExportPrepareError(error); });
+        return;
+    }
+    exportConversationObject(conv);
+}
+
+function exportConversationObject(conv) {
     normalizeConversation(conv);
     (conv.messages || []).forEach(function(msg) {
         if (msg && msg.role === 'assistant') syncActiveResponseVersion(conv, msg);
@@ -46220,6 +46229,7 @@ async function prepareFullBackupSource(signal, onProgress) {
 }
 
 function acquireFullBackupSource(signal, includeApiKeys, onProgress) {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) return acquireRecordFullBackupSource(signal, includeApiKeys);
     return OpenTavernBackupStream.acquireRevisionCheckedBackupSource({
         coordinator: backupAccessCoordinator,
         signal: signal,
@@ -46380,6 +46390,30 @@ function exportAllConversationsWithNativeStream() {
 }
 
 function exportAllConversations() {
+    // Shared by the snapshot and record backups once the Blob is built.
+    function downloadFullBackupBlob(backupBlob) {
+        var filename = 'opentavern_all_' + new Date().toISOString().slice(0, 10) + '.json';
+        setExportAllBusy(true, t('export_android_working') || '导出中…');
+        return Promise.resolve(downloadBlobFile(backupBlob, filename, function(phase, current, total) {
+            if (phase === 'transfer' && total) {
+                setExportAllBusy(true, (t('export_android_transfer') || '导出中 {current}/{total}')
+                    .replace('{current}', String(current))
+                    .replace('{total}', String(total)));
+            } else if (phase === 'saving') {
+                // current carries the native save phase while the save continues in the background.
+                var savingKey = current === 'awaiting_picker' ? 'export_android_awaiting_location'
+                    : current === 'awaiting_choice' ? 'export_android_awaiting_choice' : 'export_android_saving';
+                setExportAllBusy(true, t(savingKey) || '正在保存…');
+            }
+        }, { recordsBackup: true })).then(function(result) {
+            if (exportCountsAsBackup(result)) recordBackupMade();
+        }).catch(function() {
+            // downloadJsonFile already surfaces the error
+        }).then(function() {
+            setExportAllBusy(false);
+        });
+    }
+
     if (arguments[0] !== true && typeof OpenTavernBackupStream !== 'undefined' && isAndroidShellDownload()) {
         return exportAllConversationsWithNativeStream();
     }
@@ -46401,6 +46435,10 @@ function exportAllConversations() {
             if (accepted !== true) return;
             // Building a large backup holds the page for a while: say so, and let the label paint first.
             setExportAllBusy(true, t('export_preparing') || '正在准备备份…');
+            if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+                return waitForPaint().then(function() { return buildRecordFullBackupBlob(includeApiKeys); })
+                    .then(downloadFullBackupBlob, function(error) { setExportAllBusy(false); alertExportPrepareError(error); });
+            }
             return waitForPaint().then(function() {
                 var exportData;
                 var backupBlob;
@@ -46436,26 +46474,7 @@ function exportAllConversations() {
                     return;
                 }
 
-                var filename = 'opentavern_all_' + new Date().toISOString().slice(0, 10) + '.json';
-                setExportAllBusy(true, t('export_android_working') || '导出中…');
-                return Promise.resolve(downloadBlobFile(backupBlob, filename, function(phase, current, total) {
-                    if (phase === 'transfer' && total) {
-                        setExportAllBusy(true, (t('export_android_transfer') || '导出中 {current}/{total}')
-                            .replace('{current}', String(current))
-                            .replace('{total}', String(total)));
-                    } else if (phase === 'saving') {
-                        // current carries the native save phase while the save continues in the background.
-                        var savingKey = current === 'awaiting_picker' ? 'export_android_awaiting_location'
-                            : current === 'awaiting_choice' ? 'export_android_awaiting_choice' : 'export_android_saving';
-                        setExportAllBusy(true, t(savingKey) || '正在保存…');
-                    }
-                }, { recordsBackup: true })).then(function(result) {
-                    if (exportCountsAsBackup(result)) recordBackupMade();
-                }).catch(function() {
-                    // downloadJsonFile already surfaces the error
-                }).then(function() {
-                    setExportAllBusy(false);
-                });
+                return downloadFullBackupBlob(backupBlob);
             });
         });
     });
@@ -56254,6 +56273,36 @@ async function recordCollectMessageSearchResults(query, scope) {
             actualIdx: row.index, bubbleNo: row.bubbleNo, role: row.role, sender: getMessageSenderName({ role: row.role, speaker: row.speaker }, conv),
             messageId: row.messageId, preview: row.preview, matchIndex: row.matchIndex };
     });
+}
+
+// ==================== Record storage mode: export ====================
+// The full backup reads one pinned record publication after pending shell
+// edits are saved, so later writes never change the exported bytes.
+async function acquireRecordFullBackupSource(signal, includeApiKeys) {
+    await persistState(true);
+    return recordStorageApplication().acquireBackup({ stateSchemaVersion: STATE_SCHEMA_VERSION, messageHistoryVersion: MESSAGE_HISTORY_VERSION,
+        includeApiKeys: !!includeApiKeys, presetLibraryReadOnly: presetLibraryIsReadOnly(), signal: signal });
+}
+
+// buildFullBackupBlob for record storage: the same bytes the native stream writes.
+async function buildRecordFullBackupBlob(includeApiKeys) {
+    var source = await acquireRecordFullBackupSource(null, includeApiKeys), parts = [];
+    try {
+        for await (var bytes of source.createByteStream()) parts.push(bytes);
+        if (await source.validate() !== true) throw makeExportError('EXPORT_SOURCE_CHANGED');
+    } finally { await source.release(); }
+    return new Blob(parts, { type: 'application/json' });
+}
+
+// The stored conversation, as the single-conversation export reads it.
+async function readRecordConversationForExport(key) {
+    await persistState(true);
+    var lease = await recordStorageApplication().acquireRead();
+    try {
+        var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
+        var handle = collection && await snapshot.field(collection, key);
+        return handle && handle.kind === 'object' ? await snapshot.read(handle, { maxBytes: 512 * 1024 * 1024 }) : null;
+    } finally { await lease.release(); }
 }
 
 // ==================== Record storage mode: summaries ====================

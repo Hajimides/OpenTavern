@@ -1148,3 +1148,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-search-browser（完整 index.html，记录模式）：聊天视图中只搜当前会话，命中位于最新窗口之外的早期消息，点击后窗格以该消息为窗口打开并闪烁；卡片库视图中搜索全部会话，按会话顺序列出两条，点击另一会话的结果后切换会话并闪烁定位；无页面错误。
 - 变异：记录模式走内存搜索、跳转走内存定位、当前范围改为全部会话均被捕获；“切换后再请求打开窗格”未被捕获，确认 loadConversation 已开始打开窗格，删去该冗余代码。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（824 秒）；build:check 与 CRLF 检查通过。
+
+## 118. 记录模式导出（2026-10-26）
+
+- 新增 record-storage-export-browser（完整 index.html）：快照模式写入一个带角色、开场白、用户版本、长回复、摘要与收藏的会话（先规范化后保存，与应用加载后保存一致），用浏览器下载导出全量备份与单会话；切换到记录模式重新加载（迁移状态 migrated）后再次导出，两份全量备份与两份单会话导出除 exported_at 外完全相同；记录模式下 acquireFullBackupSource 的原生流字节与浏览器下载相同、validate 为真，且导出期间写协调器为 idle；无页面错误。
+- 首轮发现 charactersMigrated 在记录导出中为 false（读取了内存字段名），已修复；未规范化数据的差异见计划 133 末尾。
+- 变异：全量导出走内存、单会话导出走内存、忽略已存 charactersMigrated 均被捕获。record-backup-source 与 record-backup-source-browser 原有测试通过。
+- 回归：核心首轮 3 项失败（android-export-download、android-export-protocol、multi-preset-library：单独提取 exportAllConversations 的测试找不到拆出的顶层 downloadFullBackupBlob，源码断言也要求 recordBackupMade 在函数内），改为 exportAllConversations 的内部函数后核心 93 项通过。全部 record／json-record／snapshot-record 浏览器测试与相关默认模式回归通过（728 秒）。
+- multi-preset-library-browser 间歇性超时（删除最后一个预设后等待选项数为 1）：在本轮工作开始前的提交 6cf7ce0 上 4 次只过 1 次，各批次提交上结果也随机，属既有不稳定，不是本批引入。

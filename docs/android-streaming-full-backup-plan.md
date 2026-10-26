@@ -1494,3 +1494,13 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 132. 记录模式会话内搜索（2026-10-26）
 
 上一批提交 `0b11b5e`。会话内搜索原先遍历内存中的 conv.messages，记录模式下搜不到任何内容。新增 record-search（会话视图 searchMessages）：按页面给出的会话顺序（当前会话，或 conversationOrder／全部键并过滤不存在的会话）逐条读取消息，按 searchConversationBubbles 的规则跳过 system 行与续写隐藏行（_continueHideMsgId 由页面从外壳传入）、计算气泡序号、去标签折叠空白后不区分大小写匹配，预览与 buildMessageSearchPreview 相同，达到 maxResults（默认 80）即停止；正文读取预算 512 MiB、扫描上限 100 万条。会话标题、角色名与发送者由页面从外壳计算。runMessageSearch 记录模式下异步读取并以序号丢弃过期结果；jumpToMessageSearchResult 切换会话后以 recordScrollToMessage（focusIndex 打开窗口）定位并闪烁。见验证 117。
+
+## 133. 记录模式全量备份与单会话导出（2026-10-26）
+
+上一批提交 `8484637`。记录模式下内存外壳没有消息，旧导出路径会导出空历史。改为：
+- acquireFullBackupSource（安卓原生流）：先 persistState(true) 保存外壳，再以 application.acquireBackup（stateSchemaVersion、messageHistoryVersion、includeApiKeys、presetLibraryReadOnly）取得固定发布的 record-backup-source；固定读取者保护该发布，导出期间不阻塞写入（写协调器保持 idle）。
+- 浏览器下载（exportAllConversations）：用同一字节流组装 Blob（buildRecordFullBackupBlob），下载与计入备份的收尾提取为 downloadFullBackupBlob，与旧路径共用。
+- 单会话导出：readRecordConversationForExport 读取已存会话（上限 512 MiB）后交给 exportConversationObject（旧逻辑：规范化、同步活动版本、补回封面）。
+- record-backup-source 的 charactersMigrated 原先只读根上的 _charactersMigrated（内存字段名），而快照保存的键是 charactersMigrated，从快照迁移的数据因此导出为 false；改为两者任一为真。
+
+已知差异（批次 134 处理）：旧导出前会在内存中规范化会话（normalizeConversation／syncActiveResponseVersion），记录存储从快照迁移时不做规范化；未规范化的旧数据在两种模式下导出会不同。见验证 118。

@@ -709,3 +709,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 搜索续作（2026-10-26，计划 132／验证 117）
 
 会话内搜索改读记录。下一步（批次 133）：全量备份与单会话导出改读记录（application.acquireBackup → record-backup-source 字节流；浏览器下载用同一字节流组装 Blob；单会话导出读取已存会话后走同一规范化），以快照模式与记录模式导出同一数据比对。
+
+## 导出续作（2026-10-26，计划 133／验证 118）
+
+全量备份（原生流与浏览器下载）与单会话导出改读记录。下一步（批次 134）：迁移后的记录规范化（src/record-snapshot-normalize.mjs 已起草：以 createRecordConversationPreparation 规范化每个会话、其余字段按引用共享、根上 recordNormalizationVersion 标记，在 openRecordApplication 迁移后执行），用未规范化的旧数据比对两种模式的导出。另：multi-preset-library-browser 测试本身不稳定（基线即如此），可另行处理。

@@ -98,7 +98,7 @@ export async function acquireRecordBackupSource(store, { head, stateSchemaVersio
             ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
             ['conversationOrder', array(selected.map(item => record(item.id)))],
             ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
-            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, '_charactersMigrated')))]]));
+            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
         ensureOpen();
         async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
             maxDepth = 256, signal: streamSignal } = {}) {
