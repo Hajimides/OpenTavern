@@ -326,7 +326,8 @@ try {
         await page.evaluate(() => document.getElementById('convImportFile').click());
         await pickerTap('content-desc', 'Show roots');
         await pickerTap('text', 'Downloads');
-        await pickerTap('text', 'OpenTavern');
+        // Exports land in Downloads/OpenTavern; a pushed input file may sit in Downloads itself.
+        if (inputPath.startsWith('/sdcard/Download/OpenTavern/')) await pickerTap('text', 'OpenTavern');
         const filename = inputPath.split('/').at(-1);
         assert.match(filename, /^[a-zA-Z0-9_.-]+$/);
         if (!await pickerTap('text', filename, true)) {

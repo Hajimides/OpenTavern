@@ -1277,3 +1277,17 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-summary-identity-browser（直接加载 src 模块）：两个数据库分别以相同结构、不同文本暂存树并发布，消息节点键相同，recordIdentity 不同，总结请求的修订值不同。变异：以节点键作为标识，被捕获（证实不同暂存会复用节点键）。
 - APK（同验证 131 的低内存模拟器与 576 MiB 恢复库，重启应用后交替打开两个大会话）：首次打开 25.3 秒（含启动后的 MVU 扫描与首次总结读取，8,226 次分块读取）与 5.4 秒（3,952 次），之后 1.45、1.39、1.34、1.44 秒，每次只有 30–39 次分块读取（批次 148 为 1,552–2,147 次）。
 - 回归：核心 93 项、全部 record／json-record／snapshot-record 浏览器测试、相关回归及 summary 相关测试通过（841 秒）；build:check 与 CRLF 检查通过。
+
+## 134. 低内存与第二系统镜像的 1.125 GiB 往返（2026-10-27）
+
+样本 `/tmp/ot-apk-huge-input.json`（1,208,088,293 字节，SHA-256 `8e0d8730…`），APK 为批次 149 构建；每台先清空应用数据，经系统文件选择器恢复（接受设置），强制停止并重新启动后经原生流导出，再拉回文件用 verify-android-backup-export 逐条核对。
+
+| 配置 | 恢复 | 重启后导出 | 核对 |
+| --- | --- | --- | --- |
+| Pixel_7_Android_15：Android 15，MemTotal 2,531,992 kB，WebView 155.0.8059.46 | 295 秒；JS 堆峰值 17.2 MiB，应用 PSS 峰值 205.7 MiB | 1,208,092,546 字节，53 秒；堆 20.4 MiB，PSS 176.1 MiB，主线程心跳最大间隔 105.8 ms | 385 条消息、192 个回复副本、193 个用户版本，顺序 apk-control、apk-large-0、apk-large-1，设置一致 |
+| Pixel_7：Android 17（API 37），16 KB 页面，MemTotal 4,061,984 kB，WebView 149.0.7827.5 | 260 秒；堆 17.9 MiB，PSS 188.1 MiB | 1,208,092,546 字节，55 秒；堆 18.8 MiB，PSS 157.3 MiB，最大间隔 105.2 ms | 同上 |
+
+- 两台 logcat 均无 `Reached heap limit`／渲染进程崩溃；无页面错误或控制台错误。对照第 33 节，快照模式在 4 GiB 模拟器上恢复该样本即 V8 OOM。
+- API 37 首次运行在选择器中找不到 Downloads/OpenTavern（新设备未导出过，样本在 Downloads 根目录），harness 改为仅在输入位于该目录时进入，重做通过。
+- 报告：`/tmp/ot-apk-huge-{restore,export}-{lowmem,api37}.json`，导出文件 `/tmp/ot-apk-huge-export-{lowmem,api37}-file.json`。
+- 仍未覆盖：4 GB 级真机、更高内存真机（本机没有物理设备）。
