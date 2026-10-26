@@ -1212,3 +1212,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-copy-speech-browser（完整 index.html，记录模式，授予剪贴板权限，speechSynthesis.speak 由初始化脚本截获）：复制一条约 9 KB、只存在于记录中的回复，剪贴板为完整正文；标记生成中后仍可复制用户消息并朗读该回复；无页面错误。
 - 变异：读取错行、生成中拦截、朗读改读内存均被捕获（最后一项最初漏检：开场白同时在内存外壳中，改为朗读只在记录中的回复后捕获）。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（770 秒）；build:check 与 CRLF 检查通过。
+
+## 125. 安卓默认记录存储与旧库升级迁移（2026-10-26）
+
+- 新增 record-storage-default-browser：安卓外壳无开关时为记录存储（数据库 schema 3），开关 '0' 时为快照存储（schema 2）；浏览器无开关时为快照存储，开关 '1' 时为记录存储。变异：一律开启、忽略 '0' 均被捕获。
+- APK（同计划 136 的环境；SHA-256 前缀 `9bb4877c`）：清空 → snapshot-only → seed large（576 MiB 级旧库：2 个对话 × 48 轮，回复约 1 Mi 字符并带版本副本）→ record-default。修复前：去掉开关后的首次启动在迁移中 V8 OOM（logcat `Reached heap limit`），页面崩溃。修复后：迁移状态 migrated，外壳状态读取 21,573 字节，logcat 无 OOM；强制停止后重启状态 current；导出 604,048,982 字节，193 条消息、96 个回复副本、97 个用户版本、会话顺序与设置逐条一致；导出 36 秒，JS 堆峰值 16.9 MiB。
+- seed huge（约 1.15 GiB）在快照模式下由页面一次写入时渲染进程崩溃，与第 33 节 /tmp/ot-apk-huge-seed* 的既有失败相同：快照模式本身无法写入该规模的库，故升级迁移以 large 验收；huge 已在计划 136 经正式恢复入口验收。
+- 原始报告：`/tmp/ot-apk-large-{snapshot-only,seed,record-default,export}-default.json`，原生日志 `/tmp/ot-apk-large-default-native.log`，导出 `/tmp/ot-apk-large-default-export.json`。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归通过（783 秒）；build:check 与 CRLF 检查通过。

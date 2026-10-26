@@ -27877,8 +27877,15 @@ function renderCharacterUI() {
 var RECORD_STORAGE_FLAG = 'opentavern_record_storage_v1';
 var recordStorageRuntime = null;
 
+// Record storage is the default in the Android app, where the whole-state
+// snapshot runs out of memory on large libraries; '1' and '0' choose it
+// explicitly (the browser keeps the snapshot store unless '1' is set).
 function isRecordStorageModeRequested() {
-    try { return localStorage.getItem(RECORD_STORAGE_FLAG) === '1'; } catch (_) { return false; }
+    var flag = null;
+    try { flag = localStorage.getItem(RECORD_STORAGE_FLAG); } catch (_) {}
+    if (flag === '1') return true;
+    if (flag === '0') return false;
+    return !!window.__OT_IS_ANDROID_SHELL__;
 }
 
 function createEmptyRecordStorageSnapshot() {
@@ -27907,10 +27914,19 @@ function probeRecordStorageHead(name) {
 // newer snapshot chosen from OPFS or localStorage replaces it section by
 // section. Once a record head exists only the record store is read.
 async function loadRecordStorageState() {
-    var hasHead = await probeRecordStorageHead(IDBStorage._dbName), legacy = null, backend = null;
+    var hasHead = await probeRecordStorageHead(IDBStorage._dbName), legacy = null, backend = null, hadLegacy = false;
     if (!hasHead) {
         legacy = await StorageService.loadAll();
         backend = StorageService._lastLoadedBackend;
+        hadLegacy = !!legacy;
+        // Choosing the source loaded every stored copy, and the inspection keeps
+        // them. The migration reads IndexedDB main itself: holding these too
+        // would keep a large library in memory two or three times.
+        var inspection = StorageService._lastInspection;
+        if (inspection && Array.isArray(inspection.backends)) {
+            inspection.backends = inspection.backends.map(function(item) { return item && Object.assign({}, item, { data: item.data ? true : item.data }); });
+        }
+        if (backend === 'idb') legacy = null;
     }
     IDBStorage._resetConnection();
     recordStorageRuntime = { pending: true };
@@ -27918,7 +27934,7 @@ async function loadRecordStorageState() {
     try {
         try {
             application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: !legacy, createInitialSnapshot: createEmptyRecordStorageSnapshot,
+                confirmedEmpty: !hadLegacy, createInitialSnapshot: createEmptyRecordStorageSnapshot,
                 normalization: { makeId: makeId } });
         } catch (error) {
             // A legacy snapshot exists outside IndexedDB main.

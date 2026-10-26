@@ -5,6 +5,8 @@
  * Actions: seed, export, inspect, restore, verify; seed-merge, merge, verify-merge;
  * record-on opens record storage mode (verify exports with verify-android-backup-export.mjs);
  * record-edit edits the last reply of apk-large-0 in the record pane (save only).
+ * snapshot-only opts out of record storage and recreates the snapshot database (seed after it);
+ * record-default clears the switch, so the app's default (record storage) migrates the snapshot.
  * seed-legacy/export-legacy exercise the protocol-v3 APK and schema-v1 database.
  * OT_APK_REPORT_TAG keeps separate reports for repeated runs.
  * Build/install with -PbackupInstrumentation=true first. One emulator must be running.
@@ -17,7 +19,7 @@ import { _android } from 'playwright';
 const [action, size = 'small', inputPath] = process.argv.slice(2);
 const reportTag = process.env.OT_APK_REPORT_TAG || '';
 assert.match(reportTag, /^[a-z0-9-]*$/);
-assert.ok(['seed', 'export', 'inspect', 'restore', 'verify', 'seed-merge', 'merge', 'verify-merge', 'seed-legacy', 'export-legacy', 'record-on', 'record-edit'].includes(action));
+assert.ok(['seed', 'export', 'inspect', 'restore', 'verify', 'seed-merge', 'merge', 'verify-merge', 'seed-legacy', 'export-legacy', 'record-on', 'record-edit', 'snapshot-only', 'record-default'].includes(action));
 assert.ok(['small', 'large', 'huge'].includes(size));
 const fixtureCount = size === 'small' ? 2 : size === 'large' ? 48 : 96;
 const pkg = 'com.hajimides.opentavern.backuptest';
@@ -86,7 +88,28 @@ try {
         await page.waitForFunction(() => document.body.innerText.includes('APK roundtrip control'));
         assert.equal((await status()).storageProblem, '', 'Startup must hydrate without storage recovery errors');
     }
-    if (action === 'record-edit') {
+    if (action === 'snapshot-only' || action === 'record-default') {
+        const optOut = action === 'snapshot-only';
+        await page.evaluate(async optOut => {
+            localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+            localStorage.setItem('opentavern_onboarding_completed_v1', '1');
+            if (!optOut) { localStorage.removeItem('opentavern_record_storage_v1'); return; }
+            localStorage.setItem('opentavern_record_storage_v1', '0');
+            // The app's connections close on versionchange.
+            await new Promise((resolve, reject) => { const req = indexedDB.deleteDatabase('OpenTavernSnapshotDB'); req.onsuccess = resolve; req.onerror = () => reject(req.error); req.onblocked = () => reject(new Error('Database deletion blocked')); });
+        }, optOut);
+        const ready = page.waitForEvent('console', { predicate: message => message.text().includes('[Storage] Final load state after init'), timeout: 600_000 });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        report.loadLog = (await ready).text();
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        report.database = await page.evaluate(async () => {
+            const req = indexedDB.open('OpenTavernSnapshotDB');
+            const db = await new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+            const info = { version: db.version, stores: [...db.objectStoreNames].sort() }; db.close(); return info;
+        });
+        assert.equal(report.database.version, optOut ? 2 : 3, optOut ? 'Snapshot mode keeps schema 2' : 'Record storage is the Android default');
+        report.status = await status();
+    } else if (action === 'record-edit') {
         // The real chat list (in the phone drawer) and record pane; no product hooks.
         if ((await status()).dialog) await page.evaluate(() => document.getElementById('appDialogOkBtn').click());
         const item = page.getByText('APK roundtrip 0', { exact: true }).first();

@@ -1549,3 +1549,11 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 139. 记录窗格的复制与朗读（2026-10-26）
 
 上一批提交 `420f16e`。旧消息行有复制与朗读按钮，记录窗格没有。renderRecordMessageActions 增加复制按钮与（启用 TTS 时的）朗读按钮；handleRecordMessageAction 对这两个动作按行号从记录读取完整正文（readRecordMessageContent，上限 64 MiB）后交给 copyMessageText／speakMessageText（新增可选 content 参数，旧路径不变），并像旧版一样在生成期间也可用。见验证 124。
+
+## 140. 安卓应用默认使用记录存储（2026-10-26）
+
+上一批提交 `7bf095c`。isRecordStorageModeRequested：localStorage 开关为 '1' 时用记录存储，'0' 时用快照存储；没有开关时，安卓外壳（启动脚本在页面脚本之前设置 window.__OT_IS_ANDROID_SHELL__）默认使用记录存储，浏览器仍默认使用快照存储。只在安卓默认开启的理由：整库快照的 OOM 只出现在安卓 WebView 上，记录存储的设备验收也在安卓上完成（计划 136）；桌面浏览器保持原行为，仍可用开关显式开启。
+
+升级验收发现并修复迁移时的 OOM：已安装用户的旧库在首次以记录存储启动时迁移。loadRecordStorageState 迁移前用 StorageService.loadAll 判断旧数据所在的后端，而它的检查摘要（_lastInspection.backends）保留了每个后端读到的完整快照（IndexedDB 与 OPFS 镜像各一份），迁移又自行读一次 IndexedDB main，576 MiB 的旧库因此同时存在三份，渲染进程 V8 OOM。现在选定来源后把检查摘要中的快照替换为“有／无”标记，来源为 IndexedDB 时也丢弃 loadAll 返回的副本（迁移只需要“存在旧数据”的结论），峰值回到与旧版启动相同的一份。见验证 125。
+
+工具：android-streaming-roundtrip.mjs 新增 snapshot-only（写入 '0' 并删除重建数据库，以便在快照模式下写入旧库样本）与 record-default（清除开关，按默认启动并核对迁移与 schema 3）。
