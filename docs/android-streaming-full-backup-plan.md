@@ -1545,3 +1545,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - 启动时为无消息的角色会话补开场白（init）：记录模式下按已存消息数判断，开场白经 recordWriteGreetingIfEmpty 写入记录。
 - ComfyUI 按当前对话生成图片：提示词中的最新助手回复（buildComfyPromptText 新增 latestReply 参数）由 readRecordLatestAssistantText 从记录末尾读取；生成的图片消息由 recordAppendImageMessage 以 normalizeConversation 处理后的形态追加（id、main 阶段、一个活动回复版本、消息快照、空关联列表、关联最新用户消息的活动版本），写入以读取前的修订为 CAS，随后刷新外壳与窗格。原先这里会因外壳没有 messages 而抛错，生成的图片丢失。
 见验证 123。
+
+## 139. 记录窗格的复制与朗读（2026-10-26）
+
+上一批提交 `420f16e`。旧消息行有复制与朗读按钮，记录窗格没有。renderRecordMessageActions 增加复制按钮与（启用 TTS 时的）朗读按钮；handleRecordMessageAction 对这两个动作按行号从记录读取完整正文（readRecordMessageContent，上限 64 MiB）后交给 copyMessageText／speakMessageText（新增可选 content 参数，旧路径不变），并像旧版一样在生成期间也可用。见验证 124。

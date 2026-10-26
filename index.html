@@ -56190,10 +56190,11 @@ function handleTtsAudioResponse(response) {
     return response.blob();
 }
 
-function speakMessageText(actualIdx, btn) {
+// content: the message text when it comes from record storage.
+function speakMessageText(actualIdx, btn, content) {
     var conv = getActiveConv();
     var msg = conv && conv.messages ? conv.messages[actualIdx] : null;
-    var text = cleanTextForSpeech(msg && msg.content);
+    var text = cleanTextForSpeech(content !== undefined ? content : msg && msg.content);
     if (!text) {
         alert(t('tts_empty_message'));
         return;
@@ -57051,6 +57052,8 @@ function impersonateUser() {
 function renderRecordMessageActions(row, rows) {
     var data = row.metadata.data, conv = getActiveConv(), html = '';
     if (data.role === 'system') return '';
+    html += '<button type="button" class="msg-action-btn copy-btn" data-action="copy" title="' + escapeHtml(t('copy')) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+    if (isTtsFeatureEnabled()) html += '<button type="button" class="msg-action-btn speak-btn" data-action="speak" title="' + escapeHtml(t('speak_msg')) + '" aria-label="' + escapeHtml(t('speak_msg')) + '">' + renderSpeechIcon(false) + '</button>';
     var on = !!(conv && Array.isArray(conv.favoriteMessageIds) && data.id && conv.favoriteMessageIds.indexOf(String(data.id)) !== -1);
     var label = t(on ? 'unfavorite_msg' : 'favorite_msg');
     html += '<button type="button" class="msg-action-btn fav-btn msg-fav-btn' + (on ? ' is-on' : '') + '" data-action="favorite" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
@@ -57068,8 +57071,18 @@ function renderRecordMessageActions(row, rows) {
 }
 
 async function handleRecordMessageAction(action, row) {
+    var key = recordStorageRuntime.paneKey, index = row.index;
+    // Copying and reading aloud only read the stored text.
+    if (action === 'copy' || action === 'speak') {
+        try {
+            var content = await readRecordMessageContent(key, index);
+            if (action === 'copy') copyMessageText(content);
+            else speakMessageText(index, dom.messagesContainer.querySelector('.ot-message[data-mesid="' + index + '"] [data-action="speak"]'), content);
+        } catch (error) { reportChatRequestError(error, 'Error: '); }
+        return;
+    }
     if (state.isGenerating || backupMutationBlocked()) return;
-    var application = recordStorageApplication(), key = recordStorageRuntime.paneKey, index = row.index;
+    var application = recordStorageApplication();
     try {
         if (action === 'favorite') await recordToggleFavorite(key, index);
         else if (action === 'greeting-prev' || action === 'greeting-next') {
@@ -57114,6 +57127,16 @@ async function recordRegenerateMessage(key, index) {
         return;
     }
     await runRecordGeneration(key, 'regenerate', { onUnsaved: restore });
+}
+
+async function readRecordMessageContent(key, index) {
+    var lease = await recordStorageApplication().acquireRead();
+    try {
+        var snapshot = lease.snapshot, conv = await snapshot.field(await snapshot.field(snapshot.root, 'conversations'), key);
+        var item = (await snapshot.arrayPage(await snapshot.field(conv, 'messages'), { offset: index, limit: 1 })).items[0];
+        if (!item || item.kind !== 'object') throw Object.assign(new Error('Message not found'), { code: 'RECORD_MISSING' });
+        return (await snapshot.readFields(item, ['content'], { maxBytes: 64 * 1024 * 1024 })).data.content;
+    } finally { await lease.release(); }
 }
 
 async function readRecordMessageById(key, id) {
