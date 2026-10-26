@@ -1128,3 +1128,9 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 变异：导入以内存判断消息、导入不写开场白、编辑器不写开场白、写入不检查已存历史、未知数量当作空均被捕获。“编辑器以内存判断”未被捕获：误判时 recordWriteGreetingIfEmpty 会在提交修订上重新检查已存历史并拒绝写入，两层判断重叠，记录数据不会出错。
 - character-world-book-link（核心，提取函数）加入 conversationHasMessages 后通过；character-editor-create、character-editor-image 通过。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（597 秒）；build:check 与 CRLF 检查通过。
+
+## 115. 记录模式扮演用户（2026-10-26）
+
+- 新增 record-storage-impersonate-browser（完整 index.html，记录模式）：带开场白的角色会话发送一轮后，在输入框写提示“be brave”并点击扮演，回复填入输入框；扮演请求包含记录中的开场白、用户消息、回复、提示与扮演指令；记录中的历史不变；无页面错误。
+- 变异：记录模式走旧 preparePromptAssembly、不传提示均被捕获。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式浏览器回归串行通过（660 秒）；build:check 与 CRLF 检查通过。

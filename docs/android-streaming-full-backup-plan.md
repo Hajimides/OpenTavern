@@ -1476,3 +1476,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - conversationHasMessages：记录模式下按 messageCounts 判断，未知数量按非空处理（宁可新建会话，也不把已存会话当成空的）；非记录模式与原表达式相同。saveCharacterEdits 在非记录模式下仍用原来的 conv.messages.length === 0。
 - recordWriteGreetingIfEmpty：先 persistState(true) 保存外壳，再在写协调器内读取该会话已保存的 messages；只有仍为空时才以读取前的修订令牌写入开场白（期间若有非保留视图的提交则修订过期，写入失败而不覆盖），提交后刷新外壳与窗格。导入复用空会话、编辑器为空会话设置角色时调用；导入时新建的会话由外壳同步整条写入，不需要它。
 见验证 114。
+
+## 130. 记录模式扮演用户（2026-10-26）
+
+上一批提交 `110f07e`。impersonateUser 原先用 preparePromptAssembly('impersonate')，在记录模式下读的是空的内存历史。改为记录模式下以 prepareRecordGenerationPlan(会话, 'impersonate', { hint }) 在固定 view 上规划提示词（与 112 批次的 impersonate 计划相同，含用户提示），再经同一个 streamChatWithMessages 请求；结果仍只填入输入框，不写记录，也不提交提示词计划的状态。见验证 115。

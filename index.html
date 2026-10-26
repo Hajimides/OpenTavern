@@ -55824,6 +55824,11 @@ function impersonateUser() {
                 } finally { resolve(); }
             }
             var start = function() {
+                // Record storage: the prompt is planned from a pinned record view.
+                if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) {
+                    prepareRecordGenerationPlan(conv.id, 'impersonate', { hint: hint }).then(function(plan) { request(plan.messages); }, fail);
+                    return;
+                }
                 var messages;
                 try {
                     messages = preparePromptAssembly('impersonate', { hint: hint }).messages;
@@ -55831,6 +55836,9 @@ function impersonateUser() {
                     fail(error);
                     return;
                 }
+                request(messages);
+            };
+            var request = function(messages) {
                 streamChatWithMessages(
                     messages,
                     function onToken(token, fullContent) {

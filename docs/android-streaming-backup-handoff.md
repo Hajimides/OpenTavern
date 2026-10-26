@@ -697,3 +697,7 @@ generation store 连接级缓存已接入（readCache 预算可配置）。窗�
 ## 导入与角色编辑续作（2026-10-26，计划 129／验证 114）
 
 导入角色卡与会话角色编辑在记录模式下只向已存为空的会话写入开场白。仍以内存消息为准、记录模式下会读到空数组的入口（下一批核对）：收藏管理（listConversationFavoriteEntries／findFavoriteMessage）、会话内搜索（searchConversationBubbles）、令牌条／getConversationMessageCount、扮演用户（impersonateUser）、朗读（speakMessageText）、ComfyUI 生图提示、archiveCurrentConversation（复制会话）、单会话与全部导出、全量备份读取。导出／备份应改读记录（record-backup-source），属于导出阶段。
+
+## 扮演续作（2026-10-26，计划 130／验证 115）
+
+扮演用户改用记录提示词计划。已发现的数据问题（批次 131 处理）：pruneConversationFavorites 以内存消息过滤收藏 id，记录模式下内存消息为空，会把外壳 favoriteMessageIds 清空，下一次外壳保存即写入空数组；handleRecordMessageAction 在收藏后调用 updateFavoritesManagerButton 就会触发。收藏管理列表、跳转与会话内搜索也需改读记录。
