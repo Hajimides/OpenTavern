@@ -689,3 +689,7 @@ recordSendMessage → runRecordGeneration → saveRecordGeneratedReply → runRe
 ## 记录读取缓存续作（2026-10-26，计划 127／验证 112）
 
 generation store 连接级缓存已接入（readCache 预算可配置）。窗格提交后重新打开会先清空再绘制，界面上会短暂闪空，后续可改为原地替换。下一步（批次 128）：记录模式下 isPlaceholderConversation 以记录中的消息数判断（外壳没有消息，normalizeConversation 还会补上空数组）；未知数量按非空处理，避免 pruneDisposablePlaceholderConversations 删除用户已写入的自动空白对话。随后核对会话创建／重命名／切换／删除。
+
+## 记录模式会话生命周期续作（2026-10-26，计划 128／验证 113）
+
+占位判断改用记录中的消息数；会话创建、清理、重命名、切换、删除与重新加载已有页面测试。下一步：角色卡库、世界书、预设与设置编辑在记录模式下核对（这些是外壳同步的小分区，重点检查读取 conv.messages 的旁路，如令牌条、会话预览、搜索、收藏管理）；随后导出（单会话导出与全量备份读取记录）与导入恢复，默认启动，APK 验收。

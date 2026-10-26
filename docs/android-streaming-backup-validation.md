@@ -1113,3 +1113,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 零预算（lookupEntries 0、chunkBytes 0）时两次读取各 1 个事务；负数与非整数预算报 TypeError。
 - 首轮回归：record-message-edit、record-display-macros 的中途取消依赖 entries 请求（命中缓存后不发生），改为关闭缓存后通过；record-storage-send 在窗格重新打开期间检查，改为等待空闲后连续 3 次通过。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 串行通过（整轮 662 秒）；build:check 与 CRLF 检查通过。
+
+## 113. 记录模式会话生命周期（2026-10-26）
+
+- 新增 record-storage-conversations-browser（完整 index.html，记录模式新配置）：启动生成自动占位会话；在其中发送一轮后记录中有两条消息且不再视为占位；创建角色会话后该会话保留（只清理未使用的占位）；重命名后切回，窗格显示两条消息，记录中标题与 activeConvId 已保存；经确认对话框删除角色会话（断言对话框标题为删除确认，避免被错误提示挡住）；重新加载后状态为 current、只剩该会话、标题与消息保留且不视为占位；删除最后一个会话产生的占位在新建会话时被清理；通过记录提交获得消息并刷新外壳的占位会话保留；直接写入的旧版式会话（自动占位、占位标题、有消息）重新加载后保留；无页面错误。
+- 首轮发现并修复：saveCurrentConversation 对无消息数组的外壳抛错；创建／切换会话清空容器摘掉窗格；窗格重新打开被取消时弹出“Record operation cancelled”提示。
+- 变异：isPlaceholderConversation 忽略消息数、刷新不更新消息数、同步不记录新会话消息数、启动消息数全为 0、取消也报错、仍清空容器、saveCurrentConversation 不判断消息数组均被捕获（前三项最初漏检：先前测试中的会话都有非占位标题，补充占位标题有消息的两个场景后捕获）。
+- 回归首轮：blank-conversation-create（核心，提取函数）缺少 clearLegacyMessageDom，加入提取列表；record-storage-actions 新建会话后窗格打开先于保存（Conversation not found），改为先保存后打开后通过。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、prompt-phase2-acceptance、chat-error-retry、message-edit、storage-concurrency、storage-metadata-index、blank-conversation-create、settings-interaction、global-world-book-binding 串行通过（579 秒）；build:check 与 CRLF 检查通过。

@@ -69,7 +69,7 @@ function setup(character = a) {
         'getActiveConv', 'isGroupChat', 'isPlaceholderConversation', 'isDisposablePlaceholderConversation',
         'pruneDisposablePlaceholderConversations', 'getConversationContextCharacter', 'getCurrentChatCharacter',
         'isValidNewConversationCharacter', 'prepareNewConversationCharacters', 'createConversationFromUi',
-        'newConversation', 'createConversationWithCharacters', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
+        'newConversation', 'createConversationWithCharacters', 'clearLegacyMessageDom', 'loadConversation', 'removeCharacter', 'setConversationCharacters',
         'copyMissingCharacterArt', 'upsertCharacterInLibrary', 'writeConversationCharacter']) {
         vm.runInContext(extract(name), context);
     }

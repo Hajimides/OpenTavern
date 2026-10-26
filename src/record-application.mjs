@@ -38,7 +38,7 @@ export async function openRecordStateSession(application, options = {}) {
     const sync = createStateSync({ plain: [...RECORD_STATE_PLAIN_SECTIONS], maps: [...RECORD_STATE_MAP_SECTIONS],
         nested: [{ section: 'conversations', exclude: [...RECORD_CONVERSATION_PLANNER_FIELDS] }] });
     sync.prime(loaded.state);
-    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
+    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, messageCounts: loaded.messageCounts, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
 }
 
 export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }

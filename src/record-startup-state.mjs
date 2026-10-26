@@ -10,8 +10,8 @@ export const RECORD_STATE_PLAIN_SECTIONS = Object.freeze(['stateSchemaVersion', 
 export const RECORD_STATE_MAP_SECTIONS = Object.freeze(['settings', 'characters', 'worldBooks']);
 
 // The in-memory part of a record-mode state: every small section in full and
-// one shell per conversation (all fields except the planner-owned ones).
-// Message bodies are never read here.
+// one shell per conversation (all fields except the planner-owned ones),
+// with each conversation's message count. Message bodies are never read here.
 export async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, maxConversations = 100000, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024 * 1024) throw new RangeError('Invalid startup state budget');
     const check = () => { if (signal?.aborted) throw new DOMException('Startup state read cancelled', 'AbortError'); };
@@ -26,6 +26,7 @@ export async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 *
     }
     const collection = await snapshot.field(snapshot.root, 'conversations');
     state.conversations = {};
+    const messageCounts = {};
     if (collection) {
         if (collection.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversations require an object');
         const entries = await snapshot.objectEntries(collection, { maxEntries: maxConversations, maxBytes: Math.min(remaining(), 64 * 1024 * 1024), signal });
@@ -43,7 +44,9 @@ export async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 *
                 for (const name of names.slice(i, i + 200)) if (Object.prototype.hasOwnProperty.call(part.data, name)) shell[name] = part.data[name];
             }
             state.conversations[key] = shell;
+            const history = await snapshot.field(handle, 'messages');
+            messageCounts[key] = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
         }
     }
-    check(); return Object.freeze({ state, bytesRead });
+    check(); return Object.freeze({ state, bytesRead, messageCounts: Object.freeze(messageCounts) });
 }

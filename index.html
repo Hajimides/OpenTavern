@@ -15274,8 +15274,8 @@ const RECORD_STATE_PLAIN_SECTIONS = Object.freeze(['stateSchemaVersion', 'messag
 const RECORD_STATE_MAP_SECTIONS = Object.freeze(['settings', 'characters', 'worldBooks']);
 
 // The in-memory part of a record-mode state: every small section in full and
-// one shell per conversation (all fields except the planner-owned ones).
-// Message bodies are never read here.
+// one shell per conversation (all fields except the planner-owned ones),
+// with each conversation's message count. Message bodies are never read here.
 async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, maxConversations = 100000, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024 * 1024) throw new RangeError('Invalid startup state budget');
     const check = () => { if (signal?.aborted) throw new DOMException('Startup state read cancelled', 'AbortError'); };
@@ -15290,6 +15290,7 @@ async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, 
     }
     const collection = await snapshot.field(snapshot.root, 'conversations');
     state.conversations = {};
+    const messageCounts = {};
     if (collection) {
         if (collection.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversations require an object');
         const entries = await snapshot.objectEntries(collection, { maxEntries: maxConversations, maxBytes: Math.min(remaining(), 64 * 1024 * 1024), signal });
@@ -15307,9 +15308,11 @@ async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, 
                 for (const name of names.slice(i, i + 200)) if (Object.prototype.hasOwnProperty.call(part.data, name)) shell[name] = part.data[name];
             }
             state.conversations[key] = shell;
+            const history = await snapshot.field(handle, 'messages');
+            messageCounts[key] = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
         }
     }
-    check(); return Object.freeze({ state, bytesRead });
+    check(); return Object.freeze({ state, bytesRead, messageCounts: Object.freeze(messageCounts) });
 }
 return Object.freeze({ RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_PLAIN_SECTIONS, RECORD_STATE_MAP_SECTIONS, readRecordStartupState });
 })();
@@ -15608,7 +15611,7 @@ async function openRecordStateSession(application, options = {}) {
     const sync = createStateSync({ plain: [...RECORD_STATE_PLAIN_SECTIONS], maps: [...RECORD_STATE_MAP_SECTIONS],
         nested: [{ section: 'conversations', exclude: [...RECORD_CONVERSATION_PLANNER_FIELDS] }] });
     sync.prime(loaded.state);
-    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
+    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, messageCounts: loaded.messageCounts, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
 }
 
 function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
@@ -20960,7 +20963,11 @@ async function promptRenameConversation(id) {
 
 function isPlaceholderConversation(conv) {
     if (!conv) return true;
-    if (Array.isArray(conv.messages) && conv.messages.length > 0) return false;
+    // Record storage: shells hold no messages (normalizeConversation adds an
+    // empty array), so only a stored count of zero means empty.
+    var counts = typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.messageCounts;
+    if (counts) { if (counts[conv.id] !== 0) return false; }
+    else if (Array.isArray(conv.messages) && conv.messages.length > 0) return false;
     if (conv.character) return false;
     if (conv.group && Array.isArray(conv.group.members) && conv.group.members.length > 0) return false;
     return isPlaceholderConversationTitle(conv.title);
@@ -26845,7 +26852,8 @@ async function loadRecordStorageState() {
             await application.flush();
         }
         var session = await OpenTavernRecords.openRecordStateSession(application);
-        recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields };
+        recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,
+            messageCounts: Object.assign(Object.create(null), session.messageCounts) };
         console.log('[Storage] record storage mode: state read', session.bytesRead, 'bytes, migration', application.status().migration.status);
         return session.state;
     } catch (error) {
@@ -26864,6 +26872,12 @@ async function saveRecordStorageState(data) {
         // The sync never writes planner-owned fields, so open planner views stay valid.
         application.enqueue(plan.operations, { expectedRevision: application.status().revision, preserveViews: true });
         await application.flush();
+        // A new conversation is written whole with its messages; a removed one has none.
+        plan.operations.forEach(function(op) {
+            if (op.path.length !== 2 || op.path[0] !== 'conversations') return;
+            if (op.op === 'remove') delete runtime.messageCounts[op.path[1]];
+            else runtime.messageCounts[op.path[1]] = Array.isArray(op.value && op.value.messages) ? op.value.messages.length : 0;
+        });
     }
     plan.commit();
     return true;
@@ -37620,7 +37634,7 @@ function ensureFavoriteMessageRendered(conv, msg) {
     if (visibleIdx >= startIdx) return;
     conv._historyWindow = Math.max(windowSize, allMessages.length - visibleIdx + 20);
     conv._lastRenderedVisibleCount = 0;
-    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+    clearLegacyMessageDom();
     renderMessages();
 }
 
@@ -38512,7 +38526,8 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expecte
 // ==================== Conversation Management ====================
 function saveCurrentConversation() {
     var conv = getActiveConv();
-    if (!conv) return;
+    // A record storage shell holds no messages; its planners keep the title.
+    if (!conv || !Array.isArray(conv.messages)) return;
     var hasMessages = conv.messages.some(function(m) { return m.role !== 'system'; });
     if (!hasMessages) return;
     conv.updated = Date.now();
@@ -40315,7 +40330,7 @@ function createConversationWithCharacters(characters) {
     conv._wiCache = null;
 
     // Clear old chat DOM before re-render so greeting / first message paints on a clean container.
-    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+    clearLegacyMessageDom();
 
     persistState();
     // Must use conv.id (not a bare `id`) — an undefined ReferenceError here used to abort
@@ -43958,7 +43973,7 @@ async function loadConversation(id) {
         }
 
         // 关键修复：load 其它对话时立即清空消息容器，根除旧 DOM 残留
-        if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+        clearLegacyMessageDom();
 
         persistState();
         if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
@@ -48132,6 +48147,13 @@ function createMessageDisplayElement(conv, msg, actualIdx, depth, options) {
     return template.content.firstElementChild;
 }
 
+// The record pane owns the chat area and replaces its own rows; clearing the
+// container would detach it.
+function clearLegacyMessageDom() {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageRuntime && recordStorageRuntime.pane) return;
+    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+}
+
 // Record storage mode: the chat area is the record conversation pane. Its
 // controller uses the record planners; a commit refreshes the memory shell.
 function renderRecordConversationMessages() {
@@ -48141,7 +48163,10 @@ function renderRecordConversationMessages() {
     if (dom.emptyState) dom.emptyState.style.display = 'none';
     if (!key || !state.conversations[key] || runtime.paneKey === key) return;
     runtime.paneKey = key;
-    runtime.paneOpening = runtime.pane.open(key).catch(function(error) { console.error('[Record] conversation open failed', error); });
+    // A conversation created in memory is stored by the next shell save.
+    var stored = runtime.messageCounts[key] !== undefined ? Promise.resolve() : persistState(true);
+    runtime.paneOpening = stored.then(function() { return runtime.paneKey === key ? runtime.pane.open(key) : null; })
+        .catch(function(error) { console.error('[Record] conversation open failed', error); });
 }
 
 function createRecordConversationPane(runtime, container) {
@@ -48175,11 +48200,13 @@ async function refreshRecordConversationShell(key) {
     var runtime = recordStorageRuntime;
     if (!runtime || !runtime.application || !key) return;
     await persistState(true);
-    var lease = await runtime.application.acquireRead(), shell;
+    var lease = await runtime.application.acquireRead(), shell, count = 0;
     try {
         var snapshot = lease.snapshot, collection = await snapshot.field(snapshot.root, 'conversations');
         var handle = collection && await snapshot.field(collection, key);
         if (handle && handle.kind === 'object') {
+            var history = await snapshot.field(handle, 'messages');
+            if (history && history.kind === 'array') count = await snapshot.arrayLength(history);
             var names = (await snapshot.fields(handle)).filter(function(name) { return runtime.plannerFields.indexOf(name) < 0; });
             shell = {};
             for (var i = 0; i < names.length; i += 200) {
@@ -48188,7 +48215,8 @@ async function refreshRecordConversationShell(key) {
             }
         }
     } finally { await lease.release(); }
-    if (shell) state.conversations[key] = shell; else delete state.conversations[key];
+    if (shell) { state.conversations[key] = shell; runtime.messageCounts[key] = count; }
+    else { delete state.conversations[key]; delete runtime.messageCounts[key]; }
     runtime.sync.refresh('conversations', key, shell);
     if (typeof renderConversationListOnly === 'function') renderConversationListOnly();
 }
@@ -56116,7 +56144,11 @@ async function afterRecordConversationCommit(key) {
     await refreshRecordConversationShell(key);
     var runtime = recordStorageRuntime;
     // refresh() redraws the pinned window; reopening reads the new revision.
-    if (runtime.pane && runtime.paneKey === key) await runtime.pane.open(key);
+    // Opening another conversation meanwhile cancels this reopen.
+    if (runtime.pane && runtime.paneKey === key) {
+        try { await runtime.pane.open(key); }
+        catch (error) { if (!error || error.name !== 'AbortError') throw error; }
+    }
     renderTopBar();
 }
 

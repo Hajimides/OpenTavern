@@ -1449,3 +1449,19 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 未命中时一次事务同时读取条目、负载与（小型单块的）首块。读取者固定的代被淘汰或回收不影响正确性：被回收的负载只在没有任何读取者固定其代后才删除，届时不会再查到它。预算可配置：openRecordApplication／openOwnedRecordStore／openSnapshotRecordStore／openRecordGenerationStore 接受 readCache: { lookupEntries, chunkBytes }，0 关闭对应缓存，非法值报 TypeError；低内存设备可据此调小。效果：同一页面测试中提交后重新打开窗格从约 10 秒降到约 0.1 秒，记录与相关浏览器测试整轮由约 25 分钟降到约 10 分钟。
 
 测试调整：record-message-edit 与 record-display-macros 以 IndexedDB 的 entries 请求触发“读取中途取消”，命中缓存时没有该请求，因此这两个测试关闭读取缓存（缓存命中路径本身不做 IO）；record-storage-send 改为等待窗格空闲后再检查（提交后重新打开窗格会先清空再绘制，读取变快后时序改变）。
+
+## 128. 记录模式会话创建、清理、重命名、切换与删除（2026-10-26）
+
+上一批提交 `c12af1b`。记录模式下会话外壳不含消息，normalizeConversation 还会补上空数组，因此 isPlaceholderConversation 不能再看内存中的 messages：
+- readRecordStartupState 同时返回每个会话的消息数（messages 数组长度），openRecordStateSession 转交给页面，记录在 recordStorageRuntime.messageCounts。
+- refreshRecordConversationShell（每次规划器提交后）读取该会话的消息数；外壳同步保存整条新会话时按其 messages 长度记录，删除会话时移除。
+- isPlaceholderConversation 在记录模式下只在已知消息数为 0 时才可能视为占位；未知按非空处理。这样 pruneDisposablePlaceholderConversations 不会删除已有消息的自动空白会话（尤其是旧版迁移数据：旧版只在离开会话时改名，存在有消息但仍是占位标题的自动会话）。
+
+同批修复：
+- saveCurrentConversation 在外壳没有消息数组时直接返回（原先在创建新会话时抛 TypeError；记录模式的标题由用户消息规划器维护）。
+- 创建会话、切换会话与扩展历史窗口时清空 messagesContainer 会把记录窗格从页面上摘掉（之后切回只显示空白），改为 clearLegacyMessageDom：记录窗格存在时不清空，由窗格自己替换内容。
+- afterRecordConversationCommit 中的窗格重新打开被切换会话取消（AbortError）属于正常情况，不再作为错误弹窗；原先这个弹窗排在删除确认之前，使删除看似卡住。
+
+- 新建会话后立即打开窗格时会话尚未由外壳同步写入，窗格报“Conversation not found”且不再重试（原先由清空容器的副作用掩盖）。renderRecordConversationMessages 在消息数未知（尚未保存）时先 persistState(true) 再打开。
+
+会话列表、重命名、删除与 activeConvId 仍由外壳同步保存。单个会话导出（exportConversation）读取内存消息，在记录模式下仍为空，属于导出阶段。见验证 113。
