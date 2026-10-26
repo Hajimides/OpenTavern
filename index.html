@@ -16349,10 +16349,10 @@ const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
 // normalized. The plan preserves text through copy operations, including newly
 // restored second stages whose first response history has not yet been created.
 async function planRecordResponseSwitch(snapshot, { conversationKey, messageIndex, versionIndex,
-    now = Date.now(), makeId = () => crypto.randomUUID(), signal } = {}) {
+    now = Date.now(), makeId = () => crypto.randomUUID(), restart = false, signal } = {}) {
     if (typeof conversationKey !== 'string' || !conversationKey || omitted.has(conversationKey) ||
         !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isSafeInteger(versionIndex) || versionIndex < 0 ||
-        !Number.isFinite(now)) throw new TypeError('Invalid response version switch');
+        !Number.isFinite(now) || typeof restart !== 'boolean') throw new TypeError('Invalid response version switch');
     const check = () => { if (signal?.aborted) throw new DOMException('Response switch cancelled', 'AbortError'); };
     const operations = [], base = ['conversations', conversationKey], messagesPath = [...base, 'messages'];
     const set = (path, value) => operations.push({ op: 'set', path, value });
@@ -16482,7 +16482,9 @@ async function planRecordResponseSwitch(snapshot, { conversationKey, messageInde
     }
     set([...path, 'role'], 'assistant'); set([...path, 'id'], target.data.id);
     set([...path, 'activeResponseVersion'], versionIndex);
-    set([...path, 'summaryRevision'], (Number(target.data.summaryRevision) || 0) + 1);
+    // A continuation retry restarts from an earlier version as the old retry
+    // did, by resetting the text, which does not touch summary coverage.
+    if (!restart) set([...path, 'summaryRevision'], (Number(target.data.summaryRevision) || 0) + 1);
     // openReplyHistory synchronizes the selected version after the UI switch and
     // gives missing stage the same default as ensureResponseVersions.
     if (!selectedHeader.stage) set([...path, 'stage'], 'main');
@@ -57195,7 +57197,7 @@ async function recordContinueMessage(key, index) {
         await afterRecordConversationCommit(key);
         return second;
     }
-    var failure = null;
+    var failure = null, sent = false, failed = null, priorVersion = row.metadata.data.activeResponseVersion;
     await new Promise(function(resolve) {
         streamChatWithMessages(plan.messages,
             function onToken(token, fullContent, fullCot) {
@@ -57211,12 +57213,32 @@ async function recordContinueMessage(key, index) {
             },
             function onError(error) {
                 state.isGenerating = false; appStore.notify('isGenerating'); clearStreamingMessageDom();
-                var outcome = streamed || streamedCot ? save('salvaged', { text: prefix + streamed, cot: streamedCot }) : save('failed', {});
+                failed = { error: error, salvaged: !!(streamed || streamedCot) };
+                var outcome = failed.salvaged ? save('salvaged', { text: prefix + streamed, cot: streamedCot }) : save('failed', {});
                 outcome.catch(function(saveError) { console.error('[Record] continuation save failed', saveError); })
-                    .finally(function() { reportChatRequestError(error, 'Error: '); endChatGenerationTurn(generationTurn); resolve(); });
-            }, {});
+                    .finally(function() {
+                        if (!sent) reportChatRequestError(error, 'Error: ');
+                        endChatGenerationTurn(generationTurn); resolve();
+                    });
+            }, { onChatDispatch: function() { sent = true; } });
         updateInputState();
     });
+    if (failed && sent) {
+        // The old retry continued the original text again and kept the
+        // salvaged text as an earlier version.
+        offerRecordRetry(key, 'Error: ' + (failed.error && failed.error.message || failed.error), async function() {
+            if (failed.salvaged) {
+                var application = recordStorageApplication();
+                await backupAccessCoordinator.write(async function() {
+                    await application.enqueueResponseSwitch({ conversationKey: key, messageIndex: index, versionIndex: priorVersion,
+                        expectedRevision: application.status().revision, normalizeData: normalizeMvuData, applyContent: applyMvuContent, restart: true });
+                    await application.flush();
+                });
+                await afterRecordConversationCommit(key);
+            }
+            await recordContinueMessage(key, index);
+        }).catch(function(retryError) { console.error('[Record] retry failed', retryError); });
+    }
 }
 
 // ==================== Record storage mode: favorites ====================

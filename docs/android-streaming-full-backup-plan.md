@@ -1565,3 +1565,7 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 ## 142. 记录模式请求失败后的重试提示（2026-10-26）
 
 上一批提交 `0ddaad7`。旧版 runRetryableChatRequest 在请求已发出（onChatDispatch）后失败时，不弹出错误提示，而是以同一错误文本弹出“重试／关闭”确认框；重试时若已保存部分回复，就对该回复重新生成（新增一个版本），否则重新发起原请求；会话已切换、正在生成或状态变化时提示已过期。记录模式原先只弹错误提示。runRecordGeneration 现在向 streamChatWithMessages 传入 onChatDispatch，失败且请求已发出时，在保存部分回复或恢复、操作结束之后调用 offerRecordRetry（不等待其结果，与旧版相同，操作与窗格不因提示而保持忙碌）：同样的确认框（取消“关闭”、确定“重试”、singleActivation）；接受时，若保存了部分回复，就按消息 id 在记录中查找序号（recordRegenerateReply，从末尾分页查找）并调用 recordRegenerateMessage，否则执行调用方给出的 retry（发送：再次 runRecordGeneration('normal')；重新生成：再次 recordRegenerateMessage 同一序号）。请求未发出（如提示词或配置错误）仍只弹错误提示。过期判断用记录模式可得的条件（未在生成、仍是当前会话且会话存在），不比较旧版的内存会话指纹；排队期间过期时显示错误文本加过期说明。续写失败仍只弹错误提示（旧版续写重试会把回复重置为续写前的前缀再请求，记录模式需另做规划器支持），可手动再续写或重新生成。见验证 127。
+
+## 143. 记录模式续写失败后的重试提示（2026-10-26）
+
+上一批提交 `54c6073`。旧版续写请求发出后失败时同样提供“重试／关闭”提示：已保存部分续写文本时，重试把回复重置为续写前的正文与推理，保留部分文本为较早的版本，再从原文续写并新增一个版本；没有文本时直接再续写。recordContinueMessage 现在同样传入 onChatDispatch，失败且请求已发出时不弹错误提示，操作结束后调用 offerRecordRetry（不等待）。重试时若有部分文本，先以 enqueueResponseSwitch 切回续写前的活动版本（序号取自续写开始时的元信息），再调用 recordContinueMessage；新版本追加在末尾，版本顺序与旧版相同。切换规划器新增 restart 选项：旧版重置正文不改变 summaryRevision（摘要覆盖不受影响），而普通版本切换会递增它，restart 时不递增。见验证 128。

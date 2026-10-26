@@ -1233,3 +1233,10 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 新增 record-storage-retry-browser（完整 index.html，独立 Node 服务器按队列返回中断流、连接失败或完整回复）：快照模式与记录模式各运行一次：发送后只收到“Partial reply”即断开，重试提示的文本两种模式一致，选择重试后回复变为“Retried reply”，第一个版本保留“Partial reply”；第二次发送在任何输出前网络失败，重试后得到“Fresh reply”且没有多余消息；对第 4 条重新生成时网络失败，关闭重试提示后回复恢复为“Fresh reply”。三步后的历史与快照模式掩码后一致；无页面错误。
 - 变异：不提供重试、部分回复重试时重新发送而非重新生成、同时弹出错误提示、发送不提供重试操作、按 id 查找失败均被捕获。
 - 首轮回归：record-storage-actions 超时，原因是重新生成操作等待重试提示的回答，窗格一直忙碌；改为操作结束后再显示提示且不等待（同旧版）。该测试原先点击错误提示的最后一个按钮，现为重试提示，改为点击“关闭”（快照模式同样显示重试提示）。
+
+## 128. 记录模式续写失败后的重试提示（2026-10-26）
+
+- 新增 record-storage-continue-retry-browser（完整 index.html，独立 Node 服务器）：快照模式与记录模式各运行一次：发送得到“Original”；续写只收到“ tail”即断开，重试提示文本两种模式一致，重试后回复为“Original more”，版本依次为“Original”“Original tail”“Original more”；续写在任何输出前网络失败，重试后为“Original more again”；再次失败并关闭提示后回复不变。三步后的历史与快照模式掩码后一致；无页面错误。
+- 首轮差异：用普通版本切换回到原文会递增回复的 summaryRevision（旧版重置正文不递增），新增 restart 选项后一致。
+- 变异：不提供重试、重试前不切回原文、忽略 restart、同时弹出错误提示均被捕获。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关回归通过（735 秒）；build:check 与 CRLF 检查通过。

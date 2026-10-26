@@ -6,10 +6,10 @@ const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot',
 // normalized. The plan preserves text through copy operations, including newly
 // restored second stages whose first response history has not yet been created.
 export async function planRecordResponseSwitch(snapshot, { conversationKey, messageIndex, versionIndex,
-    now = Date.now(), makeId = () => crypto.randomUUID(), signal } = {}) {
+    now = Date.now(), makeId = () => crypto.randomUUID(), restart = false, signal } = {}) {
     if (typeof conversationKey !== 'string' || !conversationKey || omitted.has(conversationKey) ||
         !Number.isSafeInteger(messageIndex) || messageIndex < 0 || !Number.isSafeInteger(versionIndex) || versionIndex < 0 ||
-        !Number.isFinite(now)) throw new TypeError('Invalid response version switch');
+        !Number.isFinite(now) || typeof restart !== 'boolean') throw new TypeError('Invalid response version switch');
     const check = () => { if (signal?.aborted) throw new DOMException('Response switch cancelled', 'AbortError'); };
     const operations = [], base = ['conversations', conversationKey], messagesPath = [...base, 'messages'];
     const set = (path, value) => operations.push({ op: 'set', path, value });
@@ -139,7 +139,9 @@ export async function planRecordResponseSwitch(snapshot, { conversationKey, mess
     }
     set([...path, 'role'], 'assistant'); set([...path, 'id'], target.data.id);
     set([...path, 'activeResponseVersion'], versionIndex);
-    set([...path, 'summaryRevision'], (Number(target.data.summaryRevision) || 0) + 1);
+    // A continuation retry restarts from an earlier version as the old retry
+    // did, by resetting the text, which does not touch summary coverage.
+    if (!restart) set([...path, 'summaryRevision'], (Number(target.data.summaryRevision) || 0) + 1);
     // openReplyHistory synchronizes the selected version after the UI switch and
     // gives missing stage the same default as ensureResponseVersions.
     if (!selectedHeader.stage) set([...path, 'stage'], 'main');
