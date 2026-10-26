@@ -3,6 +3,8 @@
  * No product hooks or mocked bridges. Seeding changes only .backuptest IndexedDB.
  * Usage: node scripts/android-streaming-roundtrip.mjs <action> small|large|huge [device-file]
  * Actions: seed, export, inspect, restore, verify; seed-merge, merge, verify-merge;
+ * record-on opens record storage mode (verify exports with verify-android-backup-export.mjs);
+ * record-edit edits the last reply of apk-large-0 in the record pane (save only).
  * seed-legacy/export-legacy exercise the protocol-v3 APK and schema-v1 database.
  * OT_APK_REPORT_TAG keeps separate reports for repeated runs.
  * Build/install with -PbackupInstrumentation=true first. One emulator must be running.
@@ -15,7 +17,7 @@ import { _android } from 'playwright';
 const [action, size = 'small', inputPath] = process.argv.slice(2);
 const reportTag = process.env.OT_APK_REPORT_TAG || '';
 assert.match(reportTag, /^[a-z0-9-]*$/);
-assert.ok(['seed', 'export', 'inspect', 'restore', 'verify', 'seed-merge', 'merge', 'verify-merge', 'seed-legacy', 'export-legacy'].includes(action));
+assert.ok(['seed', 'export', 'inspect', 'restore', 'verify', 'seed-merge', 'merge', 'verify-merge', 'seed-legacy', 'export-legacy', 'record-on', 'record-edit'].includes(action));
 assert.ok(['small', 'large', 'huge'].includes(size));
 const fixtureCount = size === 'small' ? 2 : size === 'large' ? 48 : 96;
 const pkg = 'com.hajimides.opentavern.backuptest';
@@ -44,6 +46,14 @@ async function memorySnapshot(cdp, processes) {
         return { ...process, pssKiB: pss ? Number(pss[1]) : null, rssKiB: rss ? Number(rss[1]) : null };
     }));
     return { heap, processes: memory };
+}
+async function appProcesses() {
+    const rawProcesses = (await device.shell('dumpsys activity processes')).toString();
+    return rawProcesses.split('*APP*').filter(block => block.includes(`packageList={${pkg}}`))
+        .flatMap(block => {
+            const match = /ProcessRecord\{\S+ (\d+):([^/]+)\//.exec(block);
+            return match ? [{ pid: Number(match[1]), name: match[2] }] : [];
+        });
 }
 async function pickerTap(attribute, label, optional = false) {
     await device.shell('uiautomator dump /sdcard/ot-backup-picker.xml');
@@ -76,7 +86,46 @@ try {
         await page.waitForFunction(() => document.body.innerText.includes('APK roundtrip control'));
         assert.equal((await status()).storageProblem, '', 'Startup must hydrate without storage recovery errors');
     }
-    if (action.startsWith('seed')) {
+    if (action === 'record-edit') {
+        // The real chat list (in the phone drawer) and record pane; no product hooks.
+        if ((await status()).dialog) await page.evaluate(() => document.getElementById('appDialogOkBtn').click());
+        const item = page.getByText('APK roundtrip 0', { exact: true }).first();
+        if (!await item.evaluate(node => { const box = node.getBoundingClientRect(); return box.right > 0 && box.left < innerWidth; })) await page.locator('[data-i18n-aria-label="open_menu"]:visible').first().click();
+        const opened = Date.now();
+        await item.click();
+        const last = `#messagesContainer .ot-message[data-mesid="${fixtureCount * 2 - 1}"]`;
+        await page.locator(last).waitFor({ timeout: 120_000 });
+        const idle = () => page.waitForFunction(() => document.getElementById('messagesContainer').getAttribute('aria-busy') !== 'true', null, { timeout: 120_000 });
+        await idle(); report.openMs = Date.now() - opened;
+        await page.locator(`${last} [data-action="record-edit"]`).click();
+        await page.locator('#messagesContainer textarea').waitFor();
+        await page.locator('#messagesContainer textarea').fill('Edited on device 编辑😀');
+        // A reply's editor saves without regenerating through its primary button.
+        await page.locator('#messagesContainer .msg-edit-btn.primary').click();
+        await idle();
+        await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes('Edited on device'), last, { timeout: 120_000 });
+        report.editMs = Date.now() - opened - report.openMs;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        report.status = await status();
+    } else if (action === 'record-on') {
+        // The opt-in switch; the next start migrates (or initializes) records.
+        await page.evaluate(() => {
+            localStorage.setItem('opentavern_disclaimer_acknowledged_v1', '1');
+            localStorage.setItem('opentavern_onboarding_completed_v1', '1');
+            localStorage.setItem('opentavern_record_storage_v1', '1');
+        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.readyState === 'complete');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        report.database = await page.evaluate(async () => {
+            const req = indexedDB.open('OpenTavernSnapshotDB');
+            const db = await new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+            const info = { version: db.version, stores: [...db.objectStoreNames].sort() }; db.close(); return info;
+        });
+        assert.equal(report.database.version, 3, 'Record storage upgrades the database');
+        assert.ok(report.database.stores.includes('control'));
+        report.status = await status();
+    } else if (action.startsWith('seed')) {
         report.seed = await page.evaluate(async ({ size, merge, legacy }) => {
             const open = indexedDB.open('OpenTavernSnapshotDB', legacy ? 1 : 2);
             const db = await new Promise((resolve, reject) => { open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
@@ -230,10 +279,12 @@ try {
             await device.shell('input keyevent KEYCODE_ENTER');
             await pickerTap('text', filename);
         }
+        const cdp = await page.context().newCDPSession(page), processes = await appProcesses();
         report.samples = []; const start = Date.now(); let answered = false;
         for (;;) {
             await new Promise(resolve => setTimeout(resolve, 2000));
             const sample = await status(); sample.elapsedMs = Date.now() - start;
+            try { sample.memory = await memorySnapshot(cdp, processes); } catch (error) { sample.memoryError = error.message; }
             report.samples.push(sample); save(); console.log(JSON.stringify(sample));
             if (sample.dialog && !answered) {
                 assert.match(sample.dialog, /设置|settings/);

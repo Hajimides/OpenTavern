@@ -1521,3 +1521,15 @@ generation store 连接级新增两个共享缓存（已发布代的条目与已
 - 应用 restoreBackup({ source, decide, makeId, stateSchemaVersion, messageHistoryVersion })：先 flush，期间以 maintaining 阻止写入；stageJsonRecordTree 把备份字节流写成记录树（不整体解析）；createRecordConversationPreparation（syncActiveVersions）规范化新会话；planRecordBackupRestore（compareRecordBackupRegex）得到与旧 planFullBackupRestore 相同的计数；decide(summary) 返回设置／API 密钥／全局正则的选择或取消；stageRecordBackupMerge（接受设置时用 createRecordBackupSettingsResolver）一次发布，编辑会话 reload 到新头部；接受设置且备份含预设库时只把备份的预设字段（上限 64 MiB）读出交给页面。临时暂存、准备与读取者在 finally 中释放。
 - 页面 importConversations：记录模式下识别为全量备份时不再解析文件，以 File.stream 分块交给 recordRestoreFullBackup；三个确认问题、摘要文本（fullBackupRestoreSummary）、预设导入（importPresetLibraryData）与重载提示沿用 restoreFullBackup 的流程。恢复后 reloadRecordStorageSections 重读启动状态，替换内存中的会话外壳、顺序、卡片库与世界书（接受设置时合入设置），更新同步基线与消息数，否则之后的外壳保存会按旧顺序写回。
 见验证 120。
+
+## 136. 记录模式 APK 验收：原 1.125 GiB 样本（2026-10-26）
+
+上一批提交 `10cfa1b`。在与第 47 节失败相同的环境（`Pixel_7_Android_15`，`-memory 4096 -read-only -no-snapshot`，Android 15，WebView 124.0.6367.219）中，以当前源码重新构建 `backupInstrumentation` APK（需 JDK 21，使用 Android Studio 自带 JBR），用原样本（1,208,088,293 字节，SHA-256 `8e0d8730…f5ee` 复核一致）完成记录模式的空库恢复、保存、重启、编辑、再导出，以及与本机数据的合并恢复。结果见验证 121；原 OOM 在记录模式下不再出现。
+
+验收中发现并修复：
+- 打开会话时的 MVU 标记扫描（旧 conversationHasMvuMarkers 的记录版本）默认扫描预算 256 MiB，小于约 600 MB 的会话，窗格打开失败（RECORD_READ_BUDGET）。窗格的初始化改用 8 GiB 字节预算与最大条目数；扫描为流式，不占内存，但每次打开该会话需约 12 秒（重复扫描全部历史）。后续可改为持久化的扫描检查点（需让修改历史的规划器使其失效）。
+- 恢复在回答确认问题后进入合并发布阶段时没有忙碌提示，补为“正在保存…”。
+
+工具：scripts/android-streaming-roundtrip.mjs 新增 record-on（开启记录模式并确认 schema 3）、record-edit（经真实会话列表与记录窗格编辑大对话最后一条回复，仅保存），restore 采样 JS 堆与进程 PSS。新增 scripts/verify-android-backup-export.mjs：以 readJsonRecords 流式读取导出文件，按原始 JSON 字节哈希逐条核对 small／large／huge 样本的消息、活动回复版本副本、用户版本、会话顺序与设置（--merge、--edited 对应合并与编辑后的预期）；对改坏一个字符的样本会失败。
+
+计划中的 4 GB 级真机本机没有，未测；设备矩阵其余项（低内存配置、更多 WebView 版本）仍待测。记录模式仍为可选开关，下一步是将其设为默认启动路径。

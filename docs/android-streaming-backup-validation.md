@@ -1172,3 +1172,25 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 首轮差异仅为各配置自行生成的人设 id、预设库时间戳、快照导出带出的 _lastRenderedVisibleCount，以及夹具直接写入 userName 后记录模式重新加载由人设推导出不同用户名（夹具问题，已去掉）。
 - 变异：记录模式仍整体解析文件、恢复后不刷新内存、忽略全局正则选择、不同步活动版本、总是恢复 API 密钥均被捕获（最后一项在加入内存 apiKey 断言后捕获）。
 - 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及相关默认模式回归串行通过（803 秒）；build:check 与 CRLF 检查通过。
+
+## 121. 记录模式 APK 验收：原 1.125 GiB 样本（2026-10-26）
+
+环境：`Pixel_7_Android_15` AVD，`-memory 4096 -read-only -no-snapshot -no-window -no-audio`；Android 15，WebView 124.0.6367.219，`/data` 剩余约 7.8 GiB。APK：`.backuptest` debug 1.2.7／178，当前工作区源码（含本批修复）构建，SHA-256 `e126b40f…1d1805`（修复前用于空库恢复与首次导出的构建为 `af8237b2…c513be`，两者只差本批两处修复）。样本 `/tmp/ot-apk-huge-input.json`，1,208,088,293 字节，SHA-256 `8e0d8730e45e62aa5005be109cc1e8d410562fbb2357f44a4332a2cba9c8f5ee`。
+
+| 步骤 | 结果 | 用时 | JS 堆峰值 | 进程 PSS 峰值 |
+| --- | --- | --- | --- | --- |
+| 空库正式恢复（系统选择器，接受设置） | “恢复完成”：对话新增 3、角色卡 1、世界书 1，设置已覆盖；无页面错误，logcat 无 OOM | 417 秒（读取约 182 秒） | 17.9 MiB | 127.7 MiB |
+| 强制停止后重启 | 外壳状态读取 21,880 字节，迁移状态 current，4 个会话 | — | — | — |
+| 重启后导出（原生流） | 1,208,092,546 字节，SHA-256 `992b566a…f504`；385 条消息、192 个回复副本、193 个用户版本、会话顺序与 model 全部一致 | 96 秒；首字节 1.8 秒，主线程最大间隔 115 ms | 21.2 MiB | 126.3 MiB |
+| 编辑大对话最后一条回复（真实列表与窗格） | 打开会话 12.1 秒，保存 3.4 秒 | — | — | — |
+| 重启后再导出 | 1,201,801,311 字节；被编辑回复及其活动副本为新文本，其余 384 条不变 | 71 秒 | 19.5 MiB | 124.3 MiB |
+| 合并恢复（seed-merge 本机数据先迁移，拒绝设置） | “恢复完成”：对话新增 1、本机已有 2（保留本机），角色卡与世界书保留本机，设置保留本机；logcat 无 OOM | 186 秒 | 16.8 MiB | 124.7 MiB |
+| 重启后导出 | 604,049,630 字节；顺序 apk-large-1, apk-control, apk-large-0, apk-local-only，195 条消息、96 个回复副本、99 个用户版本，本机冲突内容与 Local user／local-model 保留 | 36 秒 | 18.5 MiB | — |
+
+对照第 33 节：同一环境下快照模式恢复在接受设置后约 980 MiB 堆时 V8 OOM。
+
+- 首次 record-edit 发现大会话无法打开（MVU source scan budget exceeded），修复后重测通过；修复前的空库恢复与首次导出不经过该路径。
+- 空库恢复后重启，设置规范化会按当前人设覆盖 userName（设备已有的默认人设 User），这与快照模式重启后的行为相同；原 verify 不重启直接读快照，故核对脚本对空库恢复只检查 model，合并时检查本机人设 Local user。
+- 原始报告：`/tmp/ot-apk-huge-{record-on-record,restore-record,export-record,record-edit-record,export-record-edited,record-on-record-merge,merge-record,export-record-merged}.json`，原生日志 `/tmp/ot-apk-huge-{restore,merge,export}-record-native.log`，导出文件 `/tmp/ot-apk-huge-record-export{,-edited,-merged}.json`。
+- 未测：4 GB 级真机、低内存配置与其他 WebView 版本。
+- 回归：核心 93 项与全部 record／json-record／snapshot-record 浏览器测试及 prompt-phase2、message-edit、storage-concurrency、blank-conversation-create、settings-interaction、streaming-backup-button 通过（752 秒）；build:check 与 CRLF 检查通过。两处 index.html 修复没有新增浏览器测试，证据为本节 APK 运行。

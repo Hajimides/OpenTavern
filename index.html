@@ -49367,7 +49367,9 @@ function createRecordConversationPane(runtime, container) {
     var application = runtime.application, lang = state.settings.lang || 'zh-CN';
     var mutation = createRecordMessageMutationLifecycle(application, {});
     var deletion = createRecordMessageDeletionLifecycle(application, { lang: lang, stopSpeech: function() { if (typeof stopSpeaking === 'function') stopSpeaking(); } });
-    var mvu = createRecordMvuInitializationLifecycle(application, {});
+    // initConversationMvu scans every stored message for MVU markers; the scan
+    // streams, so it is bounded by the history size rather than a small budget.
+    var mvu = createRecordMvuInitializationLifecycle(application, { maxScanBytes: 8 * 1024 * 1024 * 1024, maxScan: 1000000 });
     var controller = OpenTavernRecords.createRecordConversationController({ app: application,
         runMutation: function(work) { return backupAccessCoordinator.write(work); },
         canMutate: function() { return !state.isGenerating; },
@@ -57319,6 +57321,8 @@ async function recordRestoreFullBackup(file) {
                 if (choices.settings && plan.globalRegexNew && !plan.globalRegexWasOn) {
                     choices.globalRegex = await showGlassConfirm(t('restore_global_regex_confirm')) === true;
                 }
+                // The merge and its publication follow the answers.
+                setImportConvBusy(true, t('export_android_saving'));
                 return choices;
             }
         });
