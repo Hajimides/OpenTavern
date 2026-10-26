@@ -18,6 +18,7 @@ import { planRecordRegenerationRestore, planRecordRegenerationStart } from './re
 import { planRecordContinue } from './record-continue.mjs';
 import { planRecordFavoriteToggle, planRecordGreetingSwipe } from './record-message-actions.mjs';
 import { createRecordStateSync as createStateSync } from './record-state-sync.mjs';
+import { RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_MAP_SECTIONS, RECORD_STATE_PLAIN_SECTIONS, readRecordStartupState } from './record-startup-state.mjs';
 import { planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryDelete, planRecordSummaryEdit } from './record-summaries.mjs';
 import { readRecordMessageEvent as readMessageEvent } from './record-message-event.mjs';
 import { planRecordResponseSwitch } from './record-response-switch.mjs';
@@ -28,6 +29,17 @@ import { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } from './
 export function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
 export function readRecordMessageEvent(snapshot, target, options) { return readMessageEvent(snapshot, target, options); }
 export function createRecordStateSync(options) { return createStateSync(options); }
+// Record-mode memory state (small sections + conversation shells) and a sync
+// primed with exactly what was read, so the first save writes only edits.
+export async function openRecordStateSession(application, options = {}) {
+    const lease = await application.acquireRead({ signal: options.signal });
+    let loaded;
+    try { loaded = await readRecordStartupState(lease.snapshot, options); } finally { await lease.release(); }
+    const sync = createStateSync({ plain: [...RECORD_STATE_PLAIN_SECTIONS], maps: [...RECORD_STATE_MAP_SECTIONS],
+        nested: [{ section: 'conversations', exclude: [...RECORD_CONVERSATION_PLANNER_FIELDS] }] });
+    sync.prime(loaded.state);
+    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
+}
 
 export function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 

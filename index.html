@@ -15043,12 +15043,39 @@ function fingerprint(value) {
 // each entry so editing one card or book never rewrites the others. Message
 // histories are not part of it: conversations use their own planners.
 // The sync only learns a new baseline after the application confirms a save.
-function createRecordStateSync({ plain = [], maps = [] } = {}) {
-    if (!Array.isArray(plain) || !Array.isArray(maps) || [...plain, ...maps].some(key => typeof key !== 'string' || !key || reserved.has(key)) ||
-        new Set([...plain, ...maps]).size !== plain.length + maps.length) throw new TypeError('Distinct section names required');
+// nested sections ({ section, exclude }) hold entries whose fields are compared
+// one by one; excluded fields (a conversation's messages, summaries, MVU…)
+// are never written here. A new entry is written whole, so a newly created
+// conversation includes its first messages.
+function createRecordStateSync({ plain = [], maps = [], nested = [] } = {}) {
+    const nestedKeys = Array.isArray(nested) ? nested.map(item => item && item.section) : null;
+    if (!Array.isArray(plain) || !Array.isArray(maps) || !nestedKeys || [...plain, ...maps, ...nestedKeys].some(key => typeof key !== 'string' || !key || reserved.has(key)) ||
+        new Set([...plain, ...maps, ...nestedKeys]).size !== plain.length + maps.length + nestedKeys.length ||
+        nested.some(item => !Array.isArray(item.exclude) || item.exclude.some(key => typeof key !== 'string'))) throw new TypeError('Distinct section names required');
+    const excluded = new Map(nested.map(item => [item.section, new Set(item.exclude)]));
     let baseline = null;
+    function measureEntry(section, value) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return { whole: fingerprint(value), fields: null };
+        const fields = new Map(), skip = excluded.get(section);
+        for (const field of Object.keys(value)) {
+            if (reserved.has(field)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Reserved field in ' + section);
+            if (!skip.has(field)) fields.set(field, fingerprint(value[field]));
+        }
+        return { whole: null, fields };
+    }
     function measure(data) {
-        const next = { plain: new Map(), maps: new Map() };
+        const next = { plain: new Map(), maps: new Map(), nested: new Map() };
+        for (const section of nestedKeys) {
+            const value = data[section];
+            if (value === undefined) continue;
+            if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Nested section ' + section + ' must be an object');
+            const entries = new Map();
+            for (const id of Object.keys(value)) {
+                if (reserved.has(id)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Reserved entry key in ' + section);
+                entries.set(id, measureEntry(section, value[id]));
+            }
+            next.nested.set(section, entries);
+        }
         for (const key of plain) if (Object.prototype.hasOwnProperty.call(data, key)) next.plain.set(key, fingerprint(data[key]));
         for (const key of maps) {
             const value = data[key];
@@ -15081,11 +15108,86 @@ function createRecordStateSync({ plain = [], maps = [] } = {}) {
                 for (const id of before.keys()) if (!after.has(id)) operations.push({ op: 'remove', path: [key, id] });
                 for (const [id, print] of after) if (before.get(id) !== print) operations.push({ op: 'set', path: [key, id], value: data[key][id] });
             }
+            for (const section of nestedKeys) {
+                // Never replace or drop the whole section: memory may hold only
+                // entry shells without their excluded fields.
+                const before = baseline.nested.get(section) || new Map(), after = next.nested.get(section) || new Map();
+                for (const id of before.keys()) if (!after.has(id)) operations.push({ op: 'remove', path: [section, id] });
+                for (const [id, entry] of after) {
+                    const old = before.get(id), value = data[section][id];
+                    if (!old || entry.fields === null || old.fields === null) {
+                        if (!old || entry.whole !== old.whole || (entry.fields === null) !== (old.fields === null)) operations.push({ op: 'set', path: [section, id], value });
+                        continue;
+                    }
+                    for (const field of old.fields.keys()) if (!entry.fields.has(field)) operations.push({ op: 'remove', path: [section, id, field] });
+                    for (const [field, print] of entry.fields) if (old.fields.get(field) !== print) operations.push({ op: 'set', path: [section, id, field], value: value[field] });
+                }
+            }
             return Object.freeze({ operations, commit() { baseline = next; } });
+        },
+        // A planner committed this entry directly: adopt its stored fields.
+        refresh(section, id, stored) {
+            if (!baseline || !excluded.has(section) || typeof id !== 'string' || reserved.has(id)) throw new TypeError('Known nested entry required');
+            const entries = baseline.nested.get(section) || new Map();
+            if (stored === undefined) entries.delete(id); else entries.set(id, measureEntry(section, stored));
+            baseline.nested.set(section, entries);
         }
     });
 }
 return Object.freeze({ createRecordStateSync });
+})();
+modules["record-startup-state.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const reserved = new Set(['__proto__', 'prototype', 'constructor']);
+
+// Conversation fields owned by record planners (or bulky runtime caches). They
+// are neither loaded into memory nor written by the state sync.
+const RECORD_CONVERSATION_PLANNER_FIELDS = Object.freeze(['messages', 'summaries', 'mvu', 'stLocalVars', '_wiTimedEffects',
+    '_pendingResponseRegeneration', '_wiCache']);
+const RECORD_STATE_PLAIN_SECTIONS = Object.freeze(['stateSchemaVersion', 'messageHistoryVersion', 'activeConvId', 'conversationOrder',
+    'worldBookOrder', 'charactersMigrated']);
+const RECORD_STATE_MAP_SECTIONS = Object.freeze(['settings', 'characters', 'worldBooks']);
+
+// The in-memory part of a record-mode state: every small section in full and
+// one shell per conversation (all fields except the planner-owned ones).
+// Message bodies are never read here.
+async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, maxConversations = 100000, signal } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024 * 1024) throw new RangeError('Invalid startup state budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Startup state read cancelled', 'AbortError'); };
+    let bytesRead = 0;
+    const remaining = () => { if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Startup state exceeds budget'); return maxBytes - bytesRead; };
+    const state = {};
+    for (const key of [...RECORD_STATE_PLAIN_SECTIONS, ...RECORD_STATE_MAP_SECTIONS]) {
+        check(); const handle = await snapshot.field(snapshot.root, key);
+        if (!handle) continue;
+        const value = await snapshot.readWithStats(handle, { maxBytes: remaining() });
+        bytesRead += value.bytesRead; state[key] = value.value;
+    }
+    const collection = await snapshot.field(snapshot.root, 'conversations');
+    state.conversations = {};
+    if (collection) {
+        if (collection.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversations require an object');
+        const entries = await snapshot.objectEntries(collection, { maxEntries: maxConversations, maxBytes: Math.min(remaining(), 64 * 1024 * 1024), signal });
+        bytesRead += entries.bytesRead;
+        const skip = new Set(RECORD_CONVERSATION_PLANNER_FIELDS);
+        for (const { key, handle } of entries.items) {
+            check();
+            if (reserved.has(key)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Reserved conversation key');
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversation requires an object');
+            const names = (await snapshot.fields(handle)).filter(name => !skip.has(name));
+            const shell = {};
+            for (let i = 0; i < names.length; i += 200) {
+                const part = await snapshot.readFields(handle, names.slice(i, i + 200), { maxBytes: remaining() });
+                bytesRead += part.bytesRead;
+                for (const name of names.slice(i, i + 200)) if (Object.prototype.hasOwnProperty.call(part.data, name)) shell[name] = part.data[name];
+            }
+            state.conversations[key] = shell;
+        }
+    }
+    check(); return Object.freeze({ state, bytesRead });
+}
+return Object.freeze({ RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_PLAIN_SECTIONS, RECORD_STATE_MAP_SECTIONS, readRecordStartupState });
 })();
 modules["record-response-switch.mjs"] = (function() {
 
@@ -15363,6 +15465,7 @@ const { planRecordRegenerationRestore, planRecordRegenerationStart } = modules["
 const { planRecordContinue } = modules["record-continue.mjs"];
 const { planRecordFavoriteToggle, planRecordGreetingSwipe } = modules["record-message-actions.mjs"];
 const { createRecordStateSync: createStateSync } = modules["record-state-sync.mjs"];
+const { RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_MAP_SECTIONS, RECORD_STATE_PLAIN_SECTIONS, readRecordStartupState } = modules["record-startup-state.mjs"];
 const { planRecordSummaryCommit, planRecordSummaryConfirm, planRecordSummaryDelete, planRecordSummaryEdit } = modules["record-summaries.mjs"];
 const { readRecordMessageEvent: readMessageEvent } = modules["record-message-event.mjs"];
 const { planRecordResponseSwitch } = modules["record-response-switch.mjs"];
@@ -15372,6 +15475,17 @@ const { captureRecordFrontendMvuWrite, computeRecordFrontendMvuWrite } = modules
 function createRecordMessageEventConsumer(options) { return createMessageEventConsumer(options); }
 function readRecordMessageEvent(snapshot, target, options) { return readMessageEvent(snapshot, target, options); }
 function createRecordStateSync(options) { return createStateSync(options); }
+// Record-mode memory state (small sections + conversation shells) and a sync
+// primed with exactly what was read, so the first save writes only edits.
+async function openRecordStateSession(application, options = {}) {
+    const lease = await application.acquireRead({ signal: options.signal });
+    let loaded;
+    try { loaded = await readRecordStartupState(lease.snapshot, options); } finally { await lease.release(); }
+    const sync = createStateSync({ plain: [...RECORD_STATE_PLAIN_SECTIONS], maps: [...RECORD_STATE_MAP_SECTIONS],
+        nested: [{ section: 'conversations', exclude: [...RECORD_CONVERSATION_PLANNER_FIELDS] }] });
+    sync.prime(loaded.state);
+    return Object.freeze({ state: loaded.state, sync, bytesRead: loaded.bytesRead, plannerFields: RECORD_CONVERSATION_PLANNER_FIELDS });
+}
 
 function captureFrontendMvuWrite(request) { return captureRecordFrontendMvuWrite(request); }
 
@@ -15632,7 +15746,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         }
     });
 }
-return Object.freeze({ createRecordMessageEventConsumer, readRecordMessageEvent, createRecordStateSync, captureFrontendMvuWrite, renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
+return Object.freeze({ createRecordMessageEventConsumer, readRecordMessageEvent, createRecordStateSync, openRecordStateSession, captureFrontendMvuWrite, renderConversationDirectoryRows, renderConversationMessageRow, createRecordConversationController, mountRecordConversationPane, openRecordApplication });
 })();
 window.OpenTavernRecords = modules["record-application.mjs"];
 })();

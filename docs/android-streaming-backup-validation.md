@@ -1060,3 +1060,11 @@ chunks 写满后卡片收到失败，controller 保留 save 状态且 pane 出�
 - 核心 93 项与 record-application 浏览器回归通过；build:check 与 CRLF diff 检查通过。
 
 日志：`/tmp/ot-record-state-sync.log`、`/tmp/ot-record-state-sync-core.log`、`/tmp/ot-record-state-sync-regression.log`。
+
+## 107. 记录模式启动读取与会话外壳同步（2026-10-26）
+
+- record-state-sync-browser 扩展为 13 步：会话标题与作者注释逐字段写入、新建会话整体写入、删除字段；改为只含外壳后不产生写入，规划器直接修改消息与 updated 后经 refresh 不重复写入，外壳编辑只写对应字段，存储中的消息与 MVU 保持不变；删除会话写入单个 remove。
+- 新增 record-startup-state-browser：安装两个会话（各含 400 KB 正文、摘要、MVU、变量、定时状态、待重新生成与旧缓存），openRecordStateSession 读出的状态与去掉规划器字段后的数据完全一致，实际读取 2643 字节，18 个大块读取次数为 0；未修改时计划为空，修改会话标题／设置／activeConvId 只产生 3 个 set，保存后消息与 MVU 未变。预算与预先取消分别拒绝，租约 0。
+- 核心 93 项与 record-application、record-conversation-view 浏览器回归通过；build:check 与 CRLF diff 检查通过。
+
+日志：`/tmp/ot-record-startup-state.log`、`/tmp/ot-record-state-sync.log`、`/tmp/ot-record-startup-state-core.log`、`/tmp/ot-record-startup-state-regression.log`。

@@ -1381,3 +1381,11 @@ continueMessage 开始时的改变（同步原版本、推入新版本并设为�
 上一批提交 `b5c7ee1`。新增 src/record-state-sync.mjs（OpenTavernRecords.createRecordStateSync）：正式记录模式下设置、角色库、世界书与各顺序／id 字段仍完整驻留内存，保存时与已确认的存储基线比较，只生成变化部分的记录操作。普通分区（stateSchemaVersion、messageHistoryVersion、activeConvId、conversationOrder、worldBookOrder、charactersMigrated）整体替换或删除；映射分区（settings、characters、worldBooks）逐项比较，只写改变或新增的条目、删除消失的条目，因此修改一个角色或一项设置不会重写其他条目或预设库。基线只在应用确认保存后（plan.commit）更新，失败或修订冲突后的下一次计划会重复未保存的改变。lastSaved 由记录存储自身维护，不属于同步分区；会话及其消息历史由前面各批规划器负责。
 
 键顺序与旧整库保存一致的前提：未变条目保持原位置，新增条目追加在后；同一 id 在两次保存之间被删除又以相同内容加回时，旧代码会把该键移到末尾，记录路径保持原位置（仅影响 JSON 键序，不影响按 order 字段显示）。见验证 106。
+
+## 121. 记录模式内存状态：会话外壳同步与启动读取（2026-10-26）
+
+上一批提交 `6e23a04`。createRecordStateSync 新增 nested 分区：会话按字段比较，排除字段从不写入；新会话整体写入（包含其首批消息），已存在会话只写改变的字段，并且永远不整体替换或删除 conversations 分区（内存里只有外壳）。refresh(section, id, stored) 在规划器直接提交某会话后采用其存储值作为新基线。
+
+新增 src/record-startup-state.mjs 与 OpenTavernRecords.openRecordStateSession(application)：在一个读租约内完整读取小型分区（schema 版本、activeConvId、两个顺序、charactersMigrated、settings、characters、worldBooks），并为每个会话读取除规划器字段以外的全部字段作为外壳；规划器字段为 messages、summaries、mvu、stLocalVars、_wiTimedEffects、_pendingResponseRegeneration、_wiCache（后两者含整份消息副本或旧缓存）。返回的同步器以读取值为基线，首次保存只写编辑。默认读取预算 256 MiB，可取消。
+
+这为正式记录启动提供内存 state 的形状：旧代码中只依赖设置、角色、世界书与会话头部的功能可直接运行并通过同步保存；凡读取 conv.messages 等规划器字段的功能必须改用记录视图／规划器。见验证 107。
