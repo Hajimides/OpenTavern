@@ -4,7 +4,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 const names = ['record-generation-store', 'json-record-reader', 'json-record-tree', 'full-backup-stream', 'record-value',
-    'record-backup-source', 'full-backup-view', 'native-backup-task', 'record-summary', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
+    'record-backup-source', 'record-startup-state', 'full-backup-view', 'native-backup-task', 'record-summary', 'record-snapshot-reader', 'record-snapshot-patch', 'record-array-draft'];
 const sources = new Map(names.map(name => ['/' + name + '.mjs', fs.readFileSync(new URL('../src/' + name + '.mjs', import.meta.url))]));
 const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', sources.has(req.url) ? 'text/javascript' : 'text/html');

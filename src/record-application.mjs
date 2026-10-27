@@ -7,6 +7,7 @@ import { planRecordBackupRestore, stageRecordBackupMerge } from './record-backup
 import { compareRecordBackupRegex, createRecordBackupSettingsResolver } from './record-backup-settings.mjs';
 import { createRecordConversationPreparation } from './record-conversation-prepare.mjs';
 import { openRecordEditSession } from './record-edit-session.mjs';
+import { acquireRecordBackupSource } from './record-backup-source.mjs';
 import { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } from './record-snapshot-normalize.mjs';
 import { captureRecordSnapshotValue } from './record-snapshot-patch.mjs';
 import { createRecordConversationView } from './record-conversation-view.mjs';
@@ -191,6 +192,9 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         });
     };
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
+    // The last published head without flushing: for an emergency copy while
+    // saves fail. Queued edits are not in it; memory sections can be.
+    const acquirePublishedBackup = options => acquire(() => acquireRecordBackupSource(store, { ...options, head: session.status().head }));
     const acquireConversationView = async options => {
         const lease = await acquireRead(options);
         return createRecordConversationView(lease, { emptyMvuKeys: emptyMvuRevision === lease.revision.revision ? [...emptyMvuKeys] : [] });
@@ -391,7 +395,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
         }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,

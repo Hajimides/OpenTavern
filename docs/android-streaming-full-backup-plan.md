@@ -1655,3 +1655,13 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 - commitPresetDraft 在记录模式下只要求保存已启用：记录库由持有它的页面独占写入，有 head 后不再读取快照库，保存经编辑队列按序提交；`expectedMeta` 只在快照模式下取快照库的提交信息。
 
 新增 record-storage-presets-browser：首次启动与两次重启后各提交一次预设改名并在重载后读回。
+
+## 155. PR 审查：记录模式的应急导出读取记录数据（2026-10-27）
+
+上一批提交 `db032ca`。审查第 5 项（P1）已复现：保存问题提示条与不确定提示条上的“导出备份”调用 exportCurrentStorageSnapshot，它直接序列化 `state.conversations`；记录模式下内存里只有对话外壳，导出的对话没有 messages。
+
+- record-backup-source 新增 `memory` 选项：宿主内存中的设置（已按导出过滤）、对话顺序与外壳、角色卡、世界书等整段代替记录中的对应部分（包含尚未保存的修改），每个对话的规划器字段（messages、summaries、mvu 等）仍从记录中按引用流式输出，不把历史装回内存。
+- 记录应用新增 `acquirePublishedBackup`：读取最后发布的 head，不先 flush。应急导出常在保存失败时使用，flush 会失败；仍在队列中、尚未发布的消息修改不包含在应急副本中。
+- exportCurrentStorageSnapshot 在记录模式下改走 exportRecordStorageEmergencyCopy；与快照模式相同，应急副本不含 API 密钥。
+
+新增 record-storage-emergency-export-browser：已存历史与摘要导出完整；保存失败后修改的标题、设置和新角色卡出现在导出中，历史仍在。

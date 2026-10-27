@@ -1,6 +1,7 @@
 import { createJsonRecordTreeReader } from './json-record-tree.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 import { RecordValue, recordString, recordStringWindows } from './record-value.mjs';
+import { RECORD_CONVERSATION_PLANNER_FIELDS } from './record-startup-state.mjs';
 
 const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const fail = (code, details) => Object.assign(new Error(code), { exportCode: code, exportDetails: details });
@@ -14,12 +15,14 @@ const array = items => ({ array: items });
 // head identifies that prepared publication, not a live or partially loaded state.
 // The read-only preset policy must come from that same prepared application view.
 export async function acquireRecordBackupSource(store, { head, stateSchemaVersion, messageHistoryVersion,
-    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), signal,
+    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), memory, signal,
     yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
     if (!head || !Number.isSafeInteger(stateSchemaVersion) || stateSchemaVersion < 1 || !Number.isSafeInteger(messageHistoryVersion)
         || messageHistoryVersion < 1 || typeof presetLibraryReadOnly !== 'boolean' || typeof includeApiKeys !== 'boolean'
         || typeof exportedAt !== 'string') throw new TypeError('A prepared head and explicit backup policies are required');
     if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0 || typeof yieldToHost !== 'function') throw new RangeError('Invalid export scheduling budget');
+    if (memory !== undefined && (!memory || typeof memory.settings !== 'object' || !Array.isArray(memory.conversationOrder)
+        || !memory.conversations || typeof memory.conversations !== 'object')) throw new TypeError('Memory sections require settings, conversations and their order');
     checkAbort(signal);
     const reader = await store.openReader(head);
     const checkedReader = { ...reader, async *readRecord(key, options) {
@@ -69,36 +72,56 @@ export async function acquireRecordBackupSource(store, { head, stateSchemaVersio
         if (settings?.kind !== 'object' || conversations?.kind !== 'object' || order?.kind !== 'array') throw fail('EXPORT_SOURCE_UNAVAILABLE');
         const selected = [], conversationMap = new Map();
         for await (const { key, child } of tree.properties(conversations)) { ensureOpen(); conversationMap.set(key, child); }
-        // Preserve the prepared order's entries (including duplicates), matching
-        // the existing v4 view rather than adding unlisted conversations.
-        for await (const { child } of tree.members(order)) {
-            ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
-            if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+        const header = [['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
+            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)]];
+        async function storedDescriptor() {
+            // Preserve the prepared order's entries (including duplicates), matching
+            // the existing v4 view rather than adding unlisted conversations.
+            for await (const { child } of tree.members(order)) {
+                ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
+                if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+            }
+            const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
+            if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
+            const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
+            if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
+                ensureOpen(); const id = await scalarId(child);
+                if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
+                seen.add(id); globalIds.push(literal(id));
+            }
+            const settingEntries = new Map();
+            for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
+            settingEntries.set('globalWorldBookIds', array(globalIds));
+            if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
+            if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
+                settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
+            }
+            if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
+            const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
+            return object(new Map([
+                ...header, ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
+                ['conversationOrder', array(selected.map(item => record(item.id)))],
+                ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
+                ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
         }
-        const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
-        if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
-        const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
-        if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
-            ensureOpen(); const id = await scalarId(child);
-            if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
-            seen.add(id); globalIds.push(literal(id));
+        // The host's in-memory sections, settings already filtered for export,
+        // replace the stored ones (unsaved edits included); each conversation
+        // shell takes its planner-owned fields from the stored conversation.
+        async function memoryDescriptor() {
+            const planner = new Set(RECORD_CONVERSATION_PLANNER_FIELDS), ids = [], items = [];
+            for (const id of memory.conversationOrder) {
+                ensureOpen(); const shell = typeof id === 'string' && Object.hasOwn(memory.conversations, id) ? memory.conversations[id] : null;
+                if (!shell || typeof shell !== 'object') continue;
+                const stored = conversationMap.get(id), entries = new Map();
+                for (const [field, value] of Object.entries(shell)) if (!planner.has(field)) entries.set(field, literal(value));
+                if (stored?.kind === 'object') for (const field of planner) { const ref = await tree.get(stored, field); if (ref) entries.set(field, record(ref)); }
+                ids.push(literal(id)); items.push(object(entries));
+            }
+            return object(new Map([...header, ['settings', literal(memory.settings)], ['conversations', array(items)], ['conversationOrder', array(ids)],
+                ['worldBookOrder', literal(memory.worldBookOrder || [])], ['characters', literal(memory.characters || {})],
+                ['worldBooks', literal(memory.worldBooks || {})], ['charactersMigrated', literal(!!memory.charactersMigrated)]]));
         }
-        const settingEntries = new Map();
-        for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
-        settingEntries.set('globalWorldBookIds', array(globalIds));
-        if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
-            settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
-        }
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
-        const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
-        const descriptor = object(new Map([
-            ['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
-            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)],
-            ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
-            ['conversationOrder', array(selected.map(item => record(item.id)))],
-            ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
-            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
+        const descriptor = memory ? await memoryDescriptor() : await storedDescriptor();
         ensureOpen();
         async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
             maxDepth = 256, signal: streamSignal } = {}) {
@@ -150,7 +173,7 @@ export async function acquireRecordBackupSource(store, { head, stateSchemaVersio
                 ensureOpen(streamSignal); completed = true;
             } finally { active = false; }
         }
-        return Object.freeze({ head: reader.head, conversationCount: selected.length, createByteStream,
+        return Object.freeze({ head: reader.head, conversationCount: descriptor.object.get('conversations').array.length, createByteStream,
             async validate() { ensureOpen(); if (!completed) return false; await reader.recordInfo('json:root'); ensureOpen(); return true; },
             async release() { if (released) return; if (active) throw fail('EXPORT_SOURCE_BUSY'); await reader.close(); released = true; }
         });

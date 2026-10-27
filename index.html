@@ -11161,10 +11161,67 @@ function createRecordConversationPreparation(store, { expectedHead, ...options }
 }
 return Object.freeze({ createRecordConversationPreparation });
 })();
+modules["record-startup-state.mjs"] = (function() {
+
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const reserved = new Set(['__proto__', 'prototype', 'constructor']);
+
+// Conversation fields owned by record planners (or bulky runtime caches). They
+// are neither loaded into memory nor written by the state sync.
+const RECORD_CONVERSATION_PLANNER_FIELDS = Object.freeze(['messages', 'summaries', 'mvu', 'stLocalVars', '_wiTimedEffects',
+    '_pendingResponseRegeneration', '_wiCache']);
+const RECORD_STATE_PLAIN_SECTIONS = Object.freeze(['stateSchemaVersion', 'messageHistoryVersion', 'activeConvId', 'conversationOrder',
+    'worldBookOrder', 'charactersMigrated']);
+const RECORD_STATE_MAP_SECTIONS = Object.freeze(['settings', 'characters', 'worldBooks']);
+
+// The in-memory part of a record-mode state: every small section in full and
+// one shell per conversation (all fields except the planner-owned ones),
+// with each conversation's message count. Message bodies are never read here.
+async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, maxConversations = 100000, signal } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024 * 1024) throw new RangeError('Invalid startup state budget');
+    const check = () => { if (signal?.aborted) throw new DOMException('Startup state read cancelled', 'AbortError'); };
+    let bytesRead = 0;
+    const remaining = () => { if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Startup state exceeds budget'); return maxBytes - bytesRead; };
+    const state = {};
+    for (const key of [...RECORD_STATE_PLAIN_SECTIONS, ...RECORD_STATE_MAP_SECTIONS]) {
+        check(); const handle = await snapshot.field(snapshot.root, key);
+        if (!handle) continue;
+        const value = await snapshot.readWithStats(handle, { maxBytes: remaining() });
+        bytesRead += value.bytesRead; state[key] = value.value;
+    }
+    const collection = await snapshot.field(snapshot.root, 'conversations');
+    state.conversations = {};
+    const messageCounts = {};
+    if (collection) {
+        if (collection.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversations require an object');
+        const entries = await snapshot.objectEntries(collection, { maxEntries: maxConversations, maxBytes: Math.min(remaining(), 64 * 1024 * 1024), signal });
+        bytesRead += entries.bytesRead;
+        const skip = new Set(RECORD_CONVERSATION_PLANNER_FIELDS);
+        for (const { key, handle } of entries.items) {
+            check();
+            if (reserved.has(key)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Reserved conversation key');
+            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversation requires an object');
+            const names = (await snapshot.fields(handle)).filter(name => !skip.has(name));
+            const shell = {};
+            for (let i = 0; i < names.length; i += 200) {
+                const part = await snapshot.readFields(handle, names.slice(i, i + 200), { maxBytes: remaining() });
+                bytesRead += part.bytesRead;
+                for (const name of names.slice(i, i + 200)) if (Object.prototype.hasOwnProperty.call(part.data, name)) shell[name] = part.data[name];
+            }
+            state.conversations[key] = shell;
+            const history = await snapshot.field(handle, 'messages');
+            messageCounts[key] = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
+        }
+    }
+    check(); return Object.freeze({ state, bytesRead, messageCounts: Object.freeze(messageCounts) });
+}
+return Object.freeze({ RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_PLAIN_SECTIONS, RECORD_STATE_MAP_SECTIONS, readRecordStartupState });
+})();
 modules["record-backup-source.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
 const { RecordValue, recordString, recordStringWindows } = modules["record-value.mjs"];
+const { RECORD_CONVERSATION_PLANNER_FIELDS } = modules["record-startup-state.mjs"];
 const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const fail = (code, details) => Object.assign(new Error(code), { exportCode: code, exportDetails: details });
 const checkAbort = signal => { if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError'); };
@@ -11177,12 +11234,14 @@ const array = items => ({ array: items });
 // head identifies that prepared publication, not a live or partially loaded state.
 // The read-only preset policy must come from that same prepared application view.
 async function acquireRecordBackupSource(store, { head, stateSchemaVersion, messageHistoryVersion,
-    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), signal,
+    includeApiKeys = false, presetLibraryReadOnly, exportedAt = new Date().toISOString(), memory, signal,
     yieldAfterMs = 8, yieldToHost = () => new Promise(resolve => setTimeout(resolve, 0)) } = {}) {
     if (!head || !Number.isSafeInteger(stateSchemaVersion) || stateSchemaVersion < 1 || !Number.isSafeInteger(messageHistoryVersion)
         || messageHistoryVersion < 1 || typeof presetLibraryReadOnly !== 'boolean' || typeof includeApiKeys !== 'boolean'
         || typeof exportedAt !== 'string') throw new TypeError('A prepared head and explicit backup policies are required');
     if (!Number.isFinite(yieldAfterMs) || yieldAfterMs < 0 || typeof yieldToHost !== 'function') throw new RangeError('Invalid export scheduling budget');
+    if (memory !== undefined && (!memory || typeof memory.settings !== 'object' || !Array.isArray(memory.conversationOrder)
+        || !memory.conversations || typeof memory.conversations !== 'object')) throw new TypeError('Memory sections require settings, conversations and their order');
     checkAbort(signal);
     const reader = await store.openReader(head);
     const checkedReader = { ...reader, async *readRecord(key, options) {
@@ -11232,36 +11291,56 @@ async function acquireRecordBackupSource(store, { head, stateSchemaVersion, mess
         if (settings?.kind !== 'object' || conversations?.kind !== 'object' || order?.kind !== 'array') throw fail('EXPORT_SOURCE_UNAVAILABLE');
         const selected = [], conversationMap = new Map();
         for await (const { key, child } of tree.properties(conversations)) { ensureOpen(); conversationMap.set(key, child); }
-        // Preserve the prepared order's entries (including duplicates), matching
-        // the existing v4 view rather than adding unlisted conversations.
-        for await (const { child } of tree.members(order)) {
-            ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
-            if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+        const header = [['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
+            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)]];
+        async function storedDescriptor() {
+            // Preserve the prepared order's entries (including duplicates), matching
+            // the existing v4 view rather than adding unlisted conversations.
+            for await (const { child } of tree.members(order)) {
+                ensureOpen(); const id = await scalarId(child), ref = conversationMap.get(id);
+                if (ref && !await placeholder(ref)) selected.push({ ref, id: await tree.get(ref, 'id') });
+            }
+            const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
+            if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
+            const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
+            if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
+                ensureOpen(); const id = await scalarId(child);
+                if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
+                seen.add(id); globalIds.push(literal(id));
+            }
+            const settingEntries = new Map();
+            for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
+            settingEntries.set('globalWorldBookIds', array(globalIds));
+            if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
+            if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
+                settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
+            }
+            if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
+            const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
+            return object(new Map([
+                ...header, ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
+                ['conversationOrder', array(selected.map(item => record(item.id)))],
+                ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
+                ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
         }
-        const worldBooks = await tree.get(root, 'worldBooks'), books = new Map();
-        if (worldBooks?.kind === 'object') for await (const { key, child } of tree.properties(worldBooks)) { ensureOpen(); books.set(key, child); }
-        const bindings = await tree.get(settings, 'globalWorldBookIds'), globalIds = [], seen = new Set();
-        if (bindings?.kind === 'array') for await (const { child } of tree.members(bindings)) {
-            ensureOpen(); const id = await scalarId(child);
-            if (!id || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(id) || seen.has(id) || !await truthy(books.get(id))) continue;
-            seen.add(id); globalIds.push(literal(id));
+        // The host's in-memory sections, settings already filtered for export,
+        // replace the stored ones (unsaved edits included); each conversation
+        // shell takes its planner-owned fields from the stored conversation.
+        async function memoryDescriptor() {
+            const planner = new Set(RECORD_CONVERSATION_PLANNER_FIELDS), ids = [], items = [];
+            for (const id of memory.conversationOrder) {
+                ensureOpen(); const shell = typeof id === 'string' && Object.hasOwn(memory.conversations, id) ? memory.conversations[id] : null;
+                if (!shell || typeof shell !== 'object') continue;
+                const stored = conversationMap.get(id), entries = new Map();
+                for (const [field, value] of Object.entries(shell)) if (!planner.has(field)) entries.set(field, literal(value));
+                if (stored?.kind === 'object') for (const field of planner) { const ref = await tree.get(stored, field); if (ref) entries.set(field, record(ref)); }
+                ids.push(literal(id)); items.push(object(entries));
+            }
+            return object(new Map([...header, ['settings', literal(memory.settings)], ['conversations', array(items)], ['conversationOrder', array(ids)],
+                ['worldBookOrder', literal(memory.worldBookOrder || [])], ['characters', literal(memory.characters || {})],
+                ['worldBooks', literal(memory.worldBooks || {})], ['charactersMigrated', literal(!!memory.charactersMigrated)]]));
         }
-        const settingEntries = new Map();
-        for await (const { key, child } of tree.properties(settings)) { ensureOpen(); settingEntries.set(key, record(child)); }
-        settingEntries.set('globalWorldBookIds', array(globalIds));
-        if (!presetLibraryReadOnly && await truthy(await tree.get(settings, 'sillyTavernPresetLibrary'))) settingEntries.delete('sillyTavernPreset');
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveApiKey'))) {
-            settingEntries.set('apiKey', literal('')); settingEntries.set('summarizeApiKey', literal(''));
-        }
-        if (!includeApiKeys || !await truthy(await tree.get(settings, 'saveTtsApiKey'))) settingEntries.set('ttsApiKey', literal(''));
-        const fallback = async (key, empty) => { const ref = await tree.get(root, key); return await truthy(ref) ? record(ref) : literal(empty); };
-        const descriptor = object(new Map([
-            ['version', literal(4)], ['stateSchemaVersion', literal(stateSchemaVersion)], ['type', literal('opentavern-full-export')],
-            ['messageHistoryVersion', literal(messageHistoryVersion)], ['exported_at', literal(exportedAt)],
-            ['settings', object(settingEntries)], ['conversations', array(selected.map(item => record(item.ref)))],
-            ['conversationOrder', array(selected.map(item => record(item.id)))],
-            ['worldBookOrder', await fallback('worldBookOrder', [])], ['characters', await fallback('characters', {})],
-            ['worldBooks', await fallback('worldBooks', {})], ['charactersMigrated', literal(await truthy(await tree.get(root, 'charactersMigrated')) || await truthy(await tree.get(root, '_charactersMigrated')))]]));
+        const descriptor = memory ? await memoryDescriptor() : await storedDescriptor();
         ensureOpen();
         async function* createByteStream({ chunkBytes = 240 * 1024, maxScalarBytes = 256 * 1024 * 1024,
             maxDepth = 256, signal: streamSignal } = {}) {
@@ -11313,7 +11392,7 @@ async function acquireRecordBackupSource(store, { head, stateSchemaVersion, mess
                 ensureOpen(streamSignal); completed = true;
             } finally { active = false; }
         }
-        return Object.freeze({ head: reader.head, conversationCount: selected.length, createByteStream,
+        return Object.freeze({ head: reader.head, conversationCount: descriptor.object.get('conversations').array.length, createByteStream,
             async validate() { ensureOpen(); if (!completed) return false; await reader.recordInfo('json:root'); ensureOpen(); return true; },
             async release() { if (released) return; if (active) throw fail('EXPORT_SOURCE_BUSY'); await reader.close(); released = true; }
         });
@@ -16334,62 +16413,6 @@ function createRecordStateSync({ plain = [], maps = [], nested = [] } = {}) {
 }
 return Object.freeze({ createRecordStateSync });
 })();
-modules["record-startup-state.mjs"] = (function() {
-
-const fail = (code, message) => Object.assign(new Error(message), { code });
-const reserved = new Set(['__proto__', 'prototype', 'constructor']);
-
-// Conversation fields owned by record planners (or bulky runtime caches). They
-// are neither loaded into memory nor written by the state sync.
-const RECORD_CONVERSATION_PLANNER_FIELDS = Object.freeze(['messages', 'summaries', 'mvu', 'stLocalVars', '_wiTimedEffects',
-    '_pendingResponseRegeneration', '_wiCache']);
-const RECORD_STATE_PLAIN_SECTIONS = Object.freeze(['stateSchemaVersion', 'messageHistoryVersion', 'activeConvId', 'conversationOrder',
-    'worldBookOrder', 'charactersMigrated']);
-const RECORD_STATE_MAP_SECTIONS = Object.freeze(['settings', 'characters', 'worldBooks']);
-
-// The in-memory part of a record-mode state: every small section in full and
-// one shell per conversation (all fields except the planner-owned ones),
-// with each conversation's message count. Message bodies are never read here.
-async function readRecordStartupState(snapshot, { maxBytes = 256 * 1024 * 1024, maxConversations = 100000, signal } = {}) {
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024 * 1024) throw new RangeError('Invalid startup state budget');
-    const check = () => { if (signal?.aborted) throw new DOMException('Startup state read cancelled', 'AbortError'); };
-    let bytesRead = 0;
-    const remaining = () => { if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Startup state exceeds budget'); return maxBytes - bytesRead; };
-    const state = {};
-    for (const key of [...RECORD_STATE_PLAIN_SECTIONS, ...RECORD_STATE_MAP_SECTIONS]) {
-        check(); const handle = await snapshot.field(snapshot.root, key);
-        if (!handle) continue;
-        const value = await snapshot.readWithStats(handle, { maxBytes: remaining() });
-        bytesRead += value.bytesRead; state[key] = value.value;
-    }
-    const collection = await snapshot.field(snapshot.root, 'conversations');
-    state.conversations = {};
-    const messageCounts = {};
-    if (collection) {
-        if (collection.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversations require an object');
-        const entries = await snapshot.objectEntries(collection, { maxEntries: maxConversations, maxBytes: Math.min(remaining(), 64 * 1024 * 1024), signal });
-        bytesRead += entries.bytesRead;
-        const skip = new Set(RECORD_CONVERSATION_PLANNER_FIELDS);
-        for (const { key, handle } of entries.items) {
-            check();
-            if (reserved.has(key)) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Reserved conversation key');
-            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Conversation requires an object');
-            const names = (await snapshot.fields(handle)).filter(name => !skip.has(name));
-            const shell = {};
-            for (let i = 0; i < names.length; i += 200) {
-                const part = await snapshot.readFields(handle, names.slice(i, i + 200), { maxBytes: remaining() });
-                bytesRead += part.bytesRead;
-                for (const name of names.slice(i, i + 200)) if (Object.prototype.hasOwnProperty.call(part.data, name)) shell[name] = part.data[name];
-            }
-            state.conversations[key] = shell;
-            const history = await snapshot.field(handle, 'messages');
-            messageCounts[key] = history?.kind === 'array' ? await snapshot.arrayLength(history) : 0;
-        }
-    }
-    check(); return Object.freeze({ state, bytesRead, messageCounts: Object.freeze(messageCounts) });
-}
-return Object.freeze({ RECORD_CONVERSATION_PLANNER_FIELDS, RECORD_STATE_PLAIN_SECTIONS, RECORD_STATE_MAP_SECTIONS, readRecordStartupState });
-})();
 modules["record-response-switch.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -16657,6 +16680,7 @@ const { planRecordBackupRestore, stageRecordBackupMerge } = modules["record-back
 const { compareRecordBackupRegex, createRecordBackupSettingsResolver } = modules["record-backup-settings.mjs"];
 const { createRecordConversationPreparation } = modules["record-conversation-prepare.mjs"];
 const { openRecordEditSession } = modules["record-edit-session.mjs"];
+const { acquireRecordBackupSource } = modules["record-backup-source.mjs"];
 const { normalizeRecordSnapshot, RECORD_NORMALIZATION_VERSION } = modules["record-snapshot-normalize.mjs"];
 const { captureRecordSnapshotValue } = modules["record-snapshot-patch.mjs"];
 const { createRecordConversationView } = modules["record-conversation-view.mjs"];
@@ -16840,6 +16864,9 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         });
     };
     const acquireBackup = options => acquire(() => session.acquireBackup(options));
+    // The last published head without flushing: for an emergency copy while
+    // saves fail. Queued edits are not in it; memory sections can be.
+    const acquirePublishedBackup = options => acquire(() => acquireRecordBackupSource(store, { ...options, head: session.status().head }));
     const acquireConversationView = async options => {
         const lease = await acquireRead(options);
         return createRecordConversationView(lease, { emptyMvuKeys: emptyMvuRevision === lease.revision.revision ? [...emptyMvuKeys] : [] });
@@ -17040,7 +17067,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
         }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -28408,6 +28435,7 @@ var _persistInFlight = 0;
 var _persistQueue = Promise.resolve();
 
 function exportCurrentStorageSnapshot() {
+    if (typeof recordStorageRuntime !== 'undefined' && recordStorageApplication()) return exportRecordStorageEmergencyCopy();
     const data = {
         version: 4,
         stateSchemaVersion: STATE_SCHEMA_VERSION,
@@ -57472,6 +57500,30 @@ async function buildRecordFullBackupBlob(includeApiKeys) {
         if (await source.validate() !== true) throw makeExportError('EXPORT_SOURCE_CHANGED');
     } finally { await source.release(); }
     return new Blob(parts, { type: 'application/json' });
+}
+
+// exportCurrentStorageSnapshot for record storage. Saves may be failing, so
+// nothing is flushed: the histories come from the last published head and
+// every section memory holds (with unsaved edits) replaces the stored one.
+// Message edits still queued for a save are not included.
+async function exportRecordStorageEmergencyCopy() {
+    try {
+        var source = await recordStorageApplication().acquirePublishedBackup({ stateSchemaVersion: STATE_SCHEMA_VERSION,
+            messageHistoryVersion: MESSAGE_HISTORY_VERSION, includeApiKeys: false, presetLibraryReadOnly: presetLibraryIsReadOnly(),
+            memory: { settings: backupSettings(false), conversationOrder: state.conversationOrder || [], conversations: state.conversations || {},
+                worldBookOrder: state.worldBookOrder || [], characters: state.characters || {}, worldBooks: state.worldBooks || {},
+                charactersMigrated: !!state._charactersMigrated } });
+        var parts = [];
+        try {
+            for await (var bytes of source.createByteStream()) parts.push(bytes);
+            if (await source.validate() !== true) throw makeExportError('EXPORT_SOURCE_CHANGED');
+        } finally { await source.release(); }
+    } catch (error) {
+        console.error('[export] emergency copy failed:', error);
+        try { alert((t('export_failed') || 'Export failed') + ': ' + (error && error.message || error)); } catch (_) {}
+        throw error;
+    }
+    return downloadBlobFile(new Blob(parts, { type: 'application/json' }), 'opentavern-unsaved-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json');
 }
 
 // The stored conversation, as the single-conversation export reads it.
