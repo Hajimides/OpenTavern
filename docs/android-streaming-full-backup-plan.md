@@ -1665,3 +1665,12 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 - exportCurrentStorageSnapshot 在记录模式下改走 exportRecordStorageEmergencyCopy；与快照模式相同，应急副本不含 API 密钥。
 
 新增 record-storage-emergency-export-browser：已存历史与摘要导出完整；保存失败后修改的标题、设置和新角色卡出现在导出中，历史仍在。
+
+## 156. PR 审查：在应用生命周期中回收被替换的版本（2026-10-27）
+
+上一批提交 `df79bd1`。审查第 6 项（P2）：`maintain()` 能回收旧的已发布版本，但生产页面从不调用，启动只回收已退出拥有者的暂存与读租约，每次保存产生的已发布版本一直占用磁盘（审查复现：20 次设置保存后 24 个已发布版本）。
+
+- 记录应用新增 `collectObsolete`：只调用 collectObsoleteGenerations，保护当前 head、仍有读租约的版本和被后续版本继承的版本；与 maintain 不同，它不设置维护状态，保存可以同时进行。运行期间若有新的发布，生成库在每个标记事务内核对 head，得到 STORAGE_CONFLICT 后本次结束（interrupted）；已标记为删除的版本由下次运行按批清扫。
+- 页面在记录模式启动 30 秒后运行一次，此后每 10 分钟一次；每次以 20 秒为限（AbortSignal.timeout，清扫按 64 条一批、可续接）；正在生成回复或页面隐藏时推迟 1 分钟。旧 IndexedDB main 的退役不在此处进行，仍按迁移验证另行处理。
+
+新增 record-storage-collection-browser：迁移后写入并删除一个 300 KB 字段、再做 20 次设置保存，已发布版本 23 个；回收期间的保存不受阻，回收后剩 6 个，重载后设置、标题与 20 KB 消息正文完整。record-store-owner-browser 在本机通过（审查环境中未通过的时序原因未确认）。

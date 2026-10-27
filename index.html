@@ -17017,6 +17017,17 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
+    // Reclaims published versions that the current head, open readers and
+    // later versions no longer need. Unlike maintain() it runs beside saves: a
+    // publication during the run ends it (interrupted), and versions already
+    // marked are swept by the next run.
+    async function collectObsolete({ signal } = {}) {
+        ensureOpen();
+        const none = { collected: 0, retainedReaders: 0, retainedDependencies: 0 };
+        if (maintaining) return { ...none, interrupted: true };
+        try { return { ...await store.collectObsoleteGenerations({ expectedHead: session.status().head, signal }), interrupted: false }; }
+        catch (error) { if (error.code !== 'STORAGE_CONFLICT') throw error; return { ...none, interrupted: true }; }
+    }
     // Merges a full backup (JSON bytes) into the stored data, as the page's
     // restoreFullBackup does: new conversations (normalized), cards and books
     // only, settings only when decide() accepts them. decide(plan) answers
@@ -17067,7 +17078,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
         }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain, collectObsolete,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
@@ -28101,12 +28112,41 @@ async function loadRecordStorageState() {
         recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,
             messageCounts: Object.assign(Object.create(null), session.messageCounts) };
         console.log('[Storage] record storage mode: state read', session.bytesRead, 'bytes, migration', application.status().migration.status);
+        scheduleRecordStorageCollection(30 * 1000);
         return session.state;
     } catch (error) {
         recordStorageRuntime = null;
         if (application) try { await application.close(); } catch (_) {}
         throw error;
     }
+}
+
+// Saves publish new versions; the ones they replace are reclaimed in the
+// background, one time-bounded run shortly after startup and then every few
+// minutes, skipped while a reply is generated or the page is hidden.
+var recordStorageCollection = null;
+function scheduleRecordStorageCollection(delay) {
+    if (recordStorageCollection) clearTimeout(recordStorageCollection);
+    recordStorageCollection = setTimeout(function() { runRecordStorageCollection(); }, delay);
+}
+async function runRecordStorageCollection() {
+    if (recordStorageCollection) clearTimeout(recordStorageCollection);
+    recordStorageCollection = null;
+    var application = recordStorageApplication();
+    if (!application) return null;
+    var result = null;
+    if (state.isGenerating || document.visibilityState === 'hidden') {
+        scheduleRecordStorageCollection(60 * 1000);
+        return null;
+    }
+    try {
+        result = await application.collectObsolete({ signal: AbortSignal.timeout(20 * 1000) });
+        if (result.collected) console.log('[Storage] reclaimed', result.collected, 'replaced record versions');
+    } catch (error) {
+        if (!error || (error.name !== 'AbortError' && error.name !== 'TimeoutError')) console.warn('[Storage] record version reclamation failed:', error && error.message);
+    }
+    if (recordStorageApplication() === application) scheduleRecordStorageCollection(10 * 60 * 1000);
+    return result;
 }
 
 // The record counterpart of StorageService.saveAll: only changed sections and

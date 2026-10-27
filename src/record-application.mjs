@@ -345,6 +345,17 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         } catch (error) { maintenanceError = error; throw error; }
         finally { maintaining = false; }
     }
+    // Reclaims published versions that the current head, open readers and
+    // later versions no longer need. Unlike maintain() it runs beside saves: a
+    // publication during the run ends it (interrupted), and versions already
+    // marked are swept by the next run.
+    async function collectObsolete({ signal } = {}) {
+        ensureOpen();
+        const none = { collected: 0, retainedReaders: 0, retainedDependencies: 0 };
+        if (maintaining) return { ...none, interrupted: true };
+        try { return { ...await store.collectObsoleteGenerations({ expectedHead: session.status().head, signal }), interrupted: false }; }
+        catch (error) { if (error.code !== 'STORAGE_CONFLICT') throw error; return { ...none, interrupted: true }; }
+    }
     // Merges a full backup (JSON bytes) into the stored data, as the page's
     // restoreFullBackup does: new conversations (normalized), cards and books
     // only, settings only when decide() accepts them. decide(plan) answers
@@ -395,7 +406,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             for (const run of cleanup) try { await run(); } catch (error) { maintenanceError = error; }
         }
     }
-    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain,
+    return Object.freeze({ acquireStartup, acquireRead, acquireCommittedRead, acquireBackup, acquirePublishedBackup, acquireConversationView, restoreBackup, enqueueMessageEdit, enqueueMessageDelete, enqueueUserMessage, enqueueAssistantMessage, enqueueRegenerationStart, enqueueRegenerationRestore, enqueueContinue, enqueueFavoriteToggle, enqueueGreetingSwipe, enqueueSummaryCommit, enqueueSummaryConfirm, enqueueSummaryEdit, enqueueSummaryDelete, enqueueResponseSwitch, enqueueMvuReplace, enqueueMvuInitialization, enqueueFrontendMvu, retryCleanup, maintain, collectObsolete,
         status() {
             return Object.freeze({ ...session.status(), migration: Object.freeze({ ...migration }), recovery: recovery && Object.freeze({ ...recovery }),
                 ownerRecoverySupported: store.ownerRecoverySupported, maintenanceError,
