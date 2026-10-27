@@ -60,6 +60,10 @@ async function run(recordMode) {
         if (url.pathname === '/view') return route.fulfill({ status: 200, contentType: 'image/png', body: png });
         return route.fulfill({ status: 404, body: '' });
     });
+    // The progress socket is mocked too: a resolver may answer comfy.test.
+    await context.routeWebSocket(/^ws:\/\/comfy\.test\//, ws => {
+        setTimeout(() => ws.send(JSON.stringify({ type: 'executing', data: { prompt_id: 'p1', node: null } })), 50);
+    });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push((recordMode ? 'record: ' : 'snapshot: ') + error.message));
     page.on('dialog', dialog => dialog.dismiss());
