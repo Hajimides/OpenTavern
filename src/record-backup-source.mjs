@@ -107,6 +107,8 @@ export async function acquireRecordBackupSource(store, { head, stateSchemaVersio
         // The host's in-memory sections, settings already filtered for export,
         // replace the stored ones (unsaved edits included); each conversation
         // shell takes its planner-owned fields from the stored conversation.
+        // They are streamed as given: the host passes a copy nothing else
+        // changes, taken together with the head.
         async function memoryDescriptor() {
             const planner = new Set(RECORD_CONVERSATION_PLANNER_FIELDS), ids = [], items = [];
             for (const id of memory.conversationOrder) {

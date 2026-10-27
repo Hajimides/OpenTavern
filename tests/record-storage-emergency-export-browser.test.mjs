@@ -89,6 +89,19 @@ try {
     assert.equal(unsaved.settings.contextLength, 61);
     assert.deepEqual(unsaved.characters.bea, { name: 'Bea', description: 'Unsaved card' });
     assert.equal(unsaved.settings.apiKey || '', '', 'no API key in an emergency copy');
+    // Memory edits made after the export started are not in it: the copy is
+    // the page at the moment it began, not a mix of two moments.
+    const waiting = page.waitForEvent('download', { timeout: 30000 });
+    await page.evaluate(async () => {
+        const api = window.__recordModeTest;
+        api.exportCurrentStorageSnapshot();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        api.getActiveConv().title = 'Edited during export';
+        api.state.characters.bea.description = 'Edited during export';
+    });
+    const moment = JSON.parse(fs.readFileSync(await (await waiting).path(), 'utf8'));
+    assert.deepEqual({ title: moment.conversations.find(item => item.id === key).title, card: moment.characters.bea.description },
+        { title: 'Unsaved title', card: 'Unsaved card' });
     // The Android shell streams the copy into the native export: the legacy
     // whole-file interface and its size limit are not used.
     const native = await page.evaluate(async () => {
@@ -116,7 +129,7 @@ try {
     assert.ok(native.size > 1024 && native.total === native.size, 'larger than the legacy limit: ' + native.size);
     const nativeConv = native.data.conversations.find(item => item.id === key);
     assert.deepEqual(nativeConv.messages.map(message => message.content), ['stored question', 'stored answer']);
-    assert.equal(nativeConv.title, 'Unsaved title');
+    assert.equal(nativeConv.title, 'Edited during export');
     assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
     console.log('record storage emergency export: stored histories with unsaved sections');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

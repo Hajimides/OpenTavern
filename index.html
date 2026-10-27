@@ -11326,6 +11326,8 @@ async function acquireRecordBackupSource(store, { head, stateSchemaVersion, mess
         // The host's in-memory sections, settings already filtered for export,
         // replace the stored ones (unsaved edits included); each conversation
         // shell takes its planner-owned fields from the stored conversation.
+        // They are streamed as given: the host passes a copy nothing else
+        // changes, taken together with the head.
         async function memoryDescriptor() {
             const planner = new Set(RECORD_CONVERSATION_PLANNER_FIELDS), ids = [], items = [];
             for (const id of memory.conversationOrder) {
@@ -57586,10 +57588,14 @@ async function buildRecordFullBackupBlob(includeApiKeys) {
 // nothing is flushed: the histories come from the last published head and
 // every section memory holds (with unsaved edits) replaces the stored one.
 // Message edits still queued for a save are not included.
+//
+// The memory sections are copied in the same turn the head is chosen, so the
+// export is one moment of the page however long it streams; edits made while
+// it runs are not in it.
 function acquireRecordEmergencySource() {
-    var memory = { settings: backupSettings(false), conversationOrder: state.conversationOrder || [],
+    var memory = JSON.parse(JSON.stringify({ settings: backupSettings(false), conversationOrder: state.conversationOrder || [],
         conversations: state.conversations || {}, worldBookOrder: state.worldBookOrder || [], characters: state.characters || {},
-        worldBooks: state.worldBooks || {}, charactersMigrated: !!state._charactersMigrated };
+        worldBooks: state.worldBooks || {}, charactersMigrated: !!state._charactersMigrated }));
     return recordStorageApplication().acquirePublishedBackup({ stateSchemaVersion: STATE_SCHEMA_VERSION,
         messageHistoryVersion: MESSAGE_HISTORY_VERSION, includeApiKeys: false, presetLibraryReadOnly: presetLibraryIsReadOnly(), memory: memory });
 }
