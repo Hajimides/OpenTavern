@@ -103,33 +103,62 @@ try {
     assert.deepEqual({ title: moment.conversations.find(item => item.id === key).title, card: moment.characters.bea.description },
         { title: 'Unsaved title', card: 'Unsaved card' });
     // The Android shell streams the copy into the native export: the legacy
-    // whole-file interface and its size limit are not used.
-    const native = await page.evaluate(async () => {
-        const mock = window.__nativeMock = { streams: 0, legacy: 0, chunks: [], written: 0 };
-        window.OpenTavernNative = {
-            async getExportCapabilities() { return { protocolVersion: 4, streamExportVersion: 1, streamChunkBytes: 8192, chunkBytes: 8192, maxExportBytes: 1024 }; },
-            async beginStreamExport() { mock.streams++; return { success: true, exportId: 'emergency' }; },
-            async beginExport() { mock.legacy++; return { success: true, exportId: 'legacy' }; },
-            async appendExportChunk(id, chunk, offset) {
-                if (offset !== mock.written) throw new Error('bad offset');
-                mock.chunks.push(chunk); mock.written += atob(chunk).length; return { success: true, writtenBytes: mock.written };
-            },
-            async finishStreamExport(id, total) { mock.total = total; return { success: true }; },
-            async finishExport() { return { success: true }; },
-            async getExportStatus() { return { state: 'completed', result: { success: true, verified: true, where: 'downloads', filename: 'unsaved.json' } }; },
-            async cancelExport() { return { success: true }; }
-        };
-        const result = await window.__recordModeTest.exportCurrentStorageSnapshot();
-        const bytes = Uint8Array.from(mock.chunks.flatMap(chunk => Array.from(atob(chunk), char => char.charCodeAt(0))));
-        return { success: result && result.success, streams: mock.streams, legacy: mock.legacy, total: mock.total, size: bytes.length,
-            data: JSON.parse(new TextDecoder().decode(bytes)) };
-    });
+    // whole-file interface and its size limit are not used. However the export
+    // ends, the full backup button it marked busy comes back.
+    async function nativeExport(mode) {
+        const run = await page.evaluate(async mode => {
+            const button = document.getElementById('exportAllBtn'), label = button.textContent;
+            const mock = window.__nativeMock = { streams: 0, legacy: 0, cancels: 0, finishes: 0, chunks: [], written: 0, busy: null };
+            let unblock = null;
+            window.OpenTavernNative = {
+                async getExportCapabilities() { return { protocolVersion: 4, streamExportVersion: 1, streamChunkBytes: 8192, chunkBytes: 8192, maxExportBytes: 1024 }; },
+                async beginStreamExport() { mock.streams++; return { success: true, exportId: 'emergency' }; },
+                async beginExport() { mock.legacy++; return { success: true, exportId: 'legacy' }; },
+                async appendExportChunk(id, chunk, offset) {
+                    mock.busy = { disabled: button.disabled, text: button.textContent };
+                    if (mode === 'fail') return { success: false, code: 'EXPORT_WRITE_FAILED' };
+                    if (mode === 'cancel') await new Promise(resolve => { unblock = resolve; });
+                    if (offset !== mock.written) throw new Error('bad offset');
+                    mock.chunks.push(chunk); mock.written += atob(chunk).length; return { success: true, writtenBytes: mock.written };
+                },
+                async finishStreamExport(id, total) { mock.finishes++; mock.total = total; return { success: true }; },
+                async finishExport() { return { success: true }; },
+                async getExportStatus() { return { state: 'completed', result: { success: true, verified: true, where: 'downloads', filename: 'unsaved.json' } }; },
+                async cancelExport() { mock.cancels++; if (unblock) unblock(); return { success: true }; }
+            };
+            const running = window.__recordModeTest.exportCurrentStorageSnapshot();
+            if (mode === 'cancel') {
+                while (!unblock) await new Promise(resolve => setTimeout(resolve, 10));
+                document.querySelector('#ot-stream-backup-progress button').click();
+            }
+            const result = await running;
+            const bytes = Uint8Array.from(mock.chunks.flatMap(chunk => Array.from(atob(chunk), char => char.charCodeAt(0))));
+            return { success: !!(result && result.success), code: result && result.code || null, streams: mock.streams, legacy: mock.legacy,
+                cancels: mock.cancels, finishes: mock.finishes, total: mock.total, size: bytes.length,
+                data: mode === 'ok' ? JSON.parse(new TextDecoder().decode(bytes)) : null, busy: mock.busy,
+                panel: !!document.getElementById('ot-stream-backup-progress'), button: { disabled: button.disabled, text: button.textContent }, label };
+        }, mode);
+        assert.equal(run.busy.disabled, true, mode + ': the full backup button is busy during the export');
+        assert.equal(run.panel, false, mode + ': progress panel closed');
+        assert.deepEqual(run.button, { disabled: false, text: run.label }, mode + ': full backup button restored');
+        // A failure or cancel leaves a glass alert open; close it before the next run.
+        await page.evaluate(() => { const ok = document.getElementById('appDialogOkBtn'); if (ok && ok.offsetParent) ok.click(); });
+        return run;
+    }
+    const native = await nativeExport('ok');
     assert.equal(native.success, true);
     assert.deepEqual({ streams: native.streams, legacy: native.legacy }, { streams: 1, legacy: 0 });
     assert.ok(native.size > 1024 && native.total === native.size, 'larger than the legacy limit: ' + native.size);
     const nativeConv = native.data.conversations.find(item => item.id === key);
     assert.deepEqual(nativeConv.messages.map(message => message.content), ['stored question', 'stored answer']);
     assert.equal(nativeConv.title, 'Edited during export');
+    const writeFailed = await nativeExport('fail');
+    assert.deepEqual({ success: writeFailed.success, code: writeFailed.code, cancels: writeFailed.cancels, finishes: writeFailed.finishes },
+        { success: false, code: 'EXPORT_WRITE_FAILED', cancels: 1, finishes: 0 });
+    const cancelled = await nativeExport('cancel');
+    assert.deepEqual({ success: cancelled.success, code: cancelled.code, cancels: cancelled.cancels, finishes: cancelled.finishes },
+        { success: false, code: 'EXPORT_CANCELLED', cancels: 1, finishes: 0 });
+    assert.equal(await page.evaluate(async () => window.__recordModeTest.runtime().application.status().activeLeases), 0, 'read leases released');
     assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
     console.log('record storage emergency export: stored histories with unsaved sections');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
