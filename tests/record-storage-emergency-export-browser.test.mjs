@@ -89,6 +89,34 @@ try {
     assert.equal(unsaved.settings.contextLength, 61);
     assert.deepEqual(unsaved.characters.bea, { name: 'Bea', description: 'Unsaved card' });
     assert.equal(unsaved.settings.apiKey || '', '', 'no API key in an emergency copy');
+    // The Android shell streams the copy into the native export: the legacy
+    // whole-file interface and its size limit are not used.
+    const native = await page.evaluate(async () => {
+        const mock = window.__nativeMock = { streams: 0, legacy: 0, chunks: [], written: 0 };
+        window.OpenTavernNative = {
+            async getExportCapabilities() { return { protocolVersion: 4, streamExportVersion: 1, streamChunkBytes: 8192, chunkBytes: 8192, maxExportBytes: 1024 }; },
+            async beginStreamExport() { mock.streams++; return { success: true, exportId: 'emergency' }; },
+            async beginExport() { mock.legacy++; return { success: true, exportId: 'legacy' }; },
+            async appendExportChunk(id, chunk, offset) {
+                if (offset !== mock.written) throw new Error('bad offset');
+                mock.chunks.push(chunk); mock.written += atob(chunk).length; return { success: true, writtenBytes: mock.written };
+            },
+            async finishStreamExport(id, total) { mock.total = total; return { success: true }; },
+            async finishExport() { return { success: true }; },
+            async getExportStatus() { return { state: 'completed', result: { success: true, verified: true, where: 'downloads', filename: 'unsaved.json' } }; },
+            async cancelExport() { return { success: true }; }
+        };
+        const result = await window.__recordModeTest.exportCurrentStorageSnapshot();
+        const bytes = Uint8Array.from(mock.chunks.flatMap(chunk => Array.from(atob(chunk), char => char.charCodeAt(0))));
+        return { success: result && result.success, streams: mock.streams, legacy: mock.legacy, total: mock.total, size: bytes.length,
+            data: JSON.parse(new TextDecoder().decode(bytes)) };
+    });
+    assert.equal(native.success, true);
+    assert.deepEqual({ streams: native.streams, legacy: native.legacy }, { streams: 1, legacy: 0 });
+    assert.ok(native.size > 1024 && native.total === native.size, 'larger than the legacy limit: ' + native.size);
+    const nativeConv = native.data.conversations.find(item => item.id === key);
+    assert.deepEqual(nativeConv.messages.map(message => message.content), ['stored question', 'stored answer']);
+    assert.equal(nativeConv.title, 'Unsaved title');
     assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
     console.log('record storage emergency export: stored histories with unsaved sections');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

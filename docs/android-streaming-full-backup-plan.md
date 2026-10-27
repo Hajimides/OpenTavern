@@ -1683,3 +1683,11 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 - 清空成功后保存保持停止，直到页面重新加载（内存中仍是旧数据）；记录库清空失败时恢复原来的保存状态并报错，数据不变。
 
 新增 record-storage-clear-browser：发布失败时清空报错、保存仍可用、数据保留；成功清空并重新加载后对话、角色卡与设置为空，旧 main 已删除，只剩 1 个已发布版本。
+
+## 158. PR 第二轮审查：应急导出在安卓上走原生流式导出（2026-10-27）
+
+上一批提交 `0e08bb1`。第二轮审查（基于 `0e08bb1`）P1：exportRecordStorageEmergencyCopy 虽从记录库分块读取，却把全部字节收集成 Blob 再交给 downloadBlobFile；APK 中这走旧的整文件原生接口，超过 `maxExportBytes`（512 MiB）即以 EXPORT_TOO_LARGE 拒绝，内存占用也随备份大小增长。
+
+- 安卓壳协商到流式导出能力时，应急导出与完整备份一样用 createNativeBackupTask 写入原生流式会话（分块传输，不受旧接口上限，不在内存中保留整份副本），共用完整备份的运行槽，同一时间只有一个原生导出；仍读取最后发布的 head、不先 flush。无流式能力（浏览器）时仍下载为单个文件。
+
+record-storage-emergency-export-browser 增加模拟原生桥（旧接口上限 1 KiB）：应急导出只调用 beginStreamExport，不调用旧接口，写入字节数大于该上限且与 finish 时的总数一致，内容包含记录中的历史。

@@ -57586,14 +57586,23 @@ async function buildRecordFullBackupBlob(includeApiKeys) {
 // nothing is flushed: the histories come from the last published head and
 // every section memory holds (with unsaved edits) replaces the stored one.
 // Message edits still queued for a save are not included.
+function acquireRecordEmergencySource() {
+    var memory = { settings: backupSettings(false), conversationOrder: state.conversationOrder || [],
+        conversations: state.conversations || {}, worldBookOrder: state.worldBookOrder || [], characters: state.characters || {},
+        worldBooks: state.worldBooks || {}, charactersMigrated: !!state._charactersMigrated };
+    return recordStorageApplication().acquirePublishedBackup({ stateSchemaVersion: STATE_SCHEMA_VERSION,
+        messageHistoryVersion: MESSAGE_HISTORY_VERSION, includeApiKeys: false, presetLibraryReadOnly: presetLibraryIsReadOnly(), memory: memory });
+}
+
+// The Android shell streams the copy into the native export, as the full
+// backup does, with no size limit and no whole copy in memory; elsewhere it
+// is downloaded as one file.
 async function exportRecordStorageEmergencyCopy() {
+    var filename = 'opentavern-unsaved-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    var caps = isAndroidShellDownload() ? await OpenTavernBackupStream.readNativeBackupStreamCapabilities(window.OpenTavernNative) : null;
+    if (caps) return exportRecordEmergencyCopyWithNativeStream(filename, caps);
     try {
-        var source = await recordStorageApplication().acquirePublishedBackup({ stateSchemaVersion: STATE_SCHEMA_VERSION,
-            messageHistoryVersion: MESSAGE_HISTORY_VERSION, includeApiKeys: false, presetLibraryReadOnly: presetLibraryIsReadOnly(),
-            memory: { settings: backupSettings(false), conversationOrder: state.conversationOrder || [], conversations: state.conversations || {},
-                worldBookOrder: state.worldBookOrder || [], characters: state.characters || {}, worldBooks: state.worldBooks || {},
-                charactersMigrated: !!state._charactersMigrated } });
-        var parts = [];
+        var source = await acquireRecordEmergencySource(), parts = [];
         try {
             for await (var bytes of source.createByteStream()) parts.push(bytes);
             if (await source.validate() !== true) throw makeExportError('EXPORT_SOURCE_CHANGED');
@@ -57603,7 +57612,39 @@ async function exportRecordStorageEmergencyCopy() {
         try { alert((t('export_failed') || 'Export failed') + ': ' + (error && error.message || error)); } catch (_) {}
         throw error;
     }
-    return downloadBlobFile(new Blob(parts, { type: 'application/json' }), 'opentavern-unsaved-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json');
+    return downloadBlobFile(new Blob(parts, { type: 'application/json' }), filename);
+}
+
+// One native export at a time: it shares the full backup's run slot.
+function exportRecordEmergencyCopyWithNativeStream(filename, caps) {
+    if (activeFullBackupRun) return activeFullBackupRun;
+    var task = null, ui = null;
+    activeFullBackupRun = (async function() {
+        ui = createStreamBackupProgress(function() { return task ? task.cancel() : undefined; });
+        task = OpenTavernBackupStream.createNativeBackupTask({
+            native: window.OpenTavernNative,
+            acquireSource: function() { return acquireRecordEmergencySource(); },
+            rememberPending: rememberPendingStreamExport,
+            forgetPending: forgetPendingNativeExport,
+            waitForSave: waitForNativeExport,
+            onProgress: ui.progress
+        });
+        var result = await task.run(filename, caps, { fallbackText: nativeExportFallbackText(), replacer: backupJsonReplacer });
+        ui.close(); ui = null;
+        showAndroidExportSuccess(result, filename);
+        return result;
+    })().catch(function(error) {
+        if (ui) { ui.close(); ui = null; }
+        console.error('[export] emergency copy failed:', error);
+        if (error && error.exportCode === 'EXPORT_CANCELLED') alert(t('backup_stream_cancelled'));
+        else if (isExportResourceError(error)) alertExportPrepareError(error);
+        else alert(formatAndroidExportError(error));
+        return { success: false, code: error && error.exportCode || 'EXPORT_FAILED' };
+    }).finally(function() {
+        if (ui) ui.close();
+        activeFullBackupRun = null;
+    });
+    return activeFullBackupRun;
 }
 
 // The stored conversation, as the single-conversation export reads it.
