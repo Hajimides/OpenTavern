@@ -1627,3 +1627,14 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 1. 在一台 4 GB 级安卓真机和一台更高内存真机上安装批次 149 及以后的 backupInstrumentation 测试包（独立包名 `com.hajimides.opentavern.backuptest`，不影响正式应用）。scripts/android-streaming-roundtrip.mjs 目前只允许 emulator- 设备，需先改为只接受显式指定的序列号。
 2. 用 1.125 GiB 样本按验证 134 的步骤做空库恢复（系统选择器、接受设置）、强制停止重启、导出，再用 verify-android-backup-export 逐条核对；记录 Android 与 WebView 版本、剩余空间、JS 堆与 PSS 峰值、耗时及 logcat 是否有 OOM。
 3. 在大会话上做 record-edit（编辑后切换再切回），确认打开耗时与分块读取与验证 133 的量级一致。
+
+## 152. PR 审查：首次启动不把未读来源当作空库，回退来源随首个 head 发布（2026-10-27）
+
+上一批提交 `3b9382e`。PR 28 审查（ztou5043-prog，基于 `3b9382e`）列出 5 项 P1、2 项 P2，本批修复前两项，均已在页面上复现：
+
+- 旧来源读取失败时，`loadAll()` 返回空并把检查记为不确定，但记录启动仍以 `confirmedEmpty: true` 发布空 head，此后启动不再检查旧来源。现在没有选中 IndexedDB main 且任一来源读取出错时，记录启动不初始化：不打开记录库、不发布 head，显示与快照启动相同的不确定提示并阻止保存，下次启动重新检查。
+- 选中 OPFS／localStorage 回退来源时，原先先发布空 head（或 main 的迁移结果）再写入回退数据，两次发布之间失败会留下不完整的 head。现在 migrateLegacySnapshot 接受宿主选定的快照并代替 main 作为首个 head 一次发布（状态 `imported`，main 保留）；发布失败不留 head，下次启动重新检查。
+- 首次发布失败后数据库已升级到 schema 3 但没有 head，旧的 IDBStorage 以 schema 2 打开会得到 VersionError，导致之后的启动永远无法确认来源。记录模式下 IDBStorage 遇到 VersionError 改为按现有版本打开读取 main。
+- 未确认的记录启动按快照路径显示数据，不再调用记录草稿恢复。
+
+新增 record-storage-startup-safety-browser：读取失败一次、首次发布失败、规范化发布失败、空库初始化四种情况。

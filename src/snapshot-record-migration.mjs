@@ -49,23 +49,26 @@ export async function openSnapshotRecordStore({ databaseName, owner, readCache }
         });
     }
     let migrating = false;
-    async function migrateLegacySnapshot({ signal, writerId = '', onProgress } = {}) {
+    // `snapshot` replaces main as the source: a newer copy the host chose from
+    // another legacy source is published as the first head, never after it.
+    async function migrateLegacySnapshot({ signal, writerId = '', onProgress, snapshot: chosen } = {}) {
         if (migrating) throw error('RECORD_STATE', 'Snapshot migration is already running');
         check(signal); migrating = true;
         let prepared, reader;
         try {
             const source = await (owner ? owner.run(migrationSource) : migrationSource()); check(signal);
             if (source.head) return { status: 'current', head: source.head, legacyRetained: source.legacyPresent };
-            if (source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
-            const legacy = source.legacy;
-            const data = legacy?.data || legacy;
+            const importing = chosen !== undefined;
+            if (!importing && source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
+            const legacy = importing ? chosen : source.legacy;
+            const data = importing ? chosen : legacy?.data || legacy;
             if (!data || typeof data !== 'object' || Array.isArray(data) || !data.conversations ||
                 typeof data.conversations !== 'object' || Array.isArray(data.conversations)) throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot requires a conversation dictionary');
             // This is the unavoidable one-time structured clone of legacy main.
             // The shallow root copy shares its text; streaming never serializes
             // another whole snapshot string. All legacy business fields remain.
             const snapshot = { ...data };
-            if (legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
+            if (!importing && legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
             if (onProgress) await onProgress({ phase: 'read-legacy' });
             check(signal);
             prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
@@ -85,7 +88,8 @@ export async function openSnapshotRecordStore({ databaseName, owner, readCache }
             const head = await prepared.stage.publish();
             // No fallible callback after publication: callers must never receive
             // a failure that implies the already committed snapshot was rolled back.
-            return { status: 'migrated', head, legacyRetained: true, records: prepared.records, bytes: prepared.bytes };
+            return { status: importing ? 'imported' : 'migrated', head, legacyRetained: importing ? source.legacy !== undefined : true,
+                records: prepared.records, bytes: prepared.bytes };
         } catch (failure) {
             if (reader) { try { await reader.close(); } catch (cleanupError) { failure.readerCleanupError = cleanupError; } }
             if (prepared) { try { await prepared.stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; } }

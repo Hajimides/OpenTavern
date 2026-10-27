@@ -10170,23 +10170,26 @@ async function openSnapshotRecordStore({ databaseName, owner, readCache } = {}) 
         });
     }
     let migrating = false;
-    async function migrateLegacySnapshot({ signal, writerId = '', onProgress } = {}) {
+    // `snapshot` replaces main as the source: a newer copy the host chose from
+    // another legacy source is published as the first head, never after it.
+    async function migrateLegacySnapshot({ signal, writerId = '', onProgress, snapshot: chosen } = {}) {
         if (migrating) throw error('RECORD_STATE', 'Snapshot migration is already running');
         check(signal); migrating = true;
         let prepared, reader;
         try {
             const source = await (owner ? owner.run(migrationSource) : migrationSource()); check(signal);
             if (source.head) return { status: 'current', head: source.head, legacyRetained: source.legacyPresent };
-            if (source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
-            const legacy = source.legacy;
-            const data = legacy?.data || legacy;
+            const importing = chosen !== undefined;
+            if (!importing && source.legacy === undefined) return { status: 'empty', head: null, legacyRetained: false };
+            const legacy = importing ? chosen : source.legacy;
+            const data = importing ? chosen : legacy?.data || legacy;
             if (!data || typeof data !== 'object' || Array.isArray(data) || !data.conversations ||
                 typeof data.conversations !== 'object' || Array.isArray(data.conversations)) throw error('RECORD_LEGACY_INVALID', 'Legacy snapshot requires a conversation dictionary');
             // This is the unavoidable one-time structured clone of legacy main.
             // The shallow root copy shares its text; streaming never serializes
             // another whole snapshot string. All legacy business fields remain.
             const snapshot = { ...data };
-            if (legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
+            if (!importing && legacy.storageMeta) snapshot.storageCommit = legacy.storageMeta;
             if (onProgress) await onProgress({ phase: 'read-legacy' });
             check(signal);
             prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
@@ -10206,7 +10209,8 @@ async function openSnapshotRecordStore({ databaseName, owner, readCache } = {}) 
             const head = await prepared.stage.publish();
             // No fallible callback after publication: callers must never receive
             // a failure that implies the already committed snapshot was rolled back.
-            return { status: 'migrated', head, legacyRetained: true, records: prepared.records, bytes: prepared.bytes };
+            return { status: importing ? 'imported' : 'migrated', head, legacyRetained: importing ? source.legacy !== undefined : true,
+                records: prepared.records, bytes: prepared.bytes };
         } catch (failure) {
             if (reader) { try { await reader.close(); } catch (cleanupError) { failure.readerCleanupError = cleanupError; } }
             if (prepared) { try { await prepared.stage.discard(); } catch (cleanupError) { failure.cleanupError = cleanupError; } }
@@ -16726,7 +16730,7 @@ function keepsEmptyMvu(edit, key) {
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
 async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
+    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -16736,7 +16740,7 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         // startup. Surface it for maintenance retry; migration/read errors fail.
         try { recovery = await store.recoverAbandonedOwners({ signal }); }
         catch (error) { check(signal); maintenanceError = error; }
-        migration = await store.migrateLegacySnapshot({ writerId, signal }); check(signal);
+        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot }); check(signal);
         if (!migration.head) {
             if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
                 throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
@@ -22792,6 +22796,7 @@ const IDBStorage = {
     _db: null,
     _lastStoredBytes: 0,
     _lastReadMeta: undefined,
+    _recordUpgraded: false,
 
     _resetConnection() {
         try { if (this._db) this._db.close(); } catch (_) {}
@@ -22815,7 +22820,10 @@ const IDBStorage = {
                 this._resetConnection();
                 reject(error);
             };
-            const req = indexedDB.open(this._dbName, 2);
+            // A record-mode startup that has not published its first head yet
+            // may find the database already upgraded; main is still read there.
+            const upgraded = this._recordUpgraded;
+            const req = upgraded ? indexedDB.open(this._dbName) : indexedDB.open(this._dbName, 2);
             req.onupgradeneeded = (ev) => {
                 // A blocked request cannot be cancelled by closing our connection.
                 // If its blocker closes later, do not perform an already-rejected upgrade.
@@ -22845,6 +22853,10 @@ const IDBStorage = {
             req.onblocked = () => fail(new Error('IndexedDB open blocked'));
         }).catch((err) => {
             this._resetConnection();
+            if (err && err.name === 'VersionError' && !this._recordUpgraded && typeof isRecordStorageModeRequested === 'function' && isRecordStorageModeRequested()) {
+                this._recordUpgraded = true;
+                return this._open(options);
+            }
             throw err;
         });
         return this._dbPromise;
@@ -27996,14 +28008,24 @@ function probeRecordStorageHead(name) {
 
 // Before the first upgrade every legacy source is inspected exactly as the
 // snapshot startup does; IndexedDB main is migrated by the record store, and a
-// newer snapshot chosen from OPFS or localStorage replaces it section by
-// section. Once a record head exists only the record store is read.
+// newer snapshot chosen from OPFS or localStorage is published instead of it as
+// the first head. Once a record head exists only the record store is read.
 async function loadRecordStorageState() {
     var hasHead = await probeRecordStorageHead(IDBStorage._dbName), legacy = null, backend = null, hadLegacy = false;
     if (!hasHead) {
         legacy = await StorageService.loadAll();
         backend = StorageService._lastLoadedBackend;
         hadLegacy = !!legacy;
+        // A source that could not be read may hold the newest copy. Without
+        // IndexedDB main chosen, nothing is initialized: the snapshot store
+        // stays as it is, saves stay blocked and the next startup looks again.
+        var unread = !StorageService._lastInspection || (StorageService._lastInspection.backends || []).some(function(item) { return item && item.error; });
+        if (backend !== 'idb' && unread) {
+            StorageService._savesArmed = false;
+            StorageService._loadStatus = 'uncertain';
+            console.warn('[Storage] record storage mode: a legacy source could not be read; startup stays unconfirmed');
+            return legacy;
+        }
         // Choosing the source loaded every stored copy, and the inspection keeps
         // them. The migration reads IndexedDB main itself: holding these too
         // would keep a large library in memory two or three times.
@@ -28017,30 +28039,18 @@ async function loadRecordStorageState() {
     recordStorageRuntime = { pending: true };
     var application;
     try {
-        try {
-            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: !hadLegacy, createInitialSnapshot: createEmptyRecordStorageSnapshot,
-                normalization: { makeId: makeId } });
-        } catch (error) {
-            // A legacy snapshot exists outside IndexedDB main.
-            if (!legacy || error.code !== 'RECORD_EMPTY_UNCONFIRMED') throw error;
-            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot,
-                normalization: { makeId: makeId } });
-        }
+        var imported;
         if (legacy && backend !== 'idb') {
-            var imported = preparePersistableSnapshot(legacy).data;
-            // Clearing the normalization marker makes the reopen below normalize
-            // the imported conversations.
-            application.enqueue(Object.keys(imported).filter(function(key) { return key !== 'storageCommit' && key !== '_loadedFrom'; }).map(function(key) {
-                return { op: 'set', path: [key], value: imported[key] };
-            }).concat([{ op: 'remove', path: ['recordNormalizationVersion'] }]), { expectedRevision: application.status().revision });
-            await application.flush();
-            await application.close();
-            application = null;
-            application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
-                confirmedEmpty: true, createInitialSnapshot: createEmptyRecordStorageSnapshot, normalization: { makeId: makeId } });
+            // Without the normalization marker the imported conversations are
+            // normalized before first use, as migrated ones are.
+            imported = Object.assign(createEmptyRecordStorageSnapshot(), preparePersistableSnapshot(legacy).data);
+            delete imported.storageCommit; delete imported._loadedFrom; delete imported.recordNormalizationVersion;
+            legacy = null;
         }
+        application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
+            confirmedEmpty: !hadLegacy, createInitialSnapshot: createEmptyRecordStorageSnapshot, importSnapshot: imported,
+            normalization: { makeId: makeId } });
+        imported = null;
         var session = await OpenTavernRecords.openRecordStateSession(application);
         recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,
             messageCounts: Object.assign(Object.create(null), session.messageCounts) };
@@ -28082,11 +28092,14 @@ async function initState() {
     let migrationResult = { backend: 'idb', attempted: false, success: false };
 
     let saved = null;
-    const recordMode = typeof isRecordStorageModeRequested === 'function' && isRecordStorageModeRequested();
+    let recordMode = typeof isRecordStorageModeRequested === 'function' && isRecordStorageModeRequested();
 
     // StorageService avoids loading every full snapshot into memory.
     if (recordMode) {
         saved = await loadRecordStorageState();
+        // An unconfirmed record startup shows what the snapshot startup would,
+        // with saves blocked.
+        recordMode = !!recordStorageRuntime;
     } else try {
         saved = await StorageService.loadAll();
         if (saved) {

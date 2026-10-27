@@ -98,7 +98,7 @@ function keepsEmptyMvu(edit, key) {
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
 export async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
+    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -108,7 +108,7 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         // startup. Surface it for maintenance retry; migration/read errors fail.
         try { recovery = await store.recoverAbandonedOwners({ signal }); }
         catch (error) { check(signal); maintenanceError = error; }
-        migration = await store.migrateLegacySnapshot({ writerId, signal }); check(signal);
+        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot }); check(signal);
         if (!migration.head) {
             if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
                 throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
