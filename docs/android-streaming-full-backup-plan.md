@@ -1647,3 +1647,11 @@ record-application 现在把所有写入（规划器变更、外壳同步与直�
 - saveRecordStorageState 在 flush 失败时撤回本次计划的批次再抛出：同步基线没有前进，下一次保存按当时的内存重新计划；staged 写入（世界书绑定、导入）由调用方撤销内存后不会再被提交。
 
 新增 record-storage-failed-save-browser：绑定失败后数据库与内存一致；先失败的批次不被撤回并在之后提交。
+
+## 154. PR 审查：记录模式下的预设提交（2026-10-27）
+
+上一批提交 `b13b5f6`。审查第 4 项（P1）已复现：已有记录 head 时启动跳过 `StorageService.loadAll()`，`_idbExpectedKnown` 保持 false，而 commitPresetDraft 要求它为 true，重启后切换、新建、编辑、导入预设都返回失败（首次迁移启动读过快照库，所以正常）。
+
+- commitPresetDraft 在记录模式下只要求保存已启用：记录库由持有它的页面独占写入，有 head 后不再读取快照库，保存经编辑队列按序提交；`expectedMeta` 只在快照模式下取快照库的提交信息。
+
+新增 record-storage-presets-browser：首次启动与两次重启后各提交一次预设改名并在重载后读回。

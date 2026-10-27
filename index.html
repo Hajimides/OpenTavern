@@ -28592,13 +28592,16 @@ async function commitPresetDraft() {
             }
         }
         await _persistQueue.catch(function() {});
-        if (!StorageService._savesArmed || !StorageService._idbExpectedKnown) {
+        // Record storage is written by its owning page only and never reads the
+        // snapshot database once a head exists; its edit queue orders the save.
+        var recordSaves = typeof recordStorageRuntime !== 'undefined' && !!recordStorageApplication();
+        if (!StorageService._savesArmed || (!recordSaves && !StorageService._idbExpectedKnown)) {
             draft.status = 'failed';
             renderSillyTavernPresetSettings();
             updateInputState();
             return false;
         }
-        draft.expectedMeta = StorageService._idbExpectedMeta;
+        draft.expectedMeta = recordSaves ? null : StorageService._idbExpectedMeta;
         if (draft.emptyDeletion) draft.emptyDeletion.expectedMeta = draft.expectedMeta;
         var saveOptions = draft.emptyDeletion ? { emptyPresetDeletion: draft.emptyDeletion } : {};
         var saved = await queueStatePersistence(draft.library, saveOptions, function() {
