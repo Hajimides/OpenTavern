@@ -24120,6 +24120,14 @@ var StorageService = {
     },
 
     async clearAllData() {
+        // Record storage replaces the snapshot database; its saves stop here
+        // and resume only if clearing it fails.
+        const recordApplication = typeof recordStorageRuntime !== 'undefined' && recordStorageApplication();
+        const armedBefore = this._savesArmed, recordFlag = recordApplication ? localStorage.getItem(RECORD_STORAGE_FLAG) : null;
+        if (recordApplication) {
+            this._savesArmed = false;
+            try { await _persistQueue; } catch (_) {}
+        }
         this._suspendSaves = true;
         this._storageGeneration += 1;
         try { if (this._savePromise) await this._savePromise; } catch (_) {}
@@ -24138,7 +24146,15 @@ var StorageService = {
         };
 
         const clearSnapshots = async () => {
-            try {
+            if (recordApplication) try {
+                await clearRecordStorageData(recordApplication);
+                cleared.records = true;
+            } catch (e) {
+                this._savesArmed = armedBefore;
+                this._suspendSaves = false;
+                console.warn('[Storage] record storage clear error:', e);
+                throw e;
+            } else try {
                 if (typeof IDBStorage !== 'undefined' && typeof IDBStorage.clear === 'function') {
                     this._idbExpectedMeta = await IDBStorage.clear(emptyData, this._idbExpectedMeta);
                     this._idbExpectedKnown = true;
@@ -24173,6 +24189,8 @@ var StorageService = {
                     if (k.startsWith('opentavern')) localStorage.removeItem(k);
                 });
                 try {
+                    // The emptied record store stays in use after the reload.
+                    if (recordFlag !== null) localStorage.setItem(RECORD_STORAGE_FLAG, recordFlag);
                     localStorage.setItem(STORAGE_CLEAR_KEY, String(emptyData.lastSaved));
                     localStorage.setItem(STORAGE_KEY, JSON.stringify(emptyData));
                 } catch (_) {}
@@ -24192,7 +24210,8 @@ var StorageService = {
         this._loadStatus = 'empty';
         this._idbReadFailed = false;
         this._opfsReadFailed = false;
-        this._savesArmed = !!cleared.idb;
+        // Memory still holds the cleared data until the reload.
+        this._savesArmed = recordApplication ? false : !!cleared.idb;
 
         try {
             if ('indexedDB' in window) {
@@ -24213,7 +24232,7 @@ var StorageService = {
 
         console.log('[Storage] clearAllData result:', cleared);
         if (typeof updateStorageInfo === 'function') setTimeout(() => updateStorageInfo(), 80);
-        if (!cleared.idb) throw new Error('Could not confirm IndexedDB archive deletion');
+        if (!cleared.idb && !cleared.records) throw new Error('Could not confirm IndexedDB archive deletion');
         if (!cleared.opfs || !cleared.ls) throw new Error('Main archive was cleared, but an emergency copy could not be cleared');
         return cleared;
     }
@@ -28119,6 +28138,27 @@ async function loadRecordStorageState() {
         if (application) try { await application.close(); } catch (_) {}
         throw error;
     }
+}
+
+// clearAllData for record storage: every root section is replaced in one
+// publication that inherits nothing, so no earlier version stays needed by it.
+// Edits still queued are dropped. Maintenance then reclaims the replaced
+// versions (any this page still reads go after the reload) and removes the
+// legacy main kept by the migration.
+async function clearRecordStorageData(application) {
+    try { await application.flush(); } catch (error) { console.warn('[Storage] queued edits dropped by clear:', error && error.message); }
+    if (application.status().pendingOperations) application.discardPending({ expectedRevision: application.status().revision });
+    var empty = Object.assign(createEmptyRecordStorageSnapshot(), { charactersMigrated: true }), lease = await application.acquireRead(), names;
+    try { names = await lease.snapshot.fields(lease.snapshot.root); } finally { await lease.release(); }
+    var operations = Object.keys(empty).map(function(key) { return { op: 'set', path: [key], value: empty[key] }; });
+    names.forEach(function(key) {
+        if (key !== 'recordNormalizationVersion' && !Object.prototype.hasOwnProperty.call(empty, key)) operations.push({ op: 'remove', path: [key] });
+    });
+    var queued = application.enqueue(operations, { expectedRevision: application.status().revision, inherit: false });
+    try { await application.flush(); }
+    catch (error) { try { application.withdraw(queued); } catch (_) {} throw error; }
+    try { await application.maintain({ retireLegacy: true }); }
+    catch (error) { console.warn('[Storage] cleared record storage; reclaiming old versions failed:', error && error.message); }
 }
 
 // Saves publish new versions; the ones they replace are reclaimed in the
