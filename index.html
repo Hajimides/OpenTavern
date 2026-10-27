@@ -11374,7 +11374,7 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
         const captured = captureRecordSnapshotEdits(operations);
         if (captured.length) {
             if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
-            pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+            pending.push({ revision: ++revision, operations: captured, inherit, preserveViews }); pendingOperations += captured.length;
             if (!preserveViews) viewFloor = revision;
         }
         return token(revision);
@@ -11432,6 +11432,23 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
         pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
         return token(revision);
     }
+    // Takes back the newest batch, identified by the token its enqueue
+    // returned, after its save failed and its caller restored its own state.
+    // Earlier batches stay queued; a batch that is saved, or that later edits
+    // follow, is not withdrawn (false).
+    function withdraw(expectedRevision) {
+        ensureWritable();
+        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
+        if (number === undefined) throw new TypeError('Expected enqueue token');
+        if (pump) throw fail('RECORD_BUSY', 'Finish the current save before withdrawing edits');
+        const last = pending.at(-1);
+        if (!last || last.revision !== number || number !== revision) return false;
+        pendingOperations -= last.operations.length; last.operations = [];
+        // The emptied batch keeps its place so earlier batches still commit up to its revision.
+        if (pending.every(item => !item.operations.length)) { pending.length = 0; committed = revision; }
+        if (!last.preserveViews) viewFloor = revision;
+        return true;
+    }
     async function reload({ expectedRevision, discardPending: discard = false } = {}) {
         ensureWritable(); validateToken(expectedRevision);
         if (typeof discard !== 'boolean') throw new TypeError('Expected explicit discard policy');
@@ -11463,7 +11480,7 @@ async function openRecordEditSession(store, { head: expectedHead, writerId = '' 
         if (pump || pending.length || reloading || retired.size) throw fail('RECORD_BUSY', 'Save or discard pending edits and release owned readers before closing');
         closed = true;
     }
-    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
+    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, withdraw, reload, retryCleanup, close });
 }
 return Object.freeze({ openRecordEditSession });
 })();
@@ -17033,6 +17050,8 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         flush(options) { ensureWritable(); return session.flush(options); },
         reload(options) { ensureWritable(); return session.reload(options); },
         discardPending(options) { ensureWritable(); return session.discardPending(options); },
+        // Empty-MVU evidence is not restored: its loss is only conservative.
+        withdraw(token) { ensureWritable(); return session.withdraw(token); },
         close() {
             if (closing) return closing;
             if (closed) return Promise.resolve();
@@ -28070,8 +28089,16 @@ async function saveRecordStorageState(data) {
     var plan = runtime.sync.plan(data);
     if (plan.operations.length) {
         // The sync never writes planner-owned fields, so open planner views stay valid.
-        application.enqueue(plan.operations, { expectedRevision: application.status().revision, preserveViews: true });
-        await application.flush();
+        var queued = application.enqueue(plan.operations, { expectedRevision: application.status().revision, preserveViews: true });
+        try {
+            await application.flush();
+        } catch (error) {
+            // A failed save leaves the sync baseline unchanged: the next save
+            // plans the state as it is then (a staged change is undone by the
+            // caller), so these edits must not reach a later flush.
+            try { application.withdraw(queued); } catch (withdrawError) { error.withdrawError = withdrawError; }
+            throw error;
+        }
         // A new conversation is written whole with its messages; a removed one has none.
         plan.operations.forEach(function(op) {
             if (op.path.length !== 2 || op.path[0] !== 'conversations') return;

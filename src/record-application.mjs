@@ -401,6 +401,8 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         flush(options) { ensureWritable(); return session.flush(options); },
         reload(options) { ensureWritable(); return session.reload(options); },
         discardPending(options) { ensureWritable(); return session.discardPending(options); },
+        // Empty-MVU evidence is not restored: its loss is only conservative.
+        withdraw(token) { ensureWritable(); return session.withdraw(token); },
         close() {
             if (closing) return closing;
             if (closed) return Promise.resolve();

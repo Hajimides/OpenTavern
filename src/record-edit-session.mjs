@@ -51,7 +51,7 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
         const captured = captureRecordSnapshotEdits(operations);
         if (captured.length) {
             if (!Number.isSafeInteger(revision + 1) || !Number.isSafeInteger(pendingOperations + captured.length)) throw fail('RECORD_SIZE', 'Too many pending edits');
-            pending.push({ revision: ++revision, operations: captured, inherit }); pendingOperations += captured.length;
+            pending.push({ revision: ++revision, operations: captured, inherit, preserveViews }); pendingOperations += captured.length;
             if (!preserveViews) viewFloor = revision;
         }
         return token(revision);
@@ -109,6 +109,23 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
         pending.length = 0; pendingOperations = 0; committed = ++revision; viewFloor = revision; lastError = null;
         return token(revision);
     }
+    // Takes back the newest batch, identified by the token its enqueue
+    // returned, after its save failed and its caller restored its own state.
+    // Earlier batches stay queued; a batch that is saved, or that later edits
+    // follow, is not withdrawn (false).
+    function withdraw(expectedRevision) {
+        ensureWritable();
+        const number = expectedRevision ? tokens.get(expectedRevision) : undefined;
+        if (number === undefined) throw new TypeError('Expected enqueue token');
+        if (pump) throw fail('RECORD_BUSY', 'Finish the current save before withdrawing edits');
+        const last = pending.at(-1);
+        if (!last || last.revision !== number || number !== revision) return false;
+        pendingOperations -= last.operations.length; last.operations = [];
+        // The emptied batch keeps its place so earlier batches still commit up to its revision.
+        if (pending.every(item => !item.operations.length)) { pending.length = 0; committed = revision; }
+        if (!last.preserveViews) viewFloor = revision;
+        return true;
+    }
     async function reload({ expectedRevision, discardPending: discard = false } = {}) {
         ensureWritable(); validateToken(expectedRevision);
         if (typeof discard !== 'boolean') throw new TypeError('Expected explicit discard policy');
@@ -140,5 +157,5 @@ export async function openRecordEditSession(store, { head: expectedHead, writerI
         if (pump || pending.length || reloading || retired.size) throw fail('RECORD_BUSY', 'Save or discard pending edits and release owned readers before closing');
         closed = true;
     }
-    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, reload, retryCleanup, close });
+    return Object.freeze({ status, enqueue, flush, acquireRead, acquireBackup, discardPending, withdraw, reload, retryCleanup, close });
 }
