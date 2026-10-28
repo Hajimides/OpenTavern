@@ -8749,7 +8749,10 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
     async function packData(payloadId, chunks, bytes, s) {
         if (chunks !== 1 || bytes > RECORD_PACK_MAX_BYTES) throw failure('RECORD_CORRUPT', 'Invalid record pack');
         let chunk = sharedChunks.get(payloadId);
-        if (chunk) { sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk); return chunk; }
+        if (chunk) {
+            if (payloadId !== recentPack) { sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk); recentPack = payloadId; }
+            return chunk;
+        }
         chunk = await (s ? request(s.chunks.get([payloadId, 0])) : tx(['chunks'], 'readonly', t => request(t.chunks.get([payloadId, 0]))));
         if (!(chunk instanceof Uint8Array) || chunk.byteLength !== bytes) throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
         rememberChunk(payloadId, chunk, RECORD_PACK_MAX_BYTES);
@@ -8763,8 +8766,12 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
         if (!bytes) throw failure('RECORD_MISSING', 'Record missing');
         return bytes;
     }
+    // Pack members are read in runs from one pack: re-touching the entry that
+    // is already the most recent would only churn the maps.
+    let recentLookup, recentPack;
     function rememberLookup(cacheKey, meta) {
-        sharedLookups.delete(cacheKey); sharedLookups.set(cacheKey, meta);
+        if (cacheKey === recentLookup && sharedLookups.get(cacheKey) === meta) return;
+        sharedLookups.delete(cacheKey); sharedLookups.set(cacheKey, meta); recentLookup = cacheKey;
         while (sharedLookups.size > lookupEntries) sharedLookups.delete(sharedLookups.keys().next().value);
     }
     function cachedChunk(payloadId) {
