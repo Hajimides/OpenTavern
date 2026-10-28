@@ -1,4 +1,4 @@
-import { createJsonRecordTreeReader } from './json-record-tree.mjs';
+import { createJsonRecordTreeReader, RECORD_PACK_BUDGET } from './json-record-tree.mjs';
 import { createFullBackupByteStream } from './full-backup-stream.mjs';
 const SCALAR_BYTES = 256 * 1024 * 1024;
 const emittedStrings = new WeakMap();
@@ -111,6 +111,13 @@ export class RecordValue {
     }
     async emit(writer) {
         if (this.ref && !this.children) return writer.copy(this.reader, this.ref);
+        if (this.kind !== 'scalar' && writer.pack) {
+            // A small rebuilt subtree is one pack rather than a record per
+            // value; stored scalars keep their exact bytes.
+            const item = await this.packItem({ remaining: RECORD_PACK_BUDGET });
+            const ref = item && await writer.pack(item);
+            if (ref) return ref;
+        }
         if (this.kind === 'scalar') {
             if (!this.parts) return writer.value(this.literal);
             if (!emittedStrings.has(writer)) emittedStrings.set(writer, new WeakMap());
@@ -129,6 +136,50 @@ export class RecordValue {
                 yield { key, child: await child.emit(writer) };
             }
         })());
+    }
+    // The subtree as a writer.pack item, or null once it exceeds the budget.
+    // An unchanged container is read without loading it into this view.
+    async packItem(budget) {
+        const collect = async (chunks, limit) => {
+            const parts = []; let length = 0;
+            for await (const chunk of chunks) { length += chunk.byteLength; if (length > limit) return null; parts.push(chunk); }
+            const bytes = new Uint8Array(length); let offset = 0;
+            for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+            return bytes;
+        };
+        if (this.kind === 'scalar') {
+            let bytes;
+            if (this.parts || this.ref) bytes = await collect(this.bytes(), budget.remaining);
+            else {
+                const text = JSON.stringify(this.literal);
+                bytes = text === undefined ? null : new TextEncoder().encode(text);
+            }
+            if (!bytes?.byteLength || (budget.remaining -= bytes.byteLength + 20) < 0) return null;
+            return { kind: 'scalar', bytes };
+        }
+        const entries = [];
+        if ((budget.remaining -= 24) < 0) return null;
+        const add = async (key, child) => {
+            if ((budget.remaining -= 12 + new TextEncoder().encode(JSON.stringify(key)).byteLength) < 0) return false;
+            const item = await child.packItem(budget);
+            if (item) entries.push({ key, child: item });
+            return !!item;
+        };
+        if (this.ref && !this.children) {
+            const source = this.kind === 'object' ? this.tree.properties(this.ref) : this.tree.members(this.ref);
+            for await (const { key, child } of source) {
+                if (this.kind === 'object' && omittedKeys.has(key)) continue;
+                if (!await add(this.kind === 'array' ? entries.length : key, this.child(child))) return null;
+            }
+        } else if (this.kind === 'array') {
+            for (const child of await this.items()) if (!await add(entries.length, child)) return null;
+        } else {
+            for (const [key, child] of await this.fields()) {
+                if (omittedKeys.has(key)) continue;
+                if (!await add(key, child)) return null;
+            }
+        }
+        return { kind: this.kind, entries };
     }
     bytes() {
         if (this.kind !== 'scalar') throw new TypeError('Expected scalar');

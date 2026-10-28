@@ -30,13 +30,13 @@ export async function normalizeRecordSnapshot(store, head, { makeId, now, writer
             check();
             if (key === marker) continue;
             if (key !== 'conversations' || child.kind !== 'object') { fields.push({ key, child: await writer.copy(reader, child) }); continue; }
-            const entries = [];
+            const entries = [], total = (await tree.metadata(child)).count;
             for await (const { key: id, child: conv } of tree.properties(child)) {
                 check();
                 // Keys the preparation cannot own stay as they are.
-                const prepared = conversationId.test(id) ? await preparation.prepareConversation({ id, reader, ref: conv, signal }) : false;
-                entries.push({ key: id, child: prepared ? await writer.copy(prepared.reader, prepared.ref) : await writer.copy(reader, conv) });
-                if (typeof onProgress === 'function') onProgress(++normalized);
+                const prepared = conversationId.test(id) ? await preparation.prepareConversation({ id, reader, ref: conv, signal, into: writer }) : false;
+                entries.push({ key: id, child: prepared ? prepared.ref : await writer.copy(reader, conv) });
+                if (typeof onProgress === 'function') onProgress(++normalized, total);
             }
             fields.push({ key, child: await writer.object(entries) });
         }

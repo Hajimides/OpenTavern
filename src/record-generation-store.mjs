@@ -5,7 +5,7 @@ const LOOKUP_CACHE_ENTRIES = 32768, CACHED_CHUNK_BYTES = 64 * 1024, CHUNK_CACHE_
 export const MAX_RECORD_BASE_DEPTH = 16;
 // A record at most this long is staged in a batch; batches are bounded by
 // both record count and bytes.
-const SMALL_RECORD_BYTES = 64 * 1024, BATCH_RECORDS = 1024, BATCH_BYTES = 4 * 1024 * 1024;
+const SMALL_RECORD_BYTES = RECORD_CHUNK_BYTES, BATCH_RECORDS = 1024, BATCH_BYTES = 4 * 1024 * 1024;
 const BLOOM_WORDS = 64;
 function bloomBits(key) {
     let hash = 2166136261;
@@ -21,13 +21,59 @@ function mayOwn(gen, key) {
     if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
     return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
 }
+// A pack is one record holding a small JSON subtree (written by
+// json-record-tree.mjs). Members `${P}~${n}` (node n) and `${P}~${n}/edge:…`
+// live in pack record `${P}~`, so readers ask for them by key as for any
+// record. Payload: u32 LE header length, UTF-8 JSON header {"v":1,"n":
+// nodes,"e":edges}, then the scalars' bytes. A node is [offset, length] (a
+// scalar) or [1 object | 2 array, first edge, count]; an edge is [key, node].
+// Node and edge records are the JSON a tree writer would have stored.
+export const RECORD_PACK_MAX_BYTES = RECORD_CHUNK_BYTES;
+const PACK_MEMBER = /^(json:(?:[a-f0-9-]{36}:)?\d{16}~)(\d+)(?:\/edge:(\d{16}))?$/;
+const packEncoder = new TextEncoder();
+function packMember(key) {
+    const match = PACK_MEMBER.exec(key);
+    return match && { packKey: match[1], node: Number(match[2]), edge: match[3] === undefined ? null : Number(match[3]), rel: key.slice(match[1].length) };
+}
+function readPackIndex(bytes) {
+    const corrupt = () => failure('RECORD_CORRUPT', 'Invalid record pack');
+    if (bytes.byteLength < 4) throw corrupt();
+    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true), start = 4 + length;
+    if (start > bytes.byteLength) throw corrupt();
+    let header;
+    try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(4, start))); } catch (_) { throw corrupt(); }
+    if (header?.v !== 1 || !Array.isArray(header.n) || !Array.isArray(header.e)) throw corrupt();
+    return { nodes: header.n, edges: header.e, start };
+}
+// The member's bytes, a fresh copy; null when the pack has no such member.
+function packMemberBytes(index, data, member) {
+    const corrupt = () => failure('RECORD_CORRUPT', 'Invalid record pack');
+    const kindOf = node => !Array.isArray(node) ? null : node.length === 2 ? 'scalar' : node.length === 3 && node[0] === 1 ? 'object'
+        : node.length === 3 && node[0] === 2 ? 'array' : null;
+    const node = index.nodes[member.node], kind = kindOf(node);
+    if (!kind) return null;
+    if (kind === 'scalar') {
+        const [offset, size] = node;
+        if (member.edge !== null) return null;
+        if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || index.start + offset + size > data.byteLength) throw corrupt();
+        return data.slice(index.start + offset, index.start + offset + size);
+    }
+    const [, first, count] = node;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count < 0 || first + count > index.edges.length) throw corrupt();
+    if (member.edge === null) return packEncoder.encode(JSON.stringify({ kind, count }));
+    if (member.edge >= count) return null;
+    const edge = index.edges[first + member.edge], [key, child] = Array.isArray(edge) ? edge : [];
+    const childKind = Number.isSafeInteger(child) && child >= 0 ? kindOf(index.nodes[child]) : null;
+    if (!childKind || (kind === 'array' ? key !== member.edge : typeof key !== 'string')) throw corrupt();
+    return packEncoder.encode(JSON.stringify({ key, child: { node: '~' + child, kind: childKind } }));
+}
 const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
 // Called only inside an explicitly owned versionchange transaction. The snapshot
 // migration adapter reuses these tables in schema 3 alongside legacy snapshots.
 export function createRecordGenerationTables(db) {
     for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
 }
-const ACTIVE = 'active';
+const ACTIVE = 'active', ORPHAN_SCAN = 'orphanScan';
 const FORMAT = 1;
 const id = () => crypto.randomUUID();
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -132,12 +178,38 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
     if (![lookupEntries, chunkBytes].every(value => Number.isSafeInteger(value) && value >= 0)) throw new TypeError('Invalid read cache budget');
     const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
-    // A published generation's entries and a sealed payload's chunks never
-    // change, so every reader on this connection shares key lookups and small
-    // single-chunk payloads. Staging lookups are never cached; callers get
-    // their own copy of a cached chunk.
-    const sharedLookups = new Map(), sharedChunks = new Map();
+    // A published or sealed generation's entries and a sealed payload's
+    // chunks never change, so every reader on this connection shares key
+    // lookups and small single-chunk payloads; callers get their own copy of
+    // a cached chunk. Generation ids are never reused.
+    const sharedLookups = new Map(), sharedChunks = new Map(), packDirectories = new Map();
     let sharedChunkBytes = 0;
+    function packIndex(payloadId, bytes) {
+        let index = packDirectories.get(payloadId);
+        if (index) { packDirectories.delete(payloadId); packDirectories.set(payloadId, index); return index; }
+        index = readPackIndex(bytes); packDirectories.set(payloadId, index);
+        if (packDirectories.size > 32) packDirectories.delete(packDirectories.keys().next().value);
+        return index;
+    }
+    // A pack's single sealed chunk; members are copied slices of it. The
+    // cached chunk itself is not copied per member, and never handed out.
+    async function packData(payloadId, chunks, bytes, s) {
+        if (chunks !== 1 || bytes > RECORD_PACK_MAX_BYTES) throw failure('RECORD_CORRUPT', 'Invalid record pack');
+        let chunk = sharedChunks.get(payloadId);
+        if (chunk) { sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk); return chunk; }
+        chunk = await (s ? request(s.chunks.get([payloadId, 0])) : tx(['chunks'], 'readonly', t => request(t.chunks.get([payloadId, 0]))));
+        if (!(chunk instanceof Uint8Array) || chunk.byteLength !== bytes) throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
+        rememberChunk(payloadId, chunk, RECORD_PACK_MAX_BYTES);
+        return chunk;
+    }
+    async function packSlice(s, entry, member) {
+        const payload = entry && await request(s.payloads.get(entry.payloadId));
+        if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+        const data = await packData(entry.payloadId, payload.chunks, payload.bytes, s);
+        const bytes = packMemberBytes(packIndex(entry.payloadId, data), data, member);
+        if (!bytes) throw failure('RECORD_MISSING', 'Record missing');
+        return bytes;
+    }
     function rememberLookup(cacheKey, meta) {
         sharedLookups.delete(cacheKey); sharedLookups.set(cacheKey, meta);
         while (sharedLookups.size > lookupEntries) sharedLookups.delete(sharedLookups.keys().next().value);
@@ -148,8 +220,10 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
         sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk);
         return chunk.slice();
     }
-    function rememberChunk(payloadId, chunk) {
-        if (sharedChunks.has(payloadId) || chunk.byteLength > CACHED_CHUNK_BYTES || chunk.byteLength > chunkBytes) return;
+    // Packs may be larger than other cached chunks: their members are read
+    // one by one.
+    function rememberChunk(payloadId, chunk, limit = CACHED_CHUNK_BYTES) {
+        if (sharedChunks.has(payloadId) || chunk.byteLength > limit || chunk.byteLength > chunkBytes) return;
         sharedChunks.set(payloadId, chunk.slice()); sharedChunkBytes += chunk.byteLength;
         while (sharedChunkBytes > chunkBytes) {
             const [oldest, old] = sharedChunks.entries().next().value;
@@ -205,12 +279,34 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
         function flushBatch() {
             const items = batch; batch = []; batchBytes = 0;
             if (!items.length) return flushing;
-            const run = flushing.then(() => tx(['generations', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
+            const run = flushing.then(() => tx(['generations', 'entries', 'payloads', 'chunks', 'readers'], 'readwrite', async s => {
                 const gen = await getGeneration(s, generationId, token, 'staging');
                 const writes = [];
                 let bytes = gen.bytes;
+                // A copy shares its source payload while that source is still
+                // pinned by a live reader.
+                const copied = new Map(), pins = new Map();
+                for (const item of items) if (item.copy) {
+                    copied.set(item.copy.payloadId, (copied.get(item.copy.payloadId) || 0) + 1);
+                    pins.set(item.copy.readerId, item.copy.generationId);
+                }
+                for (const [readerId, pinned] of pins) {
+                    if ((await request(s.readers.get(readerId)))?.generationId !== pinned) throw failure('RECORD_READER', 'Reader has been released');
+                }
+                const shared = new Map();
+                for (const [payloadId, count] of copied) {
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
+                    payload.refs = safeAdd(payload.refs, count); shared.set(payloadId, payload.bytes);
+                    writes.push(request(s.payloads.put(payload, payloadId)));
+                }
                 for (const item of items) {
                     // add, not put: duplicate keys must never leak payload references.
+                    if (item.copy) {
+                        writes.push(request(s.entries.add({ payloadId: item.copy.payloadId }, [generationId, item.key])));
+                        addBloom(gen, item.key); bytes = safeAdd(bytes, shared.get(item.copy.payloadId));
+                        continue;
+                    }
                     writes.push(request(s.entries.add({ payloadId: item.payloadId }, [generationId, item.key])));
                     writes.push(request(s.payloads.add({ sealed: true, refs: 1, chunks: item.bytes ? 1 : 0, bytes: item.bytes }, item.payloadId)));
                     if (item.bytes) writes.push(request(s.chunks.add(item.chunk, [item.payloadId, 0])));
@@ -323,26 +419,40 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             // Verify a durable pin in this database, rather than trusting an object
             // claiming that a generation is still alive.
             try {
-                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                const member = packMember(sourceKey);
+                if (member) return await tx(['generations', 'readers', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
+                    // One member of a pack becomes a record of its own.
                     const gen = await getGeneration(s, generationId, token, 'staging');
-                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
-                    const payload = entry && await request(s.payloads.get(entry.payloadId));
-                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
-                    await request(s.entries.add(entry, [generationId, destinationKey]));
-                    payload.refs = safeAdd(payload.refs, 1);
-                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    const bytes = await packSlice(s, await inheritedEntry(s, await pinnedChain(s, reader), member.packKey), member);
+                    const payloadId = id();
+                    await request(s.entries.add({ payloadId }, [generationId, destinationKey]));
+                    await request(s.payloads.add({ sealed: true, refs: 1, chunks: bytes.byteLength ? 1 : 0, bytes: bytes.byteLength }, payloadId));
+                    if (bytes.byteLength) await request(s.chunks.add(bytes, [payloadId, 0]));
+                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, bytes.byteLength);
                     addBloom(gen, destinationKey);
-                    await request(s.payloads.put(payload, entry.payloadId));
                     await request(s.generations.put(gen, generationId));
-                    return { bytes: payload.bytes, chunks: payload.chunks };
+                    return { bytes: bytes.byteLength, chunks: bytes.byteLength ? 1 : 0 };
                 });
+                // The reader resolves the source (usually from its cache); the
+                // batch shares the payload, checking the reader's pin again.
+                if (owner) await owner.run(() => undefined);
+                if (!writable) throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+                const info = await reader.recordInfo(sourceKey);
+                batch.push({ key: destinationKey, copy: { payloadId: info.payloadId, readerId: reader.readerId, generationId: reader.generationId } });
+                if (batch.length >= BATCH_RECORDS) await flushBatch();
+                return { bytes: info.bytes, chunks: info.chunks };
             } catch (error) { try { await failStage(); } catch (_) {} throw error; }
         }
         async function inheritRecord(reader, key) {
             keyCheck(key);
-            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
+            const member = packMember(key);
+            return tx(['generations', 'readers', 'entries', 'payloads', 'chunks'], 'readonly', async s => {
                 await getGeneration(s, generationId, token, 'staging');
                 if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
+                if (member) {
+                    const bytes = await packSlice(s, await inheritedEntry(s, await pinnedChain(s, reader), member.packKey), member);
+                    return { bytes: bytes.byteLength, chunks: bytes.byteLength ? 1 : 0 };
+                }
                 const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
                 const payload = entry && await request(s.payloads.get(entry.payloadId));
                 if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
@@ -385,7 +495,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                 await requireNoReaders(s, generationId);
                 gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
             });
-            await sweepDeleting();
+            await sweepDeleting({ generationId });
         }
         // The writer capability is required to inspect sealed staging. Ordinary
         // openReader can never discover unpublished input or accidentally use it
@@ -426,7 +536,9 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
         // payload, also reads its chunk.
         async function lookup(key, { firstChunk = false } = {}) {
             keyCheck(key);
-            const cacheKey = staging ? null : head.generationId + '\u0000' + key;
+            const member = packMember(key);
+            if (member) return lookupMember(key, member, firstChunk);
+            const cacheKey = head.generationId + '\u0000' + key;
             let meta = cacheKey && sharedLookups.get(cacheKey);
             if (meta) {
                 rememberLookup(cacheKey, meta);
@@ -447,6 +559,18 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             });
             if (cacheKey) rememberLookup(cacheKey, found.meta);
             return found;
+        }
+        // A member is a slice of its pack's single chunk; its payload id names
+        // the pack and the member, so it is unique and immutable as well.
+        // Members are not cached themselves (there can be many per pack):
+        // the pack's lookup, chunk and directory are.
+        async function lookupMember(key, member, firstChunk) {
+            const pack = (await lookup(member.packKey)).meta;
+            const data = await packData(pack.payloadId, pack.chunks, pack.bytes);
+            const bytes = packMemberBytes(packIndex(pack.payloadId, data), data, member);
+            if (!bytes) throw failure('RECORD_MISSING', 'Record missing');
+            const meta = Object.freeze({ payloadId: pack.payloadId + '~' + member.rel, chunks: bytes.byteLength ? 1 : 0, bytes: bytes.byteLength, pack: true });
+            return firstChunk && bytes.byteLength ? { meta, first: bytes } : { meta };
         }
         async function* keys() {
             begin();
@@ -479,7 +603,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                     if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
                         throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
                     }
-                    if (payload.chunks === 1 && chunk.byteLength === payload.bytes) rememberChunk(payload.payloadId, chunk);
+                    if (!payload.pack && payload.chunks === 1 && chunk.byteLength === payload.bytes) rememberChunk(payload.payloadId, chunk);
                     bytes = safeAdd(bytes, chunk.byteLength);
                     yield chunk;
                 }
@@ -514,65 +638,87 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             await requireNoReaders(s, generationId);
             gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
         });
-        await sweepDeleting();
+        await sweepDeleting({ generationId });
     }
-    async function sweepDeleting({ batchSize = 64, signal } = {}) {
-        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
-        // Only a bounded metadata page is held at once, including orphan payloads.
-        async function* metadataKeys(table) {
+    // Reclaims generations marked deleting: all of them, or only
+    // `generationId`. A payload is deleted in the transaction that releases
+    // its last reference, so no orphan is left to find later. Payloads that
+    // older versions left at zero references are found once, in the full sweep.
+    async function sweepDeleting({ batchSize = 256, signal, generationId: only } = {}) {
+        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024) throw new RangeError('Invalid cleanup batch size');
+        async function* deletingGenerations() {
+            if (only !== undefined) { yield only; return; }
             let after;
             for (;;) {
                 abortCheck(signal);
-                const key = await tx([table], 'readonly', async s => {
-                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                const key = await tx(['generations'], 'readonly', async s => {
+                    const cursor = await request(s.generations.openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
                     return cursor?.key ?? null;
                 });
                 if (key === null) return;
                 after = key; yield key;
             }
         }
-        for await (const generationId of metadataKeys('generations')) {
+        for await (const generationId of deletingGenerations()) {
             for (;;) {
                 abortCheck(signal);
-                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                const more = await tx(['generations', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
                     const gen = await request(s.generations.get(generationId));
                     if (gen?.status !== 'deleting') return false;
                     const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
-                    for (const key of keys) {
-                        const entry = await request(s.entries.get(key));
-                        const payload = await request(s.payloads.get(entry.payloadId));
-                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
-                        payload.refs--;
-                        await request(s.payloads.put(payload, entry.payloadId));
-                        await request(s.entries.delete(key));
+                    const released = new Map();
+                    for (const entry of await Promise.all(keys.map(key => request(s.entries.get(key))))) {
+                        released.set(entry.payloadId, (released.get(entry.payloadId) || 0) + 1);
                     }
+                    const ids = [...released.keys()], writes = [];
+                    const payloads = await Promise.all(ids.map(payloadId => request(s.payloads.get(payloadId))));
+                    payloads.forEach((payload, i) => {
+                        const payloadId = ids[i], count = released.get(payloadId);
+                        if (!payload || !Number.isSafeInteger(payload.refs) || payload.refs < count) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
+                        payload.refs -= count;
+                        if (payload.refs) writes.push(request(s.payloads.put(payload, payloadId)));
+                        else writes.push(request(s.chunks.delete(range(payloadId))), request(s.payloads.delete(payloadId)));
+                    });
+                    for (const key of keys) writes.push(request(s.entries.delete(key)));
                     if (keys.length < batchSize) {
                         if (gen.baseGenerationId) {
                             const base = await request(s.generations.get(gen.baseGenerationId));
                             if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
-                            base.dependents--; await request(s.generations.put(base, base.generationId));
+                            base.dependents--; writes.push(request(s.generations.put(base, base.generationId)));
                         }
-                        await request(s.generations.delete(generationId));
+                        writes.push(request(s.generations.delete(generationId)));
                     }
+                    await Promise.all(writes);
                     return keys.length === batchSize;
                 });
                 if (!more) break;
             }
         }
-        for await (const payloadId of metadataKeys('payloads')) {
-            for (;;) {
-                abortCheck(signal);
-                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
-                    const payload = await request(s.payloads.get(payloadId));
-                    if (!payload || payload.refs !== 0) return false;
-                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
-                    for (const key of keys) await request(s.chunks.delete(key));
-                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
-                    return keys.length === batchSize;
-                });
-                if (!more) break;
-            }
+        if (only === undefined) await sweepUnreferencedPayloads(signal);
+    }
+    // One pass over all payloads, in pages, then remembered as done.
+    async function sweepUnreferencedPayloads(signal) {
+        if (await tx(['control'], 'readonly', s => request(s.control.get(ORPHAN_SCAN))) === FORMAT) return;
+        const page = 512;
+        let after;
+        for (;;) {
+            abortCheck(signal);
+            const last = await tx(['payloads', 'chunks'], 'readwrite', s => new Promise((resolve, reject) => {
+                let seen = 0, last = null;
+                const req = s.payloads.openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true));
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    const cursor = req.result;
+                    if (!cursor) { resolve(null); return; }
+                    last = cursor.key;
+                    if (cursor.value?.refs === 0) { s.chunks.delete(range(cursor.key)); cursor.delete(); }
+                    if (++seen === page) resolve(last); else cursor.continue();
+                };
+            }));
+            if (last === null) break;
+            after = last;
         }
+        await tx(['control'], 'readwrite', s => request(s.control.put(FORMAT, ORPHAN_SCAN)));
     }
     const openReader = expectedHead => pinReader(expectedHead);
     async function* metadataRows(table, signal) {
@@ -627,7 +773,8 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
     }
     // Never infer owner death from a timestamp. Older unowned records remain
     // conservative; only an exclusive lock held through deletion is proof.
-    async function recoverAbandonedOwners({ signal } = {}) {
+    // reclaim: false only marks the abandoned stages; a later sweep frees them.
+    async function recoverAbandonedOwners({ signal, reclaim = true } = {}) {
         const locks = globalThis.navigator?.locks;
         if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
         const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
@@ -659,7 +806,8 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                 }
             });
         }
-        await sweepDeleting({ signal }); return result;
+        if (reclaim) await sweepDeleting({ signal });
+        return result;
     }
     return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
 }

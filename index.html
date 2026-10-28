@@ -7511,15 +7511,117 @@ const nodeKey = n => `json:${indexKey(n)}`;
 const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
 const error = code => Object.assign(new Error(code), { code });
 function reference(ref) {
-    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
+    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}(?:~\d+)?$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
     return ref;
+}
+
+// Small subtrees are stored as one pack record rather than one record per
+// value and edge: a snapshot of many short fields (character cards, world
+// books) otherwise needs hundreds of thousands of records. Pack `${P}~`
+// holds the subtree's scalars and an index of its containers; the generation
+// store serves its node `${P}~${n}` and edge `${P}~${n}/edge:…` records from
+// it (format in record-generation-store.mjs). Edges inside a pack name
+// siblings relatively ('~n') and a pack never refers to records outside it,
+// so it is copied as a whole.
+// Upper bounds of each value's index bytes beyond its key and scalar bytes,
+// for packs under 1 MB.
+const PACK_BUDGET = 160 * 1024, PACK_MAX_BYTES = 240 * 1024;
+const PACK_NODE_COST = 24, PACK_SCALAR_COST = 20, PACK_EDGE_COST = 12;
+// What a caller assembling a pack item may spend (see writer.pack).
+const RECORD_PACK_BUDGET = PACK_BUDGET;
+const packOf = node => node.slice(0, node.indexOf('~') + 1);
+const textEncoder = new TextEncoder();
+function encodePack(root) {
+    const nodes = [], edges = [], data = [];
+    let offset = 0;
+    function add(item) {
+        const index = nodes.length;
+        if (item.kind === 'scalar') {
+            nodes.push([offset, item.bytes.byteLength]); data.push(item.bytes); offset += item.bytes.byteLength;
+            return index;
+        }
+        const start = edges.length;
+        nodes.push([item.kind === 'object' ? 1 : 2, start, item.entries.length]);
+        for (let n = 0; n < item.entries.length; n++) edges.push(null);
+        item.entries.forEach(({ key, child }, n) => { edges[start + n] = [key, add(child)]; });
+        return index;
+    }
+    add(root);
+    const header = textEncoder.encode(JSON.stringify({ v: 1, n: nodes, e: edges }));
+    const pack = new Uint8Array(4 + header.byteLength + offset);
+    new DataView(pack.buffer).setUint32(0, header.byteLength, true);
+    pack.set(header, 4); offset = 4 + header.byteLength;
+    for (const bytes of data) { pack.set(bytes, offset); offset += bytes.byteLength; }
+    return pack;
+}
+// A readJsonRecords sink that holds each subtree in memory while it fits a
+// pack. A container that outgrows the budget, or holds a child that is
+// already a record, is written as ordinary records; its small children then
+// become packs (or, alone, plain scalar records). put(key, chunks) writes a
+// record; done(root) turns the returned value into a reference.
+function packingSink({ nextNode, put, owned = ref => ref }) {
+    async function materialize(item) {
+        if (!item.pending) return item;
+        const node = nextNode();
+        if (item.kind === 'scalar') { await put(node, [item.bytes]); return owned({ node, kind: 'scalar' }); }
+        await put(node + '~', [encodePack(item)]);
+        return owned({ node: node + '~0', kind: item.kind }, item.entries.length);
+    }
+    async function writeEdge(handle, key, child) {
+        const ref = await materialize(child);
+        await put(edgeKey(handle.node, handle.count++), [textEncoder.encode(JSON.stringify({ key, child: ref }))]);
+    }
+    async function spill(handle) {
+        handle.node = nextNode(); handle.count = 0;
+        const entries = handle.entries; handle.entries = null;
+        for (const { key, child } of entries) await writeEdge(handle, key, child);
+    }
+    return {
+        beginContainer(kind) { return { kind, entries: [], size: PACK_NODE_COST, node: null, count: 0 }; },
+        async append(handle, key, child) {
+            if (handle.node) { await writeEdge(handle, key, child); return; }
+            handle.entries.push({ key, child });
+            handle.size += PACK_EDGE_COST + textEncoder.encode(JSON.stringify(key)).byteLength + (child.pending ? child.size : PACK_BUDGET);
+            if (handle.size > PACK_BUDGET) await spill(handle);
+        },
+        async endContainer(handle, count) {
+            if (!handle.node) {
+                if (count !== handle.entries.length) throw error('RECORD_CORRUPT');
+                return { pending: true, kind: handle.kind, entries: handle.entries, size: handle.size };
+            }
+            if (count !== handle.count) throw error('RECORD_CORRUPT');
+            await put(handle.node, [textEncoder.encode(JSON.stringify({ kind: handle.kind, count }))]);
+            return owned({ node: handle.node, kind: handle.kind }, count);
+        },
+        async scalar(chunks) {
+            const parts = []; let bytes = 0;
+            const iterator = chunks[Symbol.asyncIterator]();
+            for (;;) {
+                const next = await iterator.next();
+                if (next.done) break;
+                parts.push(next.value); bytes += next.value.byteLength;
+                if (bytes + PACK_SCALAR_COST > PACK_BUDGET) {
+                    const node = nextNode();
+                    await put(node, (async function* () { yield* parts; yield* { [Symbol.asyncIterator]: () => iterator }; })());
+                    return owned({ node, kind: 'scalar' });
+                }
+            }
+            const value = new Uint8Array(bytes); let offset = 0;
+            for (const part of parts) { value.set(part, offset); offset += part.byteLength; }
+            return { pending: true, kind: 'scalar', bytes: value, size: bytes + PACK_SCALAR_COST };
+        },
+        done: materialize
+    };
 }
 
 // An intermediate JSON record tree: messages and their nested versions/large
 // scalar fields are independent nodes. It preserves duplicate-key event order;
 // the application migration layer will project these nodes into typed records.
 // Completion seals staging but deliberately does not publish unvalidated data.
-async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...options } = {}) {
+// sanitized: the caller already removed OMITTED_KEYS from the source, so the
+// tree may be copied and inherited as written. onProgress({ records, bytes })
+// is called every 512 records written.
+async function stageJsonRecordTree(store, source, { expectedHead, writerId, sanitized = false, onProgress, ...options } = {}) {
     const stage = await store.createStaging({ expectedHead, writerId });
     let sequence = 0, records = 0, bytes = 0;
     const nextNode = () => {
@@ -7530,26 +7632,13 @@ async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...o
         const info = await stage.putRecord(key, chunks, { signal: options.signal });
         records++; bytes += info.bytes;
         if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+        if (onProgress && records % 512 === 0) try { onProgress({ records, bytes }); } catch (_) {}
     }
     const json = value => createFullBackupByteStream(value, { signal: options.signal });
     try {
-        const root = await readJsonRecords(source, {
-            beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; },
-            async append(handle, key, child) {
-                await write(edgeKey(handle.node, handle.entries), json({ key, child }));
-                handle.entries++;
-            },
-            async endContainer(handle, count) {
-                if (count !== handle.entries) throw error('RECORD_CORRUPT');
-                await write(handle.node, json({ kind: handle.kind, count }));
-                return { node: handle.node, kind: handle.kind };
-            },
-            async scalar(chunks) {
-                const node = nextNode(); await write(node, chunks);
-                return { node, kind: 'scalar' };
-            }
-        }, options);
-        await write(ROOT, json({ format: 1, root }));
+        const sink = packingSink({ nextNode, put: write });
+        const root = await sink.done(await readJsonRecords(source, sink, options));
+        await write(ROOT, json(sanitized === true ? { format: 1, root, sanitized: true } : { format: 1, root }));
         await stage.seal({ records, bytes });
         return Object.freeze({ stage, root: Object.freeze(root), records, bytes });
     } catch (failure) {
@@ -7617,6 +7706,11 @@ function createJsonRecordTreeReader(reader) {
     async function edge(ref, n, remaining) {
         const value = await decode(edgeKey(ref.node, n), remaining);
         if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
+        // Inside a pack, a child is named relative to the pack.
+        if (typeof value.child?.node === 'string' && value.child.node.startsWith('~')) {
+            if (!ref.node.includes('~')) throw error('RECORD_CORRUPT');
+            value.child = { ...value.child, node: packOf(ref.node) + value.child.node.slice(1) };
+        }
         reference(value.child); return value;
     }
     async function arrayEdge(ref, key, remaining, depth = 0, meta) {
@@ -7746,16 +7840,10 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
     async function value(input) {
         check();
         try {
-            return await readJsonRecords(createFullBackupByteStream(input, { signal,
-                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
-                beginContainer,
-                append,
-                endContainer,
-                async scalar(chunks) {
-                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
-                    return own({ node, kind: 'scalar' });
-                }
-            }, { signal });
+            const sink = packingSink({ nextNode, put: (key, chunks) => account(() => stage.putRecord(key, chunks, { signal })),
+                owned(ref, count) { if (ref.kind === 'array') arrayCounts.set(ref.node, count); return own(ref); } });
+            return await sink.done(await readJsonRecords(createFullBackupByteStream(input, { signal,
+                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), sink, { signal }));
         } catch (e) { poisoned = true; throw e; }
     }
     async function scalar(chunks) {
@@ -7807,6 +7895,11 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
             arrayCounts.set(node, count); return own({ node, kind: 'array' });
         } catch (e) { poisoned = true; throw e; }
     }
+    const sanitizedTrees = new Map();
+    async function sanitized(reader, tree) {
+        if (!sanitizedTrees.has(reader.generationId)) sanitizedTrees.set(reader.generationId, await tree.isSanitized());
+        return sanitizedTrees.get(reader.generationId);
+    }
     async function copy(reader, ref) {
         check(); reference(ref);
         const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
@@ -7820,7 +7913,46 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
             const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
             if (copies.has(memoKey)) return copies.get(memoKey);
             let result;
-            if (current.kind === 'scalar') {
+            if (current.node.includes('~') && await sanitized(reader, tree)) {
+                // A pack is self-contained: copy it whole and keep the member.
+                const source = packOf(current.node), packMemo = `${reader.generationId}/${source}`;
+                let target = copies.get(packMemo);
+                if (!target) {
+                    target = nextNode() + '~';
+                    await account(() => stage.copyRecord(reader, source, target));
+                    copies.set(packMemo, target);
+                }
+                result = own({ node: target + current.node.slice(source.length), kind: current.kind });
+                if (current.kind === 'array') arrayCounts.set(result.node, (await tree.metadata(current)).count);
+            } else if (current.node.includes('~')) {
+                // An unsanitized pack (a staged import) may hold unsafe keys:
+                // its subtree becomes a new pack without them.
+                async function load(ref) {
+                    check();
+                    if (ref.kind === 'scalar') {
+                        const parts = []; let length = 0;
+                        for await (const chunk of reader.readRecord(ref.node, { signal })) { parts.push(chunk); length += chunk.byteLength; }
+                        const bytes = new Uint8Array(length); let offset = 0;
+                        for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+                        return { kind: 'scalar', bytes };
+                    }
+                    const entries = [];
+                    for await (const entry of ref.kind === 'object' ? tree.properties(ref) : tree.members(ref)) {
+                        if (ref.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
+                        entries.push({ key: ref.kind === 'array' ? entries.length : entry.key, child: await load(entry.child) });
+                    }
+                    return { kind: ref.kind, entries };
+                }
+                const item = await load(current), node = nextNode();
+                if (item.kind === 'scalar') {
+                    await account(() => stage.putRecord(node, [item.bytes], { signal }));
+                    result = own({ node, kind: 'scalar' });
+                } else {
+                    await account(() => stage.putRecord(node + '~', [encodePack(item)], { signal }));
+                    result = own({ node: node + '~0', kind: item.kind });
+                    if (item.kind === 'array') arrayCounts.set(result.node, item.entries.length);
+                }
+            } else if (current.kind === 'scalar') {
                 const node = nextNode();
                 await account(() => stage.copyRecord(reader, current.node, node));
                 result = own({ node, kind: 'scalar' });
@@ -7855,6 +7987,30 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
             return own({ ...ref });
         } catch (e) { poisoned = true; throw e; }
     }
+    // Writes an in-memory subtree as one pack: { kind: 'scalar', bytes } with
+    // raw JSON bytes, or { kind, entries: [{ key, child }] }. Returns null
+    // when the pack would be too large; the caller then writes records.
+    async function pack(item) {
+        check();
+        try {
+            (function validate(value, depth) {
+                if (depth > 256) throw error('RECORD_READ_DEPTH');
+                if (value?.kind === 'scalar') { if (!(value.bytes instanceof Uint8Array) || !value.bytes.byteLength) throw new TypeError('Expected scalar JSON bytes'); return; }
+                if (!['object', 'array'].includes(value?.kind) || !Array.isArray(value.entries)) throw new TypeError('Expected a pack item');
+                value.entries.forEach(({ key, child }, n) => {
+                    if (value.kind === 'array' ? key !== n : typeof key !== 'string' || OMITTED_KEYS.has(key)) throw new TypeError('Invalid pack item key');
+                    validate(child, depth + 1);
+                });
+            })(item, 0);
+            const bytes = encodePack(item);
+            if (bytes.byteLength > PACK_MAX_BYTES) return null;
+            const node = nextNode();
+            await account(() => stage.putRecord(node + '~', [bytes], { signal }));
+            const ref = own({ node: node + '~0', kind: item.kind });
+            if (item.kind === 'array') arrayCounts.set(ref.node, item.entries.length);
+            return ref;
+        } catch (e) { poisoned = true; throw e; }
+    }
     async function finish(root) {
         check(); requireOwned(root);
         if (operations) throw error('RECORD_BUSY');
@@ -7865,12 +8021,12 @@ function createJsonRecordTreeWriter(stage, { signal } = {}) {
         } catch (e) { poisoned = true; throw e; }
     }
     const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), pack: tracked(pack), finish });
 }
-return Object.freeze({ stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
+return Object.freeze({ RECORD_PACK_BUDGET, stageJsonRecordTree, createJsonRecordTreeReader, createJsonRecordTreeWriter });
 })();
 modules["record-value.mjs"] = (function() {
-const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
+const { createJsonRecordTreeReader, RECORD_PACK_BUDGET } = modules["json-record-tree.mjs"];
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
 const SCALAR_BYTES = 256 * 1024 * 1024;
 const emittedStrings = new WeakMap();
@@ -7983,6 +8139,13 @@ class RecordValue {
     }
     async emit(writer) {
         if (this.ref && !this.children) return writer.copy(this.reader, this.ref);
+        if (this.kind !== 'scalar' && writer.pack) {
+            // A small rebuilt subtree is one pack rather than a record per
+            // value; stored scalars keep their exact bytes.
+            const item = await this.packItem({ remaining: RECORD_PACK_BUDGET });
+            const ref = item && await writer.pack(item);
+            if (ref) return ref;
+        }
         if (this.kind === 'scalar') {
             if (!this.parts) return writer.value(this.literal);
             if (!emittedStrings.has(writer)) emittedStrings.set(writer, new WeakMap());
@@ -8001,6 +8164,50 @@ class RecordValue {
                 yield { key, child: await child.emit(writer) };
             }
         })());
+    }
+    // The subtree as a writer.pack item, or null once it exceeds the budget.
+    // An unchanged container is read without loading it into this view.
+    async packItem(budget) {
+        const collect = async (chunks, limit) => {
+            const parts = []; let length = 0;
+            for await (const chunk of chunks) { length += chunk.byteLength; if (length > limit) return null; parts.push(chunk); }
+            const bytes = new Uint8Array(length); let offset = 0;
+            for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+            return bytes;
+        };
+        if (this.kind === 'scalar') {
+            let bytes;
+            if (this.parts || this.ref) bytes = await collect(this.bytes(), budget.remaining);
+            else {
+                const text = JSON.stringify(this.literal);
+                bytes = text === undefined ? null : new TextEncoder().encode(text);
+            }
+            if (!bytes?.byteLength || (budget.remaining -= bytes.byteLength + 20) < 0) return null;
+            return { kind: 'scalar', bytes };
+        }
+        const entries = [];
+        if ((budget.remaining -= 24) < 0) return null;
+        const add = async (key, child) => {
+            if ((budget.remaining -= 12 + new TextEncoder().encode(JSON.stringify(key)).byteLength) < 0) return false;
+            const item = await child.packItem(budget);
+            if (item) entries.push({ key, child: item });
+            return !!item;
+        };
+        if (this.ref && !this.children) {
+            const source = this.kind === 'object' ? this.tree.properties(this.ref) : this.tree.members(this.ref);
+            for await (const { key, child } of source) {
+                if (this.kind === 'object' && omittedKeys.has(key)) continue;
+                if (!await add(this.kind === 'array' ? entries.length : key, this.child(child))) return null;
+            }
+        } else if (this.kind === 'array') {
+            for (const child of await this.items()) if (!await add(entries.length, child)) return null;
+        } else {
+            for (const [key, child] of await this.fields()) {
+                if (omittedKeys.has(key)) continue;
+                if (!await add(key, child)) return null;
+            }
+        }
+        return { kind: this.kind, entries };
     }
     bytes() {
         if (this.kind !== 'scalar') throw new TypeError('Expected scalar');
@@ -8351,7 +8558,7 @@ const LOOKUP_CACHE_ENTRIES = 32768, CACHED_CHUNK_BYTES = 64 * 1024, CHUNK_CACHE_
 const MAX_RECORD_BASE_DEPTH = 16;
 // A record at most this long is staged in a batch; batches are bounded by
 // both record count and bytes.
-const SMALL_RECORD_BYTES = 64 * 1024, BATCH_RECORDS = 1024, BATCH_BYTES = 4 * 1024 * 1024;
+const SMALL_RECORD_BYTES = RECORD_CHUNK_BYTES, BATCH_RECORDS = 1024, BATCH_BYTES = 4 * 1024 * 1024;
 const BLOOM_WORDS = 64;
 function bloomBits(key) {
     let hash = 2166136261;
@@ -8367,13 +8574,59 @@ function mayOwn(gen, key) {
     if (!(gen.keyBloom instanceof Uint32Array) || gen.keyBloom.length !== BLOOM_WORDS) throw failure('RECORD_CORRUPT', 'Invalid key filter');
     return bloomBits(key).every(bit => (gen.keyBloom[bit >>> 5] & (1 << (bit & 31))) !== 0);
 }
+// A pack is one record holding a small JSON subtree (written by
+// json-record-tree.mjs). Members `${P}~${n}` (node n) and `${P}~${n}/edge:…`
+// live in pack record `${P}~`, so readers ask for them by key as for any
+// record. Payload: u32 LE header length, UTF-8 JSON header {"v":1,"n":
+// nodes,"e":edges}, then the scalars' bytes. A node is [offset, length] (a
+// scalar) or [1 object | 2 array, first edge, count]; an edge is [key, node].
+// Node and edge records are the JSON a tree writer would have stored.
+const RECORD_PACK_MAX_BYTES = RECORD_CHUNK_BYTES;
+const PACK_MEMBER = /^(json:(?:[a-f0-9-]{36}:)?\d{16}~)(\d+)(?:\/edge:(\d{16}))?$/;
+const packEncoder = new TextEncoder();
+function packMember(key) {
+    const match = PACK_MEMBER.exec(key);
+    return match && { packKey: match[1], node: Number(match[2]), edge: match[3] === undefined ? null : Number(match[3]), rel: key.slice(match[1].length) };
+}
+function readPackIndex(bytes) {
+    const corrupt = () => failure('RECORD_CORRUPT', 'Invalid record pack');
+    if (bytes.byteLength < 4) throw corrupt();
+    const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true), start = 4 + length;
+    if (start > bytes.byteLength) throw corrupt();
+    let header;
+    try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(4, start))); } catch (_) { throw corrupt(); }
+    if (header?.v !== 1 || !Array.isArray(header.n) || !Array.isArray(header.e)) throw corrupt();
+    return { nodes: header.n, edges: header.e, start };
+}
+// The member's bytes, a fresh copy; null when the pack has no such member.
+function packMemberBytes(index, data, member) {
+    const corrupt = () => failure('RECORD_CORRUPT', 'Invalid record pack');
+    const kindOf = node => !Array.isArray(node) ? null : node.length === 2 ? 'scalar' : node.length === 3 && node[0] === 1 ? 'object'
+        : node.length === 3 && node[0] === 2 ? 'array' : null;
+    const node = index.nodes[member.node], kind = kindOf(node);
+    if (!kind) return null;
+    if (kind === 'scalar') {
+        const [offset, size] = node;
+        if (member.edge !== null) return null;
+        if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || index.start + offset + size > data.byteLength) throw corrupt();
+        return data.slice(index.start + offset, index.start + offset + size);
+    }
+    const [, first, count] = node;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count < 0 || first + count > index.edges.length) throw corrupt();
+    if (member.edge === null) return packEncoder.encode(JSON.stringify({ kind, count }));
+    if (member.edge >= count) return null;
+    const edge = index.edges[first + member.edge], [key, child] = Array.isArray(edge) ? edge : [];
+    const childKind = Number.isSafeInteger(child) && child >= 0 ? kindOf(index.nodes[child]) : null;
+    if (!childKind || (kind === 'array' ? key !== member.edge : typeof key !== 'string')) throw corrupt();
+    return packEncoder.encode(JSON.stringify({ key, child: { node: '~' + child, kind: childKind } }));
+}
 const TABLES = ['control', 'generations', 'entries', 'payloads', 'chunks', 'readers'];
 // Called only inside an explicitly owned versionchange transaction. The snapshot
 // migration adapter reuses these tables in schema 3 alongside legacy snapshots.
 function createRecordGenerationTables(db) {
     for (const table of TABLES) if (!db.objectStoreNames.contains(table)) db.createObjectStore(table);
 }
-const ACTIVE = 'active';
+const ACTIVE = 'active', ORPHAN_SCAN = 'orphanScan';
 const FORMAT = 1;
 const id = () => crypto.randomUUID();
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -8478,12 +8731,38 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
     if (![lookupEntries, chunkBytes].every(value => Number.isSafeInteger(value) && value >= 0)) throw new TypeError('Invalid read cache budget');
     const tx = (tables, mode, work) => owner ? owner.run(() => transaction(db, tables, mode, work)) : transaction(db, tables, mode, work);
     const readHead = () => tx(['control'], 'readonly', async s => (await request(s.control.get(ACTIVE))) || null);
-    // A published generation's entries and a sealed payload's chunks never
-    // change, so every reader on this connection shares key lookups and small
-    // single-chunk payloads. Staging lookups are never cached; callers get
-    // their own copy of a cached chunk.
-    const sharedLookups = new Map(), sharedChunks = new Map();
+    // A published or sealed generation's entries and a sealed payload's
+    // chunks never change, so every reader on this connection shares key
+    // lookups and small single-chunk payloads; callers get their own copy of
+    // a cached chunk. Generation ids are never reused.
+    const sharedLookups = new Map(), sharedChunks = new Map(), packDirectories = new Map();
     let sharedChunkBytes = 0;
+    function packIndex(payloadId, bytes) {
+        let index = packDirectories.get(payloadId);
+        if (index) { packDirectories.delete(payloadId); packDirectories.set(payloadId, index); return index; }
+        index = readPackIndex(bytes); packDirectories.set(payloadId, index);
+        if (packDirectories.size > 32) packDirectories.delete(packDirectories.keys().next().value);
+        return index;
+    }
+    // A pack's single sealed chunk; members are copied slices of it. The
+    // cached chunk itself is not copied per member, and never handed out.
+    async function packData(payloadId, chunks, bytes, s) {
+        if (chunks !== 1 || bytes > RECORD_PACK_MAX_BYTES) throw failure('RECORD_CORRUPT', 'Invalid record pack');
+        let chunk = sharedChunks.get(payloadId);
+        if (chunk) { sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk); return chunk; }
+        chunk = await (s ? request(s.chunks.get([payloadId, 0])) : tx(['chunks'], 'readonly', t => request(t.chunks.get([payloadId, 0]))));
+        if (!(chunk instanceof Uint8Array) || chunk.byteLength !== bytes) throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
+        rememberChunk(payloadId, chunk, RECORD_PACK_MAX_BYTES);
+        return chunk;
+    }
+    async function packSlice(s, entry, member) {
+        const payload = entry && await request(s.payloads.get(entry.payloadId));
+        if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Record missing');
+        const data = await packData(entry.payloadId, payload.chunks, payload.bytes, s);
+        const bytes = packMemberBytes(packIndex(entry.payloadId, data), data, member);
+        if (!bytes) throw failure('RECORD_MISSING', 'Record missing');
+        return bytes;
+    }
     function rememberLookup(cacheKey, meta) {
         sharedLookups.delete(cacheKey); sharedLookups.set(cacheKey, meta);
         while (sharedLookups.size > lookupEntries) sharedLookups.delete(sharedLookups.keys().next().value);
@@ -8494,8 +8773,10 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
         sharedChunks.delete(payloadId); sharedChunks.set(payloadId, chunk);
         return chunk.slice();
     }
-    function rememberChunk(payloadId, chunk) {
-        if (sharedChunks.has(payloadId) || chunk.byteLength > CACHED_CHUNK_BYTES || chunk.byteLength > chunkBytes) return;
+    // Packs may be larger than other cached chunks: their members are read
+    // one by one.
+    function rememberChunk(payloadId, chunk, limit = CACHED_CHUNK_BYTES) {
+        if (sharedChunks.has(payloadId) || chunk.byteLength > limit || chunk.byteLength > chunkBytes) return;
         sharedChunks.set(payloadId, chunk.slice()); sharedChunkBytes += chunk.byteLength;
         while (sharedChunkBytes > chunkBytes) {
             const [oldest, old] = sharedChunks.entries().next().value;
@@ -8551,12 +8832,34 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
         function flushBatch() {
             const items = batch; batch = []; batchBytes = 0;
             if (!items.length) return flushing;
-            const run = flushing.then(() => tx(['generations', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
+            const run = flushing.then(() => tx(['generations', 'entries', 'payloads', 'chunks', 'readers'], 'readwrite', async s => {
                 const gen = await getGeneration(s, generationId, token, 'staging');
                 const writes = [];
                 let bytes = gen.bytes;
+                // A copy shares its source payload while that source is still
+                // pinned by a live reader.
+                const copied = new Map(), pins = new Map();
+                for (const item of items) if (item.copy) {
+                    copied.set(item.copy.payloadId, (copied.get(item.copy.payloadId) || 0) + 1);
+                    pins.set(item.copy.readerId, item.copy.generationId);
+                }
+                for (const [readerId, pinned] of pins) {
+                    if ((await request(s.readers.get(readerId)))?.generationId !== pinned) throw failure('RECORD_READER', 'Reader has been released');
+                }
+                const shared = new Map();
+                for (const [payloadId, count] of copied) {
+                    const payload = await request(s.payloads.get(payloadId));
+                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
+                    payload.refs = safeAdd(payload.refs, count); shared.set(payloadId, payload.bytes);
+                    writes.push(request(s.payloads.put(payload, payloadId)));
+                }
                 for (const item of items) {
                     // add, not put: duplicate keys must never leak payload references.
+                    if (item.copy) {
+                        writes.push(request(s.entries.add({ payloadId: item.copy.payloadId }, [generationId, item.key])));
+                        addBloom(gen, item.key); bytes = safeAdd(bytes, shared.get(item.copy.payloadId));
+                        continue;
+                    }
                     writes.push(request(s.entries.add({ payloadId: item.payloadId }, [generationId, item.key])));
                     writes.push(request(s.payloads.add({ sealed: true, refs: 1, chunks: item.bytes ? 1 : 0, bytes: item.bytes }, item.payloadId)));
                     if (item.bytes) writes.push(request(s.chunks.add(item.chunk, [item.payloadId, 0])));
@@ -8669,26 +8972,40 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
             // Verify a durable pin in this database, rather than trusting an object
             // claiming that a generation is still alive.
             try {
-                return await tx(['generations', 'readers', 'entries', 'payloads'], 'readwrite', async s => {
+                const member = packMember(sourceKey);
+                if (member) return await tx(['generations', 'readers', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
+                    // One member of a pack becomes a record of its own.
                     const gen = await getGeneration(s, generationId, token, 'staging');
-                    const entry = await inheritedEntry(s, await pinnedChain(s, reader), sourceKey);
-                    const payload = entry && await request(s.payloads.get(entry.payloadId));
-                    if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Source record missing');
-                    await request(s.entries.add(entry, [generationId, destinationKey]));
-                    payload.refs = safeAdd(payload.refs, 1);
-                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, payload.bytes);
+                    const bytes = await packSlice(s, await inheritedEntry(s, await pinnedChain(s, reader), member.packKey), member);
+                    const payloadId = id();
+                    await request(s.entries.add({ payloadId }, [generationId, destinationKey]));
+                    await request(s.payloads.add({ sealed: true, refs: 1, chunks: bytes.byteLength ? 1 : 0, bytes: bytes.byteLength }, payloadId));
+                    if (bytes.byteLength) await request(s.chunks.add(bytes, [payloadId, 0]));
+                    gen.records = safeAdd(gen.records, 1); gen.bytes = safeAdd(gen.bytes, bytes.byteLength);
                     addBloom(gen, destinationKey);
-                    await request(s.payloads.put(payload, entry.payloadId));
                     await request(s.generations.put(gen, generationId));
-                    return { bytes: payload.bytes, chunks: payload.chunks };
+                    return { bytes: bytes.byteLength, chunks: bytes.byteLength ? 1 : 0 };
                 });
+                // The reader resolves the source (usually from its cache); the
+                // batch shares the payload, checking the reader's pin again.
+                if (owner) await owner.run(() => undefined);
+                if (!writable) throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+                const info = await reader.recordInfo(sourceKey);
+                batch.push({ key: destinationKey, copy: { payloadId: info.payloadId, readerId: reader.readerId, generationId: reader.generationId } });
+                if (batch.length >= BATCH_RECORDS) await flushBatch();
+                return { bytes: info.bytes, chunks: info.chunks };
             } catch (error) { try { await failStage(); } catch (_) {} throw error; }
         }
         async function inheritRecord(reader, key) {
             keyCheck(key);
-            return tx(['generations', 'readers', 'entries', 'payloads'], 'readonly', async s => {
+            const member = packMember(key);
+            return tx(['generations', 'readers', 'entries', 'payloads', 'chunks'], 'readonly', async s => {
                 await getGeneration(s, generationId, token, 'staging');
                 if (!baseGenerationId || reader.generationId !== baseGenerationId) throw failure('RECORD_FOREIGN_REFERENCE', 'Reader is not the inherited base');
+                if (member) {
+                    const bytes = await packSlice(s, await inheritedEntry(s, await pinnedChain(s, reader), member.packKey), member);
+                    return { bytes: bytes.byteLength, chunks: bytes.byteLength ? 1 : 0 };
+                }
                 const entry = await inheritedEntry(s, await pinnedChain(s, reader), key);
                 const payload = entry && await request(s.payloads.get(entry.payloadId));
                 if (!payload?.sealed || !payload.refs) throw failure('RECORD_MISSING', 'Inherited record missing');
@@ -8731,7 +9048,7 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
                 await requireNoReaders(s, generationId);
                 gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
             });
-            await sweepDeleting();
+            await sweepDeleting({ generationId });
         }
         // The writer capability is required to inspect sealed staging. Ordinary
         // openReader can never discover unpublished input or accidentally use it
@@ -8772,7 +9089,9 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
         // payload, also reads its chunk.
         async function lookup(key, { firstChunk = false } = {}) {
             keyCheck(key);
-            const cacheKey = staging ? null : head.generationId + '\u0000' + key;
+            const member = packMember(key);
+            if (member) return lookupMember(key, member, firstChunk);
+            const cacheKey = head.generationId + '\u0000' + key;
             let meta = cacheKey && sharedLookups.get(cacheKey);
             if (meta) {
                 rememberLookup(cacheKey, meta);
@@ -8793,6 +9112,18 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
             });
             if (cacheKey) rememberLookup(cacheKey, found.meta);
             return found;
+        }
+        // A member is a slice of its pack's single chunk; its payload id names
+        // the pack and the member, so it is unique and immutable as well.
+        // Members are not cached themselves (there can be many per pack):
+        // the pack's lookup, chunk and directory are.
+        async function lookupMember(key, member, firstChunk) {
+            const pack = (await lookup(member.packKey)).meta;
+            const data = await packData(pack.payloadId, pack.chunks, pack.bytes);
+            const bytes = packMemberBytes(packIndex(pack.payloadId, data), data, member);
+            if (!bytes) throw failure('RECORD_MISSING', 'Record missing');
+            const meta = Object.freeze({ payloadId: pack.payloadId + '~' + member.rel, chunks: bytes.byteLength ? 1 : 0, bytes: bytes.byteLength, pack: true });
+            return firstChunk && bytes.byteLength ? { meta, first: bytes } : { meta };
         }
         async function* keys() {
             begin();
@@ -8825,7 +9156,7 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
                     if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
                         throw failure('RECORD_CORRUPT', 'Record chunk missing or invalid');
                     }
-                    if (payload.chunks === 1 && chunk.byteLength === payload.bytes) rememberChunk(payload.payloadId, chunk);
+                    if (!payload.pack && payload.chunks === 1 && chunk.byteLength === payload.bytes) rememberChunk(payload.payloadId, chunk);
                     bytes = safeAdd(bytes, chunk.byteLength);
                     yield chunk;
                 }
@@ -8860,65 +9191,87 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
             await requireNoReaders(s, generationId);
             gen.status = 'deleting'; await request(s.generations.put(gen, generationId));
         });
-        await sweepDeleting();
+        await sweepDeleting({ generationId });
     }
-    async function sweepDeleting({ batchSize = 64, signal } = {}) {
-        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new RangeError('Invalid cleanup batch size');
-        // Only a bounded metadata page is held at once, including orphan payloads.
-        async function* metadataKeys(table) {
+    // Reclaims generations marked deleting: all of them, or only
+    // `generationId`. A payload is deleted in the transaction that releases
+    // its last reference, so no orphan is left to find later. Payloads that
+    // older versions left at zero references are found once, in the full sweep.
+    async function sweepDeleting({ batchSize = 256, signal, generationId: only } = {}) {
+        if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024) throw new RangeError('Invalid cleanup batch size');
+        async function* deletingGenerations() {
+            if (only !== undefined) { yield only; return; }
             let after;
             for (;;) {
                 abortCheck(signal);
-                const key = await tx([table], 'readonly', async s => {
-                    const cursor = await request(s[table].openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
+                const key = await tx(['generations'], 'readonly', async s => {
+                    const cursor = await request(s.generations.openKeyCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true)));
                     return cursor?.key ?? null;
                 });
                 if (key === null) return;
                 after = key; yield key;
             }
         }
-        for await (const generationId of metadataKeys('generations')) {
+        for await (const generationId of deletingGenerations()) {
             for (;;) {
                 abortCheck(signal);
-                const more = await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
+                const more = await tx(['generations', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
                     const gen = await request(s.generations.get(generationId));
                     if (gen?.status !== 'deleting') return false;
                     const keys = await request(s.entries.getAllKeys(range(generationId), batchSize));
-                    for (const key of keys) {
-                        const entry = await request(s.entries.get(key));
-                        const payload = await request(s.payloads.get(entry.payloadId));
-                        if (!payload || payload.refs < 1) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
-                        payload.refs--;
-                        await request(s.payloads.put(payload, entry.payloadId));
-                        await request(s.entries.delete(key));
+                    const released = new Map();
+                    for (const entry of await Promise.all(keys.map(key => request(s.entries.get(key))))) {
+                        released.set(entry.payloadId, (released.get(entry.payloadId) || 0) + 1);
                     }
+                    const ids = [...released.keys()], writes = [];
+                    const payloads = await Promise.all(ids.map(payloadId => request(s.payloads.get(payloadId))));
+                    payloads.forEach((payload, i) => {
+                        const payloadId = ids[i], count = released.get(payloadId);
+                        if (!payload || !Number.isSafeInteger(payload.refs) || payload.refs < count) throw failure('RECORD_CORRUPT', 'Invalid payload reference count');
+                        payload.refs -= count;
+                        if (payload.refs) writes.push(request(s.payloads.put(payload, payloadId)));
+                        else writes.push(request(s.chunks.delete(range(payloadId))), request(s.payloads.delete(payloadId)));
+                    });
+                    for (const key of keys) writes.push(request(s.entries.delete(key)));
                     if (keys.length < batchSize) {
                         if (gen.baseGenerationId) {
                             const base = await request(s.generations.get(gen.baseGenerationId));
                             if (!base || !Number.isSafeInteger(base.dependents) || base.dependents < 1) throw failure('RECORD_CORRUPT', 'Invalid generation dependency count');
-                            base.dependents--; await request(s.generations.put(base, base.generationId));
+                            base.dependents--; writes.push(request(s.generations.put(base, base.generationId)));
                         }
-                        await request(s.generations.delete(generationId));
+                        writes.push(request(s.generations.delete(generationId)));
                     }
+                    await Promise.all(writes);
                     return keys.length === batchSize;
                 });
                 if (!more) break;
             }
         }
-        for await (const payloadId of metadataKeys('payloads')) {
-            for (;;) {
-                abortCheck(signal);
-                const more = await tx(['payloads', 'chunks'], 'readwrite', async s => {
-                    const payload = await request(s.payloads.get(payloadId));
-                    if (!payload || payload.refs !== 0) return false;
-                    const keys = await request(s.chunks.getAllKeys(range(payloadId), batchSize));
-                    for (const key of keys) await request(s.chunks.delete(key));
-                    if (keys.length < batchSize) await request(s.payloads.delete(payloadId));
-                    return keys.length === batchSize;
-                });
-                if (!more) break;
-            }
+        if (only === undefined) await sweepUnreferencedPayloads(signal);
+    }
+    // One pass over all payloads, in pages, then remembered as done.
+    async function sweepUnreferencedPayloads(signal) {
+        if (await tx(['control'], 'readonly', s => request(s.control.get(ORPHAN_SCAN))) === FORMAT) return;
+        const page = 512;
+        let after;
+        for (;;) {
+            abortCheck(signal);
+            const last = await tx(['payloads', 'chunks'], 'readwrite', s => new Promise((resolve, reject) => {
+                let seen = 0, last = null;
+                const req = s.payloads.openCursor(after === undefined ? null : IDBKeyRange.lowerBound(after, true));
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    const cursor = req.result;
+                    if (!cursor) { resolve(null); return; }
+                    last = cursor.key;
+                    if (cursor.value?.refs === 0) { s.chunks.delete(range(cursor.key)); cursor.delete(); }
+                    if (++seen === page) resolve(last); else cursor.continue();
+                };
+            }));
+            if (last === null) break;
+            after = last;
         }
+        await tx(['control'], 'readwrite', s => request(s.control.put(FORMAT, ORPHAN_SCAN)));
     }
     const openReader = expectedHead => pinReader(expectedHead);
     async function* metadataRows(table, signal) {
@@ -8973,7 +9326,8 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
     }
     // Never infer owner death from a timestamp. Older unowned records remain
     // conservative; only an exclusive lock held through deletion is proof.
-    async function recoverAbandonedOwners({ signal } = {}) {
+    // reclaim: false only marks the abandoned stages; a later sweep frees them.
+    async function recoverAbandonedOwners({ signal, reclaim = true } = {}) {
         const locks = globalThis.navigator?.locks;
         if (!locks?.request) return { supported: false, readers: 0, stages: 0, busyOwners: 0 };
         const result = { supported: true, readers: 0, stages: 0, busyOwners: 0 }, owners = new Set();
@@ -9005,11 +9359,12 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
                 }
             });
         }
-        await sweepDeleting({ signal }); return result;
+        if (reclaim) await sweepDeleting({ signal });
+        return result;
     }
     return Object.freeze({ readHead, createStaging, openReader, collectGeneration, collectObsoleteGenerations, sweepDeleting, recoverAbandonedOwners, close: () => db.close() });
 }
-return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
+return Object.freeze({ RECORD_CHUNK_BYTES, MAX_RECORD_BASE_DEPTH, RECORD_PACK_MAX_BYTES, createRecordGenerationTables, recordOwnerLockName, openRecordGenerationStore, connectRecordGenerationStore });
 })();
 modules["record-snapshot-reader.mjs"] = (function() {
 const { createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
@@ -10197,6 +10552,7 @@ const { createRecordGenerationTables, connectRecordGenerationStore } = modules["
 const { createFullBackupByteStream } = modules["full-backup-stream.mjs"];
 const { stageJsonRecordTree, createJsonRecordTreeReader } = modules["json-record-tree.mjs"];
 const SNAPSHOT_RECORD_SCHEMA_VERSION = 3;
+// The same keys json-record-tree.mjs omits, so the staged tree is sanitized.
 const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot migration cancelled', 'AbortError'); };
@@ -10267,7 +10623,8 @@ async function openSnapshotRecordStore({ databaseName, owner, readCache } = {}) 
             check(signal);
             prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
                 signal, replacer: (key, value) => omitted.has(key) ? undefined : value
-            }), { expectedHead: null, writerId, signal });
+            }), { expectedHead: null, writerId, signal, sanitized: true,
+                onProgress: onProgress && (written => onProgress({ phase: 'write', ...written })) });
             // Validate the sealed root through the same reader used after restart.
             // Parsing and seal already checked every record's bytes/counts; do not
             // reconstruct the snapshot for this structural check.
@@ -11188,7 +11545,9 @@ function createRecordConversationPreparation(store, { expectedHead, ...options }
         if (resource.reader) { await resource.reader.close(); resource.reader = null; }
         await resource.stage.discard(); resources.delete(resource);
     }
-    async function prepareConversation({ id, reader, ref, signal = options.signal } = {}) {
+    // into: a writer to emit the prepared conversation into directly, instead
+    // of a private stage the caller then copies from; the result has no reader.
+    async function prepareConversation({ id, reader, ref, signal = options.signal, into } = {}) {
         if (closed) throw new Error('Conversation preparation is closed');
         if (busy) throw new Error('Conversation preparation is already running');
         check(signal);
@@ -11206,6 +11565,7 @@ function createRecordConversationPreparation(store, { expectedHead, ...options }
             await normalizeRecordMessageHistory(value, normalization);
             const { summaryCoverageRecovered } = await normalizeRecordSummaries(value, normalization);
             check(signal);
+            if (into) return { reader: null, ref: await value.emit(into), summaryCoverageRecovered };
             resource = { stage: await store.createStaging({ expectedHead }), reader: null }; resources.add(resource);
             const writer = createJsonRecordTreeWriter(resource.stage, { signal });
             const preparedRef = await value.emit(writer); await writer.finish(preparedRef);
@@ -11670,13 +12030,13 @@ async function normalizeRecordSnapshot(store, head, { makeId, now, writerId = ''
             check();
             if (key === marker) continue;
             if (key !== 'conversations' || child.kind !== 'object') { fields.push({ key, child: await writer.copy(reader, child) }); continue; }
-            const entries = [];
+            const entries = [], total = (await tree.metadata(child)).count;
             for await (const { key: id, child: conv } of tree.properties(child)) {
                 check();
                 // Keys the preparation cannot own stay as they are.
-                const prepared = conversationId.test(id) ? await preparation.prepareConversation({ id, reader, ref: conv, signal }) : false;
-                entries.push({ key: id, child: prepared ? await writer.copy(prepared.reader, prepared.ref) : await writer.copy(reader, conv) });
-                if (typeof onProgress === 'function') onProgress(++normalized);
+                const prepared = conversationId.test(id) ? await preparation.prepareConversation({ id, reader, ref: conv, signal, into: writer }) : false;
+                entries.push({ key: id, child: prepared ? prepared.ref : await writer.copy(reader, conv) });
+                if (typeof onProgress === 'function') onProgress(++normalized, total);
             }
             fields.push({ key, child: await writer.object(entries) });
         }
@@ -16845,8 +17205,11 @@ function keepsEmptyMvu(edit, key) {
 // Explicit application boundary. No import-time DB access and no hydrated state
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
+// onProgress reports a first migration and normalization, which can take a
+// while: { stage: 'migrate', phase, records, bytes } and { stage: 'normalize',
+// conversations, total }.
 async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
+    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal, onProgress } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -16854,9 +17217,14 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
         check(signal);
         // Recovery failure need not turn readable published data into an empty
         // startup. Surface it for maintenance retry; migration/read errors fail.
-        try { recovery = await store.recoverAbandonedOwners({ signal }); }
+        // Startup only marks abandoned stages: freeing a large interrupted
+        // migration takes long, and nothing reads them. Background collection
+        // (collectObsolete) sweeps them.
+        try { recovery = await store.recoverAbandonedOwners({ signal, reclaim: false }); }
         catch (error) { check(signal); maintenanceError = error; }
-        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot }); check(signal);
+        const report = event => { if (typeof onProgress === 'function') try { onProgress(event); } catch (_) {} };
+        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot,
+            onProgress: event => report({ stage: 'migrate', ...event }) }); check(signal);
         if (!migration.head) {
             if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
                 throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
@@ -16877,7 +17245,8 @@ async function openRecordApplication({ databaseName, confirmedEmpty = false,
             migration = { status: 'initialized', head, legacyRetained: false };
         }
         // Conversations are normalized once, after migration and before any edit.
-        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal }); check(signal);
+        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal,
+            onProgress: (conversations, total) => report({ stage: 'normalize', conversations, total }) }); check(signal);
         if (normalized) migration = { ...migration, head: normalized, normalized: true };
         session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
     } catch (error) {
@@ -18810,6 +19179,11 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB 保存主数据；小型快照会定期镜像到 OPFS / localStorage。大存档会另存一份不含图片的文字应急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久存储；浏览器可能清理网站数据。请定期导出备份。主屏幕网页与 Safari 标签页可能使用不同存储空间，迁移前先导出并核验。',
         storage_hint_uncertain: '主存档读取未确认，或当前显示的是未经确认的应急副本。已暂停保存以免覆盖较新数据；请先导出，再扫描或明确选择恢复。',
+        storage_upgrade_title: '正在升级存档格式（仅此一次）',
+        storage_upgrade_writing: '已写入 {records} 条记录',
+        storage_upgrade_normalizing: '正在整理对话 {done}/{total}',
+        storage_upgrade_hint: '请保持应用打开。中途退出不会丢失数据，下次启动会重新开始升级。',
+        storage_upgrade_failed: '存档格式升级未完成，原存档未改动。当前以只读方式显示原存档，已暂停保存；请先导出备份，再重新启动应用重试。',
         storage_status_saved: '已保存到 IndexedDB',
         storage_status_saving: '正在保存到 IndexedDB…',
         storage_status_unsaved: '有未保存的更改',
@@ -19936,6 +20310,11 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB 儲存主要資料；小型快照會定期鏡像至 OPFS / localStorage。大型存檔會另存一份不含圖片的文字應急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久儲存；瀏覽器可能清理網站資料。請定期匯出備份。主畫面網頁與 Safari 分頁可能使用不同儲存空間，遷移前先匯出並核對。',
         storage_hint_uncertain: '主存檔讀取未確認，或目前顯示的是未經確認的應急副本。已暫停儲存以免覆蓋較新資料；請先匯出，再掃描或明確選擇復原。',
+        storage_upgrade_title: '正在升級存檔格式（僅此一次）',
+        storage_upgrade_writing: '已寫入 {records} 筆記錄',
+        storage_upgrade_normalizing: '正在整理對話 {done}/{total}',
+        storage_upgrade_hint: '請保持應用程式開啟。中途退出不會遺失資料，下次啟動會重新開始升級。',
+        storage_upgrade_failed: '存檔格式升級未完成，原存檔未變動。目前以唯讀方式顯示原存檔，已暫停儲存；請先匯出備份，再重新啟動應用程式重試。',
         storage_status_saved: '已儲存至 IndexedDB',
         storage_status_saving: '正在儲存至 IndexedDB…',
         storage_status_unsaved: '有尚未儲存的變更',
@@ -21035,6 +21414,11 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB stores primary data; small snapshots are mirrored periodically to OPFS / localStorage. Large archives also keep an image-stripped text emergency copy.',
         storage_hint_unpersisted: 'Safari has not granted persistent storage; the browser may clear site data. Export backups regularly. Home Screen apps may use separate storage, so export and verify before moving.',
         storage_hint_uncertain: 'The main archive could not be verified, or the displayed emergency copy has not been confirmed. Saving is paused to avoid overwriting newer data. Export first, then scan or explicitly restore.',
+        storage_upgrade_title: 'Upgrading the storage format (one time only)',
+        storage_upgrade_writing: '{records} records written',
+        storage_upgrade_normalizing: 'Preparing conversations {done}/{total}',
+        storage_upgrade_hint: 'Keep the app open. Leaving does not lose data; the upgrade starts again at the next launch.',
+        storage_upgrade_failed: 'The storage upgrade did not finish, and the original archive is unchanged. It is shown read-only and saving is paused. Export a backup first, then restart the app to try again.',
         storage_status_saved: 'Saved to IndexedDB',
         storage_status_saving: 'Saving to IndexedDB…',
         storage_status_unsaved: 'Unsaved changes',
@@ -28161,6 +28545,35 @@ function probeRecordStorageHead(name) {
 // snapshot startup does; IndexedDB main is migrated by the record store, and a
 // newer snapshot chosen from OPFS or localStorage is published instead of it as
 // the first head. Once a record head exists only the record store is read.
+// A first record startup migrates and normalizes the stored library before
+// the page is usable; the overlay shows it is working, not empty or frozen.
+// It appears only once the migration or normalization reports progress.
+function showStorageUpgradeProgress(event) {
+    var panel = document.getElementById('ot-storage-upgrade');
+    if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'ot-storage-upgrade';
+        panel.setAttribute('role', 'status');
+        panel.setAttribute('aria-live', 'polite');
+        panel.style.cssText = 'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(9,9,11,0.72);';
+        var card = document.createElement('div');
+        card.style.cssText = 'max-width:420px;width:100%;padding:18px;border-radius:14px;background:#18181b;color:#f4f4f5;font-size:14px;line-height:1.5;box-shadow:0 10px 32px rgba(0,0,0,0.45);';
+        var title = document.createElement('p'); title.style.cssText = 'margin:0 0 8px;font-weight:600;'; title.textContent = t('storage_upgrade_title');
+        var detail = document.createElement('p'); detail.setAttribute('data-upgrade-detail', ''); detail.style.cssText = 'margin:0 0 8px;color:#d4d4d8;';
+        var hint = document.createElement('p'); hint.style.cssText = 'margin:0;font-size:12px;color:#a1a1aa;'; hint.textContent = t('storage_upgrade_hint');
+        card.appendChild(title); card.appendChild(detail); card.appendChild(hint); panel.appendChild(card);
+        (document.body || document.documentElement).appendChild(panel);
+    }
+    var text = event && event.stage === 'normalize'
+        ? t('storage_upgrade_normalizing').replace('{done}', String(event.conversations)).replace('{total}', String(event.total))
+        : event && event.records ? t('storage_upgrade_writing').replace('{records}', String(event.records)) : '';
+    panel.querySelector('[data-upgrade-detail]').textContent = text;
+}
+function hideStorageUpgradeProgress() {
+    var panel = document.getElementById('ot-storage-upgrade');
+    if (panel) panel.remove();
+}
+
 async function loadRecordStorageState() {
     var hasHead = await probeRecordStorageHead(IDBStorage._dbName), legacy = null, backend = null, hadLegacy = false;
     if (!hasHead) {
@@ -28200,7 +28613,8 @@ async function loadRecordStorageState() {
         }
         application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
             confirmedEmpty: !hadLegacy, createInitialSnapshot: createEmptyRecordStorageSnapshot, importSnapshot: imported,
-            normalization: { makeId: makeId } });
+            normalization: { makeId: makeId }, onProgress: showStorageUpgradeProgress });
+        hideStorageUpgradeProgress();
         imported = null;
         var session = await OpenTavernRecords.openRecordStateSession(application);
         recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,
@@ -28209,9 +28623,20 @@ async function loadRecordStorageState() {
         scheduleRecordStorageCollection(30 * 1000);
         return session.state;
     } catch (error) {
+        hideStorageUpgradeProgress();
         recordStorageRuntime = null;
         if (application) try { await application.close(); } catch (_) {}
-        throw error;
+        if (hasHead) throw error;
+        // A first upgrade that failed leaves the legacy copy as it was (and a
+        // head published before the failure holds the same data): show it
+        // read-only, with saves paused and the export offered.
+        console.error('[Storage] record storage upgrade failed; showing the legacy copy read-only:', error);
+        var fallback = null;
+        try { fallback = await StorageService.loadAll(); } catch (loadError) { console.warn('[Storage] legacy copy unreadable after the failed upgrade:', loadError && loadError.message); }
+        StorageService._savesArmed = false;
+        StorageService._loadStatus = 'uncertain';
+        StorageService._upgradeFailed = true;
+        return fallback;
     }
 }
 
@@ -28556,7 +28981,10 @@ async function initState() {
         StorageService._loadStatus = 'hydrated';
     } else if (typeof StorageService !== 'undefined' && StorageService) {
         var startupInspection = StorageService._lastInspection;
-        if (StorageService._lastLoadedBackend && StorageService._lastLoadedBackend !== 'idb') {
+        // A failed record upgrade shows the legacy copy read-only.
+        if (StorageService._upgradeFailed) {
+            StorageService._savesArmed = false;
+        } else if (StorageService._lastLoadedBackend && StorageService._lastLoadedBackend !== 'idb') {
             StorageService._savesArmed = false;
         } else if (typeof shouldArmStorageSaves === 'function' && startupInspection) {
             StorageService._savesArmed = shouldArmStorageSaves(startupInspection);
@@ -28872,7 +29300,7 @@ function showUncertainStorageBanner() {
     bar.style.cssText = 'position:fixed;left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));z-index:100000;background:rgba(127,29,29,0.96);color:#fecaca;padding:10px 12px;border-radius:12px;font-size:12px;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,0.35);max-width:720px;margin:0 auto;';
     var text = document.createElement('p');
     text.style.cssText = 'margin:0 0 8px;';
-    text.textContent = t('storage_hint_uncertain');
+    text.textContent = t(StorageService._upgradeFailed ? 'storage_upgrade_failed' : 'storage_hint_uncertain');
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
     function addBtn(label, onClick, emphasize) {

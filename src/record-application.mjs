@@ -98,8 +98,11 @@ function keepsEmptyMvu(edit, key) {
 // Explicit application boundary. No import-time DB access and no hydrated state
 // object. Before confirming empty, the host must inspect its legacy fallback
 // sources; an empty IDB alone cannot authorize overwriting recoverable data.
+// onProgress reports a first migration and normalization, which can take a
+// while: { stage: 'migrate', phase, records, bytes } and { stage: 'normalize',
+// conversations, total }.
 export async function openRecordApplication({ databaseName, confirmedEmpty = false,
-    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal } = {}) {
+    createInitialSnapshot, importSnapshot, writerId = '', readCache, normalization = {}, signal, onProgress } = {}) {
     check(signal);
     const store = await openOwnedRecordStore({ databaseName, readCache });
     let session, initialStage, initialPublished = false, migration, recovery, maintenanceError = null;
@@ -107,9 +110,14 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
         check(signal);
         // Recovery failure need not turn readable published data into an empty
         // startup. Surface it for maintenance retry; migration/read errors fail.
-        try { recovery = await store.recoverAbandonedOwners({ signal }); }
+        // Startup only marks abandoned stages: freeing a large interrupted
+        // migration takes long, and nothing reads them. Background collection
+        // (collectObsolete) sweeps them.
+        try { recovery = await store.recoverAbandonedOwners({ signal, reclaim: false }); }
         catch (error) { check(signal); maintenanceError = error; }
-        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot }); check(signal);
+        const report = event => { if (typeof onProgress === 'function') try { onProgress(event); } catch (_) {} };
+        migration = await store.migrateLegacySnapshot({ writerId, signal, snapshot: importSnapshot,
+            onProgress: event => report({ stage: 'migrate', ...event }) }); check(signal);
         if (!migration.head) {
             if (confirmedEmpty !== true || typeof createInitialSnapshot !== 'function') {
                 throw fail('RECORD_EMPTY_UNCONFIRMED', 'Confirm all startup sources are empty before initializing');
@@ -130,7 +138,8 @@ export async function openRecordApplication({ databaseName, confirmedEmpty = fal
             migration = { status: 'initialized', head, legacyRetained: false };
         }
         // Conversations are normalized once, after migration and before any edit.
-        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal }); check(signal);
+        const normalized = await normalizeRecordSnapshot(store, migration.head, { ...normalization, writerId, signal,
+            onProgress: (conversations, total) => report({ stage: 'normalize', conversations, total }) }); check(signal);
         if (normalized) migration = { ...migration, head: normalized, normalized: true };
         session = await openRecordEditSession(store, { head: migration.head, writerId }); check(signal);
     } catch (error) {

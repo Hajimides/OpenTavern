@@ -57,7 +57,10 @@ try {
         const privateStage = await store.createStaging({ expectedHead: current });
         await privateStage.seal({ records: 0, bytes: 0 });
         const retained = await store.collectObsoleteGenerations({ expectedHead: current });
-        check(retained.collected === 1 && retained.retainedReaders === 1 && retained.retainedDependencies === 2, 'pinned chain retention incorrect');
+        // The migrated tree is sanitized, so the first patch inherits it: the
+        // pinned head keeps three ancestors, the migrated one included.
+        check(retained.collected === 0 && retained.retainedReaders === 1 && retained.retainedDependencies === 3,
+            'pinned chain retention incorrect: ' + JSON.stringify(retained));
         check((await values('generations')).some(g => g.generationId === privateStage.generationId), 'published collector removed private staging');
         await rejects(() => store.collectObsoleteGenerations({ expectedHead: heads[0] }), 'STORAGE_CONFLICT');
         await rejects(() => store.collectObsoleteGenerations(), 'TypeError');
@@ -136,7 +139,8 @@ try {
             check(!(await store.migrateLegacySnapshot()).legacyRetained, 'migration reports removed legacy as retained');
             await oldReader.close();
             const cleaned = await store.collectObsoleteGenerations({ expectedHead: current });
-            check(cleaned.collected === 4 && !cleaned.retainedReaders && !cleaned.retainedDependencies, 'obsolete chain did not drain');
+            // The migrated head goes too, now that nothing inherits it.
+            check(cleaned.collected === 5 && !cleaned.retainedReaders && !cleaned.retainedDependencies, 'obsolete chain did not drain: ' + JSON.stringify(cleaned));
         } finally { IDBObjectStore.prototype.get = get; IDBObjectStore.prototype.getAll = all; JSON.stringify = stringify; }
         check(await count('snapshots', 'main') === 0 && await count('snapshots', 'other') === 1, 'retirement touched unrelated snapshot key');
         await privateStage.discard();

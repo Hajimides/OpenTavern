@@ -206,9 +206,10 @@ try {
         check((await largeReader.recordInfo('__proto__')).bytes === 0, 'opaque key changed');
         await largeReader.close();
         // Persist an interrupted writer. No active pointer may reference it after restart.
-        // Over 64 KiB, so it is written at once rather than waiting in a batch.
+        // Longer than a chunk, so it is written at once (two chunks) rather
+        // than waiting in a batch.
         const interrupted = await store.createStaging({ expectedHead: finalHead });
-        await interrupted.putRecord('unfinished', single('invisible'.repeat(8000)));
+        await interrupted.putRecord('unfinished', (function* () { yield new Uint8Array(LIMIT).fill(73); yield new Uint8Array(9).fill(73); })());
         const finalCounts = { entries: await count('entries'), chunks: await count('chunks') };
         // Deliberately leave a durable reader behind to model renderer death.
         const crashReader = await store.openReader();
@@ -227,7 +228,7 @@ try {
         const reader = await store.openReader(); let n = 0;
         for await (const chunk of reader.readRecord('large')) { check(chunk[0] === n % 251, 'restart data mismatch'); n++; }
         await reader.close();
-        // Mark a retired generation for collection, abort the second deletion
+        // Mark a retired generation for collection, abort its deletion
         // transaction, then reconnect and resume the persisted deleting state.
         const empty = await store.createStaging({ expectedHead: previous.finalHead });
         await empty.seal({ records: 0, bytes: 0 }); const emptyHead = await empty.publish();
@@ -246,7 +247,8 @@ try {
         pinDb.close();
         const del = IDBObjectStore.prototype.delete; let deletions = 0;
         IDBObjectStore.prototype.delete = function(...args) {
-            if (this.name === 'chunks' && ++deletions === 70) throw Error('interrupted cleanup');
+            // A payload's chunks go in one range delete; fail the first.
+            if (this.name === 'chunks' && ++deletions === 1) throw Error('interrupted cleanup');
             return del.apply(this, args);
         };
         let failed = false;
@@ -258,8 +260,8 @@ try {
         check((await resumed.readHead()).commitId === emptyHead.commitId, 'cleanup changed active pointer');
         const raw = await new Promise(resolve => { const req = indexedDB.open('record-tests'); req.onsuccess = () => resolve(req.result); });
         const chunks = await new Promise(resolve => { const req = raw.transaction('chunks').objectStore('chunks').count(); req.onsuccess = () => resolve(req.result); });
-        // Only the intentionally abandoned writer's small chunk remains.
-        check(chunks === 1, 'interrupted cleanup leaked chunks or deleted a live writer');
+        // Only the intentionally abandoned writer's two chunks remain.
+        check(chunks === 2, 'interrupted cleanup leaked chunks or deleted a live writer: ' + chunks);
         // Corrupt one record in an isolated generation to verify a missing chunk
         // is rejected instead of silently producing an apparently valid export.
         const corrupt = await resumed.createStaging({ expectedHead: emptyHead });
@@ -279,7 +281,7 @@ try {
         await corruptReader.close();
         raw.close(); resumed.close(); return { blocks: n, chunks };
     }, result);
-    assert.deepEqual(restarted, { blocks: 410, chunks: 1 });
+    assert.deepEqual(restarted, { blocks: 410, chunks: 2 });
     console.log('Record generation IndexedDB: CAS, atomic failure, pins, reuse, bounded stream, restart and resumable cleanup passed', result.bytes);
 } finally {
     await context.close(); await browser.close(); await new Promise(resolve => server.close(resolve));

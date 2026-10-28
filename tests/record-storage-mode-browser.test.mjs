@@ -66,9 +66,12 @@ try {
     assert.ok(!migrated.messages || migrated.messages.length === 0, 'message histories stay in records');
     // The chat area is the record pane: the stored history is displayed and an
     // edit made there commits through the record planner and refreshes the shell.
-    const shown = await page.evaluate(async () => {
-        const api = window.__recordModeTest, runtime = api.runtime();
-        api.renderMessages(); await runtime.paneOpening;
+    // Opening starts record work that continues after it; waiting outside the
+    // page keeps a long-lived evaluate promise out of that work.
+    await page.evaluate(() => { window.__recordModeTest.renderMessages(); });
+    await page.waitForFunction(async () => { await window.__recordModeTest.runtime().paneOpening; return true; });
+    const shown = await page.evaluate(() => {
+        const api = window.__recordModeTest;
         const rows = api.dom.messagesContainer.querySelectorAll('.ot-message');
         return { rows: rows.length, text: rows[0] && rows[0].textContent.slice(0, 20) };
     });

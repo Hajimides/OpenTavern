@@ -16,7 +16,9 @@ export function createRecordConversationPreparation(store, { expectedHead, ...op
         if (resource.reader) { await resource.reader.close(); resource.reader = null; }
         await resource.stage.discard(); resources.delete(resource);
     }
-    async function prepareConversation({ id, reader, ref, signal = options.signal } = {}) {
+    // into: a writer to emit the prepared conversation into directly, instead
+    // of a private stage the caller then copies from; the result has no reader.
+    async function prepareConversation({ id, reader, ref, signal = options.signal, into } = {}) {
         if (closed) throw new Error('Conversation preparation is closed');
         if (busy) throw new Error('Conversation preparation is already running');
         check(signal);
@@ -34,6 +36,7 @@ export function createRecordConversationPreparation(store, { expectedHead, ...op
             await normalizeRecordMessageHistory(value, normalization);
             const { summaryCoverageRecovered } = await normalizeRecordSummaries(value, normalization);
             check(signal);
+            if (into) return { reader: null, ref: await value.emit(into), summaryCoverageRecovered };
             resource = { stage: await store.createStaging({ expectedHead }), reader: null }; resources.add(resource);
             const writer = createJsonRecordTreeWriter(resource.stage, { signal });
             const preparedRef = await value.emit(writer); await writer.finish(preparedRef);

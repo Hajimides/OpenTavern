@@ -20,21 +20,27 @@ try {
         async function rejects(fn, code) { try { await fn(); } catch (e) { check(e.code === code, `expected ${code}, got ${e.code}`); return; } throw Error('missing failure'); }
         // Inputs intentionally share local node counters. Copying them must not
         // interpret their refs as belonging to one global tree.
-        const left = await stage(store, [enc.encode('{"id":"left","text":"old","text":"local","10":"ten","2":"two","__proto__":{"pollute":true},"mvuSnapshot":{"x":1},"nested":{"constructor":1,"streamingDraft":2,"keep":3}}')], { expectedHead: null });
-        const right = await stage(store, [enc.encode('{"id":"right","text":"incoming","prototype":1,"nested":{"mvuSwipeSnapshots":[],"_mvuRuntime":{},"keep":4}}')], { expectedHead: null });
+        // Each has a field too long for a pack, so its root is an ordinary
+        // record; small subtrees (nested) are packs.
+        const long = 'L'.repeat(60000);
+        const left = await stage(store, [enc.encode('{"id":"left","text":"old","text":"local","10":"ten","2":"two","__proto__":{"pollute":true},"mvuSnapshot":{"x":1},"nested":{"constructor":1,"streamingDraft":2,"keep":3},"body":"' + long + '"}')], { expectedHead: null });
+        const right = await stage(store, [enc.encode('{"id":"right","text":"incoming","prototype":1,"nested":{"mvuSwipeSnapshots":[],"_mvuRuntime":{},"keep":4},"body":"' + long + '"}')], { expectedHead: null });
         const leftReader = await left.stage.openReader(), rightReader = await right.stage.openReader();
         const leftTree = readerFor(leftReader), rightTree = readerFor(rightReader);
         const leftRoot = await leftTree.root(), rightRoot = await rightTree.root();
         check(leftRoot.node === rightRoot.node, 'fixture no longer covers colliding source IDs');
         const canonicalKeys = [];
         for await (const entry of leftTree.properties(leftRoot)) canonicalKeys.push(entry.key);
-        check(JSON.stringify(canonicalKeys) === JSON.stringify(['2','10','id','text','__proto__','mvuSnapshot','nested']), 'Object.keys ordering differs');
+        check(JSON.stringify(canonicalKeys) === JSON.stringify(['2','10','id','text','__proto__','mvuSnapshot','nested','body']), 'Object.keys ordering differs');
         const destination = await store.createStaging({ expectedHead: null }); const writer = writerFor(destination);
         // Forbid all source scalar reads. Metadata/edge reads remain allowed.
         const raw = await new Promise(resolve => { const req = indexedDB.open('projection-test'); req.onsuccess = () => resolve(req.result); });
         const forbidden = new Set();
         async function markScalars(reader, ref) {
             const tree = readerFor(reader);
+            // Packed values are read as a unit when an unsanitized pack is
+            // rebuilt; standalone scalar records must be shared unread.
+            if (ref.node.includes('~')) return;
             if (ref.kind === 'scalar') {
                 const entry = await new Promise(resolve => { const req = raw.transaction('entries').objectStore('entries').get([reader.generationId, ref.node]); req.onsuccess = () => resolve(req.result); });
                 forbidden.add(entry.payloadId);

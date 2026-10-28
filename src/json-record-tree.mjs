@@ -8,15 +8,117 @@ const nodeKey = n => `json:${indexKey(n)}`;
 const edgeKey = (node, n) => `${node}/edge:${indexKey(n)}`;
 const error = code => Object.assign(new Error(code), { code });
 function reference(ref) {
-    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
+    if (!ref || !/^json:(?:[a-f0-9-]{36}:)?\d{16}(?:~\d+)?$/.test(ref.node) || !['object', 'array', 'scalar'].includes(ref.kind)) throw error('RECORD_CORRUPT');
     return ref;
+}
+
+// Small subtrees are stored as one pack record rather than one record per
+// value and edge: a snapshot of many short fields (character cards, world
+// books) otherwise needs hundreds of thousands of records. Pack `${P}~`
+// holds the subtree's scalars and an index of its containers; the generation
+// store serves its node `${P}~${n}` and edge `${P}~${n}/edge:…` records from
+// it (format in record-generation-store.mjs). Edges inside a pack name
+// siblings relatively ('~n') and a pack never refers to records outside it,
+// so it is copied as a whole.
+// Upper bounds of each value's index bytes beyond its key and scalar bytes,
+// for packs under 1 MB.
+const PACK_BUDGET = 160 * 1024, PACK_MAX_BYTES = 240 * 1024;
+const PACK_NODE_COST = 24, PACK_SCALAR_COST = 20, PACK_EDGE_COST = 12;
+// What a caller assembling a pack item may spend (see writer.pack).
+export const RECORD_PACK_BUDGET = PACK_BUDGET;
+const packOf = node => node.slice(0, node.indexOf('~') + 1);
+const textEncoder = new TextEncoder();
+function encodePack(root) {
+    const nodes = [], edges = [], data = [];
+    let offset = 0;
+    function add(item) {
+        const index = nodes.length;
+        if (item.kind === 'scalar') {
+            nodes.push([offset, item.bytes.byteLength]); data.push(item.bytes); offset += item.bytes.byteLength;
+            return index;
+        }
+        const start = edges.length;
+        nodes.push([item.kind === 'object' ? 1 : 2, start, item.entries.length]);
+        for (let n = 0; n < item.entries.length; n++) edges.push(null);
+        item.entries.forEach(({ key, child }, n) => { edges[start + n] = [key, add(child)]; });
+        return index;
+    }
+    add(root);
+    const header = textEncoder.encode(JSON.stringify({ v: 1, n: nodes, e: edges }));
+    const pack = new Uint8Array(4 + header.byteLength + offset);
+    new DataView(pack.buffer).setUint32(0, header.byteLength, true);
+    pack.set(header, 4); offset = 4 + header.byteLength;
+    for (const bytes of data) { pack.set(bytes, offset); offset += bytes.byteLength; }
+    return pack;
+}
+// A readJsonRecords sink that holds each subtree in memory while it fits a
+// pack. A container that outgrows the budget, or holds a child that is
+// already a record, is written as ordinary records; its small children then
+// become packs (or, alone, plain scalar records). put(key, chunks) writes a
+// record; done(root) turns the returned value into a reference.
+function packingSink({ nextNode, put, owned = ref => ref }) {
+    async function materialize(item) {
+        if (!item.pending) return item;
+        const node = nextNode();
+        if (item.kind === 'scalar') { await put(node, [item.bytes]); return owned({ node, kind: 'scalar' }); }
+        await put(node + '~', [encodePack(item)]);
+        return owned({ node: node + '~0', kind: item.kind }, item.entries.length);
+    }
+    async function writeEdge(handle, key, child) {
+        const ref = await materialize(child);
+        await put(edgeKey(handle.node, handle.count++), [textEncoder.encode(JSON.stringify({ key, child: ref }))]);
+    }
+    async function spill(handle) {
+        handle.node = nextNode(); handle.count = 0;
+        const entries = handle.entries; handle.entries = null;
+        for (const { key, child } of entries) await writeEdge(handle, key, child);
+    }
+    return {
+        beginContainer(kind) { return { kind, entries: [], size: PACK_NODE_COST, node: null, count: 0 }; },
+        async append(handle, key, child) {
+            if (handle.node) { await writeEdge(handle, key, child); return; }
+            handle.entries.push({ key, child });
+            handle.size += PACK_EDGE_COST + textEncoder.encode(JSON.stringify(key)).byteLength + (child.pending ? child.size : PACK_BUDGET);
+            if (handle.size > PACK_BUDGET) await spill(handle);
+        },
+        async endContainer(handle, count) {
+            if (!handle.node) {
+                if (count !== handle.entries.length) throw error('RECORD_CORRUPT');
+                return { pending: true, kind: handle.kind, entries: handle.entries, size: handle.size };
+            }
+            if (count !== handle.count) throw error('RECORD_CORRUPT');
+            await put(handle.node, [textEncoder.encode(JSON.stringify({ kind: handle.kind, count }))]);
+            return owned({ node: handle.node, kind: handle.kind }, count);
+        },
+        async scalar(chunks) {
+            const parts = []; let bytes = 0;
+            const iterator = chunks[Symbol.asyncIterator]();
+            for (;;) {
+                const next = await iterator.next();
+                if (next.done) break;
+                parts.push(next.value); bytes += next.value.byteLength;
+                if (bytes + PACK_SCALAR_COST > PACK_BUDGET) {
+                    const node = nextNode();
+                    await put(node, (async function* () { yield* parts; yield* { [Symbol.asyncIterator]: () => iterator }; })());
+                    return owned({ node, kind: 'scalar' });
+                }
+            }
+            const value = new Uint8Array(bytes); let offset = 0;
+            for (const part of parts) { value.set(part, offset); offset += part.byteLength; }
+            return { pending: true, kind: 'scalar', bytes: value, size: bytes + PACK_SCALAR_COST };
+        },
+        done: materialize
+    };
 }
 
 // An intermediate JSON record tree: messages and their nested versions/large
 // scalar fields are independent nodes. It preserves duplicate-key event order;
 // the application migration layer will project these nodes into typed records.
 // Completion seals staging but deliberately does not publish unvalidated data.
-export async function stageJsonRecordTree(store, source, { expectedHead, writerId, ...options } = {}) {
+// sanitized: the caller already removed OMITTED_KEYS from the source, so the
+// tree may be copied and inherited as written. onProgress({ records, bytes })
+// is called every 512 records written.
+export async function stageJsonRecordTree(store, source, { expectedHead, writerId, sanitized = false, onProgress, ...options } = {}) {
     const stage = await store.createStaging({ expectedHead, writerId });
     let sequence = 0, records = 0, bytes = 0;
     const nextNode = () => {
@@ -27,26 +129,13 @@ export async function stageJsonRecordTree(store, source, { expectedHead, writerI
         const info = await stage.putRecord(key, chunks, { signal: options.signal });
         records++; bytes += info.bytes;
         if (!Number.isSafeInteger(records) || !Number.isSafeInteger(bytes)) throw error('RECORD_SIZE');
+        if (onProgress && records % 512 === 0) try { onProgress({ records, bytes }); } catch (_) {}
     }
     const json = value => createFullBackupByteStream(value, { signal: options.signal });
     try {
-        const root = await readJsonRecords(source, {
-            beginContainer(kind) { return { kind, node: nextNode(), entries: 0 }; },
-            async append(handle, key, child) {
-                await write(edgeKey(handle.node, handle.entries), json({ key, child }));
-                handle.entries++;
-            },
-            async endContainer(handle, count) {
-                if (count !== handle.entries) throw error('RECORD_CORRUPT');
-                await write(handle.node, json({ kind: handle.kind, count }));
-                return { node: handle.node, kind: handle.kind };
-            },
-            async scalar(chunks) {
-                const node = nextNode(); await write(node, chunks);
-                return { node, kind: 'scalar' };
-            }
-        }, options);
-        await write(ROOT, json({ format: 1, root }));
+        const sink = packingSink({ nextNode, put: write });
+        const root = await sink.done(await readJsonRecords(source, sink, options));
+        await write(ROOT, json(sanitized === true ? { format: 1, root, sanitized: true } : { format: 1, root }));
         await stage.seal({ records, bytes });
         return Object.freeze({ stage, root: Object.freeze(root), records, bytes });
     } catch (failure) {
@@ -114,6 +203,11 @@ export function createJsonRecordTreeReader(reader) {
     async function edge(ref, n, remaining) {
         const value = await decode(edgeKey(ref.node, n), remaining);
         if (ref.kind === 'array' ? value.key !== n : typeof value.key !== 'string') throw error('RECORD_CORRUPT');
+        // Inside a pack, a child is named relative to the pack.
+        if (typeof value.child?.node === 'string' && value.child.node.startsWith('~')) {
+            if (!ref.node.includes('~')) throw error('RECORD_CORRUPT');
+            value.child = { ...value.child, node: packOf(ref.node) + value.child.node.slice(1) };
+        }
         reference(value.child); return value;
     }
     async function arrayEdge(ref, key, remaining, depth = 0, meta) {
@@ -243,16 +337,10 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
     async function value(input) {
         check();
         try {
-            return await readJsonRecords(createFullBackupByteStream(input, { signal,
-                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), {
-                beginContainer,
-                append,
-                endContainer,
-                async scalar(chunks) {
-                    const node = nextNode(); await account(() => stage.putRecord(node, chunks, { signal }));
-                    return own({ node, kind: 'scalar' });
-                }
-            }, { signal });
+            const sink = packingSink({ nextNode, put: (key, chunks) => account(() => stage.putRecord(key, chunks, { signal })),
+                owned(ref, count) { if (ref.kind === 'array') arrayCounts.set(ref.node, count); return own(ref); } });
+            return await sink.done(await readJsonRecords(createFullBackupByteStream(input, { signal,
+                replacer: (key, value) => OMITTED_KEYS.has(key) ? undefined : value }), sink, { signal }));
         } catch (e) { poisoned = true; throw e; }
     }
     async function scalar(chunks) {
@@ -304,6 +392,11 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
             arrayCounts.set(node, count); return own({ node, kind: 'array' });
         } catch (e) { poisoned = true; throw e; }
     }
+    const sanitizedTrees = new Map();
+    async function sanitized(reader, tree) {
+        if (!sanitizedTrees.has(reader.generationId)) sanitizedTrees.set(reader.generationId, await tree.isSanitized());
+        return sanitizedTrees.get(reader.generationId);
+    }
     async function copy(reader, ref) {
         check(); reference(ref);
         const key = `${reader.generationId}/${ref.node}/${ref.kind}`;
@@ -317,7 +410,46 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
             const memoKey = `${reader.generationId}/${current.node}/${current.kind}`;
             if (copies.has(memoKey)) return copies.get(memoKey);
             let result;
-            if (current.kind === 'scalar') {
+            if (current.node.includes('~') && await sanitized(reader, tree)) {
+                // A pack is self-contained: copy it whole and keep the member.
+                const source = packOf(current.node), packMemo = `${reader.generationId}/${source}`;
+                let target = copies.get(packMemo);
+                if (!target) {
+                    target = nextNode() + '~';
+                    await account(() => stage.copyRecord(reader, source, target));
+                    copies.set(packMemo, target);
+                }
+                result = own({ node: target + current.node.slice(source.length), kind: current.kind });
+                if (current.kind === 'array') arrayCounts.set(result.node, (await tree.metadata(current)).count);
+            } else if (current.node.includes('~')) {
+                // An unsanitized pack (a staged import) may hold unsafe keys:
+                // its subtree becomes a new pack without them.
+                async function load(ref) {
+                    check();
+                    if (ref.kind === 'scalar') {
+                        const parts = []; let length = 0;
+                        for await (const chunk of reader.readRecord(ref.node, { signal })) { parts.push(chunk); length += chunk.byteLength; }
+                        const bytes = new Uint8Array(length); let offset = 0;
+                        for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+                        return { kind: 'scalar', bytes };
+                    }
+                    const entries = [];
+                    for await (const entry of ref.kind === 'object' ? tree.properties(ref) : tree.members(ref)) {
+                        if (ref.kind === 'object' && OMITTED_KEYS.has(entry.key)) continue;
+                        entries.push({ key: ref.kind === 'array' ? entries.length : entry.key, child: await load(entry.child) });
+                    }
+                    return { kind: ref.kind, entries };
+                }
+                const item = await load(current), node = nextNode();
+                if (item.kind === 'scalar') {
+                    await account(() => stage.putRecord(node, [item.bytes], { signal }));
+                    result = own({ node, kind: 'scalar' });
+                } else {
+                    await account(() => stage.putRecord(node + '~', [encodePack(item)], { signal }));
+                    result = own({ node: node + '~0', kind: item.kind });
+                    if (item.kind === 'array') arrayCounts.set(result.node, item.entries.length);
+                }
+            } else if (current.kind === 'scalar') {
                 const node = nextNode();
                 await account(() => stage.copyRecord(reader, current.node, node));
                 result = own({ node, kind: 'scalar' });
@@ -352,6 +484,30 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
             return own({ ...ref });
         } catch (e) { poisoned = true; throw e; }
     }
+    // Writes an in-memory subtree as one pack: { kind: 'scalar', bytes } with
+    // raw JSON bytes, or { kind, entries: [{ key, child }] }. Returns null
+    // when the pack would be too large; the caller then writes records.
+    async function pack(item) {
+        check();
+        try {
+            (function validate(value, depth) {
+                if (depth > 256) throw error('RECORD_READ_DEPTH');
+                if (value?.kind === 'scalar') { if (!(value.bytes instanceof Uint8Array) || !value.bytes.byteLength) throw new TypeError('Expected scalar JSON bytes'); return; }
+                if (!['object', 'array'].includes(value?.kind) || !Array.isArray(value.entries)) throw new TypeError('Expected a pack item');
+                value.entries.forEach(({ key, child }, n) => {
+                    if (value.kind === 'array' ? key !== n : typeof key !== 'string' || OMITTED_KEYS.has(key)) throw new TypeError('Invalid pack item key');
+                    validate(child, depth + 1);
+                });
+            })(item, 0);
+            const bytes = encodePack(item);
+            if (bytes.byteLength > PACK_MAX_BYTES) return null;
+            const node = nextNode();
+            await account(() => stage.putRecord(node + '~', [bytes], { signal }));
+            const ref = own({ node: node + '~0', kind: item.kind });
+            if (item.kind === 'array') arrayCounts.set(ref.node, item.entries.length);
+            return ref;
+        } catch (e) { poisoned = true; throw e; }
+    }
     async function finish(root) {
         check(); requireOwned(root);
         if (operations) throw error('RECORD_BUSY');
@@ -362,5 +518,5 @@ export function createJsonRecordTreeWriter(stage, { signal } = {}) {
         } catch (e) { poisoned = true; throw e; }
     }
     const tracked = fn => async (...args) => { operations++; try { return await fn(...args); } finally { operations--; } };
-    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), finish });
+    return Object.freeze({ value: tracked(value), scalar: tracked(scalar), object: tracked(object), array: tracked(array), arrayRanges: tracked(arrayRanges), copy: tracked(copy), inherit: tracked(inherit), pack: tracked(pack), finish });
 }

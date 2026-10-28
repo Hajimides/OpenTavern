@@ -3,6 +3,7 @@ import { createFullBackupByteStream } from './full-backup-stream.mjs';
 import { stageJsonRecordTree, createJsonRecordTreeReader } from './json-record-tree.mjs';
 
 export const SNAPSHOT_RECORD_SCHEMA_VERSION = 3;
+// The same keys json-record-tree.mjs omits, so the staged tree is sanitized.
 const omitted = new Set(['__proto__', 'prototype', 'constructor', 'mvuSnapshot', 'mvuSwipeSnapshots', '_mvuRuntime', 'streamingDraft']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const check = signal => { if (signal?.aborted) throw new DOMException('Snapshot migration cancelled', 'AbortError'); };
@@ -73,7 +74,8 @@ export async function openSnapshotRecordStore({ databaseName, owner, readCache }
             check(signal);
             prepared = await stageJsonRecordTree(store, createFullBackupByteStream(snapshot, {
                 signal, replacer: (key, value) => omitted.has(key) ? undefined : value
-            }), { expectedHead: null, writerId, signal });
+            }), { expectedHead: null, writerId, signal, sanitized: true,
+                onProgress: onProgress && (written => onProgress({ phase: 'write', ...written })) });
             // Validate the sealed root through the same reader used after restart.
             // Parsing and seal already checked every record's bytes/counts; do not
             // reconstruct the snapshot for this structural check.

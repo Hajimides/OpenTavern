@@ -67,7 +67,9 @@ try {
         await second.seal({ records: 1, bytes: changed.bytes });
         const staged = await second.openReader();
         const stagedReads = [await counted(() => contents(staged, 'small')), await counted(() => contents(staged, 'small'))];
-        check(stagedReads.every(read => read.value === 'two' && read.transactions === 1), 'staging lookups must not be cached');
+        // A sealed stage never changes, so its lookups are cached like a published one's.
+        check(stagedReads.every(read => read.value === 'two') && stagedReads[0].transactions === 1 && stagedReads[1].transactions === 0,
+            'sealed staging lookups are cached: ' + stagedReads.map(read => read.transactions));
         await staged.close();
         const head2 = await second.publish();
         const c = await store.openReader(head2);
