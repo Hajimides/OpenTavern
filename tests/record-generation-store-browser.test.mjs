@@ -111,12 +111,12 @@ try {
         // Generator failure, cancellation, duplicate keys and invalid chunks poison
         // staging; none may change the active generation, even when earlier chunks committed.
         const originalHead = await store.readHead();
-        for (const scenario of ['generator', 'cancel', 'oversize', 'duplicate', 'quota']) {
+        for (const scenario of ['generator', 'cancel', 'oversize', 'duplicate', 'quota', 'quota-large']) {
             const failed = await store.createStaging({ expectedHead: originalHead });
             let expected = 'Error';
             const abort = new AbortController();
             const add = IDBObjectStore.prototype.add;
-            if (scenario === 'quota') {
+            if (scenario.startsWith('quota')) {
                 IDBObjectStore.prototype.add = function(...args) {
                     if (this.name === 'chunks') throw new DOMException('simulated disk full', 'QuotaExceededError');
                     return add.apply(this, args);
@@ -125,6 +125,7 @@ try {
             }
             async function* broken() {
                 yield new Uint8Array([1, 2]);
+                if (scenario === 'quota-large') yield new Uint8Array(LIMIT);
                 if (scenario === 'generator') throw Error('bad file');
                 if (scenario === 'cancel') { abort.abort(); yield new Uint8Array([3]); }
                 if (scenario === 'oversize') yield new Uint8Array(LIMIT + 1);
@@ -135,7 +136,15 @@ try {
                 await failed.putRecord('key', single('one'));
                 expected = 'ConstraintError';
             }
-            try { await rejects(() => failed.putRecord('key', broken(), { signal: abort.signal }), expected); }
+            // Small records are written in batches, so a fault in writing one
+            // surfaces at the batch write (here seal) and fails the stage the same way.
+            const batched = scenario === 'duplicate' || scenario === 'quota';
+            try {
+                if (batched) {
+                    await failed.putRecord('key', broken(), { signal: abort.signal });
+                    await rejects(() => failed.seal({ records: 2, bytes: 5 }), expected);
+                } else await rejects(() => failed.putRecord('key', broken(), { signal: abort.signal }), expected);
+            }
             finally { IDBObjectStore.prototype.add = add; }
             await rejects(() => failed.seal({ records: 1, bytes: 2 }), 'RECORD_STATE');
             check((await store.readHead()).commitId === originalHead.commitId, 'failed stage replaced active head');
@@ -197,8 +206,9 @@ try {
         check((await largeReader.recordInfo('__proto__')).bytes === 0, 'opaque key changed');
         await largeReader.close();
         // Persist an interrupted writer. No active pointer may reference it after restart.
+        // Over 64 KiB, so it is written at once rather than waiting in a batch.
         const interrupted = await store.createStaging({ expectedHead: finalHead });
-        await interrupted.putRecord('unfinished', single('invisible'));
+        await interrupted.putRecord('unfinished', single('invisible'.repeat(8000)));
         const finalCounts = { entries: await count('entries'), chunks: await count('chunks') };
         // Deliberately leave a durable reader behind to model renderer death.
         const crashReader = await store.openReader();

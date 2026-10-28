@@ -3,6 +3,9 @@
 export const RECORD_CHUNK_BYTES = 240 * 1024;
 const LOOKUP_CACHE_ENTRIES = 32768, CACHED_CHUNK_BYTES = 64 * 1024, CHUNK_CACHE_BYTES = 8 * 1024 * 1024;
 export const MAX_RECORD_BASE_DEPTH = 16;
+// A record at most this long is staged in a batch; batches are bounded by
+// both record count and bytes.
+const SMALL_RECORD_BYTES = 64 * 1024, BATCH_RECORDS = 1024, BATCH_BYTES = 4 * 1024 * 1024;
 const BLOOM_WORDS = 64;
 function bloomBits(key) {
     let hash = 2166136261;
@@ -186,6 +189,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             return sourceChains.get(pin.generationId);
         }
         async function failStage() {
+            writable = false;
             await tx(['generations'], 'readwrite', async s => {
                 const gen = await request(s.generations.get(generationId));
                 if (gen?.token === token && gen.status === 'staging') {
@@ -193,10 +197,76 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                 }
             });
         }
+        // Small records wait in a bounded batch and are written together in
+        // one transaction, already sealed: a snapshot with many short fields
+        // otherwise costs three transactions per value. A batch failure fails
+        // the stage at the next write or at seal; seal writes the last batch.
+        let batch = [], batchBytes = 0, flushing = Promise.resolve(), writable = true;
+        function flushBatch() {
+            const items = batch; batch = []; batchBytes = 0;
+            if (!items.length) return flushing;
+            const run = flushing.then(() => tx(['generations', 'entries', 'payloads', 'chunks'], 'readwrite', async s => {
+                const gen = await getGeneration(s, generationId, token, 'staging');
+                const writes = [];
+                let bytes = gen.bytes;
+                for (const item of items) {
+                    // add, not put: duplicate keys must never leak payload references.
+                    writes.push(request(s.entries.add({ payloadId: item.payloadId }, [generationId, item.key])));
+                    writes.push(request(s.payloads.add({ sealed: true, refs: 1, chunks: item.bytes ? 1 : 0, bytes: item.bytes }, item.payloadId)));
+                    if (item.bytes) writes.push(request(s.chunks.add(item.chunk, [item.payloadId, 0])));
+                    addBloom(gen, item.key); bytes = safeAdd(bytes, item.bytes);
+                }
+                gen.records = safeAdd(gen.records, items.length); gen.bytes = bytes;
+                writes.push(request(s.generations.put(gen, generationId)));
+                await Promise.all(writes);
+            })).catch(async error => {
+                try { await failStage(); } catch (_) {}
+                throw error;
+            });
+            // Later calls see the failed stage itself (RECORD_STATE).
+            flushing = run.catch(() => {});
+            return run;
+        }
+        // Reads at most SMALL_RECORD_BYTES ahead; a longer source keeps
+        // streaming after what was read.
+        async function readSmall(source, signal) {
+            const iterator = source[Symbol.asyncIterator] ? source[Symbol.asyncIterator]() : source[Symbol.iterator]();
+            const parts = []; let bytes = 0;
+            for (;;) {
+                const next = await iterator.next();
+                if (next.done) break;
+                abortCheck(signal);
+                const chunk = next.value;
+                if (!(chunk instanceof Uint8Array) || !chunk.byteLength || chunk.byteLength > RECORD_CHUNK_BYTES) {
+                    throw failure('RECORD_CHUNK', 'Expected a nonempty bounded Uint8Array chunk');
+                }
+                parts.push(chunk.slice()); bytes += chunk.byteLength;
+                if (bytes > SMALL_RECORD_BYTES) {
+                    return { large: { async *[Symbol.asyncIterator]() { yield* parts; yield* { [Symbol.asyncIterator]: () => iterator }; } } };
+                }
+            }
+            const chunk = parts.length === 1 ? parts[0] : new Uint8Array(bytes);
+            if (parts.length !== 1) { let offset = 0; for (const part of parts) { chunk.set(part, offset); offset += part.byteLength; } }
+            return { chunk, bytes };
+        }
         async function putRecord(key, source, { signal } = {}) {
             let payloadId;
             try {
                 keyCheck(key); abortCheck(signal);
+                const small = await readSmall(source, signal);
+                abortCheck(signal);
+                if (!small.large) {
+                    // Batched records are checked here, not in a transaction:
+                    // a closed owner or a finished stage takes no more input.
+                    if (owner) await owner.run(() => undefined);
+                    if (!writable) throw failure('RECORD_STATE', 'Generation is unavailable or not writable');
+                    batch.push({ key, payloadId: id(), chunk: small.chunk, bytes: small.bytes });
+                    batchBytes += small.bytes;
+                    if (batch.length >= BATCH_RECORDS || batchBytes >= BATCH_BYTES) await flushBatch();
+                    return { chunks: small.bytes ? 1 : 0, bytes: small.bytes };
+                }
+                source = small.large;
+                await flushBatch();
                 payloadId = id();
                 await tx(['generations', 'entries', 'payloads'], 'readwrite', async s => {
                     const gen = await getGeneration(s, generationId, token, 'staging');
@@ -280,6 +350,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             });
         }
         async function seal({ records, bytes } = {}) {
+            await flushBatch();
             await tx(['generations'], 'readwrite', async s => {
                 const gen = await getGeneration(s, generationId, token, 'staging');
                 if (gen.incomplete || gen.records !== records || gen.bytes !== bytes) {
@@ -287,6 +358,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                 }
                 gen.status = 'ready'; await request(s.generations.put(gen, generationId));
             });
+            writable = false;
         }
         async function publish() {
             return tx(['control', 'generations'], 'readwrite', async s => {
@@ -305,6 +377,7 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
             });
         }
         async function discard() {
+            batch = []; batchBytes = 0; writable = false;
             await tx(['generations', 'readers'], 'readwrite', async s => {
                 const gen = await request(s.generations.get(generationId));
                 if (!gen) return;
