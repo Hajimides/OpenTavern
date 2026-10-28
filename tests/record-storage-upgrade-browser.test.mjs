@@ -64,7 +64,7 @@ async function load(page) {
     const ready = page.waitForEvent('console', { predicate: message => /\[Storage\] Final load state after init|\[init\] initState failed/.test(message.text()), timeout: 180000 });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await ready;
-    await page.waitForFunction(() => window.__recordModeTest);
+    await page.waitForFunction(() => window.__recordModeTest && !document.getElementById('ot-storage-upgrade'));
 }
 async function seed(page, conversations) {
     await page.evaluate(async conversations => {

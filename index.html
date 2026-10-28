@@ -19186,6 +19186,10 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB 保存主数据；小型快照会定期镜像到 OPFS / localStorage。大存档会另存一份不含图片的文字应急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久存储；浏览器可能清理网站数据。请定期导出备份。主屏幕网页与 Safari 标签页可能使用不同存储空间，迁移前先导出并核验。',
         storage_hint_uncertain: '主存档读取未确认，或当前显示的是未经确认的应急副本。已暂停保存以免覆盖较新数据；请先导出，再扫描或明确选择恢复。',
+        storage_loading_title: '正在加载存档',
+        storage_loading_reading: '正在读取存档，请稍候…',
+        storage_loading_preparing: '正在准备界面，请稍候…',
+        storage_loading_hint: '存档较多时可能需要一些时间，请保持应用打开。',
         storage_upgrade_title: '正在升级存档格式（仅此一次）',
         storage_upgrade_writing: '已写入 {records} 条记录',
         storage_upgrade_normalizing: '正在整理对话 {done}/{total}',
@@ -20317,6 +20321,10 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB 儲存主要資料；小型快照會定期鏡像至 OPFS / localStorage。大型存檔會另存一份不含圖片的文字應急副本。',
         storage_hint_unpersisted: 'Safari 未授予持久儲存；瀏覽器可能清理網站資料。請定期匯出備份。主畫面網頁與 Safari 分頁可能使用不同儲存空間，遷移前先匯出並核對。',
         storage_hint_uncertain: '主存檔讀取未確認，或目前顯示的是未經確認的應急副本。已暫停儲存以免覆蓋較新資料；請先匯出，再掃描或明確選擇復原。',
+        storage_loading_title: '正在載入存檔',
+        storage_loading_reading: '正在讀取存檔，請稍候…',
+        storage_loading_preparing: '正在準備介面，請稍候…',
+        storage_loading_hint: '存檔較多時可能需要一些時間，請保持應用程式開啟。',
         storage_upgrade_title: '正在升級存檔格式（僅此一次）',
         storage_upgrade_writing: '已寫入 {records} 筆記錄',
         storage_upgrade_normalizing: '正在整理對話 {done}/{total}',
@@ -21421,6 +21429,10 @@ var i18n = {
         storage_hint_opfs: 'IndexedDB stores primary data; small snapshots are mirrored periodically to OPFS / localStorage. Large archives also keep an image-stripped text emergency copy.',
         storage_hint_unpersisted: 'Safari has not granted persistent storage; the browser may clear site data. Export backups regularly. Home Screen apps may use separate storage, so export and verify before moving.',
         storage_hint_uncertain: 'The main archive could not be verified, or the displayed emergency copy has not been confirmed. Saving is paused to avoid overwriting newer data. Export first, then scan or explicitly restore.',
+        storage_loading_title: 'Loading your archive',
+        storage_loading_reading: 'Reading your archive. Please wait…',
+        storage_loading_preparing: 'Preparing the interface. Please wait…',
+        storage_loading_hint: 'Larger archives may take a little time. Keep the app open.',
         storage_upgrade_title: 'Upgrading the storage format (one time only)',
         storage_upgrade_writing: '{records} records written',
         storage_upgrade_normalizing: 'Preparing conversations {done}/{total}',
@@ -28554,7 +28566,7 @@ function probeRecordStorageHead(name) {
 // the first head. Once a record head exists only the record store is read.
 // A first record startup migrates and normalizes the stored library before
 // the page is usable; the overlay shows it is working, not empty or frozen.
-// It appears only once the migration or normalization reports progress.
+// The same panel covers every record-mode startup until the UI is ready.
 function showStorageUpgradeProgress(event) {
     var panel = document.getElementById('ot-storage-upgrade');
     if (!panel) {
@@ -28565,13 +28577,17 @@ function showStorageUpgradeProgress(event) {
         panel.style.cssText = 'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(9,9,11,0.72);';
         var card = document.createElement('div');
         card.style.cssText = 'max-width:420px;width:100%;padding:18px;border-radius:14px;background:#18181b;color:#f4f4f5;font-size:14px;line-height:1.5;box-shadow:0 10px 32px rgba(0,0,0,0.45);';
-        var title = document.createElement('p'); title.style.cssText = 'margin:0 0 8px;font-weight:600;'; title.textContent = t('storage_upgrade_title');
+        var title = document.createElement('p'); title.style.cssText = 'margin:0 0 8px;font-weight:600;'; title.setAttribute('data-upgrade-title', '');
         var detail = document.createElement('p'); detail.setAttribute('data-upgrade-detail', ''); detail.style.cssText = 'margin:0 0 8px;color:#d4d4d8;';
-        var hint = document.createElement('p'); hint.style.cssText = 'margin:0;font-size:12px;color:#a1a1aa;'; hint.textContent = t('storage_upgrade_hint');
+        var hint = document.createElement('p'); hint.style.cssText = 'margin:0;font-size:12px;color:#a1a1aa;'; hint.setAttribute('data-upgrade-hint', '');
         card.appendChild(title); card.appendChild(detail); card.appendChild(hint); panel.appendChild(card);
         (document.body || document.documentElement).appendChild(panel);
     }
-    var text = event && event.stage === 'normalize'
+    var upgrading = event && (event.stage === 'migrate' || event.stage === 'normalize');
+    panel.querySelector('[data-upgrade-title]').textContent = t(upgrading ? 'storage_upgrade_title' : 'storage_loading_title');
+    panel.querySelector('[data-upgrade-hint]').textContent = t(upgrading ? 'storage_upgrade_hint' : 'storage_loading_hint');
+    var text = !upgrading ? t(event && event.stage === 'prepare' ? 'storage_loading_preparing' : 'storage_loading_reading')
+        : event && event.stage === 'normalize'
         ? t('storage_upgrade_normalizing').replace('{done}', String(event.conversations)).replace('{total}', String(event.total))
         : event && event.records ? t('storage_upgrade_writing').replace('{records}', String(event.records)) : '';
     panel.querySelector('[data-upgrade-detail]').textContent = text;
@@ -28621,7 +28637,7 @@ async function loadRecordStorageState() {
         application = await OpenTavernRecords.openRecordApplication({ databaseName: IDBStorage._dbName,
             confirmedEmpty: !hadLegacy, createInitialSnapshot: createEmptyRecordStorageSnapshot, importSnapshot: imported,
             normalization: { makeId: makeId }, onProgress: showStorageUpgradeProgress });
-        hideStorageUpgradeProgress();
+        showStorageUpgradeProgress({ stage: 'read' });
         imported = null;
         var session = await OpenTavernRecords.openRecordStateSession(application);
         recordStorageRuntime = { application: application, sync: session.sync, plannerFields: session.plannerFields,
@@ -28630,7 +28646,7 @@ async function loadRecordStorageState() {
         scheduleRecordStorageCollection(30 * 1000);
         return session.state;
     } catch (error) {
-        hideStorageUpgradeProgress();
+        showStorageUpgradeProgress({ stage: 'read' });
         recordStorageRuntime = null;
         if (application) try { await application.close(); } catch (_) {}
         if (hasHead) throw error;
@@ -61058,6 +61074,7 @@ function bindEvents() {
 async function init() {
     return backupAccessCoordinator.write(async function() {
         cacheDom();
+        if (isRecordStorageModeRequested()) showStorageUpgradeProgress({ stage: 'read' });
         if (typeof wireModelSelectSync === 'function') wireModelSelectSync();
         // 【Storage Fix】主动初始化 OPFS（最高优先）。任何存储错误都不应导致整个应用崩溃
         if (StorageService && typeof StorageService.init === 'function') {
@@ -61077,6 +61094,7 @@ async function init() {
                 state.conversationOrder = [def.id];
             }
         }
+        if (document.getElementById('ot-storage-upgrade')) showStorageUpgradeProgress({ stage: 'prepare' });
         bindEvents();
 
         // Apply initial language
@@ -61216,6 +61234,7 @@ window.clearWebLLMCache = clearWebLLMCache;
 
 // 启动应用（支持异步存储初始化）
 init().then(function() {
+    hideStorageUpgradeProgress();
     // 【Storage Fix】启动后刷新存储显示（侧边栏 + 警告检测）
     if (typeof updateStorageInfo === 'function') {
         updateStorageInfo();
@@ -61248,6 +61267,8 @@ init().then(function() {
         }
     } catch(e) {
         console.error('Fallback initialization failed:', e);
+    } finally {
+        hideStorageUpgradeProgress();
     }
 });
 
