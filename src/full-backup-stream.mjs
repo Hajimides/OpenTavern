@@ -108,6 +108,21 @@ export async function* createFullBackupByteStream(value, options = {}) {
     const root = prepare({ '': value }, '', replacer);
     if (omitted(root)) throw new TypeError('Backup root must be serializable');
     const encoder = new TextEncoder();
+    // Dense snapshots repeat punctuation, field names and short values. Reuse
+    // their UTF-8 bytes within this stream instead of allocating for every
+    // token. FIFO eviction bounds retained payload to at most 48 KiB; large
+    // text still uses the existing windows and never enters the cache.
+    const encodedTokens = new Map();
+    function encodeToken(token) {
+        if (token.length > 64) return encoder.encode(token);
+        let bytes = encodedTokens.get(token);
+        if (!bytes) {
+            bytes = encoder.encode(token);
+            if (encodedTokens.size === 256) encodedTokens.delete(encodedTokens.keys().next().value);
+            encodedTokens.set(token, bytes);
+        }
+        return bytes;
+    }
     let buffer = new Uint8Array(chunkBytes);
     let used = 0;
     let deadline = performance.now() + yieldAfterMs;
@@ -121,7 +136,7 @@ export async function* createFullBackupByteStream(value, options = {}) {
             checkAbort(signal);
             deadline = performance.now() + yieldAfterMs;
         }
-        const bytes = encoder.encode(token);
+        const bytes = encodeToken(token);
         if (scalarPath !== null) {
             scalarBytes += bytes.length;
             if (scalarBytes > maxScalarBytes) {

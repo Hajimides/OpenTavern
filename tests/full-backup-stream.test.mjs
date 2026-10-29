@@ -81,6 +81,16 @@ for (const maxScalarBytes of [0, -1, NaN, Infinity, 1.5]) {
 }
 const manySmallScalars = { a: Array.from({ length: 1000 }, () => '中😀') };
 assert.equal(await collect(manySmallScalars, { maxScalarBytes: 9 }), JSON.stringify(manySmallScalars));
+// Dense records reuse short tokens, then exceed the encoding cache's capacity.
+// An append owns its output: mutating it cannot corrupt a later cached token.
+const dense = Array.from({ length: 700 }, (_, i) => ({ name: '中😀', unique: 'value-' + i,
+    short: '界'.repeat(i % 2 ? 64 : 65), escaped: '"\\\ud800', enabled: true }));
+const denseParts = [];
+await writeFullBackupStream(dense, async (bytes, offset) => {
+    denseParts.push(Buffer.from(bytes)); bytes.fill(0);
+    return { success: true, writtenBytes: offset + bytes.length };
+}, { chunkBytes: 137 });
+assert.equal(Buffer.concat(denseParts).toString('utf8'), JSON.stringify(dense));
 await assert.rejects(collect({ a: [{ b: '中😀' }] }, { maxScalarBytes: 8 }), error =>
     error.exportCode === 'EXPORT_ENTRY_TOO_LARGE' && error.exportDetails.path === 'a[0].b');
 await assert.rejects(collect({ ['中😀']: 1 }, { maxScalarBytes: 8 }), error =>

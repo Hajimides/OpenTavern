@@ -599,10 +599,12 @@ export function connectRecordGenerationStore(db, { owner, readCache = {} } = {})
                 }
             } finally { operations--; }
         }
-        async function* readRecord(key, { signal } = {}) {
+        async function* readRecord(key, { signal, maxBytes = Infinity } = {}) {
             begin();
             try {
+                if (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) throw new RangeError('Invalid record read budget');
                 const { meta: payload, first } = await lookup(key, { firstChunk: true }); let bytes = 0;
+                if (payload.bytes > maxBytes) throw failure('RECORD_READ_BUDGET', 'Record exceeds read budget');
                 for (let sequence = 0; sequence < payload.chunks; sequence++) {
                     abortCheck(signal);
                     const chunk = sequence === 0 && first !== undefined ? first

@@ -18,6 +18,28 @@ try {
         const store = await open({ databaseName: 'tree-test' });
         const check = (v, m) => { if (!v) throw Error(m); };
         const enc = new TextEncoder();
+        // Cold small scalar: its sealed size and bytes come from one lookup.
+        // This matters at startup, which reads thousands of short fields.
+        const coldStore = await open({ databaseName: 'tree-cold-read' });
+        const coldStage = await coldStore.createStaging({ expectedHead: null });
+        const scalar = { node: 'json:0000000000000001', kind: 'scalar' }, token = enc.encode('"你好😀"');
+        await coldStage.putRecord(scalar.node, [token]);
+        await coldStage.seal({ records: 1, bytes: token.length }); await coldStage.publish();
+        const coldReader = await coldStore.openReader(), coldTree = treeReader(coldReader);
+        const transaction = IDBDatabase.prototype.transaction; let coldTransactions = 0;
+        IDBDatabase.prototype.transaction = function(...args) { coldTransactions++; return transaction.apply(this, args); };
+        check(await coldTree.materialize(scalar, { maxBytes: token.length }) === '你好😀', 'exact byte budget changed Unicode');
+        IDBDatabase.prototype.transaction = transaction;
+        check(coldTransactions === 1, 'cold scalar used ' + coldTransactions + ' transactions');
+        let smallBudgetError;
+        try { await coldTree.materialize(scalar, { maxBytes: token.length - 1 }); } catch (error) { smallBudgetError = error; }
+        check(smallBudgetError?.code === 'RECORD_READ_BUDGET', 'warm scalar bypassed byte budget');
+        // Adapters without store-side budgeting remain bounded by the tree.
+        const adapter = treeReader({ async *readRecord() { yield token; } });
+        let adapterError;
+        try { await adapter.materialize(scalar, { maxBytes: token.length - 1 }); } catch (error) { adapterError = error; }
+        check(adapterError?.code === 'RECORD_READ_BUDGET', 'adapter bypassed byte budget');
+        await coldReader.close(); coldStore.close();
         async function* pieces(text, width = 7) {
             const bytes = enc.encode(text); for (let n = 0; n < bytes.length; n += width) yield bytes.subarray(n, n + width);
         }
@@ -72,6 +94,13 @@ try {
         const messages = await largeTree.get(conversation, 'messages');
         const message = await largeTree.get(messages, 0);
         const content = await largeTree.get(message, 'content');
+        // A rejected large scalar must not load its body just to check length.
+        chunkReads = 0;
+        IDBObjectStore.prototype.get = function(...args) { if (this.name === 'chunks') chunkReads++; return get.apply(this, args); };
+        let limited;
+        try { await largeTree.materialize(content, { maxBytes: 16 }); } catch (error) { limited = error; }
+        IDBObjectStore.prototype.get = get;
+        check(limited?.code === 'RECORD_READ_BUDGET' && chunkReads === 0, 'oversized scalar body read before budget rejection');
         let byteCount = 0, count = 0;
         for await (const chunk of largeTree.scalarChunks(content)) { check(chunk.length <= 240 * 1024, 'unbounded scalar block'); byteCount += chunk.length; count++; }
         check(byteCount === body.length * repeat + 2 && count > 1, 'large scalar truncated');

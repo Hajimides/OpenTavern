@@ -149,12 +149,17 @@ export async function stageJsonRecordTree(store, source, { expectedHead, writerI
 export function createJsonRecordTreeReader(reader) {
     const metadataCache = new Map(), rangeCache = new Map();
     async function decode(key, budget) {
-        const info = await reader.recordInfo(key);
-        if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
-        budget.remaining -= info.bytes;
         const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
         const parts = [];
-        for await (const chunk of reader.readRecord(key)) parts.push(decoder.decode(chunk, { stream: true }));
+        // The store checks the sealed length during the same lookup that reads
+        // the first chunk. A separate recordInfo call doubled cold small reads
+        // and decoded every packed member twice. Count bytes here as well for
+        // reader adapters that do not implement the optional budget.
+        for await (const chunk of reader.readRecord(key, { maxBytes: budget.remaining })) {
+            if (chunk.byteLength > budget.remaining) throw error('RECORD_READ_BUDGET');
+            budget.remaining -= chunk.byteLength;
+            parts.push(decoder.decode(chunk, { stream: true }));
+        }
         parts.push(decoder.decode());
         try { return JSON.parse(parts.join('')); } catch (_) { throw error('RECORD_CORRUPT'); }
     }

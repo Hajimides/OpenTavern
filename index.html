@@ -6778,6 +6778,21 @@ async function* createFullBackupByteStream(value, options = {}) {
     const root = prepare({ '': value }, '', replacer);
     if (omitted(root)) throw new TypeError('Backup root must be serializable');
     const encoder = new TextEncoder();
+    // Dense snapshots repeat punctuation, field names and short values. Reuse
+    // their UTF-8 bytes within this stream instead of allocating for every
+    // token. FIFO eviction bounds retained payload to at most 48 KiB; large
+    // text still uses the existing windows and never enters the cache.
+    const encodedTokens = new Map();
+    function encodeToken(token) {
+        if (token.length > 64) return encoder.encode(token);
+        let bytes = encodedTokens.get(token);
+        if (!bytes) {
+            bytes = encoder.encode(token);
+            if (encodedTokens.size === 256) encodedTokens.delete(encodedTokens.keys().next().value);
+            encodedTokens.set(token, bytes);
+        }
+        return bytes;
+    }
     let buffer = new Uint8Array(chunkBytes);
     let used = 0;
     let deadline = performance.now() + yieldAfterMs;
@@ -6791,7 +6806,7 @@ async function* createFullBackupByteStream(value, options = {}) {
             checkAbort(signal);
             deadline = performance.now() + yieldAfterMs;
         }
-        const bytes = encoder.encode(token);
+        const bytes = encodeToken(token);
         if (scalarPath !== null) {
             scalarBytes += bytes.length;
             if (scalarBytes > maxScalarBytes) {
@@ -7424,6 +7439,21 @@ async function* createFullBackupByteStream(value, options = {}) {
     const root = prepare({ '': value }, '', replacer);
     if (omitted(root)) throw new TypeError('Backup root must be serializable');
     const encoder = new TextEncoder();
+    // Dense snapshots repeat punctuation, field names and short values. Reuse
+    // their UTF-8 bytes within this stream instead of allocating for every
+    // token. FIFO eviction bounds retained payload to at most 48 KiB; large
+    // text still uses the existing windows and never enters the cache.
+    const encodedTokens = new Map();
+    function encodeToken(token) {
+        if (token.length > 64) return encoder.encode(token);
+        let bytes = encodedTokens.get(token);
+        if (!bytes) {
+            bytes = encoder.encode(token);
+            if (encodedTokens.size === 256) encodedTokens.delete(encodedTokens.keys().next().value);
+            encodedTokens.set(token, bytes);
+        }
+        return bytes;
+    }
     let buffer = new Uint8Array(chunkBytes);
     let used = 0;
     let deadline = performance.now() + yieldAfterMs;
@@ -7437,7 +7467,7 @@ async function* createFullBackupByteStream(value, options = {}) {
             checkAbort(signal);
             deadline = performance.now() + yieldAfterMs;
         }
-        const bytes = encoder.encode(token);
+        const bytes = encodeToken(token);
         if (scalarPath !== null) {
             scalarBytes += bytes.length;
             if (scalarBytes > maxScalarBytes) {
@@ -7652,12 +7682,17 @@ async function stageJsonRecordTree(store, source, { expectedHead, writerId, sani
 function createJsonRecordTreeReader(reader) {
     const metadataCache = new Map(), rangeCache = new Map();
     async function decode(key, budget) {
-        const info = await reader.recordInfo(key);
-        if (info.bytes > budget.remaining) throw error('RECORD_READ_BUDGET');
-        budget.remaining -= info.bytes;
         const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
         const parts = [];
-        for await (const chunk of reader.readRecord(key)) parts.push(decoder.decode(chunk, { stream: true }));
+        // The store checks the sealed length during the same lookup that reads
+        // the first chunk. A separate recordInfo call doubled cold small reads
+        // and decoded every packed member twice. Count bytes here as well for
+        // reader adapters that do not implement the optional budget.
+        for await (const chunk of reader.readRecord(key, { maxBytes: budget.remaining })) {
+            if (chunk.byteLength > budget.remaining) throw error('RECORD_READ_BUDGET');
+            budget.remaining -= chunk.byteLength;
+            parts.push(decoder.decode(chunk, { stream: true }));
+        }
         parts.push(decoder.decode());
         try { return JSON.parse(parts.join('')); } catch (_) { throw error('RECORD_CORRUPT'); }
     }
@@ -9152,10 +9187,12 @@ function connectRecordGenerationStore(db, { owner, readCache = {} } = {}) {
                 }
             } finally { operations--; }
         }
-        async function* readRecord(key, { signal } = {}) {
+        async function* readRecord(key, { signal, maxBytes = Infinity } = {}) {
             begin();
             try {
+                if (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) throw new RangeError('Invalid record read budget');
                 const { meta: payload, first } = await lookup(key, { firstChunk: true }); let bytes = 0;
+                if (payload.bytes > maxBytes) throw failure('RECORD_READ_BUDGET', 'Record exceeds read budget');
                 for (let sequence = 0; sequence < payload.chunks; sequence++) {
                     abortCheck(signal);
                     const chunk = sequence === 0 && first !== undefined ? first
