@@ -140,6 +140,12 @@ export function createRecordConversationController({ app, runMutation, canMutate
         ensureView(); if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Body belongs to an older window');
         return view.readBody(row, { ...options, signal });
     });
+    const prepareBody = (row, prepare) => perform(async signal => {
+        ensureView();
+        if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Preview belongs to an older window');
+        const body = await view.readBody(row, { signal });
+        return prepare({ view, row, body, signal });
+    });
     const beginEdit = row => perform(async signal => {
         ensureView(); ensureSettled(); guard(); knownRow(row);
         if (!['user', 'assistant'].includes(row.metadata.data.role)) throw fail('RECORD_MUTATION_BLOCKED', 'Message role cannot be edited');
@@ -306,6 +312,6 @@ export function createRecordConversationController({ app, runMutation, canMutate
             rows = []; info = null; window = null; history = null; opening = null; closed = true;
         } finally { if (!closed) closing = false; }
     }
-    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
+    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, prepareBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
         ...(planDeletion ? { deleteMessage } : {}), openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }

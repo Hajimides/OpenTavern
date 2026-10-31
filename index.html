@@ -356,6 +356,33 @@ body.has-custom-background #backgroundImportBtn {
 ::-webkit-scrollbar-thumb { background:rgba(255,255,255,0.06); border-radius:999px; }
 ::-webkit-scrollbar-thumb:hover { background:rgba(255,255,255,0.12); }
 
+
+/* Record windows retain bounded IO while using the application's chat presentation. */
+.record-message-window > .ot-message + .ot-message { margin-top: 1rem; }
+.record-message-window > .ot-message { animation: none; }
+.record-history-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+.record-history-controls button, .record-pane-dialog button {
+    min-height: 36px; padding: 0.4rem 0.75rem; border-radius: 8px;
+    border: 1px solid var(--glass-border); background: var(--glass-bg); font-size: 0.85rem;
+}
+.record-history-controls button:disabled, .record-pane-dialog button:disabled { opacity: 0.45; cursor: default; }
+.msg-action-btn.record-text-action { width: auto; min-width: 36px; padding: 0 8px; }
+.record-pane-dialog {
+    box-sizing: border-box; width: min(92vw, 48rem); max-width: calc(100vw - 24px);
+    max-height: 85dvh; overflow: auto; overscroll-behavior: contain;
+    margin: auto; padding: 1rem; border-radius: 16px; border: 1px solid var(--glass-border);
+    background: var(--ot-panel, #18181b); color: var(--ot-ink, #e4e4e7);
+}
+.record-pane-dialog::backdrop { background: rgba(0,0,0,0.6); }
+.record-pane-dialog .record-close { display: block; margin-left: auto; margin-bottom: 0.75rem; }
+.record-pane-dialog h3 { font-weight: 700; margin-bottom: 0.75rem; }
+.record-version-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem 0; border-top: 1px solid var(--glass-border); }
+.record-version-row > span { margin-right: auto; }
+.record-full-body { min-width: 0; overflow-wrap: anywhere; line-height: 1.7; }
+.record-full-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.record-full-body img, .record-full-body table { max-width: 100%; }
+.record-full-body table { display: block; overflow-x: auto; }
+
 #sidebarContent { display: contents; }
 /* Only the conversation list scrolls. On short viewports (landscape phones) the cards above it would
    leave the list no height, so there the cards and list scroll together instead. */
@@ -1236,6 +1263,9 @@ body.low-power .stream-anim-unit {
         box-shadow: 8px 0 30px rgba(0,0,0,0.5);
     }
     #sidebar.open { transform: translateX(0); }
+    /* Android WebView can duplicate non-scrolling list tiles above the drawer.
+       Keep the list on its own layer; overflow/paint containment alone is insufficient. */
+    #convList { transform: translateZ(0); }
 
     #sidebarBackdrop {
         position: fixed; inset: 0; z-index: 55;
@@ -12418,7 +12448,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 
 // Prepares macro inputs from one conversation in a pinned view. It never creates
 // a partial conversation for the legacy renderer or initializes MVU while reading.
-async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, includeMvuCurrent = true, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid macro read budget');
     if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid macro scan limit');
     const check = () => { if (signal?.aborted) throw new DOMException('Macro context read cancelled', 'AbortError'); };
@@ -12516,7 +12546,7 @@ async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 
             if (value.version !== 1 || initial?.kind !== 'object' || current?.kind !== 'object') {
                 throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU must be prepared before display');
             }
-            hasMvu = true; mvuData = (await fields(mvu, ['current'])).current;
+            hasMvu = true; if (includeMvuCurrent) mvuData = (await fields(mvu, ['current'])).current;
         }
     }
     const result = { conversationId: text(header.id) || 'chat', userName: text(config.userName) || 'User', persona: text(config.userDescription),
@@ -13644,6 +13674,62 @@ function createRecordDisplayReader(snapshot) {
 }
 return Object.freeze({ createRecordDisplayReader });
 })();
+modules["record-display-read-cache.mjs"] = (function() {
+
+// Private, bounded projection cache for one pinned conversation view. Handles
+// never cross snapshots; callers receive copies of materialized JSON so changing
+// a display projection cannot change a later read or its authorization policy.
+function createRecordDisplayReadCache(snapshot, { maxEntries = 4096, maxBytes = 4 * 1024 * 1024, maxValueBytes = 64 * 1024 } = {}) {
+    if ([maxEntries, maxBytes, maxValueBytes].some(value => !Number.isSafeInteger(value) || value < 1)) throw new RangeError('Invalid display cache budget');
+    const ids = new WeakMap(), cache = new Map();
+    let nextId = 0, retained = 0;
+    function key(handle, method, args) {
+        if (!handle || typeof handle !== 'object') return null;
+        if (!ids.has(handle)) ids.set(handle, ++nextId);
+        return JSON.stringify([ids.get(handle), method, args]);
+    }
+    function put(key, value, bytes) {
+        if (key === null || bytes > maxValueBytes || bytes > maxBytes) return;
+        const old = cache.get(key); if (old) retained -= old.bytes;
+        cache.delete(key);
+        while (cache.size && (cache.size >= maxEntries || retained + bytes > maxBytes)) {
+            const first = cache.keys().next().value; retained -= cache.get(first).bytes; cache.delete(first);
+        }
+        cache.set(key, { value, bytes }); retained += bytes;
+    }
+    const metadata = async (method, handle, args, work, copy = value => value) => {
+        const name = key(handle, method, args), saved = cache.get(name);
+        if (saved) return copy(saved.value);
+        const value = await work();
+        put(name, copy(value), 128 + (name?.length || 0) * 2 + (value?.items?.length || 0) * 32);
+        return value;
+    };
+    const reader = Object.freeze({ ...snapshot,
+        field: (handle, name) => metadata('field', handle, name, () => snapshot.field(handle, name)),
+        arrayLength: handle => metadata('length', handle, null, () => snapshot.arrayLength(handle)),
+        arrayPage: (handle, { offset = 0, limit = 50 } = {}) => metadata('page', handle, [offset, limit],
+            () => snapshot.arrayPage(handle, { offset, limit }), value => ({ ...value, items: Object.freeze(value.items.slice()) })),
+        async readFields(handle, names, options = {}) {
+            const { maxBytes: limit = 128 * 1024, maxDepth = 256 } = options;
+            if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 0 ||
+                !Array.isArray(names) || names.length > 200 || names.some(name => typeof name !== 'string')) {
+                return snapshot.readFields(handle, names, options);
+            }
+            const name = key(handle, 'fields', [names, maxDepth]), saved = cache.get(name);
+            if (saved) {
+                if (saved.value.bytesRead > limit) throw Object.assign(new Error('Display fields exceed read budget'), { code: 'RECORD_READ_BUDGET' });
+                const value = structuredClone(saved.value); Object.freeze(value.present); return value;
+            }
+            const value = await snapshot.readFields(handle, names, options);
+            const size = value.bytesRead * 2 + 128 + (name?.length || 0) * 2;
+            if (size <= maxValueBytes) put(name, structuredClone(value), size);
+            return value;
+        }
+    });
+    return Object.freeze({ reader, clear() { cache.clear(); retained = 0; } });
+}
+return Object.freeze({ createRecordDisplayReadCache });
+})();
 modules["record-world-info-lookup.mjs"] = (function() {
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -14427,6 +14513,7 @@ const { readRecordFavoriteEntries } = modules["record-favorites.mjs"];
 const { searchRecordConversations } = modules["record-search.mjs"];
 const { readRecordSummaryCoverage } = modules["record-summary-coverage.mjs"];
 const { createRecordDisplayReader } = modules["record-display-reader.mjs"];
+const { createRecordDisplayReadCache } = modules["record-display-read-cache.mjs"];
 const { readRecordDisplayMacros } = modules["record-display-macros.mjs"];
 const { prepareRecordWorldInfoLookup } = modules["record-world-info-lookup.mjs"];
 const { readRecordMvuSnapshots } = modules["record-mvu-snapshots.mjs"];
@@ -14448,16 +14535,22 @@ function positive(value, maximum, name) {
 function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
     const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
-    const display = createRecordDisplayReader(snapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const displayCache = createRecordDisplayReadCache(snapshot), displaySnapshot = displayCache.reader;
+    const display = createRecordDisplayReader(displaySnapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const conversations = new Map();
+    let depthCache = null;
     const mvuOptions = (key, options) => ({ ...options, allowEmpty: preparedEmpty.has(key) });
     let closed = false, closing, busy = 0;
     const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
     async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
     async function conversation(key) {
         if (typeof key !== 'string' || !key || ['__proto__', 'prototype', 'constructor'].includes(key)) throw new TypeError('Conversation key required');
+        if (conversations.has(key)) return conversations.get(key);
         const all = await snapshot.field(snapshot.root, 'conversations');
         const item = all && await snapshot.field(all, key);
         if (item?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+        if (conversations.size >= 32) conversations.delete(conversations.keys().next().value);
+        conversations.set(key, item);
         return item;
     }
     async function label(value, field, signal) {
@@ -14722,17 +14815,32 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
     });
     const displayContext = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return display.context(await conversation(entry.conversationKey), entry.handle, options);
     });
     const readMacroContext = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-        return readRecordDisplayMacros(snapshot, await conversation(entry.conversationKey), options);
+        const historical = !!(options.normalizeData && options.applyContent);
+        const data = await readRecordDisplayMacros(displaySnapshot, await conversation(entry.conversationKey), { ...options, includeMvuCurrent: !historical });
+        if (historical && data.hasMvu) {
+            // Preview the selected historical body, never the current final state.
+            const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
+            const previewSnapshot = { ...snapshot, arrayPage: async (handle, request) => {
+                const page = await snapshot.arrayPage(handle, request);
+                if (handle !== history) return page;
+                return { ...page, items: page.items.map((value, i) => request.offset + i === entry.index ? entry.handle : value) };
+            }, field: async (handle, key) => handle === previewConversation && key === 'messages' ? history : snapshot.field(handle, key) };
+            const previewConversation = await conversation(entry.conversationKey);
+            const states = await readRecordMvuSnapshots(previewSnapshot, previewConversation, mvuOptions(entry.conversationKey,
+                { ...options, indices: [entry.index], includeCurrent: false }));
+            return Object.freeze({ ...data, mvuData: states.states[0].data });
+        }
+        return data;
     });
     const prepareWorldInfoLookup = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
@@ -14817,29 +14925,52 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
         });
     };
     const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         positive(maxScan, 1000000, 'depth scan limit'); positive(maxBytes, 64 * 1024 * 1024, 'depth read budget');
         const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
-        const total = await snapshot.arrayLength(history);
-        if (total - entry.index > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
-        let bytesRead = 0, depth = 0, scanned = 0;
-        async function role(handle) {
-            ensure(signal);
-            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
-            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
-            const result = await snapshot.readFields(handle, ['role'], { maxBytes: maxBytes - bytesRead });
-            bytesRead += result.bytesRead; scanned++; ensure(signal);
-            if (typeof result.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
-            return result.data.role.toLowerCase();
+        const total = await snapshot.arrayLength(history), scanned = total - entry.index;
+        if (scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
+        // The selected historical version can have a different role from its
+        // active message. Validate/read that role separately from the suffix.
+        const selected = await snapshot.readFields(entry.handle, ['role'], { maxBytes });
+        ensure(signal);
+        if (typeof selected.data.role !== 'string' || !['user', 'assistant'].includes(selected.data.role.toLowerCase())) {
+            throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
         }
-        if (!['user', 'assistant'].includes(await role(entry.handle))) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
-        for (let offset = entry.index + 1; offset < total; offset += 200) {
-            ensure(signal);
-            const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, total - offset) });
-            for (const handle of block.items) if (['user', 'assistant'].includes(await role(handle))) depth++;
+        if (!depthCache || depthCache.key !== entry.conversationKey) {
+            depthCache = { key: entry.conversationKey, start: total, values: new Map([[total, { depth: 0, bytes: 0 }]]) };
         }
-        return Object.freeze({ depth, scanned, bytesRead });
+        const cache = depthCache, wanted = entry.index + 1;
+        let suffix = cache.values.get(wanted);
+        if (!suffix) {
+            let end = cache.start, value = cache.values.get(end);
+            while (end > wanted) {
+                ensure(signal);
+                const start = Math.max(wanted, end - 200);
+                const block = await snapshot.arrayPage(history, { offset: start, limit: end - start });
+                for (let i = block.items.length - 1; i >= 0; i--) {
+                    ensure(signal);
+                    if (block.items[i].kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+                    const remaining = maxBytes - selected.bytesRead - value.bytes;
+                    if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+                    const role = await snapshot.readFields(block.items[i], ['role'], { maxBytes: remaining });
+                    if (typeof role.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
+                    value = { depth: value.depth + (['user', 'assistant'].includes(role.data.role.toLowerCase()) ? 1 : 0), bytes: value.bytes + role.bytesRead };
+                    // Retain only a bounded suffix, never message bodies. A wider
+                    // explicit request still works but does not grow the cache.
+                    if (total - (start + i) <= 10000) { cache.values.set(start + i, value); cache.start = start + i; }
+                }
+                end = start;
+                if (end > wanted) await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            suffix = value;
+        }
+        ensure(signal);
+        const bytesRead = selected.bytesRead + suffix.bytes;
+        // Cache hits obey the same logical scan/byte budget as a cold read.
+        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+        return Object.freeze({ depth: suffix.depth, scanned, bytesRead });
     });
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
@@ -14866,7 +14997,7 @@ function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
             if (closing) return closing;
             if (closed) return Promise.resolve();
             if (busy) throw fail('RECORD_BUSY', 'Finish view reads before releasing');
-            closing = lease.release().then(() => { closed = true; }).finally(() => { closing = null; });
+            closing = lease.release().then(() => { closed = true; displayCache.clear(); conversations.clear(); depthCache = null; }).finally(() => { closing = null; });
             return closing;
         }
     });
@@ -15063,6 +15194,12 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
         ensureView(); if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Body belongs to an older window');
         return view.readBody(row, { ...options, signal });
     });
+    const prepareBody = (row, prepare) => perform(async signal => {
+        ensureView();
+        if (!rows.includes(row) && !history?.items.includes(row)) throw fail('RECORD_STALE_VIEW', 'Preview belongs to an older window');
+        const body = await view.readBody(row, { signal });
+        return prepare({ view, row, body, signal });
+    });
     const beginEdit = row => perform(async signal => {
         ensureView(); ensureSettled(); guard(); knownRow(row);
         if (!['user', 'assistant'].includes(row.metadata.data.role)) throw fail('RECORD_MUTATION_BLOCKED', 'Message role cannot be edited');
@@ -15229,7 +15366,7 @@ function createRecordConversationController({ app, runMutation, canMutate, onCom
             rows = []; info = null; window = null; history = null; opening = null; closed = true;
         } finally { if (!closed) closing = false; }
     }
-    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
+    return Object.freeze({ current, open, loadEarlier, prepareDisplay, preview, readBody, prepareBody, beginEdit, updateDraft, cancelEdit, saveEdit, writeFrontendMvu,
         ...(planDeletion ? { deleteMessage } : {}), openVersions, switchVersion, retrySave, retryEffects, retryCleanup, close });
 }
 return Object.freeze({ createRecordConversationController });
@@ -15247,11 +15384,13 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&
 // actions are host adapters; they receive row/body projections, never a pretend
 // full conversation. Activation remains the responsibility of record startup.
 function mountRecordConversationPane({ controller, container, historyContainer, bodyContainer, labels = {},
-    renderFragments, prepareDisplay, renderBody, onAction, onError = () => {} } = {}) {
+    renderFragments, prepareDisplay, renderBody, actionIcons = {}, onAction, onError = () => {} } = {}) {
     if (!controller?.open || !container?.ownerDocument || (typeof renderFragments !== 'function' && typeof prepareDisplay !== 'function') || typeof renderBody !== 'function') {
         throw new TypeError('Controller, container and explicit display formatters required');
     }
-    const doc = container.ownerDocument, text = { ...defaults, ...labels };
+    const doc = container.ownerDocument, text = { ...defaults };
+    function updateLabels() { Object.assign(text, defaults, typeof labels === 'function' ? labels() : labels); }
+    updateLabels();
     const toolbar = doc.createElement('div'), status = doc.createElement('p'), thread = doc.createElement('div');
     toolbar.className = 'record-history-controls'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
     thread.className = 'record-message-window'; container.replaceChildren(toolbar, status, thread);
@@ -15261,8 +15400,56 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
     historyHost.hidden = true; bodyHost.hidden = true;
     let disposed = false, historyVisible = false, actionBusy = false, navigationEpoch = 0;
     const bindings = new WeakMap();
-    let display = null, paintEpoch = 0, paints = 0;
-    async function releaseDisplay() { const previous = display; display = null; if (previous?.dispose) await previous.dispose(); }
+    const displays = new Map(), rendered = new Map();
+    let paintEpoch = 0, paints = 0;
+    function visible(host, value) {
+        host.hidden = !value;
+        if (host.tagName === 'DIALOG') {
+            if (value && !host.open) host.showModal();
+            else if (!value && host.open) host.close();
+        }
+    }
+    const closeHistory = () => { historyVisible = false; visible(historyHost, false); };
+    const closeBody = () => { visible(bodyHost, false); bodyHost.replaceChildren(); };
+    historyHost.addEventListener('close', () => { historyVisible = false; });
+    function iconButton(name, label, action, className, count) {
+        const node = button(label, action, className);
+        node.title = label; node.setAttribute('aria-label', label);
+        if (actionIcons[name]) {
+            node.innerHTML = actionIcons[name];
+            if (count !== undefined) {
+                const badge = doc.createElement('span'); badge.className = 'msg-history-count'; badge.textContent = String(count); node.appendChild(badge);
+            }
+        }
+        return node;
+    }
+    function closeButton(action) {
+        const node = button(text.close, action, 'record-close'); node.dataset.modalClose = 'true'; return node;
+    }
+    function scrollAnchor() {
+        const top = container.getBoundingClientRect().top;
+        const node = [...thread.children].find(node => node.getBoundingClientRect().bottom > top);
+        return node ? { index: node.dataset.mesid, offset: node.getBoundingClientRect().top - top } : null;
+    }
+    function restoreAnchor(anchor) {
+        const node = anchor && [...thread.children].find(node => node.dataset.mesid === anchor.index);
+        if (node) container.scrollTop += node.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset;
+    }
+    async function releaseDisplay() {
+        const previous = [...displays.keys()]; displays.clear(); rendered.clear();
+        await Promise.all(previous.map(display => display.dispose()));
+    }
+    async function releaseRows(records) {
+        for (const record of records) {
+            rendered.delete(record.row); record.node.remove();
+            if (!record.owner) continue;
+            const rows = displays.get(record.owner);
+            if (!rows) continue;
+            rows.delete(record.sourceRow);
+            if (!rows.size || !record.owner.disposeRows) { displays.delete(record.owner); await record.owner.dispose(); }
+            else await record.owner.disposeRows([record.sourceRow]);
+        }
+    }
     function button(label, action, className = '') {
         const node = doc.createElement('button'); node.type = 'button'; node.textContent = label; node.className = className;
         node.addEventListener('click', action); return node;
@@ -15277,44 +15464,47 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         if (value) container.setAttribute('aria-busy', 'true'); else container.removeAttribute('aria-busy');
         container.inert = value; historyHost.inert = value; bodyHost.inert = value;
     }
-    async function act(work, { paint = true } = {}) {
+    async function act(work, { paint = true, sync = false } = {}) {
         if (disposed || actionBusy) return;
         actionBusy = true; busy(true); status.textContent = '';
         try { await work(); }
         catch (error) { report(error); }
         finally {
             actionBusy = false; busy(controller.current().busy);
-            if (!disposed && paint && !controller.current().busy) try { await draw(); } catch (error) { report(error); }
+            if (!disposed && !controller.current().busy) try { if (paint) await draw(); else if (sync) synchronize(); } catch (error) { report(error); }
         }
     }
     function retryPending() {
         const pending = controller.current().pending, effects = pending?.phase === 'effects-failed';
         act(() => (effects ? controller.retryEffects() : controller.retrySave()).finally(synchronize), { paint: pending?.kind !== 'variables' });
     }
-    function showBody(body, row) {
-        bodyHost.replaceChildren(button(text.close, () => { bodyHost.hidden = true; bodyHost.replaceChildren(); }));
-        const article = doc.createElement('article'); article.innerHTML = renderBody({ row, body });
-        bodyHost.appendChild(article); bodyHost.hidden = false;
+    async function showBody(row) {
+        const html = await controller.prepareBody(row, renderBody);
+        bodyHost.replaceChildren(closeButton(closeBody));
+        const article = doc.createElement('article'); article.innerHTML = html;
+        bodyHost.appendChild(article); bodyHost.setAttribute('aria-label', text.preview); visible(bodyHost, true);
     }
     function drawHistory(state) {
-        historyHost.hidden = !historyVisible || !state.history;
-        if (historyHost.hidden) { historyHost.replaceChildren(); return; }
+        if (!historyVisible || !state.history) { visible(historyHost, false); historyHost.replaceChildren(); return; }
         const page = state.history;
-        historyHost.replaceChildren(button(text.close, () => { historyVisible = false; drawHistory(controller.current()); }));
+        historyHost.replaceChildren(closeButton(closeHistory));
+        historyHost.setAttribute('aria-label', text.history);
         const heading = doc.createElement('h3'); heading.textContent = text.history; historyHost.appendChild(heading);
         const controls = doc.createElement('div'), size = 50;
-        const previous = button(text.previous, () => act(() => controller.openVersions(page.row, { offset: Math.max(0, page.offset - size), limit: size })));
-        const next = button(text.next, () => act(() => controller.openVersions(page.row, { offset: page.offset + page.items.length, limit: size })));
+        const previous = button(text.previous, () => act(() => controller.openVersions(page.row, { offset: Math.max(0, page.offset - size), limit: size }), { paint: false, sync: true }));
+        const next = button(text.next, () => act(() => controller.openVersions(page.row, { offset: page.offset + page.items.length, limit: size }), { paint: false, sync: true }));
         previous.disabled = page.offset === 0; next.disabled = page.offset + page.items.length >= page.total;
+        controls.className = 'record-history-controls';
         controls.append(previous, next); historyHost.appendChild(controls);
         for (const version of page.items) {
-            const entry = doc.createElement('article'); entry.dataset.versionIndex = String(version.index);
+            const entry = doc.createElement('article'); entry.className = 'record-version-row'; entry.dataset.versionIndex = String(version.index);
             const title = doc.createElement('span'); title.textContent = String(version.index + 1) + ' / ' + page.total; entry.appendChild(title);
-            entry.appendChild(button(text.preview, () => act(async () => showBody(await controller.readBody(version), version), { paint: false })));
+            entry.appendChild(button(text.preview, () => act(async () => showBody(version), { paint: false })));
             const use = button(text.useVersion, () => act(() => controller.switchVersion(version)));
             use.disabled = !!state.pending || version.index === page.row.metadata.data.activeResponseVersion;
             entry.appendChild(use); historyHost.appendChild(entry);
         }
+        visible(historyHost, true);
     }
     function drawEditor(state, node) {
         const draft = state.draft, form = doc.createElement('div'), textarea = doc.createElement('textarea'), actions = doc.createElement('div');
@@ -15323,27 +15513,29 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         const user = draft.row.metadata.data.role === 'user';
         const save = button(user ? text.regenerate : text.save, () => submit(user ? 'regenerate' : 'save-only'), 'msg-edit-btn primary');
         const only = user ? button(text.saveOnly, () => submit('save-only'), 'msg-edit-btn') : null;
-        const cancel = button(text.cancel, () => { controller.cancelEdit(); draw().catch(report); }, 'msg-edit-btn');
+        const cancel = button(text.cancel, () => { act(() => controller.cancelEdit()); }, 'msg-edit-btn');
         function enabled() { save.disabled = !!state.pending || !textarea.value.trim(); if (only) only.disabled = save.disabled; }
         function submit(mode) { if (actionBusy || save.disabled) return; act(() => controller.saveEdit({ mode })); }
         textarea.addEventListener('input', () => { controller.updateDraft(textarea.value); enabled(); });
         textarea.addEventListener('keydown', event => {
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(user ? 'regenerate' : 'save-only'); }
-            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); controller.cancelEdit(); draw().catch(report); }
+            else if (event.key === 'Escape' && !state.pending && !actionBusy) { event.preventDefault(); act(() => controller.cancelEdit()); }
         });
         cancel.disabled = !!state.pending; actions.appendChild(cancel); if (only) actions.appendChild(only); actions.appendChild(save);
         form.append(textarea, actions); node.querySelector('.msg-bubble').replaceChildren(form); enabled();
         if (!state.pending) { textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length); }
     }
-    async function draw() {
+    async function draw({ force = false } = {}) {
         if (disposed) return;
+        updateLabels();
+        const anchor = scrollAnchor();
         const requested = ++paintEpoch; paints++;
         busy(true); let prepared;
         try {
             if (controller.current().opening) {
                 await releaseDisplay();
                 if (disposed || requested !== paintEpoch) return;
-                toolbar.replaceChildren(); thread.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+                toolbar.replaceChildren(); thread.replaceChildren(); visible(historyHost, false); historyHost.replaceChildren();
                 const state = controller.current();
                 if (state.pending) {
                     const effects = state.pending.phase === 'effects-failed';
@@ -15354,54 +15546,78 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
                 }
                 return;
             }
-            if (prepareDisplay) prepared = await controller.prepareDisplay(prepareDisplay);
+            const state = controller.current(), wanted = new Set(state.rows);
+            const lastMain = state.rows.filter(row => row.metadata.data.role === 'assistant' && row.metadata.data.stage !== 'second').at(-1);
+            let removed = [...rendered.values()].filter(record => force || !wanted.has(record.row) ||
+                record.draft !== (record.row === state.draft?.row) || record.lastMain !== (record.row === lastMain));
+            // Older/custom formatters own one indivisible resource bundle.
+            if ([...displays.keys()].some(owner => !owner.disposeRows || !owner.resourceUsage)) removed = [...rendered.values()];
+            const removedSet = new Set(removed), kept = new Set([...rendered.values()].filter(record => !removedSet.has(record)).map(record => record.row));
+            const missing = state.rows.filter(row => !kept.has(row)), retainedResources = { bytes: 0, frames: 0 };
+            for (const [owner] of displays) {
+                const sources = [...rendered.values()].filter(record => record.owner === owner && kept.has(record.row)).map(record => record.sourceRow);
+                if (sources.length && owner.resourceUsage) {
+                    const usage = owner.resourceUsage(sources); retainedResources.bytes += usage.bytes; retainedResources.frames += usage.frames;
+                }
+            }
+            if (prepareDisplay && missing.length) prepared = await controller.prepareDisplay(input => prepareDisplay({ ...input, rows: missing, allRows: input.rows, retainedResources }));
             if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
-            if (display) await releaseDisplay();
+            if (prepared && (typeof prepared.renderFragments !== 'function' || typeof prepared.dispose !== 'function')) throw new TypeError('Prepared display renderer and disposer required');
+            // Keep already mounted nodes in place. Moving an iframe through a
+            // fragment or replaceChildren would reload it even if its row survived.
+            await releaseRows(removed);
             if (disposed || requested !== paintEpoch) { if (prepared?.dispose) await prepared.dispose(); return; }
-            display = prepared || null;
-            if (display && (typeof display.renderFragments !== 'function' || typeof display.dispose !== 'function')) throw new TypeError('Prepared display renderer and disposer required');
-            const state = controller.current(); toolbar.replaceChildren(); thread.replaceChildren();
+            if (prepared) displays.set(prepared, new Set(missing));
+            toolbar.replaceChildren();
+            for (const node of [...thread.children]) if (!node.classList.contains('ot-message')) node.remove();
             const earlier = button(text.earlier, () => act(() => controller.loadEarlier()));
             const latest = button(text.latest, () => act(() => openConversation(state.conversation.key), { paint: false }));
             earlier.disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
             latest.disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
             toolbar.append(earlier, latest);
-            if (state.pending) {
-                const effects = state.pending.phase === 'effects-failed';
-                toolbar.appendChild(button(effects ? text.retryEffects : text.retrySave, retryPending));
-            }
             if (!state.rows.length) {
                 const empty = doc.createElement('p'); empty.textContent = state.window?.total ? text.noVisible : text.empty; thread.appendChild(empty);
             }
+            let position = thread.firstChild;
             for (const row of state.rows) {
-                const parts = (display?.renderFragments || renderFragments)({ row, body: row.body }), template = doc.createElement('template');
+                const existing = rendered.get(row);
+                if (existing) {
+                    if (state.draft?.row === row) drawEditor(state, existing.node);
+                    position = existing.node.nextSibling; continue;
+                }
+                const parts = (prepared?.renderFragments || renderFragments)({ row, body: row.body }), template = doc.createElement('template');
                 if (!parts || typeof parts.bubbleHtml !== 'string') throw new TypeError('Display formatter must provide a message bubble');
                 template.innerHTML = renderConversationMessageRow({ ...parts, index: row.index, id: parts.messageDomId ?? row.metadata.data.id, isUser: row.metadata.data.role === 'user' }, { escapeHtml });
                 const node = template.content.firstElementChild, actions = node.querySelector('.msg-actions'); bindings.set(node, row);
                 if (!node.querySelector('.msg-bubble')) throw new TypeError('Display formatter must include .msg-bubble');
                 if (row.body.deferred.length) {
                     const notice = doc.createElement('p'); notice.className = 'record-deferred-content'; notice.textContent = text.deferred;
-                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(await controller.readBody(bindings.get(node)), bindings.get(node)), { paint: false })));
+                    notice.appendChild(button(text.loadBody, () => act(async () => showBody(bindings.get(node)), { paint: false })));
                     node.querySelector('.msg-bubble').appendChild(notice);
                 }
-                const edit = button(text.edit, () => act(() => controller.beginEdit(bindings.get(node))), 'msg-action-btn edit-btn');
+                const edit = iconButton('edit', text.edit, () => act(() => controller.beginEdit(bindings.get(node))), 'msg-action-btn edit-btn');
                 edit.dataset.action = 'record-edit'; edit.disabled = !!state.pending || !!state.draft; actions.appendChild(edit);
                 if (row.metadata.data.role === 'assistant') {
-                    const history = button(text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }), 'msg-action-btn history-btn');
+                    const history = iconButton('history', text.history + ' (' + row.responseVersions.count + ')', () => act(async () => { await controller.openVersions(bindings.get(node)); historyVisible = true; }, { paint: false, sync: true }), 'msg-action-btn history-btn', row.responseVersions.count);
                     history.dataset.action = 'record-history'; history.disabled = !!state.pending || !!state.draft; actions.appendChild(history);
                 }
                 if (typeof controller.deleteMessage === 'function') {
-                    const remove = button(text.delete, () => act(() => controller.deleteMessage(bindings.get(node))), 'msg-action-btn del-btn');
+                    const remove = iconButton('delete', text.delete, () => act(() => controller.deleteMessage(bindings.get(node))), 'msg-action-btn del-btn');
                     remove.dataset.action = 'record-delete'; remove.disabled = !!state.pending || !!state.draft; actions.appendChild(remove);
                 }
-                thread.appendChild(node);
+                thread.insertBefore(node, position);
+                rendered.set(row, { row, sourceRow: row, node, owner: prepared || null, draft: row === state.draft?.row, lastMain: row === lastMain });
                 if (state.draft?.row === row) drawEditor(state, node);
             }
-            drawHistory(state);
-            if (display?.mount) await display.mount(thread);
+            synchronize();
+            if (prepared?.mount) await prepared.mount(thread);
+            restoreAnchor(anchor);
         } catch (error) {
-            if (display === prepared) await releaseDisplay();
-            else if (prepared?.dispose) await prepared.dispose();
+            if (prepared) {
+                displays.delete(prepared);
+                for (const [row, record] of rendered) if (record.owner === prepared) { record.node.remove(); rendered.delete(row); }
+                if (prepared.dispose) await prepared.dispose();
+            }
             throw error;
         } finally { paints--; busy(actionBusy || controller.current().busy); }
     }
@@ -15410,9 +15626,16 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
         const state = controller.current(), byIndex = new Map(state.rows.map(row => [row.index, row]));
         for (const node of thread.querySelectorAll('.ot-message')) {
             const row = byIndex.get(Number(node.dataset.mesid));
-            if (row) bindings.set(node, row);
+            if (row) {
+                const old = bindings.get(node), record = rendered.get(old);
+                if (record && old !== row) { rendered.delete(old); record.row = row; rendered.set(row, record); }
+                bindings.set(node, row);
+            }
             for (const action of node.querySelectorAll('[data-action="record-edit"], [data-action="record-history"], [data-action="record-delete"]')) action.disabled = !row || !!state.pending || !!state.draft;
         }
+        const navigation = toolbar.querySelectorAll('.record-history-controls > button');
+        if (navigation[0]) navigation[0].disabled = !state.window?.hasEarlier || !!state.draft || !!state.pending;
+        if (navigation[1]) navigation[1].disabled = !state.window?.hasNewer || !!state.draft || !!state.pending;
         drawHistory(state);
         toolbar.querySelector('[data-record-retry]')?.remove();
         if (state.pending) {
@@ -15420,27 +15643,33 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
             const retry = button(effects ? text.retryEffects : text.retrySave, retryPending);
             retry.dataset.recordRetry = 'true'; toolbar.appendChild(retry);
             status.textContent = effects ? text.savedEffectsFailed : text.failed;
-        } else status.textContent = '';
+        }
         busy(actionBusy || state.busy);
     }
     function delegate(event) {
         const target = event.target.closest('button[data-action]');
+        const ownerRow = bindings.get(target?.closest('.ot-message')), display = rendered.get(ownerRow)?.owner;
         if (target && display?.handleAction && display.handlesAction?.(target.dataset.action)) {
             event.preventDefault(); event.stopPropagation();
             act(() => display.handleAction(target.dataset.action, target.dataset.frontendToken), { paint: false }); return;
         }
         const button = target, node = button?.closest('.ot-message'), row = node && bindings.get(node);
         if (!row || button.dataset.action.startsWith('record-') || button.parentElement !== node.querySelector('.msg-actions')) return;
-        if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }));
+        if (typeof onAction === 'function') act(() => onAction({ action: button.dataset.action, row, controller }), { paint: !['copy', 'speak'].includes(button.dataset.action) });
     }
-    async function openConversation(key, { focusIndex } = {}) {
+    async function openConversation(key, { focusIndex, preserveScroll = false } = {}) {
         if (disposed) throw new Error('Conversation pane is closed');
-        const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; bodyHost.hidden = true; bodyHost.replaceChildren();
+        const anchor = preserveScroll ? scrollAnchor() : null;
+        const request = ++navigationEpoch; paintEpoch++; busy(true); status.textContent = ''; closeBody();
         try {
             await controller.open(key, { focusIndex, beforeOpen: async () => {
-                await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); historyHost.hidden = true; historyHost.replaceChildren();
+                await releaseDisplay(); thread.replaceChildren(); toolbar.replaceChildren(); visible(historyHost, false); historyHost.replaceChildren();
             } });
-            if (request === navigationEpoch) { historyVisible = false; await draw(); }
+            if (request === navigationEpoch) {
+                historyVisible = false; await draw();
+                if (anchor) restoreAnchor(anchor);
+                else container.scrollTop = container.scrollHeight;
+            }
         } catch (error) {
             if (request === navigationEpoch) {
                 report(error);
@@ -15452,10 +15681,11 @@ function mountRecordConversationPane({ controller, container, historyContainer, 
     thread.addEventListener('click', delegate);
     return Object.freeze({
         open: openConversation,
-        refresh: draw, synchronize,
+        refresh: () => draw({ force: true }), synchronize,
         async close() {
             paintEpoch++; await controller.close(); disposed = true; navigationEpoch++; await releaseDisplay();
-            thread.removeEventListener('click', delegate); container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
+            thread.removeEventListener('click', delegate); closeHistory(); closeBody();
+            container.replaceChildren(); historyHost.replaceChildren(); bodyHost.replaceChildren();
         }
     });
 }
@@ -30244,7 +30474,8 @@ async function prepareRecordMessageRegexContext(view, row, options) {
         return replaceMvuPromptMacrosInData(text, sources.mvuData || createEmptyMvuData(), { lookupWorldInfo: resolver });
     }
     if (valid.length) {
-        sources = await view.readMacroContext(row, Object.assign({}, budgets.macros, { signal: signal }));
+        sources = await view.readMacroContext(row, Object.assign({}, budgets.macros,
+            options.historicalPreview ? { normalizeData: normalizeMvuData, applyContent: applyMvuContent } : {}, { signal: signal }));
         var expandSt = createExplicitDisplayPlaceholderReplacer(sources, { lookupWorldInfo: collect, promptSeed: options.promptSeed,
             deferMvu: true, maxOutputCodeUnits: Math.min(maximum, outputLimit, 16 * 1024 * 1024) });
         for (var i = 0; i < valid.length; i++) {
@@ -44749,10 +44980,7 @@ function createCardLibraryItem(card, query = '') {
     img.alt = card.name || 'preview';
     img.loading = 'lazy';
     img.referrerPolicy = 'no-referrer';
-    img.onerror = function() {
-        // 图片加载失败时显示首字母占位
-        imgWrap.innerHTML = `<div class="w-full h-full flex items-center justify-center text-xl font-bold text-white ot-avatar-fill">${(card.name || '?').charAt(0).toUpperCase()}</div>`;
-    };
+    installCharacterImageRecovery(img);
     imgWrap.appendChild(img);
 
     // 右侧内容
@@ -45278,6 +45506,53 @@ function makeLibraryCardActivatable(el) {
 }
 
 // Cover images fade in over a placeholder instead of leaving black blocks while they load.
+document.addEventListener('error', function(event) {
+    var img = event.target;
+    if (img && img.tagName === 'IMG' && !img.dataset.otImageRecovery && img.closest('#convList, .msg-avatar, #charAvatar, #charCardAvatar')) {
+        installCharacterImageRecovery(img);
+    }
+}, true);
+window.addEventListener('online', function() {
+    document.querySelectorAll('img[data-ot-image-failed]').forEach(function(img) { img.dispatchEvent(new Event('ot-image-retry')); });
+});
+
+function installCharacterImageRecovery(img) {
+    if (!img || img.dataset.otImageRecovery) return;
+    img.dataset.otImageRecovery = 'true';
+    img.removeAttribute('onerror');
+    var fallback, retries = 0, timer, imageDisplay = img.style.display;
+    function clearTimer() { if (timer) clearTimeout(timer); timer = null; }
+    function retry(manual) {
+        clearTimer();
+        if (!img.isConnected || !img.dataset.otImageFailed || (!manual && retries >= 2)) return;
+        if (!manual) retries++;
+        img.loading = 'eager';
+        img.removeAttribute('src'); img.src = img.dataset.otImageSource;
+    }
+    img.addEventListener('ot-image-retry', function() { retry(false); });
+    img.addEventListener('load', function() {
+        clearTimer(); img.hidden = false; img.style.display = imageDisplay; delete img.dataset.otImageFailed;
+        if (fallback) fallback.remove(); fallback = null;
+    });
+    img.addEventListener('error', function() {
+        img.dataset.otImageSource = img.getAttribute('src') || img.dataset.otImageSource || '';
+        if (!img.dataset.otImageSource) return;
+        img.dataset.otImageFailed = 'true'; img.hidden = true; img.style.display = 'none';
+        if (!fallback) {
+            fallback = document.createElement('button'); fallback.type = 'button';
+            fallback.className = 'ot-image-retry ot-avatar-fill w-full h-full flex items-center justify-center text-white';
+            fallback.textContent = (img.alt || '?').charAt(0).toUpperCase();
+            var lang = state.settings.lang || 'zh-CN';
+            fallback.title = lang === 'en' ? 'Image unavailable. Tap to retry' : lang === 'zh-TW' ? '圖片載入失敗，點擊重試' : '图片加载失败，点击重试';
+            fallback.setAttribute('aria-label', fallback.title);
+            fallback.addEventListener('click', function(event) { event.preventDefault(); event.stopPropagation(); retry(true); });
+            img.after(fallback);
+        }
+        clearTimer(); if (retries < 1) timer = setTimeout(function() { retry(false); }, 1500);
+    });
+    if (img.complete && img.getAttribute('src') && !img.naturalWidth) img.dispatchEvent(new Event('error'));
+}
+
 function markCoverLoaded(preview, img) {
     if (!preview || !img) return;
     preview.classList.add('ot-cover');
@@ -45355,10 +45630,7 @@ function renderMyCards() {
             img.alt = char.name || '';
             img.loading = 'lazy';
             img.referrerPolicy = 'no-referrer';
-            img.onerror = () => {
-                preview.className = 'aspect-[3/4] w-full ot-avatar-fill flex items-center justify-center text-5xl font-bold text-white rounded-t-2xl relative';
-                preview.textContent = letter;
-            };
+            installCharacterImageRecovery(img);
             preview.appendChild(img);
             markCoverLoaded(preview, img);
         } else {
@@ -45467,11 +45739,7 @@ function renderPublicSeriesFolders() {
             img.alt = series.name || '';
             img.loading = 'lazy';
             img.referrerPolicy = 'no-referrer';
-            img.onerror = () => {
-                preview.innerHTML = '';
-                preview.className = 'aspect-[3/4] w-full ot-avatar-fill flex items-center justify-center text-5xl font-bold text-white rounded-t-2xl relative';
-                preview.textContent = (series.name || '?').charAt(0);
-            };
+            installCharacterImageRecovery(img);
             preview.appendChild(img);
             markCoverLoaded(preview, img);
         } else {
@@ -45536,9 +45804,7 @@ function renderPublicSeriesCards() {
             img.alt = card.name;
             img.loading = 'lazy';
             img.referrerPolicy = 'no-referrer';
-            img.onerror = () => {
-                preview.innerHTML = `<div class="w-full h-full flex items-center justify-center text-5xl font-bold text-white ot-avatar-fill">${(card.name || '?').charAt(0).toUpperCase()}</div>`;
-            };
+            installCharacterImageRecovery(img);
             preview.appendChild(img);
             markCoverLoaded(preview, img);
         } else {
@@ -49990,7 +50256,7 @@ function renderConversationList() {
             rename: t('conv_rename_title'), export: t('conv_export_title'), delete: t('conversation_delete_title') }
     });
     dom.convList.innerHTML = html;
-    dom.convList.querySelectorAll('[data-conv-id]').forEach(function(el) {
+    dom.convList.querySelectorAll('.conv-item[data-conv-id]').forEach(function(el) {
         el.addEventListener('click', function(e) {
             var id = el.getAttribute('data-conv-id');
             if (id) loadConversation(id);
@@ -50191,12 +50457,54 @@ function renderRecordConversationMessages() {
     if (!container) return;
     if (!runtime.pane) createRecordConversationPane(runtime, container);
     if (dom.emptyState) dom.emptyState.style.display = 'none';
-    if (!key || !state.conversations[key] || runtime.paneKey === key) return;
+    if (!key || !state.conversations[key]) return;
+    var displayKey = JSON.stringify(['lang', 'showReplyAvatar', 'showMsgTokenUsage', 'showCotEnabled', 'userName',
+        'regexScriptsEnabled', 'regexScripts'].map(function(name) { return state.settings[name]; }));
+    var sameConversation = runtime.paneKey === key;
+    if (sameConversation && runtime.paneDisplayKey === displayKey) return;
+    var current = runtime.controller.current();
+    if (sameConversation && (current.draft || current.pending || current.busy)) return;
     runtime.paneKey = key;
+    runtime.paneDisplayKey = displayKey;
+    var focusIndex = sameConversation && current.window && current.window.hasNewer && current.rows.length
+        ? current.rows[current.rows.length - 1].index : undefined;
     // A conversation created in memory is stored by the next shell save.
-    var stored = runtime.messageCounts[key] !== undefined ? Promise.resolve() : persistState(true);
-    runtime.paneOpening = stored.then(function() { return runtime.paneKey === key ? runtime.pane.open(key) : null; })
-        .catch(function(error) { console.error('[Record] conversation open failed', error); });
+    var stored = !sameConversation && runtime.messageCounts[key] !== undefined ? Promise.resolve() : persistState(true);
+    runtime.paneOpening = stored.then(function() { return runtime.paneKey === key
+        ? runtime.pane.open(key, { focusIndex: focusIndex, preserveScroll: sameConversation }) : null; })
+        .catch(function(error) { runtime.paneDisplayKey = null; console.error('[Record] conversation open failed', error); });
+}
+
+function recordPaneLabels() {
+    var lang = state.settings.lang;
+    if (lang === 'en') return {};
+    var traditional = lang === 'zh-TW';
+    return {
+        earlier: traditional ? '載入更早訊息' : '加载更早消息', latest: traditional ? '最新訊息' : '最新消息',
+        edit: traditional ? '編輯' : '编辑', delete: traditional ? '刪除' : '删除', cancel: '取消', save: traditional ? '儲存' : '保存',
+        saveOnly: traditional ? '只儲存' : '只保存', regenerate: traditional ? '儲存並重新生成' : '保存并重新生成',
+        history: t('reply_history_title'), loadBody: traditional ? '閱讀全文' : '阅读全文',
+        deferred: traditional ? '部分內容尚未載入。' : '部分内容尚未加载。',
+        preview: traditional ? '檢視版本' : '查看版本', useVersion: t('reply_history_use'),
+        previous: traditional ? '上一頁' : '上一页', next: traditional ? '下一頁' : '下一页', close: traditional ? '關閉' : '关闭',
+        retryOpen: traditional ? '重試開啟對話' : '重试打开对话', retrySave: traditional ? '重試儲存' : '重试保存',
+        retryEffects: traditional ? '重試後續操作' : '重试后续操作',
+        savedEffectsFailed: traditional ? '已儲存，但後續操作失敗。' : '已保存，但后续操作失败。',
+        failed: traditional ? '無法完成操作。' : '无法完成操作。', editorLabel: traditional ? '訊息文字' : '消息文字',
+        empty: traditional ? '暫無訊息。' : '暂无消息。', noVisible: traditional ? '本頁沒有可顯示的訊息。' : '本页没有可显示的消息。'
+    };
+}
+
+function createRecordPaneDialog(name) {
+    var dialog = document.createElement('dialog');
+    dialog.className = 'record-pane-dialog'; dialog.dataset.recordDialog = name;
+    dialog.addEventListener('click', function(event) {
+        if (event.target !== dialog) return;
+        var rect = dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    });
+    document.body.appendChild(dialog);
+    return dialog;
 }
 
 function createRecordConversationPane(runtime, container) {
@@ -50215,14 +50523,37 @@ function createRecordConversationPane(runtime, container) {
         initializeConversation: mvu.initializeConversation, onInitialized: mvu.onInitialized });
     runtime.controller = controller;
     runtime.pane = OpenTavernRecords.mountRecordConversationPane({ controller: controller, container: container,
+        historyContainer: createRecordPaneDialog('history'), bodyContainer: createRecordPaneDialog('body'), labels: recordPaneLabels,
+        actionIcons: {
+            edit: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+            history: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+            delete: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M19 6v14H5V6m3 0V4h8v2"/></svg>'
+        },
         prepareDisplay: async function(input) {
             var display = await prepareRecordConversationDisplay(input, application, { onRefresh: function() { return runtime.pane.refresh(); } });
             return Object.assign({}, display, { renderFragments: function(fragment) {
-                return Object.assign({}, display.renderFragments(fragment), { actionsHtml: renderRecordMessageActions(fragment.row, input.rows) });
+                return Object.assign({}, display.renderFragments(fragment), { actionsHtml: renderRecordMessageActions(fragment.row, input.allRows || input.rows) });
             } });
         },
         onAction: function(event) { return handleRecordMessageAction(event.action, event.row); },
-        renderBody: function(input) { return '<pre class="record-full-body">' + escapeHtml(String(input.body && input.body.data && input.body.data.content || '')) + '</pre>'; },
+        renderBody: async function(input) {
+            var content = String(input.body && input.body.data && input.body.data.content || '');
+            var context = await prepareRecordMessageRegexContext(input.view, input.row, {
+                signal: input.signal, historicalPreview: true,
+                rewriteReplacement: createExplicitRegexRemoteHtmlRewriter(frontendRegexRemoteHtmlCache),
+                renderEmptyMatch: function() { return ''; }
+            });
+            var html = renderAssistantMarkdownHtml(formatMessage(content, context));
+            if (input.body.data.cot) {
+                var reasoning = await prepareRecordMessageRegexContext(input.view, input.row, { signal: input.signal, historicalPreview: true, sourcePlacement: 'REASONING', rewriteReplacement: createExplicitRegexRemoteHtmlRewriter(frontendRegexRemoteHtmlCache), renderEmptyMatch: function() { return ''; } });
+                html = renderCotBlock(input.body.data.cot, false, reasoning, { showCotEnabled: state.settings.showCotEnabled !== false, title: t('cot_block_title') }) + html;
+            }
+            // A history preview is inert content; card styles must not escape into the application.
+            if (window.DOMPurify) html = DOMPurify.sanitize(html, {
+                FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form', 'base'], FORBID_ATTR: ['style']
+            });
+            return '<div class="record-full-body prose-content">' + html + '</div>';
+        },
         onError: function(error) { console.error('[Record] conversation pane', error); } });
 }
 
@@ -50555,7 +50886,9 @@ function renderCharacterCard() {
         const src = getLatestCharacterPreviewImage(character);
         if (dom.charCardAvatar) {
             if (src) {
-                dom.charCardAvatar.innerHTML = `<img src="${src}" class="w-full h-full object-cover rounded-lg" alt="${character.name || ''}">`;
+                var avatarImage = document.createElement('img'); avatarImage.src = src;
+                avatarImage.className = 'w-full h-full object-cover rounded-lg'; avatarImage.alt = character.name || '';
+                dom.charCardAvatar.replaceChildren(avatarImage); installCharacterImageRecovery(avatarImage);
                 dom.charCardAvatar.className = 'w-7 h-7 rounded-lg overflow-hidden bg-zinc-900 flex-shrink-0 border border-white/10';
             } else {
                 dom.charCardAvatar.textContent = character.name ? character.name.charAt(0).toUpperCase() : '?';
@@ -55135,18 +55468,16 @@ async function refreshFrontendEntryDisplay(entry) {
 
 async function prepareRecordConversationDisplay(input, application, options) {
     options = options || {};
-    var view = input.view, rows = input.rows, signal = input.signal, entries = [], fragments = new Map();
+    var view = input.view, rows = input.rows, signal = input.signal, entries = [], fragments = new Map(), entryRows = new Map(), rowBytes = new Map();
     var disposed = false, disposal = null, mounting = null, maximum = displayResourceLimit(options.maxPreparedBytes, 32 * 1024 * 1024, 128 * 1024 * 1024);
+    var retained = input.retainedResources || { bytes: 0, frames: 0 };
     var maxFrames = displayResourceLimit(options.maxFrames, 64, 1000), preparedBytes = 0, markReady;
     var writeReady = new Promise(function(resolve) { markReady = resolve; });
     var rewrite = createExplicitRegexRemoteHtmlRewriter(frontendRegexRemoteHtmlCache, options.resources);
     function check() { if (disposed || signal && signal.aborted) throw new DOMException('Record display cancelled', 'AbortError'); }
-    function charge(bytes) { preparedBytes += bytes; if (preparedBytes > maximum) throw Object.assign(new Error('Message window display exceeds budget'), { code: 'RECORD_READ_BUDGET' }); }
-    function dispose() {
-        if (disposal) return disposal;
-        disposed = true; markReady(false);
-        disposal = (async function() {
-        var reads = entries.map(function(entry) {
+    function charge(bytes) { preparedBytes += bytes; if (preparedBytes + retained.bytes > maximum) throw Object.assign(new Error('Message window display exceeds budget'), { code: 'RECORD_READ_BUDGET' }); }
+    async function removeEntries(selected) {
+        await Promise.all(selected.map(function(entry) {
             recordFrontendDisplayRefresh.delete(entry);
             recordFrontendWriteOwners.delete(entry);
             recordFrontendWriteReady.delete(entry);
@@ -55158,18 +55489,32 @@ async function prepareRecordConversationDisplay(input, application, options) {
             }
             if (frontendFrameSources[entry.token] === entry) delete frontendFrameSources[entry.token];
             if (frontendMountedFrames[entry.token] === frame) delete frontendMountedFrames[entry.token];
-            recordFrontendMountOwners.delete(entry);
+            recordFrontendMountOwners.delete(entry); entryRows.delete(entry);
             return done;
-        });
-        await Promise.all(reads);
-        if (mounting) await mounting.catch(function() {});
-        fragments.clear(); entries.length = 0;
+        }));
+        entries = entries.filter(function(entry) { return selected.indexOf(entry) < 0; });
+    }
+    async function disposeRows(removed) {
+        var selected = new Set(removed);
+        await removeEntries(entries.filter(function(entry) { return selected.has(entryRows.get(entry)); }));
+        removed.forEach(function(row) { fragments.delete(row); preparedBytes -= rowBytes.get(row) || 0; rowBytes.delete(row); });
+    }
+    function dispose() {
+        if (disposal) return disposal;
+        disposed = true; markReady(false);
+        disposal = (async function() {
+            await removeEntries(entries.slice());
+            if (mounting) await mounting.catch(function() {});
+            fragments.clear(); rowBytes.clear(); preparedBytes = 0;
         })();
         return disposal;
     }
     try {
+        var rowNumber = 0;
         for (var row of rows) {
             check();
+            if (rowNumber++ && rowNumber % 20 === 0) { await new Promise(function(resolve) { setTimeout(resolve, 0); }); check(); }
+            var beforeBytes = preparedBytes;
             var display = await view.displayContext(row, { ...options.display, signal: signal });
             var content = row !== input.draftRow && row.body.present.includes('content') ? row.body.data.content : '';
             if (content == null) content = '';
@@ -55187,10 +55532,10 @@ async function prepareRecordConversationDisplay(input, application, options) {
                     charge(factory.scripts.bytesRead);
                     context = Object.assign({}, context, { renderEnvironment: { ...options.html, messageDomId: factory.identity.messageDomId,
                         renderFrame: function(source, frameOptions) {
-                            check(); if (entries.length >= maxFrames) throw Object.assign(new Error('Message window frame count exceeds budget'), { code: 'RECORD_READ_BUDGET' });
+                            check(); if (entries.length + retained.frames >= maxFrames) throw Object.assign(new Error('Message window frame count exceeds budget'), { code: 'RECORD_READ_BUDGET' });
                             var entry = factory.createEntry(source, frameOptions);
                             charge(entry.source.length * 2 + entry.pinnedCardScriptsCanonical.length * 2);
-                            recordFrontendMountOwners.set(entry, application); frontendFrameSources[entry.token] = entry; entries.push(entry);
+                            recordFrontendMountOwners.set(entry, application); frontendFrameSources[entry.token] = entry; entries.push(entry); entryRows.set(entry, row);
                             if (typeof options.onRefresh === 'function') recordFrontendDisplayRefresh.set(entry, options.onRefresh);
                             if (typeof options.writeVariables === 'function') { recordFrontendWriteOwners.set(entry, options.writeVariables); recordFrontendWriteReady.set(entry, writeReady); }
                             return renderPreparedFrontendFramePlaceholder(entry);
@@ -55225,10 +55570,16 @@ async function prepareRecordConversationDisplay(input, application, options) {
             }
             var messageIdentity = await view.readFrontendIdentity(row, { signal: signal });
             var parts = { messageDomId: messageIdentity.messageDomId, headerHtml: headerHtml, cotHtml: cotHtml, bubbleHtml: renderMessageBubbleShell(inner) };
-            charge((parts.headerHtml.length + parts.cotHtml.length + parts.bubbleHtml.length) * 2); fragments.set(row, Object.freeze(parts));
+            charge((parts.headerHtml.length + parts.cotHtml.length + parts.bubbleHtml.length) * 2); fragments.set(row, Object.freeze(parts)); rowBytes.set(row, preparedBytes - beforeBytes);
         }
         check();
         return Object.freeze({
+            disposeRows: disposeRows,
+            resourceUsage: function(selected) {
+                var wanted = new Set(selected);
+                return { bytes: selected.reduce(function(total, row) { return total + (rowBytes.get(row) || 0); }, 0),
+                    frames: entries.filter(function(entry) { return wanted.has(entryRows.get(entry)); }).length };
+            },
             renderFragments: function(input) { check(); var parts = fragments.get(input.row); if (!parts) throw new Error('Message belongs to another prepared display'); return parts; },
             mount: function(root) {
                 check(); mounting = mountFrontendFrames(root).then(function(results) {

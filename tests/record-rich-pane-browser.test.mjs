@@ -71,7 +71,7 @@ try {
         const data = { ...empty, activeConvId: 'chat', conversationOrder: ['chat', 'other'], conversations: {
             chat: { id: 'chat', character: { name: 'Card', avatar: 'a'.repeat(700000), description: 'd'.repeat(700000) },
                 stLocalVars: { unused: 'v'.repeat(700000) }, mvu: { version: 1, initial: { stat_data: { score: 1 } }, current: { stat_data: { giant: 'x'.repeat(700000) } } },
-                messages: [{ id: 'm:1', role: 'assistant', stage: 'first', activeResponseVersion: 0, responseVersions: [{ id: 'v1', message: { id: 'm:1', role: 'assistant', stage: 'first', content }, linkedMessages: [] }], content, cot: 'c'.repeat(700000) }] },
+                messages: [{ id: 'm:1', role: 'assistant', stage: 'first', activeResponseVersion: 0, responseVersions: [{ id: 'v1', message: { id: 'm:1', role: 'assistant', stage: 'first', content }, linkedMessages: [] }], content, cot: 'c'.repeat(700000) }, { id: 'neighbor', role: 'user', content: 'neighbor text' }] },
             other: { id: 'other', character: { name: 'Other' }, messages: [{ id: 'user', role: 'user', content: '<b>plain</b>' }] }
         } };
         app.enqueue(Object.entries(data).map(([key, value]) => ({ op: 'set', path: [key], value })), { expectedRevision: app.status().revision }); await app.flush();
@@ -79,12 +79,12 @@ try {
         const raw = await idb(indexedDB.open('record-rich-pane')), payloads = await idb(raw.transaction('payloads').objectStore('payloads').getAll()), keys = await idb(raw.transaction('payloads').objectStore('payloads').getAllKeys());
         const large = new Set(keys.filter((_, i) => payloads[i].bytes > 65536)), get = IDBObjectStore.prototype.get; let largeReads = 0;
         IDBObjectStore.prototype.get = function(key) { if (this.name === 'chunks' && large.has(key[0])) { largeReads++; throw Error('Unneeded rich-pane payload'); } return get.call(this, key); };
-        let pane; const errors = [], effects = [], ready = new Set();
+        let pane; const preparations = [], errors = [], effects = [], ready = new Set();
         window.addEventListener('message', event => { if (event.data?.paneReady) ready.add(event.data.paneReady); });
         const controller = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, planEdit: request => app.enqueueMessageEdit({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), planSwitch: request => app.enqueueResponseSwitch({ ...request, normalizeData: normalizeMvuData, applyContent: applyMvuContent }), onCommitted: receipt => effects.push(receipt.id), pageOptions: { limit: 5, maxBodyBytes: 4096 } });
         const container = document.createElement('section'); document.body.appendChild(container);
         pane = OpenTavernRecords.mountRecordConversationPane({ controller, container, onError: error => errors.push(error),
-            prepareDisplay: input => prepareRecordConversationDisplay(input, app, { onRefresh: () => pane.refresh() }),
+            prepareDisplay: input => { preparations.push(input.rows.map(row => row.index)); return prepareRecordConversationDisplay(input, app, { onRefresh: () => pane.refresh() }); },
             renderBody: ({ body }) => '<pre>' + escapeHtml(body.data.content || '') + '</pre>' });
         async function idle() { const start = performance.now(); while (container.getAttribute('aria-busy') === 'true' || controller.current().busy) { if (performance.now() - start > 10000) throw Error('Pane remained busy'); await new Promise(resolve => setTimeout(resolve, 10)); } }
         async function waitFor(test) { const start = performance.now(); while (!test()) { if (performance.now() - start > 6000) throw Error('Pane condition not reached: ' + JSON.stringify({ errors: errors.map(e => e.message), frames: Object.keys(frontendMountedFrames), entries: Object.keys(frontendFrameSources), pending: controller.current().pending, dom: container.textContent.slice(-1000) })); await new Promise(resolve => setTimeout(resolve, 10)); } }
@@ -100,6 +100,15 @@ try {
             await waitFor(() => Object.keys(frontendMountedFrames).length === 1 && ready.has(Object.keys(frontendMountedFrames)[0]));
             const allowed = Object.values(frontendFrameSources)[0], allowedFrame = frontendMountedFrames[allowed.token];
             check(allowed.token !== first.token && !frontendFrameSources[first.token], 'Grant refresh retained old entry');
+            const firstNode = container.querySelector('.ot-message'), preparedBeforeHistory = preparations.length;
+            container.querySelector('[data-action="record-history"]').click(); await idle();
+            check(preparations.length === preparedBeforeHistory && container.querySelector('.ot-message') === firstNode && frontendMountedFrames[allowed.token] === allowedFrame,
+                'Read-only history rebuilt the message window');
+            container.querySelector('[data-mesid="1"] [data-action="record-edit"]').click(); await idle();
+            check(JSON.stringify(preparations.at(-1)) === '[1]' && firstNode.isConnected && allowedFrame.isConnected && frontendMountedFrames[allowed.token] === allowedFrame,
+                'Editing a neighbor reloaded the existing iframe');
+            Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Cancel').click(); await idle();
+            check(firstNode.isConnected && allowedFrame.isConnected && JSON.stringify(preparations.at(-1)) === '[1]', 'Cancelling a neighbor rebuilt unrelated rows');
             container.querySelector('[data-action="record-edit"]').click(); await idle();
             check(container.querySelector('textarea')?.value === content, 'Editor content changed');
             check(Object.keys(frontendFrameSources).length === 0 && !allowedFrame.isConnected && !recordFrontendRpcBindings.has(allowed), 'Editing did not unload frame');
@@ -119,10 +128,57 @@ try {
             check(!errors.length, 'Pane errors: ' + errors.map(e => e.message).join(';'));
             check(largeReads === 0, 'Unneeded large read');
         } finally { IDBObjectStore.prototype.get = get; raw.close(); }
+        // Loading earlier rows retains iframe DOM identity; eviction releases
+        // exactly the removed rows. Mount counters detect reloads despite a
+        // superficially unchanged iframe element.
+        const longMessages = Array.from({ length: 10 }, (_, index) => ({ id: 'long-' + index, role: 'assistant',
+            content: index === 7 ? '```html\n' + source + '\n```' : 'plain ' + index }));
+        longMessages[7].activeResponseVersion = 0;
+        longMessages[7].responseVersions = Array.from({ length: 55 }, (_, index) => ({ id: 'history-' + index,
+            message: { id: 'long-7', role: 'assistant', content: 'version ' + index }, linkedMessages: [] }));
+        app.enqueue([{ op: 'set', path: ['conversations', 'long'], value: { id: 'long', character: { name: 'Card' }, mvu: { version: 1, initial: {}, current: {} }, messages: longMessages } }], { expectedRevision: app.status().revision }); await app.flush();
+        const longController = OpenTavernRecords.createRecordConversationController({ app, runMutation: work => work(), canMutate: () => true, onCommitted: () => {}, pageOptions: { limit: 3 }, maxRows: 6 });
+        const longContainer = document.createElement('section'); document.body.appendChild(longContainer);
+        let longPane; const preparedPages = [], longErrors = [], localActions = [];
+        longPane = OpenTavernRecords.mountRecordConversationPane({ controller: longController, container: longContainer,
+            onError: error => longErrors.push(error.message), renderBody: () => '', onAction: ({ action }) => localActions.push(action),
+            prepareDisplay: async input => {
+                preparedPages.push(input.rows.map(row => row.index));
+                const display = await prepareRecordConversationDisplay(input, app, { onRefresh: () => longPane.refresh() });
+                return { ...display, renderFragments: args => ({ ...display.renderFragments(args), actionsHtml: '<button data-action="copy">Copy</button><button data-action="speak">Speak</button>' }) };
+            } });
+        const settled = async () => { while (longContainer.inert || longController.current().busy) await new Promise(resolve => setTimeout(resolve, 5)); };
+        await longPane.open('long');
+        longContainer.querySelector('[data-action="frontend-trust"]').click(); await settled();
+        check(!longErrors.length, 'Long fixture grant failed: ' + longErrors.join(';'));
+        const longEntry = Object.values(frontendFrameSources)[0], longFrame = frontendMountedFrames[longEntry.token], longNode = longFrame.closest('.ot-message');
+        check(longFrame && longNode.dataset.mesid === '7', 'Long-history fixture did not mount');
+        let reloads = 0; longFrame.addEventListener('load', () => reloads++);
+        const beforeLocalActions = preparedPages.length;
+        for (const action of ['copy', 'speak']) { longNode.querySelector('[data-action="' + action + '"]').click(); await settled(); }
+        check(localActions.join(',') === 'copy,speak' && preparedPages.length === beforeLocalActions && longFrame.isConnected, 'Read-only actions rebuilt rows');
+        longNode.querySelector('[data-action="record-history"]').click(); await settled();
+        const historyPanel = longContainer.querySelector('[aria-label="Reply history"]');
+        Array.from(historyPanel.querySelectorAll('button')).find(button => button.textContent === 'Next').click(); await settled();
+        check(longController.current().history.offset === 50 && preparedPages.length === beforeLocalActions && longFrame.isConnected && reloads === 0, 'History pagination reloaded the window');
+        Array.from(historyPanel.querySelectorAll('button')).find(button => button.textContent === 'Previous').click(); await settled();
+        check(longController.current().history.offset === 0 && preparedPages.length === beforeLocalActions, 'Previous history page rebuilt messages');
+        historyPanel.querySelector('.record-close').click();
+        longContainer.querySelector('.record-history-controls button').click(); await settled();
+        check(JSON.stringify(preparedPages.at(-1)) === '[4,5,6]', 'Earlier load prepared old rows again');
+        check(longNode.isConnected && longFrame.isConnected && frontendMountedFrames[longEntry.token] === longFrame && reloads === 0,
+            'Prepending earlier messages reloaded a retained iframe');
+        longContainer.querySelector('.record-history-controls button').click(); await settled();
+        check(!longNode.isConnected && !longFrame.isConnected && !frontendFrameSources[longEntry.token] && !recordFrontendRpcBindings.has(longEntry), 'Evicted row retained its frontend');
+        check(!longErrors.length, 'Incremental history errors: ' + longErrors.join(';'));
+        await longPane.close(); check(app.status().activeLeases === 0 && !Object.keys(frontendFrameSources).length, 'Incremental display leaked resources');
         // Budget failures and failures after registration both clean up.
         const view = await app.acquireConversationView(), rows = (await view.messagePage({ conversationKey: 'chat' })).items;
         await rejects(() => prepareRecordConversationDisplay({ view, rows }, app, { maxPreparedBytes: 100 }), 'RECORD_READ_BUDGET');
         check(!Object.keys(frontendFrameSources).length, 'Failed preparation leaked entries');
+        await rejects(() => prepareRecordConversationDisplay({ view, rows, retainedResources: { bytes: 32 * 1024 * 1024, frames: 0 } }, app), 'RECORD_READ_BUDGET');
+        await rejects(() => prepareRecordConversationDisplay({ view, rows, retainedResources: { bytes: 0, frames: 64 } }, app), 'RECORD_READ_BUDGET');
+        check(!Object.keys(frontendFrameSources).length, 'Retained-window budget failure leaked entries');
         const failingView = new Proxy({}, { get(_target, key) {
             if (key === 'readFrontendIdentity') return (...args) => {
                 if (Object.keys(frontendFrameSources).length) throw Error('injected-after-registration');

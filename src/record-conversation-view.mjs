@@ -9,6 +9,7 @@ import { readRecordFavoriteEntries } from './record-favorites.mjs';
 import { searchRecordConversations } from './record-search.mjs';
 import { readRecordSummaryCoverage } from './record-summary-coverage.mjs';
 import { createRecordDisplayReader } from './record-display-reader.mjs';
+import { createRecordDisplayReadCache } from './record-display-read-cache.mjs';
 import { readRecordDisplayMacros } from './record-display-macros.mjs';
 import { prepareRecordWorldInfoLookup } from './record-world-info-lookup.mjs';
 import { readRecordMvuSnapshots } from './record-mvu-snapshots.mjs';
@@ -33,16 +34,22 @@ function positive(value, maximum, name) {
 export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) {
     if (!lease?.snapshot || !lease.revision || typeof lease.release !== 'function') throw new TypeError('Application read lease required');
     const { snapshot, revision } = lease, messages = new WeakMap(), versions = new WeakMap();
-    const display = createRecordDisplayReader(snapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const displayCache = createRecordDisplayReadCache(snapshot), displaySnapshot = displayCache.reader;
+    const display = createRecordDisplayReader(displaySnapshot), preparedEmpty = new Set(emptyMvuKeys);
+    const conversations = new Map();
+    let depthCache = null;
     const mvuOptions = (key, options) => ({ ...options, allowEmpty: preparedEmpty.has(key) });
     let closed = false, closing, busy = 0;
     const ensure = signal => { check(signal); if (closed || closing) throw fail('RECORD_CLOSED', 'Conversation view is closed'); };
     async function run(signal, work) { ensure(signal); busy++; try { const result = await work(); ensure(signal); return result; } finally { busy--; } }
     async function conversation(key) {
         if (typeof key !== 'string' || !key || ['__proto__', 'prototype', 'constructor'].includes(key)) throw new TypeError('Conversation key required');
+        if (conversations.has(key)) return conversations.get(key);
         const all = await snapshot.field(snapshot.root, 'conversations');
         const item = all && await snapshot.field(all, key);
         if (item?.kind !== 'object') throw fail('RECORD_MISSING', 'Conversation not found');
+        if (conversations.size >= 32) conversations.delete(conversations.keys().next().value);
+        conversations.set(key, item);
         return item;
     }
     async function label(value, field, signal) {
@@ -307,17 +314,32 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         return handle ? { present: true, ...await snapshot.textPreview(handle, { maxCodeUnits, signal }) } : { present: false };
     });
     const displayContext = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return display.context(await conversation(entry.conversationKey), entry.handle, options);
     });
     const readMacroContext = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
-        return readRecordDisplayMacros(snapshot, await conversation(entry.conversationKey), options);
+        const historical = !!(options.normalizeData && options.applyContent);
+        const data = await readRecordDisplayMacros(displaySnapshot, await conversation(entry.conversationKey), { ...options, includeMvuCurrent: !historical });
+        if (historical && data.hasMvu) {
+            // Preview the selected historical body, never the current final state.
+            const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
+            const previewSnapshot = { ...snapshot, arrayPage: async (handle, request) => {
+                const page = await snapshot.arrayPage(handle, request);
+                if (handle !== history) return page;
+                return { ...page, items: page.items.map((value, i) => request.offset + i === entry.index ? entry.handle : value) };
+            }, field: async (handle, key) => handle === previewConversation && key === 'messages' ? history : snapshot.field(handle, key) };
+            const previewConversation = await conversation(entry.conversationKey);
+            const states = await readRecordMvuSnapshots(previewSnapshot, previewConversation, mvuOptions(entry.conversationKey,
+                { ...options, indices: [entry.index], includeCurrent: false }));
+            return Object.freeze({ ...data, mvuData: states.states[0].data });
+        }
+        return data;
     });
     const prepareWorldInfoLookup = (item, options = {}) => run(options.signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         return prepareRecordWorldInfoLookup(snapshot, await conversation(entry.conversationKey), options);
     });
@@ -402,29 +424,52 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
         });
     };
     const readRegexDepth = (item, { maxScan = 10000, maxBytes = 256 * 1024, signal } = {}) => run(signal, async () => {
-        const entry = messages.get(item);
+        const entry = messages.get(item) || versions.get(item);
         if (!entry) throw fail('RECORD_FOREIGN_HANDLE', 'Message belongs to another view');
         positive(maxScan, 1000000, 'depth scan limit'); positive(maxBytes, 64 * 1024 * 1024, 'depth read budget');
         const history = await snapshot.field(await conversation(entry.conversationKey), 'messages');
-        const total = await snapshot.arrayLength(history);
-        if (total - entry.index > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
-        let bytesRead = 0, depth = 0, scanned = 0;
-        async function role(handle) {
-            ensure(signal);
-            if (handle.kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
-            if (bytesRead >= maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
-            const result = await snapshot.readFields(handle, ['role'], { maxBytes: maxBytes - bytesRead });
-            bytesRead += result.bytesRead; scanned++; ensure(signal);
-            if (typeof result.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
-            return result.data.role.toLowerCase();
+        const total = await snapshot.arrayLength(history), scanned = total - entry.index;
+        if (scanned > maxScan) throw fail('RECORD_READ_BUDGET', 'Regex depth scan limit exceeded');
+        // The selected historical version can have a different role from its
+        // active message. Validate/read that role separately from the suffix.
+        const selected = await snapshot.readFields(entry.handle, ['role'], { maxBytes });
+        ensure(signal);
+        if (typeof selected.data.role !== 'string' || !['user', 'assistant'].includes(selected.data.role.toLowerCase())) {
+            throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
         }
-        if (!['user', 'assistant'].includes(await role(entry.handle))) throw fail('RECORD_NORMALIZATION_REQUIRED', 'Regex depth requires a user or assistant message');
-        for (let offset = entry.index + 1; offset < total; offset += 200) {
-            ensure(signal);
-            const block = await snapshot.arrayPage(history, { offset, limit: Math.min(200, total - offset) });
-            for (const handle of block.items) if (['user', 'assistant'].includes(await role(handle))) depth++;
+        if (!depthCache || depthCache.key !== entry.conversationKey) {
+            depthCache = { key: entry.conversationKey, start: total, values: new Map([[total, { depth: 0, bytes: 0 }]]) };
         }
-        return Object.freeze({ depth, scanned, bytesRead });
+        const cache = depthCache, wanted = entry.index + 1;
+        let suffix = cache.values.get(wanted);
+        if (!suffix) {
+            let end = cache.start, value = cache.values.get(end);
+            while (end > wanted) {
+                ensure(signal);
+                const start = Math.max(wanted, end - 200);
+                const block = await snapshot.arrayPage(history, { offset: start, limit: end - start });
+                for (let i = block.items.length - 1; i >= 0; i--) {
+                    ensure(signal);
+                    if (block.items[i].kind !== 'object') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message requires normalization');
+                    const remaining = maxBytes - selected.bytesRead - value.bytes;
+                    if (remaining < 1) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+                    const role = await snapshot.readFields(block.items[i], ['role'], { maxBytes: remaining });
+                    if (typeof role.data.role !== 'string') throw fail('RECORD_NORMALIZATION_REQUIRED', 'Message role requires normalization');
+                    value = { depth: value.depth + (['user', 'assistant'].includes(role.data.role.toLowerCase()) ? 1 : 0), bytes: value.bytes + role.bytesRead };
+                    // Retain only a bounded suffix, never message bodies. A wider
+                    // explicit request still works but does not grow the cache.
+                    if (total - (start + i) <= 10000) { cache.values.set(start + i, value); cache.start = start + i; }
+                }
+                end = start;
+                if (end > wanted) await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            suffix = value;
+        }
+        ensure(signal);
+        const bytesRead = selected.bytesRead + suffix.bytes;
+        // Cache hits obey the same logical scan/byte budget as a cold read.
+        if (bytesRead > maxBytes) throw fail('RECORD_READ_BUDGET', 'Regex depth exceeds read budget');
+        return Object.freeze({ depth: suffix.depth, scanned, bytesRead });
     });
     const readAvatar = (context, options = {}) => run(options.signal, () => display.avatar(context, options));
     const readRegex = (context, options = {}) => run(options.signal, () => display.regex(context, options));
@@ -451,7 +496,7 @@ export function createRecordConversationView(lease, { emptyMvuKeys = [] } = {}) 
             if (closing) return closing;
             if (closed) return Promise.resolve();
             if (busy) throw fail('RECORD_BUSY', 'Finish view reads before releasing');
-            closing = lease.release().then(() => { closed = true; }).finally(() => { closing = null; });
+            closing = lease.release().then(() => { closed = true; displayCache.clear(); conversations.clear(); depthCache = null; }).finally(() => { closing = null; });
             return closing;
         }
     });

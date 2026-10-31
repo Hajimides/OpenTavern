@@ -2,7 +2,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 
 // Prepares macro inputs from one conversation in a pinned view. It never creates
 // a partial conversation for the legacy renderer or initializes MVU while reading.
-export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, signal } = {}) {
+export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes = 2 * 1024 * 1024, maxScan = 10000, includeMvuCurrent = true, signal } = {}) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * 1024 * 1024) throw new RangeError('Invalid macro read budget');
     if (!Number.isSafeInteger(maxScan) || maxScan < 1 || maxScan > 1000000) throw new RangeError('Invalid macro scan limit');
     const check = () => { if (signal?.aborted) throw new DOMException('Macro context read cancelled', 'AbortError'); };
@@ -100,7 +100,7 @@ export async function readRecordDisplayMacros(snapshot, conversation, { maxBytes
             if (value.version !== 1 || initial?.kind !== 'object' || current?.kind !== 'object') {
                 throw fail('RECORD_NORMALIZATION_REQUIRED', 'MVU must be prepared before display');
             }
-            hasMvu = true; mvuData = (await fields(mvu, ['current'])).current;
+            hasMvu = true; if (includeMvuCurrent) mvuData = (await fields(mvu, ['current'])).current;
         }
     }
     const result = { conversationId: text(header.id) || 'chat', userName: text(config.userName) || 'User', persona: text(config.userDescription),

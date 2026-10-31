@@ -137,9 +137,17 @@ try {
             const cancel = new AbortController(); cancel.abort();
             await rejects(() => view.readMacroContext(row, { signal: cancel.signal }), 'AbortError');
             const midCancel = new AbortController();
-            IDBObjectStore.prototype.get = function(key) { const result = get.call(this, key); if (this.name === 'entries') midCancel.abort(); return result; };
-            await rejects(() => view.readMacroContext(row, { signal: midCancel.signal }), 'AbortError');
+            const cachedRead = view.readMacroContext(row, { signal: midCancel.signal });
+            queueMicrotask(() => midCancel.abort());
+            await rejects(() => cachedRead, 'AbortError');
+            // A warm projection need not hit IndexedDB. Keep a separate cold
+            // view to verify cancellation during actual storage IO as well.
+            const cold = await app.acquireConversationView(), coldRow = (await cold.messagePage({ conversationKey: 'chat', limit: 1, maxBodyBytes: 64 })).items[0];
+            const coldCancel = new AbortController();
+            IDBObjectStore.prototype.get = function(key) { const result = get.call(this, key); if (this.name === 'entries') coldCancel.abort(); return result; };
+            await rejects(() => cold.readMacroContext(coldRow, { signal: coldCancel.signal }), 'AbortError');
             IDBObjectStore.prototype.get = function(key) { if (this.name === 'chunks' && largeIds.has(key[0])) { largeReads++; throw Error('Unexpected large field'); } return get.call(this, key); };
+            await cold.release();
             const other = await app.acquireConversationView(); await rejects(() => other.readMacroContext(row), 'RECORD_FOREIGN_HANDLE'); await other.release();
             await rejects(() => render('x', null), 'TypeError');
             await rejects(() => createExplicitDisplayMacroEnv(sources, { charName: 'X' }), 'TypeError');
