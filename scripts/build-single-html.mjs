@@ -1,3 +1,4 @@
+import { inlineRecordModules } from './inline-record-modules.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,9 +42,26 @@ const generated = [
     end
 ].join(newline);
 const pattern = new RegExp(`${start}[\\s\\S]*?${end}`);
-const next = html.replace(pattern, () => generated);
+let next = html.replace(pattern, () => generated);
+const phase2Changed = next !== html;
+const rollbackStart = '<!-- OT_STORAGE_ROLLBACK_START -->', rollbackEnd = '<!-- OT_STORAGE_ROLLBACK_END -->';
+const rollbackStartIndex = next.indexOf(rollbackStart);
+const rollbackEndIndex = next.indexOf(rollbackEnd);
+if (rollbackStartIndex === -1 || rollbackEndIndex === -1 || rollbackStartIndex >= rollbackEndIndex) {
+    throw new Error('Missing or reversed storage rollback markers in index.html');
+}
+const rollback = inlineRecordModules(join(root, 'src', 'storage-rollback'), 'restore-legacy-snapshot.mjs', 'window.OpenTavernRollback');
+const rollbackGenerated = [rollbackStart, '<script id="ot-storage-rollback">',
+    rollback.replace(/\r?\n/g, newline), '</script>', rollbackEnd].join(newline);
+const afterRollback = next.slice(0, rollbackStartIndex) + rollbackGenerated + next.slice(rollbackEndIndex + rollbackEnd.length);
+const rollbackChanged = afterRollback !== next;
+next = afterRollback;
 if (process.argv.includes('--check') && next !== html) {
-    throw new Error('index.html generated phase 2 core is stale; run npm run build');
+    const stale = [
+        phase2Changed ? 'phase 2 core' : '',
+        rollbackChanged ? 'storage rollback bundle' : ''
+    ].filter(Boolean).join(' and ');
+    throw new Error(`index.html generated ${stale || 'storage rollback bundle'} is stale; run npm run build`);
 }
 if (next !== html) writeFileSync(htmlPath, next, 'utf8');
-console.log(next === html ? 'Single HTML is up to date' : 'Updated single HTML phase 2 core');
+console.log(next === html ? 'Single HTML is up to date' : 'Updated single HTML bundles');
