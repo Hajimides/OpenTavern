@@ -3463,7 +3463,7 @@ select.text-\[11px\] { font-size: 12px !important; }
                 <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_model_dual_hint">列表选择会写入 Model ID；也可只手填任意模型名</p>
                 <label class="mt-3 block text-xs font-semibold text-zinc-400" data-i18n="settings_context_capacity">模型上下文容量（token，0 = 未知）</label>
                 <input id="promptContextCapacity" type="number" min="0" step="1" value="0" class="w-full mt-1.5 px-3 py-2.5 glass rounded-xl text-sm text-zinc-200">
-                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_context_capacity_hint">仅在明确知道模型容量时填写；历史消息仍按条数截取。估算可能超限时会阻止发送，不会自动删减消息。</p>
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_context_capacity_hint">仅在明确知道模型容量时填写；历史消息是否截断由对话页的上下文长度限制控制。估算可能超限时会阻止发送，不会自动删减消息。</p>
                 <label class="mt-3 block text-xs font-semibold text-zinc-400 uppercase tracking-wider" for="promptPostProcessingMode" data-i18n="settings_prompt_post_processing">提示词后处理</label>
                 <select id="promptPostProcessingMode" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
                     <option value="none" data-i18n="settings_prompt_post_none">保持原样</option>
@@ -3599,14 +3599,21 @@ select.text-\[11px\] { font-size: 12px !important; }
             <section class="settings-panel" data-settings-panel="conversation" role="tabpanel">
             <hr class="border-white/5">
             <div>
-                <div class="flex items-center justify-between mb-1.5">
-                    <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_context_length">上下文长度（对话气泡数）</label>
-                    <span id="contextLenVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">20</span>
+                <div class="flex items-center justify-between gap-3">
+                    <div class="min-w-0 flex-1">
+                        <label for="contextLengthLimitEnabled" class="text-xs font-semibold text-zinc-400 uppercase tracking-wider cursor-pointer" data-i18n="settings_context_limit_enabled">限制上下文长度</label>
+                        <p class="text-[10px] text-zinc-500 mt-0.5 break-words" data-i18n="settings_context_limit_hint">默认关闭（不限制历史消息条数）。开启后仅发送最近设定条数的对话气泡。</p>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
+                        <input type="checkbox" id="contextLengthLimitEnabled" class="sr-only peer">
+                        <div class="w-9 h-5 bg-white/10 rounded-full peer-checked:bg-amber-500/60 peer-checked:ring-1 peer-checked:ring-amber-500/40 transition-all after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                    </label>
                 </div>
-                <input type="range" id="contextLength" min="1" max="50" value="20" class="w-full">
-                <p class="mt-1 text-[10px] text-zinc-500">
-                    默认 20 条。建议至少设为 <strong>12~30</strong> 以上。数值太小会导致自动总结很难正常工作（需要给最近消息留缓冲空间）。
-                </p>
+                <div id="contextLengthDetails" class="settings-detail-region hidden">
+                    <label for="contextLength" class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="settings_context_length">最大上下文消息条数（对话气泡数）</label>
+                    <input id="contextLength" type="number" min="1" step="1" inputmode="numeric" value="20" class="w-full mt-1.5 min-h-[44px] px-3 py-2.5 glass rounded-xl text-sm text-zinc-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+                    <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_context_length_hint">请输入 ≥ 1 的正整数（默认 20）。如果同时开启了自动总结，建议至少设为 12 以上以保留缓冲空间。</p>
+                </div>
             </div>
             <div>
                 <div class="flex items-center justify-between mb-1.5">
@@ -3922,7 +3929,7 @@ select.text-\[11px\] { font-size: 12px !important; }
             <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0 flex-1">
                     <label class="text-xs font-semibold text-zinc-400 uppercase tracking-wider" data-i18n="summary_auto_label">启用自动总结</label>
-                    <p class="text-[10px] text-zinc-600 mt-0.5 break-words" data-i18n="summary_auto_hint">开启后，当对话气泡数量达到下方“触发阈值”时自动总结旧内容并移除原始注入。</p>
+                    <p class="text-[10px] text-zinc-600 mt-0.5 break-words" data-i18n="summary_auto_hint">默认关闭。开启后，当对话气泡数量达到下方“触发阈值”时自动总结旧内容并替换原始注入。</p>
                 </div>
                 <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3">
                     <input type="checkbox" id="summaryEnabled" class="sr-only peer">
@@ -3937,12 +3944,11 @@ select.text-\[11px\] { font-size: 12px !important; }
                     <span id="summaryThresholdVal" class="text-xs text-zinc-500 bg-white/5 px-2 py-0.5 rounded-full">10</span>
                 </div>
                 <input type="range" id="summaryThreshold" min="1" max="100" value="10" class="w-full">
-                <div id="summaryThresholdWarning" class="mt-1 text-[10px] text-amber-400 hidden">
-                    触发阈值高于当前上下文长度，部分早期消息可能因上下文裁剪而无法被总结。
+                <div id="summaryThresholdWarning" class="mt-1 text-[10px] text-amber-400 hidden" data-i18n="settings_summary_threshold_warning">
+                    触发阈值高于当前最大上下文消息条数，部分早期消息可能因上下文裁剪而无法被总结。
                 </div>
-                <p class="mt-1 text-[10px] text-zinc-500">
-                    建议值：设为上下文长度的 <strong>50%~70%</strong> 左右（例如上下文 20 条，阈值建议 12~14）。
-                    中途修改阈值后会尝试立即响应（尤其是调低时）。阈值太接近或超过上下文长度，效果会变差。
+                <p class="mt-1 text-[10px] text-zinc-500" data-i18n="settings_summary_threshold_hint">
+                    不限制上下文长度时，达到设定阈值即自动触发；若开启了上下文长度限制，建议将阈值设为上下文长度的 50%~70%。中途修改阈值后会尝试立即响应（尤其是调低时）。
                 </p>
             </div>
 
@@ -8481,15 +8487,29 @@ function worldInfoIdentity(namespace, uid) {
     return JSON.stringify([String(namespace), String(uid)]);
 }
 
+function normalizeContextLength(value, fallback = 20) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 1) return Math.floor(parsed);
+    const fb = Number(fallback);
+    return Number.isFinite(fb) && fb >= 1 ? Math.floor(fb) : 20;
+}
+
+function resolveContextLengthLimit(settings) {
+    if (!settings || settings.contextLengthLimitEnabled !== true) return null;
+    return normalizeContextLength(settings.contextLength, 20);
+}
+
 function selectHistoryWindow(messages, limit) {
     const list = Array.isArray(messages) ? messages : [];
-    const max = Number(limit) || 20;
+    if (limit === null || limit === Infinity) return list.slice();
+    const max = normalizeContextLength(limit, 20);
     return list.length > max ? list.slice(list.length - max) : list.slice();
 }
 
 function selectSummarizedHistoryWindow(messages, limit) {
     const list = Array.isArray(messages) ? messages : [];
-    const max = Number(limit) || 20;
+    if (limit === null || limit === Infinity) return list.slice();
+    const max = normalizeContextLength(limit, 20);
     let remaining = max;
     const selected = [];
     for (let i = list.length - 1; i >= 0; i--) {
@@ -9072,7 +9092,7 @@ function parseAnthropicMessageBody(data) {
     result.usage = data.usage || null;
     return result;
 }
-window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages, normalizePromptPostProcessingMode, postProcessPromptMessages, normalizeAnthropicEndpoint, deriveAnthropicModelsEndpoint, looksLikeAnthropicEndpoint, toAnthropicMessagesPayload, parseAnthropicStreamEvent, parseAnthropicMessageBody });
+window.OpenTavernPromptPhase2 = Object.freeze({ clonePromptValue, promptFingerprint, worldInfoIdentity, normalizeContextLength, resolveContextLengthLimit, selectHistoryWindow, selectSummarizedHistoryWindow, summaryMessageImages, summaryCandidateMessages, summaryMessageRevision, validSummaryCoverage, recoverSummaryCoverage, estimatePromptMessage, classifyPromptSource, analyzePromptMessages, checkPromptCapacity, createChatCompletionPayload, setChatPayloadStreamMode, redactRequestEndpoint, comparePromptMessages, normalizePromptPostProcessingMode, postProcessPromptMessages, normalizeAnthropicEndpoint, deriveAnthropicModelsEndpoint, looksLikeAnthropicEndpoint, toAnthropicMessagesPayload, parseAnthropicStreamEvent, parseAnthropicMessageBody });
 })();
 </script>
 <!-- OT_PHASE2_CORE_END -->
@@ -9834,7 +9854,7 @@ var i18n = {
         settings_model_custom_option: '— 自定义 / 手填 —',
         settings_model_dual_hint: '列表选择会写入 Model ID；也可只手填任意模型名',
         settings_context_capacity: '模型上下文容量（token，0 = 未知）',
-        settings_context_capacity_hint: '仅在明确知道模型容量时填写；历史消息仍按条数截取。估算可能超限时会阻止发送，不会自动删减消息。',
+        settings_context_capacity_hint: '仅在明确知道模型容量时填写；历史消息是否截断由对话页的上下文长度限制控制。估算可能超限时会阻止发送，不会自动删减消息。',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 兼容的 /audio/speech API。浏览器内置朗读默认关闭，可在下方手动启用后备。',
         settings_tts_cors_hint: '纯前端直连可能被 CORS 跨域拦截。Fish Audio 通常需要代理或后端中转。',
@@ -9931,7 +9951,10 @@ var i18n = {
         api_error_gateway_html: '网关返回了 HTML 错误页（常见于 Cloudflare / cloudflared）。非流式请求约 100 秒会被断开（502/504/524）。若走隧道，长回复请保持串流开启。',
         api_error_prompt_role_system_position: '此接口要求 system 消息只出现在对话开头。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
         api_error_prompt_role_model_turn: '此接口不接受以模型回复结尾的请求。可在连接设置的「提示词后处理」中切换为「Semi-strict + 末尾 user」，然后重新发送。',
-        settings_context_length: '上下文长度（对话气泡数）',
+        settings_context_limit_enabled: '限制上下文长度',
+        settings_context_limit_hint: '默认关闭（不限制历史消息条数）。开启后仅发送最近设定条数的对话气泡。',
+        settings_context_length: '最大上下文消息条数（对话气泡数）',
+        settings_context_length_hint: '请输入 ≥ 1 的正整数（默认 20）。如果同时开启了自动总结，建议至少设为 12 以上以保留缓冲空间。',
         settings_max_tokens: '最大回复 Token 数',
         settings_temperature: '温度',
         settings_frequency_penalty: '频率惩罚',
@@ -10332,9 +10355,9 @@ var i18n = {
         summary_btn: '总结',
         summary_title: '对话总结',
         summary_auto_label: '启用自动总结',
-        summary_auto_hint: '当对话气泡数量达到下方“触发阈值”时自动总结。建议上下文长度 ≥12，阈值设为上下文的 50%~70% 效果最佳。',
+        summary_auto_hint: '默认关闭。开启后，当对话气泡数量达到下方“触发阈值”时自动总结旧内容并替换原始注入。',
         auto_summarize_on_reply_label: '回复后自动生成总结',
-        auto_summarize_on_reply_hint: '（进阶）控制是否在回复后执行自动总结检查。核心“超过轮数自动总结”由上方开关独立控制（默认开启）',
+        auto_summarize_on_reply_hint: '（进阶）控制是否在回复后执行自动总结检查。核心“超过轮数自动总结”由上方开关独立控制（默认关闭）',
         summary_manual_title: '手动总结',
         summary_manual_desc: '总结最近的',
         summary_manual_turns: '轮对话',
@@ -10366,6 +10389,8 @@ var i18n = {
         // 新增：总结截断警告（修复 #2）
         summary_truncated_warning: '【注意：总结因模型输出上限或输入过长被截断。建议：1) 调高“总结字数限制” 2) 使用支持长输出的模型（如 deepseek-chat） 3) 手动总结时减小轮数/范围】',
         settings_summary_threshold: '自动总结触发阈值（对话气泡数）',
+        settings_summary_threshold_warning: '触发阈值高于当前最大上下文消息条数，部分早期消息可能因上下文裁剪而无法被总结。',
+        settings_summary_threshold_hint: '不限制上下文长度时，达到设定阈值即自动触发；若开启了上下文长度限制，建议将阈值设为上下文长度的 50%~70%。中途修改阈值后会尝试立即响应（尤其是调低时）。',
         settings_summary_max_words: '总结字数限制（0为不限制）',
         settings_summary_max_words_hint: '0为不限制（内部请求 32768 token 输出预算）。设置数值时会在总结提示末尾追加字数约束。若填写自定义总结提示词，将覆盖内置基础提示词。过长片段仍可能受模型输出上限影响，建议搭配阈值使用或选支持长输出的模型。',
         settings_summary_temperature: '总结 Temperature',
@@ -10955,7 +10980,7 @@ var i18n = {
         settings_model_custom_option: '— 自訂 / 手填 —',
         settings_model_dual_hint: '列表選擇會寫入 Model ID；也可只手填任意模型名',
         settings_context_capacity: '模型上下文容量（token，0 = 未知）',
-        settings_context_capacity_hint: '僅在明確知道模型容量時填寫；歷史訊息仍按條數截取。估算可能超限時會阻止傳送，不會自動刪減訊息。',
+        settings_context_capacity_hint: '僅在明確知道模型容量時填寫；歷史訊息是否截斷由對話頁的上下文長度限制控制。估算可能超限時會阻止傳送，不會自動刪減訊息。',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: '使用 OpenAI 相容的 /audio/speech API。瀏覽器內建朗讀預設關閉，可在下方手動啟用備援。',
         settings_tts_cors_hint: '純前端直連可能被 CORS 跨域攔截。Fish Audio 通常需要代理或後端中轉。',
@@ -11052,7 +11077,10 @@ var i18n = {
         api_error_gateway_html: '閘道回傳了 HTML 錯誤頁（常見於 Cloudflare / cloudflared）。非串流請求約 100 秒會被中斷（502/504/524）。若走隧道，長回覆請保持串流開啟。',
         api_error_prompt_role_system_position: '此介面要求 system 訊息只出現在對話開頭。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
         api_error_prompt_role_model_turn: '此介面不接受以模型回覆結尾的請求。可在連線設定的「提示詞後處理」中切換為「Semi-strict + 末尾 user」，然後重新傳送。',
-        settings_context_length: '上下文長度（對話氣泡數）',
+        settings_context_limit_enabled: '限制上下文長度',
+        settings_context_limit_hint: '預設關閉（不限制歷史訊息條數）。開啟後僅傳送最近設定條數的對話氣泡。',
+        settings_context_length: '最大上下文訊息條數（對話氣泡數）',
+        settings_context_length_hint: '請輸入 ≥ 1 的正整數（預設 20）。如果同時開啟了自動總結，建議至少設為 12 以上以保留緩衝空間。',
         settings_max_tokens: '最大回覆 Token 數',
         settings_temperature: '溫度',
         settings_frequency_penalty: '頻率懲罰',
@@ -11453,9 +11481,9 @@ var i18n = {
         summary_btn: '總結',
         summary_title: '對話總結',
         summary_auto_label: '啟用自動總結',
-        summary_auto_hint: '當對話氣泡數達到下方「觸發閾值」時自動總結。建議上下文長度 ≥12，閾值設為上下文的 50%~70% 效果最佳。',
+        summary_auto_hint: '預設關閉。開啟後，當對話氣泡數達到下方「觸發閾值」時自動總結舊內容並替換原始注入。',
         auto_summarize_on_reply_label: '回覆後自動產生總結',
-        auto_summarize_on_reply_hint: '（進階）控制是否在回覆後執行自動總結檢查。核心「超過輪數自動總結」由上方開關獨立控制（預設開啟）',
+        auto_summarize_on_reply_hint: '（進階）控制是否在回覆後執行自動總結檢查。核心「超過輪數自動總結」由上方開關獨立控制（預設關閉）',
         summary_manual_title: '手動總結',
         summary_manual_desc: '總結最近的',
         summary_manual_turns: '輪對話',
@@ -11487,6 +11515,8 @@ var i18n = {
         // 新增：总结截断警告（修复 #2）
         summary_truncated_warning: '【注意：總結因模型輸出上限或輸入過長被截斷。建議：1) 調高「總結字數限制」 2) 使用支援長輸出的模型（如 deepseek-chat） 3) 手動總結時減小輪數/範圍】',
         settings_summary_threshold: '自動總結觸發閾值（對話氣泡數）',
+        settings_summary_threshold_warning: '觸發閾值高於目前最大上下文訊息條數，部分早期訊息可能因上下文裁剪而無法被總結。',
+        settings_summary_threshold_hint: '不限制上下文長度時，達到設定閾值即自動觸發；若開啟了上下文長度限制，建議將閾值設為上下文長度的 50%~70%。中途修改閾值後會嘗試立即回應（尤其是調低時）。',
         settings_summary_max_words: '總結字數限制（0為不限制）',
         settings_summary_max_words_hint: '0為不限制（內部請求 32768 token 輸出預算）。設定數值時會在總結提示末尾追加字數約束。若填寫自訂總結提示詞，將覆蓋內建基礎提示詞。過長片段仍可能受模型輸出上限影響，建議搭配閾值使用或選支援長輸出的模型。',
         settings_summary_temperature: '總結 Temperature',
@@ -12049,7 +12079,7 @@ var i18n = {
         settings_model_custom_option: '— Custom / type manually —',
         settings_model_dual_hint: 'Picking from the list fills Model ID; you can also type any model name by hand',
         settings_context_capacity: 'Model context capacity (tokens; 0 = unknown)',
-        settings_context_capacity_hint: 'Enter this only when you know the model limit. History still uses the message count window. A possible overflow blocks sending without trimming messages.',
+        settings_context_capacity_hint: 'Enter this only when you know the model limit. History truncation is controlled by the Context Length Limit switch in Conversation settings. A possible overflow blocks sending without trimming messages.',
         settings_tts_api_title: 'TTS API',
         settings_tts_api_hint: 'Use an OpenAI-compatible /audio/speech API. Browser speech fallback is off by default and can be enabled below.',
         settings_tts_cors_hint: 'Pure frontend calls may be blocked by CORS. Fish Audio usually needs a proxy or backend relay.',
@@ -12146,7 +12176,10 @@ var i18n = {
         api_error_gateway_html: 'The gateway returned an HTML error page (typical of Cloudflare / cloudflared). Non-streaming requests are often closed after ~100s with 502/504/524. If you use a tunnel, keep streaming on for long replies.',
         api_error_prompt_role_system_position: 'This API requires system messages only at the start of the conversation. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
         api_error_prompt_role_model_turn: 'This API does not accept a request ending with a model turn. In connection settings, switch Prompt post-processing to “Semi-strict + final user”, then resend.',
-        settings_context_length: 'Context Length (chat bubbles)',
+        settings_context_limit_enabled: 'Limit Context Length',
+        settings_context_limit_hint: 'Off by default (unlimited chat history). Turn on to send only the most recent N chat bubbles.',
+        settings_context_length: 'Max Context Messages (chat bubbles)',
+        settings_context_length_hint: 'Enter any positive integer ≥ 1 (default 20). If auto-summarize is enabled, at least 12 is recommended for buffer space.',
         settings_max_tokens: 'Max Response Tokens',
         settings_temperature: 'Temperature',
         settings_frequency_penalty: 'Frequency Penalty',
@@ -12547,9 +12580,9 @@ var i18n = {
         summary_btn: 'Summarize',
         summary_title: 'Chat Summary',
         summary_auto_label: 'Enable Auto-Summarize',
-        summary_auto_hint: 'When chat bubbles reach the trigger threshold below, auto-summarize. Recommended: Context Length ≥12, Threshold = 50~70% of context for best results.',
+        summary_auto_hint: 'Off by default. When enabled, auto-summarizes older messages once chat bubbles reach the trigger threshold below.',
         auto_summarize_on_reply_label: 'Auto-generate summary after reply',
-        auto_summarize_on_reply_hint: '(Advanced) Controls whether to run auto-summary check after replies. Core "summarize when over limit" is controlled by the switch above (on by default).',
+        auto_summarize_on_reply_hint: '(Advanced) Controls whether to run auto-summary check after replies. Core "summarize when over limit" is controlled by the switch above (off by default).',
         summary_manual_title: 'Manual Summarize',
         summary_manual_desc: 'Summarize the last',
         summary_manual_turns: 'turns',
@@ -12581,6 +12614,8 @@ var i18n = {
         // New: truncation warning for summary (fix #2)
         summary_truncated_warning: '[Note: Summary truncated due to model output cap or very long input. Suggestions: 1) Raise "Summary word limit" 2) Use a model good at long outputs (e.g. deepseek-chat) 3) For manual summary, reduce turns/range]',
         settings_summary_threshold: 'Auto-Summarize Trigger Threshold (chat bubbles)',
+        settings_summary_threshold_warning: 'Trigger threshold exceeds max context messages; some older messages may be truncated before being summarized.',
+        settings_summary_threshold_hint: 'Triggers at this threshold when context length is unlimited. If context limit is enabled, 50%~70% of max context messages is recommended. Changes take effect on close.',
         settings_summary_max_words: 'Summary Word Count Limit (0 = unlimited)',
         settings_summary_max_words_hint: '0 = unlimited (internal request uses a 32768-token output budget). A numeric limit is appended to the summary prompt. A custom summary prompt overrides the built-in one. Very long segments may still hit the model output cap; use the threshold or a long-output model.',
         settings_summary_temperature: 'Summary Temperature',
@@ -17109,6 +17144,7 @@ function defaultSettings() {
         ttsStream: false,
         ttsBrowserFallbackEnabled: false,
         ttsResponseFormat: 'mp3',
+        contextLengthLimitEnabled: false,
         contextLength: 20,
         promptContextCapacity: 0,
         maxTokens: 8192,
@@ -17139,8 +17175,8 @@ function defaultSettings() {
         sillyTavernPreset: defaultSillyTavernPreset(),
         sillyTavernPresetLibrary: null,
         lang: 'zh-CN',
-        // 超过设定轮数后自动总结旧消息并注入上下文（主功能，默认开启）
-        summaryEnabled: true,
+        // 超过设定轮数后自动总结旧消息并注入上下文（主功能，默认关闭）
+        summaryEnabled: false,
         // 每次 AI 回复后自动触发总结检查（默认关闭，由用户自行决定是否启用自动生成）
         autoSummarizeOnReply: false,
         summaryThreshold: 12,
@@ -20155,6 +20191,13 @@ async function initState() {
     }
     if (typeof state.settings.summaryPrompt !== 'string') {
         state.settings.summaryPrompt = '';
+    }
+    if (typeof state.settings.contextLengthLimitEnabled !== 'boolean') {
+        state.settings.contextLengthLimitEnabled = false;
+    }
+    state.settings.contextLength = OpenTavernPromptPhase2.normalizeContextLength(state.settings.contextLength, 20);
+    if (typeof state.settings.summaryEnabled !== 'boolean') {
+        state.settings.summaryEnabled = false;
     }
     state.settings.summaryPromptStyle = normalizeSummaryPromptStyle(state.settings.summaryPromptStyle);
     if (typeof ensureSummaryRequestSettings === 'function') ensureSummaryRequestSettings();
@@ -24986,10 +25029,15 @@ function preparePromptAssembly(kind, options) {
         activePromptAssemblySeed = previousSeed;
     }
     var snapshotConv = isolated.conversations[convId];
+    var effectiveContextLimit = kind === 'second'
+        ? 0
+        : OpenTavernPromptPhase2.resolveContextLengthLimit(isolated.settings);
     var diagnostics = OpenTavernPromptPhase2.analyzePromptMessages(messages, {
-        contextLength: kind === 'second' ? 0 : isolated.settings.contextLength,
+        contextLength: effectiveContextLimit || 0,
         historyAvailable: historyAvailable,
-        historyIncluded: Math.min(historyAvailable, Number(isolated.settings.contextLength) || 20)
+        historyIncluded: effectiveContextLimit === null
+            ? historyAvailable
+            : Math.min(historyAvailable, effectiveContextLimit)
     });
     diagnostics.worldInfo = messages._otWorldInfoDiagnostics || [];
     var capacity = OpenTavernPromptPhase2.checkPromptCapacity(
@@ -25057,7 +25105,7 @@ function buildMessagesForAPI(generationType, options) {
     var wiByPos = formatWorldInfoEntriesForPrompt(wiResult.byPosition || {}, currentChar, conv, sharedCharName);
     var wiOutlets = formatWorldInfoEntriesForPrompt(wiResult.outlets || {}, currentChar, conv, sharedCharName);
     var historyMessages = getSummaryHistoryMessages(conv);
-    var maxMsgs = Number(state.settings.contextLength) || 20;
+    var maxMsgs = OpenTavernPromptPhase2.resolveContextLengthLimit(state.settings);
     historyMessages = OpenTavernPromptPhase2.selectSummarizedHistoryWindow(historyMessages, maxMsgs);
     var summaryMessages = [];
     var macroHistoryMessages = historyMessages.filter(function(m) {
@@ -31536,9 +31584,10 @@ function triggerSummarization(turns) {
     });
 }
 
-// 简化后的上下文压力检测：直接使用“上下文长度（对话气泡数）”作为上限
+// 简化后的上下文压力检测：仅在开启上下文长度限制时使用上限判定
 function isUnderContextPressure(messageCount) {
-    var contextMax = state.settings.contextLength || 20;
+    var contextMax = OpenTavernPromptPhase2.resolveContextLengthLimit(state.settings);
+    if (contextMax === null) return false;
     return messageCount > contextMax;
 }
 
@@ -31592,7 +31641,7 @@ function getConversationBubbleMessages(conv) {
 }
 
 function getContextBubbleMessages(conv) {
-    var max = (state.settings && state.settings.contextLength) || 20;
+    var max = OpenTavernPromptPhase2.resolveContextLengthLimit(state && state.settings);
     return OpenTavernPromptPhase2.selectSummarizedHistoryWindow(getSummaryHistoryMessages(conv), max).filter(function(m) {
         return m.role === 'user' || m.role === 'assistant';
     });
@@ -36017,7 +36066,7 @@ function cacheDom() {
         'settingsModal','settingsBackdrop','settingsCloseBtn',
         'apiEndpoint','apiProtocol','apiKey','saveApiKey','backupIncludeApiKeys','ollamaCompatMode','promptPostProcessingMode','modelName','promptContextCapacity','modelSelect','apiConnectBtn','apiRefreshModelsBtn','apiConnectStatus','apiConnectStatusDot','apiModelListMeta','apiTestResult',
         'ttsEnabled','ttsProvider','ttsApiEndpoint','ttsApiKey','saveTtsApiKey','ttsApiTestResult','downloadTtsWorkerBtn','ttsModel','ttsVoice','ttsSpeed','ttsSpeedVal','ttsStream','ttsBrowserFallbackEnabled','ttsResponseFormat',
-        'contextLength','contextLenVal',
+        'contextLengthLimitEnabled','contextLengthDetails','contextLength',
         'maxTokens','maxTokensVal','temperature','tempVal','frequencyPenalty','freqPenaltyVal','presencePenalty','presPenaltyVal','topP','topPVal',
         'userName','userPersonaSelect','userPersonaTitle','userPersonaAddBtn','userPersonaDupBtn','userPersonaDeleteBtn','systemPrompt','postHistoryInstructions','fillPostHistoryBtn','fillRoleplayPromptBtn','authorsNoteEnabled','authorsNoteText','authorsNotePosition','authorsNoteDepth','authorsNoteRole','authorsNoteInterval','twoStageEnabled','twoStageTemperature','twoStageTempVal','twoStageTopP','twoStageTopPVal','twoStageIncludeRecentContext','twoStageSystemPrompt','twoStagePostHistoryInstructions','restoreTwoStagePromptBtn','requestCotEnabled','showCotEnabled','reasoningEffortEnabled','reasoningEffort','thinkingEnabled','thinkingType','userDescription',
         'stPresetImportBtn','stPresetExportBtn','stPresetDeleteBtn','stPresetRefreshBtn','stPresetAddBtn','stPresetImportFile','stPresetStatus','stPresetTokenCount','stPresetSelect','stPresetOrderSelect','stPresetFilter','stPresetLibraryList','stPresetNewBtn','stPresetDuplicateBtn','stPresetRenameBtn','stPresetLibraryExportBtn','stPresetLibraryImportBtn','stPresetLibraryImportFile','stPresetDraftControls','stPresetDraftStatus','stPresetDraftRetryBtn','stPresetDraftExportBtn','stPresetDraftDiscardBtn','stPresetSquashBtn','stPresetSquashSystemMessages','stPresetList',
@@ -39714,7 +39763,10 @@ function renderMessages() {
     }
 
     if (dom.emptyState) dom.emptyState.style.display = 'none';
-    if (dom.tokenInfo) dom.tokenInfo.classList.remove('hidden');
+    if (dom.tokenInfo) {
+        var showContextBar = OpenTavernPromptPhase2.resolveContextLengthLimit(state && state.settings) !== null;
+        dom.tokenInfo.classList.toggle('hidden', !showContextBar);
+    }
 
     var scrollSnapshot = captureMessagesScroll(container);
     var keepScrollDuringGeneration = state.isGenerating && container.children.length > 0 && !scrollSnapshot.nearBottom;
@@ -39985,12 +40037,22 @@ function renderTopBar() {
 
 function renderTokenBar() {
     var conv = getActiveConv();
-    if (!conv) return;
-    if (!dom.tokenCount || !dom.tokenMax || !dom.tokenBar) return;
+    if (!conv) {
+        if (dom.tokenInfo) dom.tokenInfo.classList.add('hidden');
+        return;
+    }
+    var max = OpenTavernPromptPhase2.resolveContextLengthLimit(state && state.settings);
     // 只统计当前上下文窗口里的真实对话气泡，预设/世界书/summary 注入不计入进度条。
     var msgCount = getContextBubbleMessages(conv).length;
-    var max = state.settings.contextLength;
-    dom.tokenCount.textContent = msgCount;
+    if (dom.tokenCount) dom.tokenCount.textContent = msgCount;
+    var hasVisibleMsgs = Array.isArray(conv.messages) && conv.messages.some(function(m) {
+        return m && m.role !== 'system' && !(typeof isMessageHiddenForContinue === 'function' && isMessageHiddenForContinue(conv, m));
+    });
+    if (dom.tokenInfo) {
+        dom.tokenInfo.classList.toggle('hidden', max === null || !hasVisibleMsgs);
+    }
+    if (max === null) return;
+    if (!dom.tokenCount || !dom.tokenMax || !dom.tokenBar) return;
     dom.tokenMax.textContent = 'max ' + max + ' ' + t('msgs_label');
     var pct = Math.min(100, (msgCount / max) * 100);
     dom.tokenBar.style.width = pct + '%';
@@ -46818,6 +46880,7 @@ function bindEvents() {
 
     function syncExpandableSettingDetails() {
         var pairs = [
+            [dom.contextLengthLimitEnabled, dom.contextLengthDetails || document.getElementById('contextLengthDetails')],
             [dom.ttsEnabled, document.getElementById('ttsSettingsDetails')],
             [dom.twoStageEnabled, document.getElementById('twoStageSettingsDetails')],
             [dom.comfyEnabled, document.getElementById('comfySettingsDetails')],
@@ -47047,8 +47110,12 @@ function bindEvents() {
             dom.ttsProvider.onchange = function() { syncTtsProviderDefaults(true); };
             syncTtsProviderDefaults(false);
         }
-        dom.contextLength.value = state.settings.contextLength;
-        dom.contextLenVal.textContent = state.settings.contextLength;
+        if (dom.contextLengthLimitEnabled) {
+            dom.contextLengthLimitEnabled.checked = state.settings.contextLengthLimitEnabled === true;
+        }
+        if (dom.contextLength) {
+            dom.contextLength.value = OpenTavernPromptPhase2.normalizeContextLength(state.settings.contextLength, 20);
+        }
         dom.maxTokens.value = state.settings.maxTokens;
         dom.maxTokensVal.textContent = state.settings.maxTokens;
         dom.temperature.value = state.settings.temperature;
@@ -47110,7 +47177,7 @@ function bindEvents() {
         if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
         ensureSillyTavernPresetSettings();
         renderSillyTavernPresetSettings();
-        dom.summaryEnabled.checked = state.settings.summaryEnabled !== false;
+        dom.summaryEnabled.checked = state.settings.summaryEnabled === true;
         if (dom.summaryThreshold) {
             dom.summaryThreshold.value = state.settings.summaryThreshold || 12;
             if (dom.summaryThresholdVal) {
@@ -47587,7 +47654,11 @@ function bindEvents() {
         if (dom.ttsStream) state.settings.ttsStream = !!dom.ttsStream.checked;
         if (dom.ttsBrowserFallbackEnabled) state.settings.ttsBrowserFallbackEnabled = !!dom.ttsBrowserFallbackEnabled.checked;
         if (dom.ttsResponseFormat) state.settings.ttsResponseFormat = dom.ttsResponseFormat.value || 'mp3';
-        state.settings.contextLength = parseInt(dom.contextLength.value) || 20;
+        state.settings.contextLengthLimitEnabled = dom.contextLengthLimitEnabled ? !!dom.contextLengthLimitEnabled.checked : false;
+        if (dom.contextLength) {
+            var prevContextLength = OpenTavernPromptPhase2.normalizeContextLength(state.settings.contextLength, 20);
+            state.settings.contextLength = OpenTavernPromptPhase2.normalizeContextLength(dom.contextLength.value, prevContextLength);
+        }
         state.settings.maxTokens = parseInt(dom.maxTokens.value) || 8192;
         state.settings.temperature = parseFloat(dom.temperature.value) || 0.7;
         if (dom.frequencyPenalty) {
@@ -47815,7 +47886,7 @@ function bindEvents() {
     });
     if (typeof bindUserPersonaControls === 'function') bindUserPersonaControls();
     if (typeof renderUserPersonaSelects === 'function') renderUserPersonaSelects();
-    [dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled, dom.reasoningEffortEnabled, dom.thinkingEnabled].forEach(function(toggle) {
+    [dom.contextLengthLimitEnabled, dom.ttsEnabled, dom.twoStageEnabled, dom.comfyEnabled, dom.streamTextAnimEnabled, dom.reasoningEffortEnabled, dom.thinkingEnabled].forEach(function(toggle) {
         if (toggle) toggle.addEventListener('change', syncExpandableSettingDetails);
     });
     if (dom.streamTextAnimEffect) dom.streamTextAnimEffect.addEventListener('change', syncStreamTextAnimParamVisibility);
@@ -47929,7 +48000,6 @@ function bindEvents() {
     function bindSlider(slider, valEl, format) {
         slider.addEventListener('input', function() { valEl.textContent = format ? format(this.value) : this.value; });
     }
-    bindSlider(dom.contextLength, dom.contextLenVal);
     bindSlider(dom.maxTokens, dom.maxTokensVal);
     bindSlider(dom.temperature, dom.tempVal);
     if (dom.frequencyPenalty && dom.freqPenaltyVal) bindSlider(dom.frequencyPenalty, dom.freqPenaltyVal);
@@ -47969,23 +48039,36 @@ function bindEvents() {
         bindSlider(dom.streamTextAnimStagger, dom.streamTextAnimStaggerVal);
     }
 
-    // 实时更新“触发阈值高于上下文长度”的警告
+    // 实时更新“触发阈值高于上下文长度”的警告（仅开启上下文长度限制时提示）
     function updateSummaryThresholdWarning() {
         if (!dom.summaryThreshold || !dom.contextLength) return;
         var warning = document.getElementById('summaryThresholdWarning');
         if (!warning) return;
 
-        var threshold = parseInt(dom.summaryThreshold.value) || 0;
-        var ctxLen = parseInt(dom.contextLength.value) || 0;
-        if (threshold > ctxLen) {
+        var limitEnabled = dom.contextLengthLimitEnabled ? !!dom.contextLengthLimitEnabled.checked : false;
+        if (!limitEnabled) {
+            warning.classList.add('hidden');
+            return;
+        }
+        var threshold = parseInt(dom.summaryThreshold.value, 10) || 0;
+        var rawCtxLen = Math.floor(Number(dom.contextLength.value));
+        if (Number.isFinite(rawCtxLen) && rawCtxLen >= 1 && threshold > rawCtxLen) {
             warning.classList.remove('hidden');
         } else {
             warning.classList.add('hidden');
         }
     }
 
+    if (dom.contextLengthLimitEnabled) {
+        dom.contextLengthLimitEnabled.addEventListener('change', updateSummaryThresholdWarning);
+    }
     if (dom.contextLength) {
         dom.contextLength.addEventListener('input', updateSummaryThresholdWarning);
+        dom.contextLength.addEventListener('change', function() {
+            var fallback = OpenTavernPromptPhase2.normalizeContextLength(state.settings && state.settings.contextLength, 20);
+            this.value = OpenTavernPromptPhase2.normalizeContextLength(this.value, fallback);
+            updateSummaryThresholdWarning();
+        });
     }
     if (dom.summaryThreshold) {
         dom.summaryThreshold.addEventListener('input', function() {
@@ -48145,8 +48228,11 @@ function bindEvents() {
     function formatPromptDiagnostics(diagnostics, capacity, kind) {
         var windowInfo = diagnostics.historyWindow || {};
         var lines = [];
-        if (kind !== 'second') lines.push('历史条数窗口：' + (windowInfo.included || 0) + '/' +
-            (windowInfo.available || 0) + ' 条进入请求，上限 ' + (windowInfo.limit || 0) + ' 条');
+        if (kind !== 'second') {
+            var limitText = windowInfo.limit > 0 ? ('上限 ' + windowInfo.limit + ' 条') : '不限制';
+            lines.push('历史条数窗口：' + (windowInfo.included || 0) + '/' +
+                (windowInfo.available || 0) + ' 条进入请求，' + limitText);
+        }
         else lines.push('第二阶段使用独立上下文设置。');
         lines.push('请求规模：' + diagnostics.messageCount + ' 条消息，约 ' + diagnostics.estimatedTokens + ' token（估算）');
         Object.keys(diagnostics.sources || {}).forEach(function(source) {
