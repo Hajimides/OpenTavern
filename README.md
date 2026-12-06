@@ -72,27 +72,30 @@ A: 这是核心设计要求。应用保证**页面加载时完全不执行任何
 ---
 ## 许可协议（License）
 
-本仓库采用**自定义限制性许可**（源代码可见 / source-available）。  
-**不是** OSI 开源协议，也**不是** AGPL / GPL / MIT 等标准开源许可。
+本仓库软件采用 **PolyForm Noncommercial License 1.0.0**（SPDX：`PolyForm-Noncommercial-1.0.0`，官方链接：<https://polyformproject.org/licenses/noncommercial/1.0.0>），属于标准化的非商业源代码可见许可（source-available），**不是** OSI 认证的开源协议。
 
 ### 默认条款（根目录 [LICENSE](LICENSE)）
-- 仅允许个人本地查看源码并运行
-- **禁止**二次修改（衍生作品、修改代码、二次开发）
-- **禁止**任何商用用途（销售、商用部署、收费服务、广告变现等）
-- **禁止**再分发、发布或向第三方共享
+- **允许**用于任何非商业用途（包括个人学习、研究实验、兴趣项目、私人娱乐，以及符合条件的非营利、教育、科研、公益与政府机构使用）
+- **允许**在非商业用途范围内查看源码、修改、创作衍生作品及分发副本（含修改后的版本），并附带相应的非商业专利许可
+- **条件**：向他人分发软件或其任意部分时，须同时提供本许可全文或官方链接，以及附带的 `Required Notice:` 声明
+- **禁止**未经额外授权的任何商业用途，且不允许再许可或转让本许可权利
 
-完整条款请阅读仓库根目录的 [LICENSE](LICENSE)。
+完整条款请阅读仓库根目录的 [LICENSE](LICENSE) 或在线许可页 [opentavern.pages.dev/legal](https://opentavern.pages.dev/legal/)。
 
-### 子目录许可
-- 若某子文件夹内有自己的 `LICENSE` 文件，则以该文件约束该子文件夹内的内容。
+```text
+Required Notice: Copyright (c) 2026 Hajimides and OpenTavern Contributors (https://github.com/Hajimides/OpenTavern)
+```
+
+### 子目录与其他贡献者角色卡许可
+- 若某子文件夹内有自己的 `LICENSE` 文件（例如 `cards/Contributors/` 下其他贡献者的角色卡，如 [cards/Contributors/B_ZhanWanShiLengAo/LICENSE](cards/Contributors/B_ZhanWanShiLengAo/LICENSE)，以及 `mobile/vendor/` 下的第三方依赖许可），则**保持原样并继续以该子目录的 `LICENSE` 为准**，不适用根目录协议。
 - 其余路径默认适用根目录 [LICENSE](LICENSE)。
 
 ### 贡献
-- 欢迎按 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md) 提交角色卡或经协商的代码改进。
-- 提交贡献即同意根 [LICENSE](LICENSE) 中的**入站贡献（INBOUND CONTRIBUTIONS）**条款。
+- 欢迎按 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md) 提交角色卡或代码改进。
+- 除非在贡献子目录中附带独立的 `LICENSE` 文件，否则向主仓库提交的贡献默认在根目录 [LICENSE](LICENSE)（PolyForm Noncommercial License 1.0.0）下分发。
 
-### 额外授权
-如需商用、再分发、修改等超出默认范围的权利，请通过 GitHub Issues 联系作者。
+### 商业授权
+如需商业用途等超出 PolyForm Noncommercial License 1.0.0 范围的授权，请通过 GitHub Issues 联系维护者。
 
 **使用本仓库任何内容即表示你已阅读并同意适用的许可条款。**
 
@@ -326,16 +329,21 @@ OpenTavern uses the standard **OpenAI-compatible** chat completions API (`/v1/ch
 
 ## License
 
-This repository uses a **custom restrictive license** (source-available).  
-It is **not** OSI open source and **not** AGPL/GPL/MIT.
+This repository's software is licensed under the **PolyForm Noncommercial License 1.0.0** (SPDX: `PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>).  
+It is a standardized source-available noncommercial license, **not** an OSI-approved open-source license.
 
-- **Default**: root [LICENSE](LICENSE) — personal, non-commercial, local view/run only
-- **Prohibited** for end users: modification, redistribution, commercial use
-- **Subfolders**: a nested `LICENSE` (if present) governs that subtree
-- **Contributions**: see [CONTRIBUTING.md](CONTRIBUTING.md); submitting a PR accepts the inbound contribution terms in [LICENSE](LICENSE)
-- **Extra rights** (commercial / redistribute / modify): contact the author via GitHub Issues
+- **Default**: root [LICENSE](LICENSE) — permits noncommercial use, modification, derivative works, and redistribution (including modified copies) with a noncommercial patent license
+- **Conditions**: distributions must include a copy of the license terms or its URL above, plus any `Required Notice:` lines provided with the software
+- **Not permitted**: commercial use without separate permission; sublicensing or transferring your licenses
+- **Subfolders & contributor cards**: any subdirectory containing its own `LICENSE` file (such as community contributor character cards under `cards/Contributors/`, e.g. [cards/Contributors/B_ZhanWanShiLengAo/LICENSE](cards/Contributors/B_ZhanWanShiLengAo/LICENSE), and bundled third-party dependencies under `mobile/vendor/`) **remains unchanged and governed by its own `LICENSE`**
+- **Contributions**: see [CONTRIBUTING.md](CONTRIBUTING.md); unless placed under a subdirectory with its own `LICENSE`, contributions are distributed under the root [LICENSE](LICENSE)
+- **Commercial licensing**: contact the maintainers via GitHub Issues
 
-Chinese summary: 自定义限制性许可；禁止二次修改、再分发与商用；完整条款见 [LICENSE](LICENSE)。
+```text
+Required Notice: Copyright (c) 2026 Hajimides and OpenTavern Contributors (https://github.com/Hajimides/OpenTavern)
+```
+
+Chinese summary: 采用 PolyForm Noncommercial License 1.0.0；允许非商业用途的使用、修改与再分发，禁止商用；其他贡献者角色卡等自带 `LICENSE` 的子目录保持原样；完整条款见 [LICENSE](LICENSE)。
 
 ## ❓ FAQ
 
