@@ -630,8 +630,10 @@ try {
                 joined.set(chunks[i], expectedOff);
                 expectedOff += chunks[i].byteLength;
             }
-            const parsedExport = JSON.parse(new TextDecoder().decode(joined));
-            equal(parsedExport, snapshot, 'streamed export JSON matches original snapshot');
+            const exportedText = new TextDecoder().decode(joined);
+            check(exportedText.startsWith('{"type":"opentavern-full-export",'), 'streamed emergency export starts with opentavern-full-export header for >50 MiB low-peak re-import');
+            const parsedExport = JSON.parse(exportedText);
+            equal(parsedExport, { type: 'opentavern-full-export', ...snapshot }, 'streamed export JSON matches original snapshot with full-export header');
             results.push('export-stream-2pass');
 
             // 14. indexedDB undefined & indexedDB.open failure
@@ -1318,8 +1320,10 @@ try {
         await page.waitForFunction(() => document.getElementById('rollbackRecoveryStatus')?.textContent.includes('已开始下载应急备份'));
         const downloadPath = await download.path();
         const browserDownloadBytes = fs.readFileSync(downloadPath);
-        const browserExportJson = JSON.parse(browserDownloadBytes.toString('utf8'));
-        assert.deepEqual(browserExportJson, gen2Snap, 'Browser emergency export JSON matches active Gen 2 snapshot');
+        const browserDownloadText = browserDownloadBytes.toString('utf8');
+        assert.ok(browserDownloadText.startsWith('{"type":"opentavern-full-export",'), 'Browser emergency export starts with opentavern-full-export header');
+        const browserExportJson = JSON.parse(browserDownloadText);
+        assert.deepEqual(browserExportJson, { type: 'opentavern-full-export', ...gen2Snap }, 'Browser emergency export JSON matches active Gen 2 snapshot with full-export header');
 
         // Verify byte-identical against direct exportActiveRecordBackup
         const directBytes = await page.evaluate(async () => {
@@ -1452,6 +1456,46 @@ try {
         assert.equal(afterReclaimApp.armed, true);
         const afterReclaimCounts = await inspectAllV3Stores(page);
         assert.equal(afterReclaimCounts.counts.generations, 1, 'Obsolete Gen 1 was reclaimed by #rollbackReclaimBtn');
+        await context.close();
+    }
+
+    // -----------------------------------------------------------------------
+    // Full-app suite 11: V8 OOM / renderer crash-loop guard -> recovery overlay
+    // -----------------------------------------------------------------------
+    {
+        const { context, page } = await createAppContext();
+        const oomSnap = structuredClone(baseSnapshot);
+        oomSnap.conversations.chat.title = 'CrashLoopGuardChat';
+        await seedV3Database(page, oomSnap);
+        await page.evaluate(() => {
+            // Simulate a previous WebView renderer OOM kill mid-rollback.
+            localStorage.setItem('opentavern_rollback_attempt_v1', JSON.stringify({ phase: 'rollback', startedAt: Date.now() }));
+        });
+
+        await page.goto(origin + '/index.html', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#rollbackExportBtn');
+        const guardState = await page.evaluate(async () => {
+            const detail = document.getElementById('rollbackOverlayDetail')?.textContent || '';
+            const attemptRaw = localStorage.getItem('opentavern_rollback_attempt_v1');
+            const inspected = await window.OpenTavernRollback.inspectRetainedRecordStorage({ databaseName: 'OpenTavernSnapshotDB' });
+            return { detail, hasAttemptFlag: Boolean(attemptRaw), inspected };
+        });
+        assert.ok(guardState.detail.includes('内存不足'), 'Crash-loop guard must explain OOM/interruption and avoid re-crashing');
+        assert.equal(guardState.hasAttemptFlag, true, 'Crash-loop flag remains armed until user explicitly retries');
+        assert.equal(guardState.inspected.hasActiveHead, true);
+        assert.equal(guardState.inspected.hasMarker, false, 'Crash-loop guard must not attempt materialize/publish before user choice');
+
+        // Clicking #rollbackRetryBtn clears the crash-loop flag and completes rollback cleanly.
+        const navPromise = page.waitForNavigation({ waitUntil: 'domcontentloaded' });
+        await page.click('#rollbackRetryBtn');
+        await navPromise;
+        await waitForAppReady(page);
+        const afterRetry = await page.evaluate(() => ({
+            title: __rollbackTest.state.conversations.chat.title,
+            attemptRaw: localStorage.getItem('opentavern_rollback_attempt_v1')
+        }));
+        assert.equal(afterRetry.title, 'CrashLoopGuardChat');
+        assert.equal(afterRetry.attemptRaw, null, 'Attempt flag must be cleared after successful rollback + initState');
         await context.close();
     }
 

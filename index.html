@@ -7785,6 +7785,7 @@ const OPEN_ARR = new Uint8Array([0x5b]);
 const CLOSE_ARR = new Uint8Array([0x5d]);
 const COMMA = new Uint8Array([0x2c]);
 const COLON = new Uint8Array([0x3a]);
+const EXPORT_TYPE_FIELD = new TextEncoder().encode('"type":"opentavern-full-export"');
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const sameHead = (a, b) => !!a && !!b && a.generationId === b.generationId && a.commitId === b.commitId && a.revision === b.revision;
@@ -8411,8 +8412,13 @@ async function exportActiveRecordBackup({ databaseName = 'OpenTavernSnapshotDB',
             if (ref.kind === 'object') {
                 await emitBytes(OPEN_OBJ);
                 let first = true;
+                if (depth === 0) {
+                    await emitBytes(EXPORT_TYPE_FIELD);
+                    first = false;
+                }
                 for await (const entry of tree.properties(ref)) {
                     check(signal);
+                    if (depth === 0 && entry.key === 'type') continue;
                     if (!first) await emitBytes(COMMA);
                     first = false;
                     await emitBytes(encodeKey(entry.key));
@@ -48752,6 +48758,27 @@ async function runEmergencyRecordBackupExport(rollbackApi, setStatus) {
     setStatus('已开始下载应急备份：' + filename + '（' + formatExportBytes(finalBytes) + '）。原始新版存档仍保留。');
     return { ok: true, where: 'download', filename, totalBytes: finalBytes };
 }
+const ROLLBACK_ATTEMPT_KEY = 'opentavern_rollback_attempt_v1';
+function readRollbackAttempt() {
+    try {
+        const raw = localStorage.getItem(ROLLBACK_ATTEMPT_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+function markRollbackAttempt(phase) {
+    try {
+        localStorage.setItem(ROLLBACK_ATTEMPT_KEY, JSON.stringify({ phase: String(phase || 'rollback'), startedAt: Date.now() }));
+    } catch (_) {}
+}
+function clearRollbackAttempt() {
+    try {
+        localStorage.removeItem(ROLLBACK_ATTEMPT_KEY);
+    } catch (_) {}
+}
 function showRollbackProgress(message, failed = false) {
     if (!rollbackOverlay) {
         rollbackOverlay = document.createElement('div');
@@ -48794,7 +48821,10 @@ function showRollbackProgress(message, failed = false) {
         retry.type = 'button';
         retry.textContent = '重新尝试';
         retry.style.cssText = 'padding:10px 24px;border:1px solid #292524;border-radius:8px;background:white;color:#292524;font:inherit;cursor:pointer';
-        retry.onclick = () => location.reload();
+        retry.onclick = () => {
+            clearRollbackAttempt();
+            location.reload();
+        };
         actions.appendChild(retry);
         actionButtons.push(retry);
 
@@ -48826,6 +48856,7 @@ function showRollbackProgress(message, failed = false) {
                     } else {
                         setStatus('未发现可清理的旧版本冗余记录，正在重新尝试回迁…');
                     }
+                    clearRollbackAttempt();
                     setTimeout(() => location.reload(), 600);
                 } catch (err) {
                     setBusy(false, '清理旧版冗余失败：' + formatRollbackOverlayError(err));
@@ -48863,9 +48894,26 @@ async function init() {
     rollbackLoadFailed = false;
     IDBStorage._rollbackCanonical = false;
     if (typeof window !== 'undefined' && window.OpenTavernRollback && typeof window.OpenTavernRollback.restoreLegacySnapshot === 'function') {
+        const prevAttempt = readRollbackAttempt();
+        if (prevAttempt && typeof window.OpenTavernRollback.inspectRetainedRecordStorage === 'function') {
+            let prevInfo = null;
+            try {
+                prevInfo = await window.OpenTavernRollback.inspectRetainedRecordStorage({ databaseName: IDBStorage._dbName });
+            } catch (_) {}
+            if (prevInfo && prevInfo.hasActiveHead && (prevAttempt.phase === 'hydrate' || !prevInfo.hasMarker)) {
+                rollbackLoadFailed = true;
+                throw new Error('上次自动回迁时应用因内存不足或系统回收意外中断（新版存档体积超出当前设备 WebView 单次加载上限）。请先点击「应急导出新版存档」以低内存流式方式导出完整备份，再按需清理或重试。');
+            }
+            clearRollbackAttempt();
+        }
         try {
+            let attemptMarked = false;
             const rollback = await window.OpenTavernRollback.restoreLegacySnapshot({ onProgress(info) {
                 if (!info) return;
+                if (!attemptMarked) {
+                    attemptMarked = true;
+                    markRollbackAttempt('rollback');
+                }
                 if (info.phase === 'publish') {
                     showRollbackProgress('存档已读取，正在保存兼容副本…');
                 } else if (info.phase === 'reclaim') {
@@ -48881,11 +48929,15 @@ async function init() {
             if (rollback && rollback.reason === 'indexeddb-unavailable') {
                 console.warn('[init] IndexedDB unavailable during rollback check; continuing with fallback storage');
                 IDBStorage._rollbackCanonical = false;
+                clearRollbackAttempt();
             } else {
                 IDBStorage._rollbackCanonical = !!(rollback && rollback.canonical);
+                if (IDBStorage._rollbackCanonical) markRollbackAttempt('hydrate');
+                else clearRollbackAttempt();
             }
             rollbackReady = true;
         } catch (err) {
+            clearRollbackAttempt();
             if (err && err.code === 'ROLLBACK_IDB_OPEN_FAILED') {
                 console.warn('[init] IndexedDB open failed during rollback check; falling back to legacy storage init:', err && err.message);
                 IDBStorage._rollbackCanonical = false;
@@ -48910,7 +48962,9 @@ async function init() {
     }
     try {
         await initState();
+        clearRollbackAttempt();
     } catch (e) {
+        clearRollbackAttempt();
         if (IDBStorage._rollbackCanonical) {
             rollbackLoadFailed = true;
             throw e;

@@ -12,6 +12,7 @@ const OPEN_ARR = new Uint8Array([0x5b]);
 const CLOSE_ARR = new Uint8Array([0x5d]);
 const COMMA = new Uint8Array([0x2c]);
 const COLON = new Uint8Array([0x3a]);
+const EXPORT_TYPE_FIELD = new TextEncoder().encode('"type":"opentavern-full-export"');
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const sameHead = (a, b) => !!a && !!b && a.generationId === b.generationId && a.commitId === b.commitId && a.revision === b.revision;
@@ -638,8 +639,13 @@ export async function exportActiveRecordBackup({ databaseName = 'OpenTavernSnaps
             if (ref.kind === 'object') {
                 await emitBytes(OPEN_OBJ);
                 let first = true;
+                if (depth === 0) {
+                    await emitBytes(EXPORT_TYPE_FIELD);
+                    first = false;
+                }
                 for await (const entry of tree.properties(ref)) {
                     check(signal);
+                    if (depth === 0 && entry.key === 'type') continue;
                     if (!first) await emitBytes(COMMA);
                     first = false;
                     await emitBytes(encodeKey(entry.key));

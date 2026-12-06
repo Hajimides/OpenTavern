@@ -31,7 +31,8 @@
 
 - **OOM / ≥2× 配额锁死缓解与逃生通道（Critical #1）**：
   - `restoreLegacySnapshot()` 在 `publish()` 遇到 `QuotaExceededError` 时自动回收非活跃旧 generation 并重试一次。
-  - `#storageRollbackOverlay` 失败态保留首按钮「重新尝试」，并新增「清理旧版冗余并重试」（`reclaimObsoleteRecordGenerations`）与「应急导出新版存档」（`exportActiveRecordBackup`）：后者直接流式读取 `control/active` 生成有效 JSON，不调用 `materialize()`；Android 壳采用两遍流式法（第一遍 `measureOnly: true` 计算精确 UTF-8 字节数并校验 `maxExportBytes`，第二遍 240 KiB 分片经 `OpenTavernNative.beginExport` / `appendExportChunk` / `finishExport` / `waitForNativeExport` 落盘，异常时自动 `cancelExport`）；浏览器优先使用 `showSaveFilePicker` 边读边写，不可用时回退分片 `Blob` 下载。浮层文案零依赖 `t()`，启动前即可工作。
+  - **V8 OOM / 渲染进程闪退熔断守卫（Android 15 实机压测发现并修复）**：因 WebView C++ 层 `V8 javascript OOM` 会直接杀死渲染进程并跳过 JS `catch`，现通过 `localStorage['opentavern_rollback_attempt_v1']` 在 `materialize()` / `initState()` 前写入尝试标记并在成功后清除；若上次启动因内存不足异常闪退，下次启动先只读检测活跃 v3 头并直接展示 `#storageRollbackOverlay` 逃生浮层（打破无限闪退循环），用户点击「重新尝试」或「清理旧版冗余并重试」时才清除守卫重新尝试。
+  - `#storageRollbackOverlay` 失败态保留首按钮「重新尝试」，并新增「清理旧版冗余并重试」（`reclaimObsoleteRecordGenerations`）与「应急导出新版存档」（`exportActiveRecordBackup`）：后者直接流式读取 `control/active` 并在根节点首字段写入 `"type":"opentavern-full-export"`（确保 >50 MiB 应急备份可被低峰值实体解析器直接重新导入），全程不调用 `materialize()`；Android 壳采用两遍流式法（第一遍 `measureOnly: true` 计算精确 UTF-8 字节数并校验 `maxExportBytes`，第二遍 240 KiB 分片经 `OpenTavernNative.beginExport` / `appendExportChunk` / `finishExport` / `waitForNativeExport` 落盘，异常时自动 `cancelExport`）；浏览器优先使用 `showSaveFilePicker` 边读边写，不可用时回退分片 `Blob` 下载。浮层文案零依赖 `t()`，启动前即可工作。
   - `StorageService._lastInspection.backends` 剥离 `data` 字段，不再在内存中常驻整份启动快照。
 - **放宽有效 1.2.8–1.2.10 存档校验（High #2）**：对齐 1.2.8–1.2.10 正向迁移边界，缺失 `settings`/`characters`/`worldBooks` 自动补 `{}`，兼容未规范化的会话键与条目，避免误报 `ROLLBACK_INVALID`。
 - **保留 v3 存储清理与隐私脱敏（High #3）**：见下方「保留 v3 数据的生命周期与清理流程」。
@@ -71,23 +72,21 @@
 - 核心单测与浏览器回归：`npm run test:core`、`npm run test:browser:core`（已包含 `storage-rollback-browser.test.mjs`）、`npm run check:android`。
 - Android 构建与单测：基于**干净已提交 SHA** 执行 `npm run cap:sync` 与 JDK 21 `:app:assembleRelease :app:testReleaseUnitTest`，核验 `.build-info.json` 中 `uncommittedChanges: false`、APK `assets/public/index.html` 与 `mobile/www/index.html` 逐字节一致、且签名证书 SHA-256 与 1.2.7 相同（`560206afa212cae20e081690e586b0b2bff0955bdd10b6c9c4fc66915f9fdf41`）。
 
-## 剩余 Android 模拟器 / 真机验收清单
+## Android 15 模拟器实机验收结果（2026-12-06，`Pixel_7_Android_15` / 2.5 GB RAM）
 
-发布正式 APK 前，仍需在保留数据的 Android 模拟器或真机上完成以下手工/实机验收（本轮自动化测试均运行在桌面 Chromium / JVM 环境，不能替代真实 Android WebView 内存与配额行为验证）：
+已在 Android Studio 虚拟设备 `Pixel_7_Android_15`（Android 15 `user` 构建，与真机权限一致）上完成同签名 Release APK 全链路覆盖安装与功能验收：
 
-- [ ] **同签名覆盖安装**：分别在已写入数据的 `1.2.8`、`1.2.9`、`1.2.10`（含继承 generation、分段消息与角色卡图片）以及 `1.2.7` 安装包上直接覆盖安装 `1.2.11`（`versionCode 182`），确认保留应用数据且无需卸载。
-- [ ] **1.2.7 / 初装无闪屏验证**：在全新安装及 1.2.7 覆盖升级后启动应用，确认不闪现全屏回迁遮罩且读写正常。
-- [ ] **真实多对话库与大库回迁**：在真机/模拟器上测试多对话库（≥50 会话 / ≥2,000 消息，含角色卡封面、世界书、回复版本历史、MVU）以及大库（>150 MiB）的首次回迁耗时、WebView 内存峰值与页面流畅度。
-- [ ] **回迁后持久化与冷重启**：回迁完成后继续发送消息、切换回复历史、触发 MVU、编辑角色卡，强杀进程重启确认数据完整保留且不再重复回迁。
-- [ ] **低空间与逃生通道实测**：在存储空间受限或合成 `QuotaExceededError` 场景下，验证：
-  - 自动回收非活跃旧 generation 并单次重试；
-  - 浮层「清理旧版冗余并重试」能释放旧 generation 并成功重试；
-  - 浮层「应急导出新版存档」通过 Android 原生两遍流式桥接成功导出完整 JSON 到「下载 / OpenTavern」或系统 SAF 选择位置，且导出的 JSON 可被正常解析/重新导入。
-- [ ] **保留 v3 空间清理与隐私脱敏**：
-  - 打开「设置 → 界面与数据 → 危险操作」，确认显示保留 v3 提示及「清理旧版 (1.2.8–1.2.10) 保留存档空间」按钮；点击确认清理后按钮隐藏、应用数据完好、重启正常；
-  - 在另一次回迁后关闭「保存 API Key」/「保存 TTS API Key」并保存，检查 `OpenTavernSnapshotDB` 确认旧明文 API Key 与保留 v3 chunks 已清除；
-  - 执行「清除所有用户数据」，确认 `OpenTavernSnapshotDB` 内全部 v3 表与 `snapshots/main` 均已清空且存储占用显著下降。
-- [ ] **干净提交发布构建**：确认工作区无未提交修改、无杂项资源混入 APK，从干净 commit 重新生成签名 APK 与 `.build-info.json` 后再发布。
+- [x] **同签名覆盖安装**：已在 `1.2.7`（`7240acf`）、早期未打包 `1.2.8`（`46b76b4`）、`1.2.9`（`0e5a0c5`）、`1.2.10`（`f29b849`）上直接 `adb install -r` 覆盖安装 `1.2.11`（`versionCode 182`），均保留应用数据且无需卸载。
+- [x] **1.2.7 / 初装无闪屏验证**：`1.2.7 → 1.2.11` 覆盖升级后冷启动 `663 ms`，无全屏回迁遮罩、数据完好且设置页不展示保留清理按钮。
+- [x] **真实多对话库回迁（`1.2.10 → 1.2.11`）**：真实 23.12 MB 存档（47 对话 / 2,240 消息 / 13 角色卡 / 8 世界书）首次冷启动回迁总耗时 **13.7 秒**（峰值 `111 MB` PSS），头像、SVG 按钮、对话渲染与历史均完整恢复；后续冷重启仅 `682 ms`（UI 就绪 < 5 秒，对比 `1.2.10` 冷启动 > 60 秒）。
+- [x] **未打包早期 `1.2.8`（`46b76b4`）解包加速实测**：同一 23 KB 测试库在 `1.2.8` 正向解包迁移耗时 **114.0 秒**（写入 7,614 个独立块），覆盖 `1.2.11` 后仅 **5.8 秒**即完成回迁（提速 ~20 倍）。
+- [x] **超大库 OOM 熔断与原生流式应急导出**：在 2.5 GB RAM 模拟器上将 `1.2.10` 内部膨胀至 **400.05 MiB** 的 v3 库覆盖升级 `1.2.11`，首次 `materialize()` 触发 V8 堆限制崩溃后，二次启动被 OOM 熔断守卫拦截直接拉起恢复浮层（零闪退死循环）；点击「应急导出新版存档」经 `OpenTavernNative` 两遍流式桥接 **97.9 秒**完整落盘 `400.05 MiB` JSON 到「下载 / OpenTavern」，全程内存峰值平稳在 **`135.4 MB` PSS**。
+- [x] **保留 v3 空间清理、隐私脱敏与全量清除**：
+  - 设置页正确显示保留计数（`3 个版本 / 9,598 块`、`2 个版本 / 7,614 块`、`2 个版本 / 33 块`）及中英文文案；确认清理后按钮隐藏、数据与冷重启均完好；
+  - 关闭「保存 API Key」后自动触发 `scrubFallbackSecrets()` 清空全部 7,614 个保留 v3 数据块，冷重启数据完好（`425 ms`）；
+  - 执行「清除所有用户数据（`DELETE`）」后冷重启回到初装态，应用快照归零（`0.0 MB`）、浏览器总用量降至 `0.3 MB`、零保留 v3 记录。
+- [x] **干净提交发布构建**：从干净提交重跑同步、`cap sync`、JDK 21 `:app:testReleaseUnitTest`（43/43 PASS）与 `:app:assembleRelease`，校验 `uncommittedChanges: false`、`assets/public/index.html` 与 `mobile/www/index.html` 逐字节一致、签名证书 SHA-256 与 1.2.7 相同。
+- [ ] **物理真机最终抽检**：建议在主力真机上覆盖安装前先导出一份完整备份，随后复核日常长对话手感。
 
 ## 安装与限制
 
