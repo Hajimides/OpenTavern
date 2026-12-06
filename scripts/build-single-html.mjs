@@ -1,3 +1,4 @@
+import { inlineRecordModules } from './inline-record-modules.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +42,14 @@ const generated = [
     end
 ].join(newline);
 const pattern = new RegExp(`${start}[\\s\\S]*?${end}`);
-const next = html.replace(pattern, () => generated);
+let next = html.replace(pattern, () => generated);
+const rollbackStart = '<!-- OT_STORAGE_ROLLBACK_START -->', rollbackEnd = '<!-- OT_STORAGE_ROLLBACK_END -->';
+if (!next.includes(rollbackStart) || !next.includes(rollbackEnd)) throw new Error('Missing storage rollback markers');
+const rollback = inlineRecordModules(join(root, 'src', 'storage-rollback'), 'restore-legacy-snapshot.mjs')
+    .replace('window.OpenTavernRecords =', 'window.OpenTavernRollback =');
+const rollbackGenerated = [rollbackStart, '<script id="ot-storage-rollback">',
+    rollback.replace(/\r?\n/g, newline), '</script>', rollbackEnd].join(newline);
+next = next.replace(new RegExp(`${rollbackStart}[\\s\\S]*?${rollbackEnd}`), () => rollbackGenerated);
 if (process.argv.includes('--check') && next !== html) {
     throw new Error('index.html generated phase 2 core is stale; run npm run build');
 }
