@@ -4,7 +4,7 @@ import { resolve, dirname, relative } from 'node:path';
 // Small static linker for this repository's named-export modules. Each module
 // keeps its own lexical scope; reject unsupported syntax instead of emitting a
 // subtly different program. The distributable remains one offline HTML file.
-export function inlineRecordModules(sourceDirectory, entry = 'record-application.mjs') {
+export function inlineRecordModules(sourceDirectory, entry = 'record-application.mjs', globalName = 'window.OpenTavernRecords') {
     const root = resolve(sourceDirectory), linked = new Set(), visiting = new Set(), output = [];
     function visit(name) {
         if (linked.has(name)) return;
@@ -36,5 +36,5 @@ export function inlineRecordModules(sourceDirectory, entry = 'record-application
     }
     visit(entry);
     return ["(function() {\n'use strict';\nconst modules = Object.create(null);", ...output,
-        'window.OpenTavernRecords = modules[' + JSON.stringify(entry) + '];\n})();'].join('\n').replace(/<\/script/gi, '<\\/script');
+        globalName + ' = modules[' + JSON.stringify(entry) + '];\n})();'].join('\n').replace(/<\/script/gi, '<\\/script');
 }
