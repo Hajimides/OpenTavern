@@ -14,6 +14,7 @@ const coreBrowserNames = new Set([
     'card-library-browser.test.mjs',
     'chat-error-retry-browser.test.mjs',
     'color-scheme-browser.test.mjs',
+    'context-limit-and-summary-defaults-browser.test.mjs',
     'control-labels-browser.test.mjs',
     'corner-radius-browser.test.mjs',
     'empty-states-browser.test.mjs',

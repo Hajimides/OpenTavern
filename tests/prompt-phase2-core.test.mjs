@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {
     analyzePromptMessages, checkPromptCapacity, classifyPromptSource, comparePromptMessages,
-    createChatCompletionPayload, setChatPayloadStreamMode,
-    promptFingerprint, redactRequestEndpoint, selectHistoryWindow,
+    createChatCompletionPayload, normalizeContextLength, resolveContextLengthLimit, setChatPayloadStreamMode,
+    promptFingerprint, redactRequestEndpoint, selectHistoryWindow, selectSummarizedHistoryWindow,
     summaryMessageRevision, validSummaryCoverage, worldInfoIdentity
 } from '../src/prompt-phase2.mjs';
 
@@ -67,6 +67,23 @@ assert.equal(promptFingerprint({ x: 1 }), promptFingerprint({ x: 1 }));
 assert.notEqual(promptFingerprint({ x: 1 }), promptFingerprint({ x: 2 }));
 assert.equal(worldInfoIdentity('book:a', 0) === worldInfoIdentity('book:b', 0), false);
 assert.deepEqual(selectHistoryWindow(['old', 'middle', 'new'], 2), ['middle', 'new']);
+assert.deepEqual(selectHistoryWindow(['old', 'middle', 'new'], null), ['old', 'middle', 'new'], 'null limit means unlimited');
+assert.deepEqual(selectHistoryWindow(['old', 'middle', 'new'], Infinity), ['old', 'middle', 'new'], 'Infinity limit means unlimited');
+assert.equal(normalizeContextLength(120), 120, 'allows values greater than 50');
+assert.equal(normalizeContextLength('150.9'), 150, 'truncates decimals to positive integer');
+assert.equal(normalizeContextLength(0, 35), 35, 'non-positive falls back');
+assert.equal(normalizeContextLength(-10, 35), 35, 'negative falls back');
+assert.equal(normalizeContextLength('', 20), 20, 'empty string falls back');
+assert.equal(resolveContextLengthLimit(null), null);
+assert.equal(resolveContextLengthLimit({ contextLength: 20 }), null, 'missing limit flag defaults to unlimited');
+assert.equal(resolveContextLengthLimit({ contextLengthLimitEnabled: false, contextLength: 20 }), null);
+assert.equal(resolveContextLengthLimit({ contextLengthLimitEnabled: true, contextLength: 120 }), 120);
+assert.equal(resolveContextLengthLimit({ contextLengthLimitEnabled: true, contextLength: 0 }), 20);
+const manyMessages = Array.from({ length: 120 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'm' + i, _otSource: 'history' }));
+const summarizedMany = [{ role: 'system', content: 'sum', _otSource: 'summary' }, ...manyMessages];
+assert.equal(selectSummarizedHistoryWindow(summarizedMany, null).length, 121, 'unlimited summarized window keeps every message and summary');
+assert.equal(selectSummarizedHistoryWindow(summarizedMany, 80).length, 81, 'custom limit > 50 keeps 80 messages plus summary');
+assert.equal(selectHistoryWindow(manyMessages, 75).length, 75, 'selectHistoryWindow supports limit > 50');
 const original = { id: 'm1', role: 'user', content: 'old fact' };
 const summary = { id: 's1', text: 'old fact', status: 'valid', summaryVersion: 2,
     sourceMessages: [{ id: 'm1', revision: summaryMessageRevision(original) }] };
