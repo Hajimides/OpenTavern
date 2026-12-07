@@ -35156,8 +35156,29 @@ function switchView(view) {
         const sidebar = document.getElementById('sidebar');
         if (sidebar) sidebar.classList.add('library-mode');
     } else {
+        var wasChatHidden = chatV.classList.contains('hidden');
         libraryV.classList.add('hidden');
         chatV.classList.remove('hidden');
+
+        if (wasChatHidden && typeof dom !== 'undefined' && dom && dom.messagesContainer && typeof getActiveConv === 'function') {
+            var shownConv = getActiveConv();
+            var shownWin = shownConv && typeof getMessageWindowState === 'function' ? getMessageWindowState(shownConv) : null;
+            if (shownWin && shownWin.pendingScrollToBottom) {
+                shownWin.pendingScrollToBottom = false;
+                if (typeof markProgrammaticMessageScroll === 'function') markProgrammaticMessageScroll(shownWin);
+                dom.messagesContainer.scrollTop = dom.messagesContainer.scrollHeight;
+                if (typeof mountFrontendFrames === 'function') mountFrontendFrames(dom.messagesContainer);
+                if (typeof scheduleScrollToBottomButtonUpdate === 'function') scheduleScrollToBottomButtonUpdate();
+                requestAnimationFrame(function() {
+                    if (!dom.messagesContainer || !shownConv || getActiveConv() !== shownConv) return;
+                    if (typeof markProgrammaticMessageScroll === 'function') markProgrammaticMessageScroll(shownWin);
+                    dom.messagesContainer.scrollTop = dom.messagesContainer.scrollHeight;
+                    if (typeof updateScrollToBottomButton === 'function') updateScrollToBottomButton();
+                });
+            } else if (typeof mountFrontendFrames === 'function') {
+                mountFrontendFrames(dom.messagesContainer);
+            }
+        }
 
         // In chat view: show character card and world book on left (per clarification)
         if (convListEl) convListEl.style.display = '';
@@ -39970,10 +39991,10 @@ function bumpMessageRenderEnvRevision() {
 }
 
 function getMessageWindowState(conv) {
-    if (!conv) return { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false };
+    if (!conv) return { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false, pendingScrollToBottom: false };
     var st = _convWindowStateMap ? _convWindowStateMap.get(conv) : conv._msgWindow;
     if (!st) {
-        st = { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false };
+        st = { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false, pendingScrollToBottom: false };
         if (_convWindowStateMap) _convWindowStateMap.set(conv, st);
         else conv._msgWindow = st;
     }
@@ -39990,6 +40011,7 @@ function resetMessageWindowState(conv) {
     st.shifting = false;
     st.programmaticScroll = false;
     st.resetToTail = true;
+    st.pendingScrollToBottom = false;
 }
 
 function getVisibleMessageEntries(conv) {
@@ -40588,6 +40610,7 @@ function focusMessageWindowAt(conv, visibleIdx) {
     var total = entries.length;
     if (visibleIdx < 0 || visibleIdx >= total) return false;
     var win = getMessageWindowState(conv);
+    win.pendingScrollToBottom = false;
     if (win.mounted && container.dataset.renderedConvId === conv.id &&
         visibleIdx >= win.start && visibleIdx < win.end) {
         return true;
@@ -40885,10 +40908,17 @@ function renderMessages() {
         targetStart = Math.max(0, total - MSG_WINDOW_INITIAL);
     }
 
+    var shouldPinBottom = !sameConvInDom || (!keepScrollDuringGeneration && targetEnd === total && scrollSnapshot.nearBottom);
     renderMessageWindowSlice(conv, container, entries, targetStart, targetEnd, {
         animate: !sameConvInDom,
-        beforeMount: function(c) {
-            restoreMessagesScroll(c, scrollSnapshot, !sameConvInDom || (!keepScrollDuringGeneration && targetEnd === total && scrollSnapshot.nearBottom));
+        beforeMount: function(c, w) {
+            if (shouldPinBottom && total > 1 && c && c.clientHeight === 0) {
+                if (w) w.pendingScrollToBottom = true;
+            } else {
+                if (w) w.pendingScrollToBottom = false;
+                if (shouldPinBottom && w) markProgrammaticMessageScroll(w);
+                restoreMessagesScroll(c, scrollSnapshot, shouldPinBottom);
+            }
         }
     });
 }
