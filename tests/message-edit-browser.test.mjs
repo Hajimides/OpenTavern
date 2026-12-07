@@ -60,7 +60,7 @@ async function fixture(page, { group = false, lang = 'zh-CN', summary = true, hi
             lang, apiEndpoint: 'https://edit.example.test/v1/chat/completions', apiKey: 'fixture', model: 'fixture',
             inferenceBackend: 'remote-api', streamEnabled: false, saveApiKey: false,
             summaryEnabled: false, twoStageEnabled: false, requestCotEnabled: false,
-            startupView: 'last-chat', contextLength: 50, globalWorldBookIds: []
+            startupView: 'last-chat', contextLengthLimitEnabled: true, contextLength: 50, globalWorldBookIds: []
         });
         api.applyTranslations();
         const ada = { name: 'Ada', description: 'Fixture character Ada' };

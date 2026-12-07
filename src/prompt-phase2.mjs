@@ -23,15 +23,29 @@ export function worldInfoIdentity(namespace, uid) {
     return JSON.stringify([String(namespace), String(uid)]);
 }
 
+export function normalizeContextLength(value, fallback = 20) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 1) return Math.floor(parsed);
+    const fb = Number(fallback);
+    return Number.isFinite(fb) && fb >= 1 ? Math.floor(fb) : 20;
+}
+
+export function resolveContextLengthLimit(settings) {
+    if (!settings || settings.contextLengthLimitEnabled !== true) return null;
+    return normalizeContextLength(settings.contextLength, 20);
+}
+
 export function selectHistoryWindow(messages, limit) {
     const list = Array.isArray(messages) ? messages : [];
-    const max = Number(limit) || 20;
+    if (limit === null || limit === Infinity) return list.slice();
+    const max = normalizeContextLength(limit, 20);
     return list.length > max ? list.slice(list.length - max) : list.slice();
 }
 
 export function selectSummarizedHistoryWindow(messages, limit) {
     const list = Array.isArray(messages) ? messages : [];
-    const max = Number(limit) || 20;
+    if (limit === null || limit === Infinity) return list.slice();
+    const max = normalizeContextLength(limit, 20);
     let remaining = max;
     const selected = [];
     for (let i = list.length - 1; i >= 0; i--) {

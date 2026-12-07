@@ -62,6 +62,7 @@ const settings = {
     twoStageEnabled: false,
     twoStageIncludeRecentContext: false,
     promptContextCapacity: 0,
+    contextLengthLimitEnabled: true,
     contextLength: 20,
     worldInfoBudgetEnabled: true,
     worldInfoBudget: 256,
@@ -518,7 +519,8 @@ try {
         await page.locator('#promptViewerCloseBtn').click();
 
         await openSettings(page, 'conversation');
-        await setRange(page, '#contextLength', 2);
+        assert.equal(await page.locator('#contextLengthLimitEnabled').isChecked(), true);
+        await page.locator('#contextLength').fill('2');
         await closeSettings(page);
         await openChat(page, 'window');
         const narrow = await readPreview(page);
@@ -529,7 +531,7 @@ try {
         assert.match(narrow.body, /SUM-TWO-第二段摘要/);
         assert.doesNotMatch(narrow.body, /KEEP-ZH-最近的中文|OLD-ZH|OLD-EN/);
         await openSettings(page, 'conversation');
-        await setRange(page, '#contextLength', 20);
+        await page.locator('#contextLength').fill('20');
         await closeSettings(page);
 
         await openChat(page, 'sidefx');
