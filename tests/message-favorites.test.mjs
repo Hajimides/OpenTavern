@@ -94,6 +94,7 @@ assert.deepEqual(conv.favoriteMessageIds, []);
 assert.match(source, /id="favoritesManagerBtn"/);
 assert.match(source, /id="favoritesManagerDialog"/);
 assert.match(source, /class="msg-action-btn fav-btn msg-fav-btn/);
-assert.match(extractFunction('renderMessages'), /renderFavoriteStarHtml/);
+assert.match(extractFunction('buildMessageElement'), /renderFavoriteStarHtml/);
+assert.match(extractFunction('renderMessages'), /buildMessageElement|renderMessageWindowSlice/);
 
 console.log('message-favorites: all assertions passed');

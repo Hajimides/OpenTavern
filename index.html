@@ -421,6 +421,8 @@ body.has-custom-background #backgroundImportBtn {
     letter-spacing: -0.02em;
 }
 .msg-bubble { padding: 14px 18px; line-height: 1.7; font-size: 0.925rem; white-space: pre-wrap; word-break: break-word; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+#messagesContainer > .mes.ot-message { contain: layout style; }
+.msg-window-banner { display: flex; justify-content: center; align-items: center; gap: 0.5rem; padding: 0.5rem 0; }
 .msg-bubble details { white-space: normal; margin: 0.35rem 0; }
 .msg-bubble details.status-bar { white-space: normal; margin: 0.35rem 0; border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; overflow: hidden; background: rgba(0,0,0,0.18); }
 .msg-bubble details.status-bar summary { cursor: pointer; padding: 8px 12px; background: rgba(255,255,255,0.08); color: #f4f4f5; font-weight: 700; user-select: none; }
@@ -582,6 +584,7 @@ body.has-custom-background #backgroundImportBtn {
 .ot-frontend-frame-revoke { border: 1px solid rgba(248,113,113,0.28); color: rgb(248 113 113); background: rgba(248,113,113,0.08); }
 .ot-frontend-frame-revoke:hover { background: rgba(248,113,113,0.16); }
 .ot-frontend-frame-iframe { display: block; width: 100%; min-height: 96px; height: 180px; border: 0; background: transparent; }
+.ot-frontend-frame-hibernated { display: flex; align-items: center; justify-content: center; min-height: 96px; border-radius: 12px; background: rgba(255,255,255,0.03); color: rgb(161 161 170); font-size: 12px; padding: 12px; }
 .ot-frontend-frame-viewport .ot-frontend-frame-iframe { max-height: none; }
 /* Per-message token usage (display-only; data may exist on msg.usage regardless) */
 .msg-token-meta {
@@ -10926,7 +10929,11 @@ var i18n = {
         world_book_more_actions: '更多世界书操作',
         settings_startup_view: '启动时打开',
         settings_startup_view_library: '卡片库',
-        settings_startup_view_last_chat: '上次的对话'
+        settings_startup_view_last_chat: '上次的对话',
+        load_earlier_messages: '↑ 加载更早的消息（还有 {n} 条）',
+        load_newer_messages: '↓ 加载更新的消息（还有 {n} 条）',
+        jump_to_latest: '回到底部',
+        frontend_frame_hibernated: '滚近视口时自动恢复显示'
     },
     'zh-TW': {
         app_subtitle: 'AI 角色聊天',
@@ -12020,7 +12027,11 @@ var i18n = {
         group_mention_title: '選擇要提及的角色',
         group_mention_hint: '選擇後將在輸入欄左側顯示指定角色（氣泡）；後續回覆由該角色負責，直到再次指定',
         group_mention_no_group: '目前不是群組聊天',
-        group_mention_insert: '指定 @'
+        group_mention_insert: '指定 @',
+        load_earlier_messages: '↑ 載入更早的訊息（還有 {n} 則）',
+        load_newer_messages: '↓ 載入更新的訊息（還有 {n} 則）',
+        jump_to_latest: '回到最底',
+        frontend_frame_hibernated: '捲近視口時自動恢復顯示'
     },
     'en': {
         app_subtitle: 'AI Character Chat',
@@ -13121,7 +13132,11 @@ var i18n = {
         world_book_more_actions: 'More world book actions',
         settings_startup_view: 'Open at start',
         settings_startup_view_library: 'Card library',
-        settings_startup_view_last_chat: 'Last conversation'
+        settings_startup_view_last_chat: 'Last conversation',
+        load_earlier_messages: '↑ Load earlier messages ({n} more)',
+        load_newer_messages: '↓ Load newer messages ({n} more)',
+        jump_to_latest: 'Jump to latest',
+        frontend_frame_hibernated: 'Restores automatically when scrolled into view'
     }
 };
 
@@ -13782,7 +13797,9 @@ var IMPORT_JSON_MAX_BYTES = 50 * 1024 * 1024;
 var IMPORT_JSON_TYPE_PEEK_BYTES = 8 * 1024;
 
 function isDerivedPersistenceKey(key) {
-    return key === 'mvuSnapshot' || key === 'mvuSwipeSnapshots' || key === '_mvuRuntime' || key === 'streamingDraft';
+    return key === 'mvuSnapshot' || key === 'mvuSwipeSnapshots' || key === '_mvuRuntime' || key === 'streamingDraft' ||
+        key === '_historyWindow' || key === '_lastRenderedVisibleCount' || key === '_showAllMessages' ||
+        key === '_historyScrollHandler' || key === '_msgWindow';
 }
 
 function isUnsafePersistenceKey(key) {
@@ -15822,7 +15839,12 @@ var StorageService = {
         const previous = this._savePromise || Promise.resolve();
         const task = previous.catch(() => {}).then(() => {
             if (this._suspendSaves) return false;
-            return this._saveAllNow(data, { force: !!options.force, emptyPresetDeletion: options.emptyPresetDeletion });
+            return this._saveAllNow(data, {
+                force: !!options.force,
+                emptyPresetDeletion: options.emptyPresetDeletion,
+                prePrepared: !!options.prePrepared,
+                estimatedBytes: options.estimatedBytes
+            });
         });
         this._savePromise = task;
         try {
@@ -15859,10 +15881,18 @@ var StorageService = {
         this._opfsMirrorEpoch += 1;
         const mirrorEpoch = this._opfsMirrorEpoch;
         const saveGeneration = this._storageGeneration;
-        const prepared = preparePersistableSnapshot(data);
-        data = prepared.data;
+        let estimatedBytes;
+        if (options.prePrepared === true && Number.isFinite(options.estimatedBytes)) {
+            estimatedBytes = options.estimatedBytes;
+            if (data && Object.prototype.hasOwnProperty.call(data, '_otPreparedBytes')) {
+                try { delete data._otPreparedBytes; } catch (_) {}
+            }
+        } else {
+            const prepared = preparePersistableSnapshot(data);
+            data = prepared.data;
+            estimatedBytes = prepared.bytes;
+        }
         this._noteSafeSettings(data && data.settings);
-        const estimatedBytes = prepared.bytes;
         try {
             if (typeof dedupeCharacterPreviewImagesInSnapshot === 'function') {
                 dedupeCharacterPreviewImagesInSnapshot(data);
@@ -18687,6 +18717,31 @@ function resolvePublicCardAssetUrl(url) {
     return s;
 }
 
+var _publicCardMetaIndex = null;
+var _publicCardMetaIndexLen = -1;
+
+function getPublicCardMetaIndex() {
+    if (!Array.isArray(PUBLIC_CARDS) || !PUBLIC_CARDS.length) return null;
+    if (_publicCardMetaIndex && _publicCardMetaIndexLen === PUBLIC_CARDS.length) return _publicCardMetaIndex;
+    var byName = typeof Map === 'function' ? new Map() : null;
+    var byStem = typeof Map === 'function' ? new Map() : null;
+    if (!byName || !byStem) return null;
+    for (var i = 0; i < PUBLIC_CARDS.length; i++) {
+        var c = PUBLIC_CARDS[i];
+        if (!c) continue;
+        if (c.name) {
+            var lowerName = String(c.name).trim().toLowerCase();
+            if (lowerName && !byName.has(lowerName)) byName.set(lowerName, c);
+        }
+        var p = String(c.previewImage || c.avatar || c.jsonUrl || '').replace(/\\/g, '/');
+        var b = (p.split('/').pop() || '').replace(/\.[^.]+$/, '').toLowerCase();
+        if (b && !byStem.has(b)) byStem.set(b, c);
+    }
+    _publicCardMetaIndex = { byName: byName, byStem: byStem };
+    _publicCardMetaIndexLen = PUBLIC_CARDS.length;
+    return _publicCardMetaIndex;
+}
+
 /**
  * Prefer a dedicated square/profile avatar for nav bar + reply bubbles;
  * fall back to full-body previewImage (library cover art).
@@ -18696,6 +18751,8 @@ function findPublicCardMetaByCharacter(character) {
     if (!character || !Array.isArray(PUBLIC_CARDS) || !PUBLIC_CARDS.length) return null;
     const n = String(character.name || '').trim().toLowerCase();
     if (!n) return null;
+    const idx = typeof getPublicCardMetaIndex === 'function' ? getPublicCardMetaIndex() : null;
+    if (idx && idx.byName.has(n)) return idx.byName.get(n);
     let hit = PUBLIC_CARDS.find(c => c && c.name && String(c.name).trim().toLowerCase() === n);
     if (hit) return hit;
     hit = PUBLIC_CARDS.find(c => {
@@ -18717,6 +18774,7 @@ function findPublicCardMetaByCharacter(character) {
     const base = prev.split('/').pop() || '';
     const stem = base.replace(/\.[^.]+$/, '').toLowerCase();
     if (stem) {
+        if (idx && idx.byStem.has(stem)) return idx.byStem.get(stem);
         hit = PUBLIC_CARDS.find(c => {
             if (!c) return false;
             const p = String(c.previewImage || c.avatar || c.jsonUrl || '').replace(/\\/g, '/');
@@ -19487,6 +19545,46 @@ function getMessageSpeakerCharacter(msg, conv) {
     return conv.character || null;
 }
 
+var _avatarBlobUrlCache = typeof Map === 'function' ? new Map() : null;
+var AVATAR_BLOB_CACHE_MAX = 32;
+
+function resolveCachedAvatarSrc(imageSrc) {
+    if (!imageSrc || typeof imageSrc !== 'string') return imageSrc || '';
+    if (imageSrc.length <= 2048 || imageSrc.indexOf('data:image/') !== 0) return imageSrc;
+    if (!_avatarBlobUrlCache || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof atob !== 'function') {
+        return imageSrc;
+    }
+    if (_avatarBlobUrlCache.has(imageSrc)) {
+        var existing = _avatarBlobUrlCache.get(imageSrc);
+        _avatarBlobUrlCache.delete(imageSrc);
+        _avatarBlobUrlCache.set(imageSrc, existing);
+        return existing;
+    }
+    try {
+        var commaIdx = imageSrc.indexOf(',');
+        if (commaIdx < 0) return imageSrc;
+        var header = imageSrc.slice(0, commaIdx);
+        if (header.indexOf(';base64') < 0) return imageSrc;
+        var mimeMatch = header.match(/^data:([^;]+);base64/i);
+        var mime = mimeMatch ? mimeMatch[1] : 'image/png';
+        var binary = atob(imageSrc.slice(commaIdx + 1));
+        var len = binary.length;
+        var bytes = new Uint8Array(len);
+        for (var i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+        var blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        _avatarBlobUrlCache.set(imageSrc, blobUrl);
+        if (_avatarBlobUrlCache.size > AVATAR_BLOB_CACHE_MAX) {
+            var oldestKey = _avatarBlobUrlCache.keys().next().value;
+            var oldestUrl = _avatarBlobUrlCache.get(oldestKey);
+            _avatarBlobUrlCache.delete(oldestKey);
+            try { if (oldestUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(oldestUrl); } catch (_) {}
+        }
+        return blobUrl;
+    } catch (_) {
+        return imageSrc;
+    }
+}
+
 /**
  * Small avatar HTML matching the top-bar style (image, or first letter fallback).
  * Returns empty string when the setting is off.
@@ -19497,8 +19595,9 @@ function renderMsgAvatarHtml(displayName, imageSrc) {
     var letter = name ? name.charAt(0).toUpperCase() : '?';
     var safeLetter = escapeHtml(letter);
     if (imageSrc) {
+        var resolvedSrc = typeof resolveCachedAvatarSrc === 'function' ? resolveCachedAvatarSrc(imageSrc) : imageSrc;
         return '<div class="msg-avatar" aria-hidden="true">' +
-            '<img src="' + escapeHtml(imageSrc) + '" alt="" onerror="this.parentNode.outerHTML=\'<div class=\\\'msg-avatar msg-avatar--letter ot-avatar-fill\\\' aria-hidden=\\\'true\\\'><span>' + safeLetter + '</span></div>\'">' +
+            '<img src="' + escapeHtml(resolvedSrc) + '" alt="" loading="lazy" decoding="async" onerror="this.parentNode.outerHTML=\'<div class=\\\'msg-avatar msg-avatar--letter ot-avatar-fill\\\' aria-hidden=\\\'true\\\'><span>' + safeLetter + '</span></div>\'">' +
             '</div>';
     }
     return '<div class="msg-avatar msg-avatar--letter ot-avatar-fill" aria-hidden="true"><span>' + safeLetter + '</span></div>';
@@ -19841,7 +19940,9 @@ function switchGreetingSwipe(actualIdx, delta) {
     conv._wiCache = null;
     persistState();
     emitTavernEvent(frontendEventNames.MESSAGE_SWIPED, { chatId: conv.id, messageId: msg.id, swipeId: msg.swipe_id });
-    renderMessagesOnly();
+    if (!(typeof patchRenderedMessage === 'function' && patchRenderedMessage(conv, msg))) {
+        renderMessagesOnly();
+    }
     appStore.notify('conversations');
 }
 
@@ -19862,11 +19963,13 @@ function renderGreetingSwipeControls(msg, actualIdx) {
         '</span>';
 }
 function renderResponseHistoryButton(conv, msg, actualIdx) {
-    var versions = ensureResponseVersions(conv, msg);
+    var count = (msg && Array.isArray(msg.responseVersions) && msg.responseVersions.length > 0)
+        ? msg.responseVersions.length
+        : 1;
     var label = t('reply_history');
     return '<button class="msg-action-btn history-btn" data-action="history" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
         '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>' +
-        '<span class="msg-history-count">' + versions.length + '</span></button>';
+        '<span class="msg-history-count">' + count + '</span></button>';
 }
 
 function isMessageHiddenForContinue(conv, msg) {
@@ -19928,52 +20031,71 @@ function appendFinalAssistantMessage(conv, fullContent, fullCot) {
     }
 
     var container = dom.messagesContainer;
-    // 使用消息自带的 speaker（如果有）或通过 helper 获取
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (total === 0) return;
+
     var lastMsg = conv.messages[conv.messages.length - 1];
-    var senderName = getMessageSenderName(lastMsg, conv);
-    var actualIdx = conv.messages.length - 1; // 刚 push 进去的索引
+    var entry = entries[total - 1];
+    if (!entry || entry.msg !== lastMsg) {
+        for (var i = total - 1; i >= 0; i--) {
+            if (entries[i].msg === lastMsg) { entry = entries[i]; break; }
+        }
+    }
+    if (!entry) return;
 
-    var msgDiv = document.createElement('div');
-    msgDiv.className = 'msg-enter mes ot-message msg-assistant flex justify-start';
-    msgDiv.setAttribute('data-mes', 'true');
-    msgDiv.setAttribute('data-mesid', String(actualIdx));
-    msgDiv.setAttribute('mesid', String(actualIdx));
-    msgDiv.setAttribute('data-message-id', getMessageDomId(lastMsg, actualIdx));
-    msgDiv.innerHTML = `
-        <div class="max-w-[80%] msg-wrapper">
-            ${renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(lastMsg, conv))}
-            ${renderCotBlock(fullCot, false, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) })}
-            ${renderMessageBubbleShell(renderAssistantContent(fullContent, { conv: conv, msg: lastMsg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(lastMsg, conv) }), lastMsg, actualIdx)}
-            <div class="msg-actions">${renderGreetingSwipeControls(lastMsg, actualIdx)}
-                <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                </button>
-                ${renderFavoriteStarHtml(lastMsg, actualIdx)}
-                ${renderSpeakButton(actualIdx)}
-                <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                ${renderContinueButton(conv, lastMsg, actualIdx)}
-                <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-                </button>
-                ${renderResponseHistoryButton(conv, lastMsg, actualIdx)}
-                <button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="${actualIdx}" title="${t('delete_msg')}">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                </button>
-            </div>
-            ${renderMsgTokenMeta(lastMsg)}
-        </div>`;
+    if (dom.emptyState) dom.emptyState.style.display = 'none';
+    if (dom.tokenInfo) dom.tokenInfo.classList.remove('hidden');
 
-    var scrollSnapshot = captureMessagesScroll(container);
-    container.appendChild(msgDiv);
-    mountFrontendFrames(msgDiv);
+    var win = getMessageWindowState(conv);
+    var sameConvInDom = win.mounted && container.dataset.renderedConvId === conv.id;
 
-    // 更新增量渲染计数
-    if (typeof conv._lastRenderedVisibleCount === 'number') {
-        conv._lastRenderedVisibleCount += 1;
+    // 用户生成期间已翻阅较早历史窗口时，不破坏阅读位置，仅更新底部未读计数横幅
+    if (sameConvInDom && win.end < total - 1) {
+        syncMessageWindowBanners(container, win.start, win.end, total);
+        updateScrollToBottomButton();
+        renderTokenBar();
+        return;
     }
 
-    // 只有当用户当前在底部时才自动滚动到底部
-    restoreMessagesScroll(container, scrollSnapshot, false);
+    if (!sameConvInDom || win.end !== total - 1) {
+        var start = Math.max(0, total - MSG_WINDOW_INITIAL);
+        renderMessageWindowSlice(conv, container, entries, start, total, { animate: false });
+        container.scrollTop = container.scrollHeight;
+        renderTokenBar();
+        return;
+    }
+
+    var scrollSnapshot = captureMessagesScroll(container);
+    var anchor = !scrollSnapshot.nearBottom ? captureVisibleMessageAnchor(container) : null;
+    clearStaleContinueButtons(container);
+
+    var passCtx = createMessageRenderPassContext(conv);
+    var msgDiv = buildMessageElement(conv, entry, 0, passCtx, { animate: true });
+
+    var streamingEl = container.querySelector('#streamingMsg');
+    if (streamingEl) {
+        container.insertBefore(msgDiv, streamingEl);
+    } else {
+        container.appendChild(msgDiv);
+    }
+    win.end = total;
+    win.atTail = true;
+
+    trimMountedMessagesFromTop(container, win, MSG_WINDOW_MAX_MOUNTED, anchor ? anchor.el : msgDiv);
+    syncMessageWindowBanners(container, win.start, win.end, total);
+    patchDepthBoundaryMessages(conv, container, entries, win, passCtx);
+    mountFrontendFrames(msgDiv);
+
+    conv._lastRenderedVisibleCount = win.end - win.start;
+
+    if (scrollSnapshot.nearBottom) {
+        markProgrammaticMessageScroll(win);
+        container.scrollTop = container.scrollHeight;
+    } else if (anchor) {
+        restoreVisibleMessageAnchor(container, anchor, win);
+    }
+    updateScrollToBottomButton();
 
     // 更新 token 信息栏（函数独立性考虑，即使调用方也会调用一次）
     renderTokenBar();
@@ -20350,6 +20472,15 @@ function buildCurrentPersistenceSnapshot(presetLibrary) {
     } catch (_) {}
     const dataToSave = prepared.data || rawToSave;
     if (dataToSave && !dataToSave.lastSaved) dataToSave.lastSaved = rawToSave.lastSaved;
+    if (prepared && prepared.data && typeof prepared.bytes === 'number') {
+        try {
+            Object.defineProperty(dataToSave, '_otPreparedBytes', {
+                value: prepared.bytes,
+                enumerable: false,
+                configurable: true
+            });
+        } catch (_) {}
+    }
     return dataToSave;
 }
 
@@ -20384,7 +20515,11 @@ function queueStatePersistence(presetLibrary, saveOptions, onCommit, staged) {
             // Build inside the shared queue: no queued autosave can replay an
             // older copy of the active library after a preset commit.
             const dataToSave = buildCurrentPersistenceSnapshot(presetLibrary);
-            const saved = await StorageService.saveAll(dataToSave, saveOptions || {});
+            const prePreparedBytes = dataToSave && typeof dataToSave._otPreparedBytes === 'number' ? dataToSave._otPreparedBytes : null;
+            const mergedSaveOptions = prePreparedBytes != null
+                ? Object.assign({}, saveOptions || {}, { prePrepared: true, estimatedBytes: prePreparedBytes })
+                : (saveOptions || {});
+            const saved = await StorageService.saveAll(dataToSave, mergedSaveOptions);
             if (saved === true) {
                 if (onCommit) onCommit();
                 _persistCommittedRevision = Math.max(_persistCommittedRevision, persistRevision);
@@ -20474,6 +20609,7 @@ async function commitPresetDraft() {
     renderSillyTavernPresetSettings();
     updateInputState();
     if (saved) {
+        if (typeof bumpMessageRenderEnvRevision === 'function') bumpMessageRenderEnvRevision();
         renderTokenBar();
         if (typeof renderMessages === 'function') {
             var activeConv = getActiveConv();
@@ -21783,6 +21919,13 @@ function getRegexScriptDisplayName(script) {
 function buildRegexScriptPattern(findRegex, flagsHint) {
     var source = String(findRegex || '');
     if (!source) return null;
+    var cacheKey = source + '\x00' + (flagsHint == null ? '' : String(flagsHint));
+    var cache = buildRegexScriptPattern._cache;
+    if (cache && Object.prototype.hasOwnProperty.call(cache, cacheKey)) {
+        var cached = cache[cacheKey];
+        if (cached) cached.lastIndex = 0;
+        return cached;
+    }
     var flags = 'g';
     var slashMatch = source.match(/^\/(.*)\/([dgimsuvy]*)$/s);
     if (slashMatch) {
@@ -21795,7 +21938,15 @@ function buildRegexScriptPattern(findRegex, flagsHint) {
     if (flags.indexOf('g') < 0) flags += 'g';
     if (source.length > 10000) return null;
     try {
-        return new RegExp(source, flags);
+        var compiled = new RegExp(source, flags);
+        if (!cache || (buildRegexScriptPattern._cacheSize || 0) >= 256) {
+            cache = Object.create(null);
+            buildRegexScriptPattern._cache = cache;
+            buildRegexScriptPattern._cacheSize = 0;
+        }
+        cache[cacheKey] = compiled;
+        buildRegexScriptPattern._cacheSize = (buildRegexScriptPattern._cacheSize || 0) + 1;
+        return compiled;
     } catch (e) {
         console.warn('[Regex] Invalid card regex skipped:', e && e.message);
         return null;
@@ -22239,6 +22390,67 @@ function mergeGlobalRegexScripts(localList, backupList) {
     return { list: list, added: added };
 }
 
+var _sharedCardStyleMap = typeof Map === 'function' ? new Map() : null;
+var _sharedCardStyleEl = null;
+var _sharedCardStyleSeq = 0;
+var SHARED_CARD_STYLE_MAX = 128;
+
+function hashCardStyleCss(text) {
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul ? Math.imul(h, 16777619) : ((h * 16777619) >>> 0);
+    }
+    return (h >>> 0).toString(36);
+}
+
+function syncSharedCardStyleElement() {
+    if (typeof document === 'undefined' || !document.head || !_sharedCardStyleMap) return;
+    if (!_sharedCardStyleEl || !_sharedCardStyleEl.isConnected) {
+        _sharedCardStyleEl = document.getElementById('ot-shared-card-styles');
+        if (!_sharedCardStyleEl) {
+            _sharedCardStyleEl = document.createElement('style');
+            _sharedCardStyleEl.id = 'ot-shared-card-styles';
+            document.head.appendChild(_sharedCardStyleEl);
+        }
+    }
+    var parts = [];
+    _sharedCardStyleMap.forEach(function(entry) {
+        if (entry && entry.scoped) parts.push(entry.scoped);
+    });
+    _sharedCardStyleEl.textContent = parts.join('\n');
+}
+
+function registerSharedCardStyle(rawCss) {
+    if (!_sharedCardStyleMap || typeof document === 'undefined' || !document.head) return null;
+    var clean = sanitizeCardCss(rawCss).trim();
+    if (!clean) return '';
+    var existing = _sharedCardStyleMap.get(clean);
+    if (existing) {
+        // Touch for LRU order
+        _sharedCardStyleMap.delete(clean);
+        _sharedCardStyleMap.set(clean, existing);
+        if (!_sharedCardStyleEl || !_sharedCardStyleEl.isConnected) syncSharedCardStyleElement();
+        return existing.className;
+    }
+    var cls = 'ot-card-css-' + hashCardStyleCss(clean) + '-' + (++_sharedCardStyleSeq).toString(36);
+    var scoped = scopeCssText(rawCss, '.mes.' + cls).trim();
+    if (!scoped) return '';
+    _sharedCardStyleMap.set(clean, { className: cls, scoped: scoped });
+    if (_sharedCardStyleMap.size > SHARED_CARD_STYLE_MAX) {
+        var oldestKey = _sharedCardStyleMap.keys().next().value;
+        _sharedCardStyleMap.delete(oldestKey);
+        syncSharedCardStyleElement();
+    } else {
+        if (!_sharedCardStyleEl || !_sharedCardStyleEl.isConnected) {
+            syncSharedCardStyleElement();
+        } else {
+            _sharedCardStyleEl.appendChild(document.createTextNode('\n' + scoped));
+        }
+    }
+    return cls;
+}
+
 function getMessageDomId(msg, actualIdx) {
     var raw = msg && (msg.id || msg.messageId);
     if (raw == null || raw === '') raw = actualIdx == null ? 'message' : actualIdx;
@@ -22276,7 +22488,16 @@ function extractAndScopeStyles(text, context) {
     var styleBlocks = [];
     var messageId = getMessageDomId(context && context.msg, context && context.actualIdx);
     var scope = '.mes[data-message-id="' + messageId + '"]';
+    var useShared = !!(context && Array.isArray(context.sharedStyleClasses) && typeof registerSharedCardStyle === 'function');
     raw = raw.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, function(_, css) {
+        if (useShared) {
+            var cls = registerSharedCardStyle(css);
+            if (cls) {
+                if (context.sharedStyleClasses.indexOf(cls) < 0) context.sharedStyleClasses.push(cls);
+                if (Array.isArray(context.sharedStyleRawCss)) context.sharedStyleRawCss.push(css);
+            }
+            return '';
+        }
         var scoped = scopeCssText(css, scope);
         if (scoped.trim()) styleBlocks.push('<style>' + scoped + '</style>');
         return '';
@@ -24079,10 +24300,21 @@ function updateMvuForAppendedMessage(conv, msg) {
     var manualData = getActiveMvuManualData(msg);
     if (manualData) current = normalizeMvuData(manualData);
     conv.mvu.current = cloneJsonData(current);
-    invalidateMvuRuntime(conv);
     const runtime = getMvuRuntimeState(conv);
-    const index = (conv.messages || []).indexOf(msg);
-    if (index >= 0) runtime.snapshots.set(index, cloneJsonData(current));
+    const messages = conv.messages || [];
+    const lastIdx = messages.length - 1;
+    const index = (lastIdx >= 0 && messages[lastIdx] === msg) ? lastIdx : messages.indexOf(msg);
+    if (index >= 0) {
+        // Preserving prior checkpoints/snapshots keeps appending O(1) instead of replaying 0..N.
+        if ((index + 1) % MVU_CHECKPOINT_INTERVAL === 0) {
+            runtime.checkpoints.set(index, cloneJsonData(current));
+        }
+        runtime.snapshots.set(index, cloneJsonData(current));
+        if (runtime.snapshots.size > 200) {
+            const oldest = runtime.snapshots.keys().next().value;
+            runtime.snapshots.delete(oldest);
+        }
+    }
     return current;
 }
 
@@ -29997,11 +30229,36 @@ function updateScrollToBottomButton() {
     var container = dom.messagesContainer;
     var button = dom.scrollToBottomBtn;
     if (!container || !button) return;
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var win = conv && typeof getMessageWindowState === 'function' ? getMessageWindowState(conv) : null;
+    var hasNewerHidden = !!(conv && win && win.mounted && container.dataset.renderedConvId === conv.id && win.end < getVisibleMessageCount(conv));
     var distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    var shouldShow = container.scrollHeight > container.clientHeight && distanceFromBottom > MESSAGE_AUTOSCROLL_THRESHOLD;
+    var shouldShow = hasNewerHidden || (container.scrollHeight > container.clientHeight && distanceFromBottom > MESSAGE_AUTOSCROLL_THRESHOLD);
     button.classList.toggle('is-visible', shouldShow);
     button.setAttribute('aria-hidden', shouldShow ? 'false' : 'true');
     button.tabIndex = shouldShow ? 0 : -1;
+}
+
+function handleMessagesContainerScroll() {
+    if (scrollToBottomFrame) return;
+    scrollToBottomFrame = requestAnimationFrame(function() {
+        scrollToBottomFrame = 0;
+        updateScrollToBottomButton();
+        var container = dom.messagesContainer;
+        var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+        if (!container || !conv || (typeof currentView !== 'undefined' && currentView !== 'chat')) return;
+        var win = getMessageWindowState(conv);
+        if (!win.mounted || container.dataset.renderedConvId !== conv.id) return;
+        if (win.programmaticScroll || win.shifting || container.clientHeight <= 0) return;
+        if (container.scrollTop < MSG_WINDOW_EDGE_PX && win.start > 0) {
+            shiftMessageWindowEarlier(conv, container);
+            return;
+        }
+        var distBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (distBottom < MSG_WINDOW_EDGE_PX && win.end < getVisibleMessageCount(conv)) {
+            shiftMessageWindowNewer(conv, container);
+        }
+    });
 }
 
 function scheduleScrollToBottomButtonUpdate() {
@@ -30015,6 +30272,12 @@ function scheduleScrollToBottomButtonUpdate() {
 function scrollMessagesToBottom() {
     var container = dom.messagesContainer;
     if (!container) return;
+    var conv = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    var win = conv && typeof getMessageWindowState === 'function' ? getMessageWindowState(conv) : null;
+    if (conv && win && win.mounted && win.end < getVisibleMessageCount(conv)) {
+        jumpMessagesToLatest(conv, container);
+        return;
+    }
     var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     container.scrollTo({
         top: container.scrollHeight,
@@ -30149,18 +30412,17 @@ function findConversationMessage(conv, messageId, actualIdx) {
 }
 
 function ensureFavoriteMessageRendered(conv, msg) {
-    var allMessages = conv.messages.filter(function(m) {
-        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
-    });
-    var visibleIdx = allMessages.indexOf(msg);
+    if (!conv || !msg) return;
+    var entries = getVisibleMessageEntries(conv);
+    var visibleIdx = -1;
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].msg === msg || (msg.id && entries[i].msg.id === msg.id)) {
+            visibleIdx = i;
+            break;
+        }
+    }
     if (visibleIdx < 0) return;
-    var windowSize = conv._historyWindow || 150;
-    var startIdx = Math.max(0, allMessages.length - windowSize);
-    if (visibleIdx >= startIdx) return;
-    conv._historyWindow = Math.max(windowSize, allMessages.length - visibleIdx + 20);
-    conv._lastRenderedVisibleCount = 0;
-    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
-    renderMessages();
+    focusMessageWindowAt(conv, visibleIdx);
 }
 
 function locateMessageElement(found) {
@@ -30995,17 +31257,46 @@ function runSecondStageGeneration(firstStageMessage, onDone, generationTurn) {
     }
 }
 
-function completeGenerationTurn(conv, error) {
+function syncLatestContinueButton(conv) {
+    if (!conv || state.isGenerating || !dom.messagesContainer) return;
+    var active = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    if (!active || active.id !== conv.id) return;
+    var container = dom.messagesContainer;
+    clearStaleContinueButtons(container);
+    var lastMain = findLastMainAssistantMessage(conv);
+    if (!lastMain || !String(lastMain.content || '').trim()) return;
+    var actualIdx = conv.messages.lastIndexOf(lastMain);
+    if (actualIdx < 0) return;
+    var domId = getMessageDomId(lastMain, actualIdx);
+    var msgEl = container.querySelector('.mes[data-message-id="' + domId + '"]');
+    if (!msgEl) return;
+    var actions = msgEl.querySelector('.msg-actions');
+    if (!actions || actions.querySelector('.continue-btn')) return;
+    var retryBtn = actions.querySelector('.retry-btn');
+    var html = renderContinueButton(conv, lastMain, actualIdx);
+    if (!html) return;
+    if (retryBtn) retryBtn.insertAdjacentHTML('beforebegin', html);
+    else actions.insertAdjacentHTML('beforeend', html);
+}
+
+function completeGenerationTurn(conv, error, options) {
     if (!conv) return;
+    options = options || {};
+    var groupChanged = false;
     if (isGroupChat(conv)) {
+        var prevSpeaker = conv._nextGroupSpeaker;
         conv._nextGroupSpeaker = setActiveGroupSpeaker(conv, conv.group.activeSpeakerName);
+        groupChanged = conv._nextGroupSpeaker !== prevSpeaker;
     } else {
         delete conv._nextGroupSpeaker;
     }
-    conv.updated = Date.now();
-    persistState();
+    if (!options.alreadyPersisted || groupChanged) {
+        conv.updated = Date.now();
+        persistState();
+    }
     state.isGenerating = false;
     appStore.notify('isGenerating');
+    syncLatestContinueButton(conv);
     renderTokenBar();
     if (!error && state.settings.summaryEnabled) {
         setTimeout(function() { autoSummarize(); }, 500);
@@ -31038,10 +31329,11 @@ function handlePrimaryAssistantComplete(fullContent, fullCot, usageMeta, expecte
 
     if (state.settings.twoStageEnabled && firstStageMsg) {
         runSecondStageGeneration(firstStageMsg, function(err) {
-            completeGenerationTurn(conv, err);
+            completeGenerationTurn(conv, err, { alreadyPersisted: !err });
         }, generationTurn);
     } else {
-        completeGenerationTurn(conv);
+        // finishAssistantMessage already persisted via clearStreamingDraft(conv, true).
+        completeGenerationTurn(conv, null, { alreadyPersisted: !!firstStageMsg });
     }
 }
 
@@ -35728,18 +36020,25 @@ async function loadConversation(id) {
         if (!c || !isGroupChat(c)) clearPendingGroupMention();
     }
 
-    // 切换对话时重置增量渲染状态和“显示全部消息”状态
+    // 切换对话时重置窗口与增量渲染状态（不再向容器重复绑定 scroll 监听）
     var newConv = getActiveConv();
     if (newConv) {
-        newConv._showAllMessages = false;
+        delete newConv._showAllMessages;
+        delete newConv._historyWindow;
+        delete newConv._historyScrollHandler;
         newConv._lastRenderedVisibleCount = 0;   // 关键：重置增量计数，避免跨对话污染
-        newConv._historyWindow = 150;
-        newConv._historyScrollHandler = null;
         newConv._wiCache = null;                 // 切换对话时清除世界书缓存
+        if (typeof resetMessageWindowState === 'function') resetMessageWindowState(newConv);
     }
 
-    // 关键修复：load 其它对话时立即清空消息容器，根除旧 DOM 残留
-    if (dom.messagesContainer) dom.messagesContainer.innerHTML = '';
+    // 关键修复：load 其它对话时立即清空消息容器，根除旧 DOM 残留并释放旧帧资源
+    if (dom.messagesContainer) {
+        if ('textContent' in dom.messagesContainer) dom.messagesContainer.textContent = '';
+        else dom.messagesContainer.innerHTML = '';
+        if (dom.messagesContainer.dataset) delete dom.messagesContainer.dataset.renderedConvId;
+        else delete dom.messagesContainer._otRenderedConvId;
+    }
+    if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
 
     persistState();
     if (typeof renderAuthorsNoteStatus === 'function') renderAuthorsNoteStatus();
@@ -39606,86 +39905,836 @@ function renderConversationList() {
     });
 }
 
-/**
- * 确保消息列表顶部有“加载更早历史”的UI
- * 支持点击加载更多（增量增加窗口），并附加滚动到顶部自动加载
- */
-function ensureHistoryLoadUI(container, conv, allMessages, currentStartIdx) {
-    if (!container || !conv || !allMessages) return;
+// ==================== Bidirectional Sliding Window & Incremental Message Renderer ====================
+var MSG_WINDOW_INITIAL = 40;
+var MSG_WINDOW_MAX_MOUNTED = 64;
+var MSG_WINDOW_BATCH = 24;
+var MSG_WINDOW_EDGE_PX = 360;
+var MSG_WINDOW_JUMP_BEFORE = 16;
+var MSG_WINDOW_JUMP_AFTER = 24;
+var _convWindowStateMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+var _messageRenderCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+var _messageRenderEnvRevision = 0;
 
-    var hasHidden = currentStartIdx > 0;
-    var existingBtn = document.getElementById('loadEarlierBtn');
+function bumpMessageRenderEnvRevision() {
+    _messageRenderEnvRevision += 1;
+}
 
-    if (!hasHidden) {
-        if (existingBtn) existingBtn.remove();
-        return;
+function getMessageWindowState(conv) {
+    if (!conv) return { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false };
+    var st = _convWindowStateMap ? _convWindowStateMap.get(conv) : conv._msgWindow;
+    if (!st) {
+        st = { start: 0, end: 0, mounted: false, atTail: true, shifting: false, programmaticScroll: false, resetToTail: false };
+        if (_convWindowStateMap) _convWindowStateMap.set(conv, st);
+        else conv._msgWindow = st;
+    }
+    return st;
+}
+
+function resetMessageWindowState(conv) {
+    if (!conv) return;
+    var st = getMessageWindowState(conv);
+    st.start = 0;
+    st.end = 0;
+    st.mounted = false;
+    st.atTail = true;
+    st.shifting = false;
+    st.programmaticScroll = false;
+    st.resetToTail = true;
+}
+
+function getVisibleMessageEntries(conv) {
+    var list = [];
+    if (!conv || !Array.isArray(conv.messages)) return list;
+    for (var i = 0; i < conv.messages.length; i++) {
+        var m = conv.messages[i];
+        if (!m || m.role === 'system' || isMessageHiddenForContinue(conv, m)) continue;
+        list.push({ msg: m, actualIdx: i, domId: getMessageDomId(m, i) });
+    }
+    return list;
+}
+
+function getVisibleMessageCount(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return 0;
+    var count = 0;
+    for (var i = 0; i < conv.messages.length; i++) {
+        var m = conv.messages[i];
+        if (!m || m.role === 'system' || isMessageHiddenForContinue(conv, m)) continue;
+        count += 1;
+    }
+    return count;
+}
+
+function getMountedMessageElements(container) {
+    var nodes = [];
+    if (!container || !container.children) return nodes;
+    for (var i = 0; i < container.children.length; i++) {
+        var child = container.children[i];
+        if (child && child.classList && child.classList.contains('mes')) {
+            nodes.push(child);
+        }
+    }
+    return nodes;
+}
+
+function collectDisplayDepthBoundedScripts(character) {
+    if (typeof getEnabledRegexScripts !== 'function') return [];
+    var scripts = getEnabledRegexScripts(character, { processingPhase: 'display', forPrompt: false });
+    if (!scripts.length) return [];
+    var bounded = [];
+    for (var i = 0; i < scripts.length; i++) {
+        var s = scripts[i];
+        if (!s || s.disabled === true || s.enabled === false) continue;
+        if (typeof regexScriptMatchesProcessingPhase === 'function' && !regexScriptMatchesProcessingPhase(s, 'display')) continue;
+        var minD = typeof regexScriptNumericBound === 'function' ? regexScriptNumericBound(s.minDepth) : NaN;
+        var maxD = typeof regexScriptNumericBound === 'function' ? regexScriptNumericBound(s.maxDepth) : NaN;
+        if (Number.isFinite(minD) || Number.isFinite(maxD)) {
+            bounded.push({ script: s, minDepth: minD, maxDepth: maxD });
+        }
+    }
+    return bounded;
+}
+
+function computeDisplayRegexFingerprint(character) {
+    if (typeof getEnabledRegexScripts !== 'function') return '';
+    var scripts = getEnabledRegexScripts(character, { processingPhase: 'display', forPrompt: false });
+    if (!scripts.length) return '0';
+    var parts = [String(scripts.length)];
+    for (var i = 0; i < scripts.length; i++) {
+        var s = scripts[i];
+        if (!s) continue;
+        parts.push(
+            (s.disabled === true || s.enabled === false ? '0' : '1') + ':' +
+            String(s.id || i) + ':' +
+            String(getRegexScriptFindSource(s) || '').length + ':' +
+            String(getRegexScriptReplacement(s) || '').length + ':' +
+            String(s.minDepth == null ? '' : s.minDepth) + ':' +
+            String(s.maxDepth == null ? '' : s.maxDepth)
+        );
+    }
+    return parts.join('|');
+}
+
+function computeDepthMatchKey(depthBoundedScripts, depth) {
+    if (!depthBoundedScripts || !depthBoundedScripts.length) return '';
+    var key = '';
+    for (var i = 0; i < depthBoundedScripts.length; i++) {
+        var item = depthBoundedScripts[i];
+        var ok = (!Number.isFinite(item.minDepth) || depth >= item.minDepth) &&
+                 (!Number.isFinite(item.maxDepth) || depth <= item.maxDepth);
+        key += ok ? '1' : '0';
+    }
+    return key;
+}
+
+function createMessageRenderPassContext(conv) {
+    var isGroup = isGroupChat(conv);
+    var singleChar = !isGroup ? (conv && conv.character ? conv.character : null) : null;
+    var favIds = typeof ensureConversationFavorites === 'function' ? ensureConversationFavorites(conv) : [];
+    var favSet = typeof Set === 'function' ? new Set(favIds) : null;
+    var showReplyAvatar = !!(state.settings && state.settings.showReplyAvatar);
+    var singleAvatarSrc = '';
+    if (showReplyAvatar && singleChar) {
+        singleAvatarSrc = getLatestCharacterPreviewImage(singleChar);
+    }
+    var charKey = singleChar ? (String(singleChar.name || '') + ':' + (singleChar.regexScriptsEnabled === true ? '1' : '0')) : '';
+    var depthBoundedScripts = !isGroup ? collectDisplayDepthBoundedScripts(singleChar) : null;
+    var regexFp = !isGroup ? computeDisplayRegexFingerprint(singleChar) : '';
+    var baseEnvKey = [
+        _messageRenderEnvRevision,
+        (state.settings && state.settings.lang) || 'zh-CN',
+        (state.settings && state.settings.userName) || 'User',
+        state.settings && state.settings.showCotEnabled === false ? '0' : '1',
+        window.DOMPurify ? '1' : '0',
+        window.marked ? '1' : '0',
+        charKey,
+        regexFp
+    ].join('\x1f');
+    return {
+        conv: conv,
+        isGroup: isGroup,
+        singleChar: singleChar,
+        singleAvatarSrc: singleAvatarSrc,
+        showReplyAvatar: showReplyAvatar,
+        lastMainAssistant: findLastMainAssistantMessage(conv),
+        favSet: favSet,
+        favIds: favIds,
+        isGenerating: !!state.isGenerating,
+        depthBoundedScripts: depthBoundedScripts,
+        groupDepthBoundedCache: isGroup ? Object.create(null) : null,
+        groupEnvKeyCache: isGroup ? Object.create(null) : null,
+        baseEnvKey: baseEnvKey,
+        copyLabel: t('copy'),
+        editLabel: t('edit_msg'),
+        retryLabel: t('regenerate'),
+        deleteLabel: t('delete_msg')
+    };
+}
+
+function getPassCharacterDepthInfo(passCtx, character) {
+    if (!passCtx.isGroup) {
+        return { envKey: passCtx.baseEnvKey, depthBounded: passCtx.depthBoundedScripts || [] };
+    }
+    var cKey = character && character.name ? String(character.name) : '__none__';
+    if (!passCtx.groupEnvKeyCache[cKey]) {
+        passCtx.groupDepthBoundedCache[cKey] = collectDisplayDepthBoundedScripts(character);
+        passCtx.groupEnvKeyCache[cKey] = passCtx.baseEnvKey + '\x1f' + cKey + ':' + (character && character.regexScriptsEnabled === true ? '1' : '0') + ':' + computeDisplayRegexFingerprint(character);
+    }
+    return { envKey: passCtx.groupEnvKeyCache[cKey], depthBounded: passCtx.groupDepthBoundedCache[cKey] };
+}
+
+function isMessageFavoritedFast(passCtx, msg, actualIdx) {
+    if (!passCtx || !passCtx.favSet) return isMessageFavorited(passCtx && passCtx.conv, msg, actualIdx);
+    var id = getMessageFavoriteId(msg, actualIdx);
+    return !!(id && passCtx.favSet.has(id));
+}
+
+function shouldShowContinueButtonFast(passCtx, conv, msg) {
+    if (passCtx ? passCtx.isGenerating : state.isGenerating) return false;
+    if (!conv || !msg || msg.role !== 'assistant' || msg.stage === 'second') return false;
+    if (!String(msg.content || '').trim()) return false;
+    var last = passCtx ? passCtx.lastMainAssistant : findLastMainAssistantMessage(conv);
+    if (!last) return false;
+    if (last === msg) return true;
+    return !!(last.id && msg.id && last.id === msg.id);
+}
+
+function buildMessageElement(conv, entry, depth, passCtx, options) {
+    options = options || {};
+    passCtx = passCtx || createMessageRenderPassContext(conv);
+    var msg = entry.msg;
+    var actualIdx = entry.actualIdx;
+    var domId = entry.domId || getMessageDomId(msg, actualIdx);
+    var isUser = msg.role === 'user';
+    var senderName = isUser ? '' : getMessageSenderName(msg, conv);
+    var speakerChar = isUser ? null : (passCtx.isGroup ? getMessageSpeakerCharacter(msg, conv) : passCtx.singleChar);
+    var sharedStyleClasses = [];
+    var renderCtx = {
+        conv: conv,
+        msg: msg,
+        actualIdx: actualIdx,
+        character: speakerChar,
+        depth: depth,
+        passCtx: passCtx,
+        sharedStyleClasses: sharedStyleClasses
+    };
+
+    var bubbleInnerHtml = renderMessageBubbleContent(msg, isUser, renderCtx);
+    var cotHtml = !isUser ? renderCotBlock(msg.cot, false, renderCtx) : '';
+
+    var avatarHeaderHtml = '';
+    if (!isUser) {
+        if (!passCtx.showReplyAvatar) {
+            avatarHeaderHtml = '<div class="msg-sender-row msg-sender-row--name-only"><p class="msg-sender-name">' + escapeHtml(senderName) + '</p></div>';
+        } else if (!passCtx.isGroup) {
+            var displayName = (speakerChar && speakerChar.name) || senderName || '?';
+            avatarHeaderHtml = '<div class="msg-sender-row">' + renderMsgAvatarHtml(displayName, passCtx.singleAvatarSrc) + '<p class="msg-sender-name">' + escapeHtml(senderName) + '</p></div>';
+        } else {
+            avatarHeaderHtml = renderAssistantNameAndAvatarHtml(senderName, speakerChar);
+        }
     }
 
-    // 如果按钮已存在，就不重复添加
-    if (existingBtn) return;
+    var favBtnHtml = renderFavoriteStarHtml(msg, actualIdx, passCtx);
 
-    var btnContainer = document.createElement('div');
-    btnContainer.className = 'flex justify-center py-2';
-    btnContainer.innerHTML = `
-        <button id="loadEarlierBtn" class="px-4 py-1.5 text-xs rounded-2xl glass hover:bg-white/10 text-zinc-400 hover:text-zinc-300 transition-all">
-            ↑ 加载更早的消息（还有 ${currentStartIdx} 条）
-        </button>
-    `;
-    // 插入到最顶部
-    if (container.firstChild) {
-        container.insertBefore(btnContainer, container.firstChild);
-    } else {
-        container.appendChild(btnContainer);
+    var continueHtml = '';
+    if (!isUser && shouldShowContinueButtonFast(passCtx, conv, msg)) {
+        var contLabel = t('continue_msg');
+        continueHtml = '<button class="msg-action-btn continue-btn" data-action="continue" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(contLabel) + '" aria-label="' + escapeHtml(contLabel) + '">' +
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg></button>';
     }
 
-    var loadBtn = btnContainer.querySelector('#loadEarlierBtn');
-    if (loadBtn) {
-        loadBtn.addEventListener('click', function() {
-            loadMoreHistory(conv, container);
-        });
-    }
+    var msgDiv = document.createElement('div');
+    var cls = (options.animate !== false ? 'msg-enter ' : '') + 'mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start');
+    if (sharedStyleClasses.length) cls += ' ' + sharedStyleClasses.join(' ');
+    msgDiv.className = cls;
+    msgDiv.setAttribute('data-mes', 'true');
+    msgDiv.setAttribute('data-mesid', String(actualIdx));
+    msgDiv.setAttribute('mesid', String(actualIdx));
+    msgDiv.setAttribute('data-message-id', domId);
 
-    // 附加一次性的向上滚动自动加载（仅当还有隐藏消息时）
-    if (!conv._historyScrollHandler) {
-        conv._historyScrollHandler = function() {
-            if (container.scrollTop < 80 && !state.isGenerating) {
-                var currentAll = conv.messages.filter(function(m) { return m.role !== 'system'; });
-                var currentWindow = conv._historyWindow || 150;
-                if (currentAll.length > currentWindow) {
-                    loadMoreHistory(conv, container, true); // silent = true 时不显示提示
-                }
+    var html = '<div class="max-w-[80%] msg-wrapper">';
+    if (!isUser) html += avatarHeaderHtml + cotHtml;
+    html += renderMessageBubbleShell(bubbleInnerHtml, msg, actualIdx);
+    html += '<div class="msg-actions">';
+    html += renderGreetingSwipeControls(msg, actualIdx);
+    html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(passCtx.copyLabel) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
+    html += favBtnHtml;
+    html += renderSpeakButton(actualIdx);
+    html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(passCtx.editLabel) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
+    if (isUser) html += renderMessageEditedLabel(msg);
+    if (!isUser) {
+        html += continueHtml;
+        html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(passCtx.retryLabel) + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
+        html += renderResponseHistoryButton(conv, msg, actualIdx);
+    }
+    html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(passCtx.deleteLabel) + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
+    html += '</div>';
+    if (!isUser) html += renderMsgTokenMeta(msg);
+    html += '</div>';
+    msgDiv.innerHTML = html;
+    return msgDiv;
+}
+
+function createStreamingPlaceholderElement(conv) {
+    var div = document.createElement('div');
+    div.id = 'streamingMsg';
+    div.className = 'msg-assistant flex justify-start';
+    var streamingSpeaker = getCurrentGeneratingSpeakerName(conv);
+    div.innerHTML = '<div class="max-w-[80%]">' +
+        renderAssistantNameAndAvatarHtml(streamingSpeaker, getCurrentSpeakerCharacter(conv)) +
+        '<div id="streamingCot"></div>' +
+        '<div class="msg-bubble typing-cursor" id="streamingContent"></div>' +
+        '</div>';
+    return div;
+}
+
+function syncMessageWindowBanners(container, start, end, total) {
+    if (!container) return;
+    var earlierWrap = container.querySelector('#loadEarlierWrap');
+    if (start > 0) {
+        var earlierText = t('load_earlier_messages').replace('{n}', String(start));
+        if (!earlierWrap) {
+            earlierWrap = document.createElement('div');
+            earlierWrap.id = 'loadEarlierWrap';
+            earlierWrap.className = 'msg-window-banner';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = 'loadEarlierBtn';
+            btn.className = 'px-4 py-1.5 text-xs rounded-2xl glass hover:bg-white/10 text-zinc-400 hover:text-zinc-300 transition-all';
+            btn.textContent = earlierText;
+            earlierWrap.appendChild(btn);
+            if (container.firstChild) container.insertBefore(earlierWrap, container.firstChild);
+            else container.appendChild(earlierWrap);
+        } else {
+            var existingEarlierBtn = earlierWrap.querySelector('#loadEarlierBtn');
+            if (existingEarlierBtn && existingEarlierBtn.textContent !== earlierText) {
+                existingEarlierBtn.textContent = earlierText;
             }
-        };
-        container.addEventListener('scroll', conv._historyScrollHandler, { passive: true });
+            if (container.firstChild !== earlierWrap) {
+                container.insertBefore(earlierWrap, container.firstChild);
+            }
+        }
+    } else if (earlierWrap) {
+        earlierWrap.remove();
+    }
+
+    var newerHidden = Math.max(0, total - end);
+    var newerWrap = container.querySelector('#loadNewerWrap');
+    if (newerHidden > 0) {
+        var newerText = t('load_newer_messages').replace('{n}', String(newerHidden));
+        var jumpText = t('jump_to_latest');
+        if (!newerWrap) {
+            newerWrap = document.createElement('div');
+            newerWrap.id = 'loadNewerWrap';
+            newerWrap.className = 'msg-window-banner';
+            var newerBtn = document.createElement('button');
+            newerBtn.type = 'button';
+            newerBtn.id = 'loadNewerBtn';
+            newerBtn.className = 'px-4 py-1.5 text-xs rounded-2xl glass hover:bg-white/10 text-zinc-400 hover:text-zinc-300 transition-all';
+            newerBtn.textContent = newerText;
+            var jumpBtn = document.createElement('button');
+            jumpBtn.type = 'button';
+            jumpBtn.id = 'jumpLatestMessagesBtn';
+            jumpBtn.className = 'px-3 py-1.5 text-xs rounded-2xl glass hover:bg-white/10 text-amber-300 transition-all';
+            jumpBtn.textContent = jumpText;
+            newerWrap.appendChild(newerBtn);
+            newerWrap.appendChild(jumpBtn);
+        } else {
+            var existingNewerBtn = newerWrap.querySelector('#loadNewerBtn');
+            if (existingNewerBtn && existingNewerBtn.textContent !== newerText) existingNewerBtn.textContent = newerText;
+            var existingJumpBtn = newerWrap.querySelector('#jumpLatestMessagesBtn');
+            if (existingJumpBtn && existingJumpBtn.textContent !== jumpText) existingJumpBtn.textContent = jumpText;
+        }
+        var streamingNode = container.querySelector('#streamingMsg');
+        if (streamingNode) {
+            if (newerWrap.nextSibling !== streamingNode) container.insertBefore(newerWrap, streamingNode);
+        } else if (container.lastChild !== newerWrap) {
+            container.appendChild(newerWrap);
+        }
+    } else if (newerWrap) {
+        newerWrap.remove();
     }
 }
 
-/** 加载更多历史消息（增加窗口大小并重新渲染） */
-function loadMoreHistory(conv, container, silent) {
-    if (!conv) return;
-
-    var currentWindow = conv._historyWindow || 150;
-    conv._historyWindow = currentWindow + 100;  // 每次多加载 100 条
-
-    // 保存当前滚动位置（从底部算），以便加载后尽量保持视觉
-    var distFromBottom = container.scrollHeight - container.scrollTop;
-
-    container.innerHTML = '';
-    conv._lastRenderedVisibleCount = 0;
-
-    // 触发重新渲染（会走 windowed 逻辑，使用新的 _historyWindow）
-    renderMessages();
-
-    // 恢复滚动位置，尽量不让用户感觉跳动
-    setTimeout(function() {
-        if (container) {
-            container.scrollTop = container.scrollHeight - distFromBottom;
+function captureVisibleMessageAnchor(container) {
+    if (!container) return null;
+    var cRect = container.getBoundingClientRect();
+    var nodes = getMountedMessageElements(container);
+    for (var i = 0; i < nodes.length; i++) {
+        var rect = nodes[i].getBoundingClientRect();
+        if (rect.bottom > cRect.top + 1) {
+            return { el: nodes[i], top: rect.top };
         }
-    }, 0);
-
-    if (!silent) {
-        // 可选：如果用户想一次看全，可以在这里提供额外提示
     }
+    return nodes.length ? { el: nodes[0], top: nodes[0].getBoundingClientRect().top } : null;
+}
+
+function markProgrammaticMessageScroll(win) {
+    if (!win) return;
+    win.programmaticScroll = true;
+    requestAnimationFrame(function() {
+        win.programmaticScroll = false;
+    });
+}
+
+function restoreVisibleMessageAnchor(container, anchor, win) {
+    if (!container || !anchor || !anchor.el || !anchor.el.isConnected) return;
+    var afterTop = anchor.el.getBoundingClientRect().top;
+    var delta = afterTop - anchor.top;
+    if (Math.abs(delta) > 0.5) {
+        markProgrammaticMessageScroll(win);
+        container.scrollTop += delta;
+    }
+}
+
+function trimMountedMessagesFromTop(container, win, maxKeep, protectEl) {
+    if (!container || !win || container.querySelector('.msg-edit-form')) return 0;
+    var nodes = getMountedMessageElements(container);
+    var excess = nodes.length - maxKeep;
+    if (excess <= 0) return 0;
+    var removed = 0;
+    for (var i = 0; i < excess; i++) {
+        if (protectEl && nodes[i] === protectEl) break;
+        nodes[i].remove();
+        removed += 1;
+    }
+    if (removed > 0) {
+        win.start += removed;
+        if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+    }
+    return removed;
+}
+
+function trimMountedMessagesFromBottom(container, win, maxKeep, protectEl) {
+    if (!container || !win || state.isGenerating || container.querySelector('.msg-edit-form')) return 0;
+    var nodes = getMountedMessageElements(container);
+    var excess = nodes.length - maxKeep;
+    if (excess <= 0) return 0;
+    var removed = 0;
+    for (var i = nodes.length - 1; i >= 0 && removed < excess; i--) {
+        if (protectEl && nodes[i] === protectEl) break;
+        nodes[i].remove();
+        removed += 1;
+    }
+    if (removed > 0) {
+        win.end -= removed;
+        win.atTail = false;
+        if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+    }
+    return removed;
+}
+
+function patchDepthBoundaryMessages(conv, container, entries, win, passCtx) {
+    if (!conv || !container || !entries || !win || !passCtx) return;
+    var scripts = [];
+    if (!passCtx.isGroup) {
+        scripts = passCtx.depthBoundedScripts || [];
+    } else {
+        var seen = Object.create(null);
+        var members = typeof getGroupMembers === 'function' ? (getGroupMembers(conv) || []) : [];
+        for (var m = 0; m < members.length; m++) {
+            var ch = members[m] && members[m].character;
+            var list = collectDisplayDepthBoundedScripts(ch);
+            for (var j = 0; j < list.length; j++) {
+                var k = String(list[j].minDepth) + ':' + String(list[j].maxDepth);
+                if (!seen[k]) { seen[k] = true; scripts.push(list[j]); }
+            }
+        }
+    }
+    if (!scripts.length) return;
+    var criticalDepths = Object.create(null);
+    for (var i = 0; i < scripts.length; i++) {
+        if (Number.isFinite(scripts[i].minDepth) && scripts[i].minDepth >= 0) {
+            criticalDepths[scripts[i].minDepth] = true;
+        }
+        if (Number.isFinite(scripts[i].maxDepth) && scripts[i].maxDepth >= 0) {
+            criticalDepths[scripts[i].maxDepth + 1] = true;
+        }
+    }
+    var total = entries.length;
+    var patchedAny = false;
+    Object.keys(criticalDepths).forEach(function(depthStr) {
+        var depth = Number(depthStr);
+        var visibleIdx = total - 1 - depth;
+        if (visibleIdx < win.start || visibleIdx >= win.end) return;
+        var entry = entries[visibleIdx];
+        if (!entry) return;
+        var existing = container.querySelector('.mes[data-message-id="' + entry.domId + '"]');
+        if (!existing || existing.querySelector('.msg-edit-form')) return;
+        var replacement = buildMessageElement(conv, entry, depth, passCtx, { animate: false });
+        existing.replaceWith(replacement);
+        mountFrontendFrames(replacement);
+        patchedAny = true;
+    });
+    if (patchedAny && typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+}
+
+function clearStaleContinueButtons(container) {
+    if (!container) return;
+    container.querySelectorAll('.msg-action-btn.continue-btn').forEach(function(btn) { btn.remove(); });
+}
+
+function renderMessageWindowSlice(conv, container, entries, start, end, options) {
+    options = options || {};
+    var total = entries.length;
+    start = Math.max(0, Math.min(start, total));
+    end = Math.max(start, Math.min(end, total));
+    var win = getMessageWindowState(conv);
+    var passCtx = createMessageRenderPassContext(conv);
+    var fragment = document.createDocumentFragment();
+    for (var i = start; i < end; i++) {
+        fragment.appendChild(buildMessageElement(conv, entries[i], total - 1 - i, passCtx, { animate: options.animate !== false }));
+    }
+    if (state.isGenerating && end === total) {
+        fragment.appendChild(createStreamingPlaceholderElement(conv));
+    }
+    container.textContent = '';
+    container.appendChild(fragment);
+    if (container.dataset) container.dataset.renderedConvId = conv.id;
+    else container._otRenderedConvId = conv.id;
+    win.start = start;
+    win.end = end;
+    win.mounted = true;
+    win.atTail = (end >= total);
+    win.resetToTail = false;
+    conv._lastRenderedVisibleCount = end - start;
+    syncMessageWindowBanners(container, start, end, total);
+    if (typeof options.beforeMount === 'function') {
+        options.beforeMount(container, win);
+    }
+    if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+    mountFrontendFrames(container);
+    if (state.isGenerating && end === total) {
+        rehydrateStreamingBubbleFromState(conv);
+    }
+    scheduleScrollToBottomButtonUpdate();
+}
+
+function ensureHistoryLoadUI(container, conv, allMessages, currentStartIdx) {
+    if (!container || !conv) return;
+    var win = getMessageWindowState(conv);
+    var total = Array.isArray(allMessages) ? allMessages.length : getVisibleMessageCount(conv);
+    var start = typeof currentStartIdx === 'number' ? currentStartIdx : win.start;
+    var end = win.mounted ? win.end : total;
+    syncMessageWindowBanners(container, start, end, total);
+}
+
+function shiftMessageWindowEarlier(conv, container) {
+    conv = conv || getActiveConv();
+    container = container || dom.messagesContainer;
+    if (!conv || !container) return false;
+    var win = getMessageWindowState(conv);
+    if (!win.mounted || container.dataset.renderedConvId !== conv.id || win.shifting || win.start <= 0) return false;
+
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (win.start > total) win.start = Math.max(0, total - MSG_WINDOW_INITIAL);
+    if (win.start <= 0) {
+        syncMessageWindowBanners(container, 0, Math.min(win.end, total), total);
+        return false;
+    }
+
+    win.shifting = true;
+    try {
+        var anchor = captureVisibleMessageAnchor(container);
+        var newStart = Math.max(0, win.start - MSG_WINDOW_BATCH);
+        var passCtx = createMessageRenderPassContext(conv);
+        var fragment = document.createDocumentFragment();
+        var addedNodes = [];
+        for (var i = newStart; i < win.start; i++) {
+            var el = buildMessageElement(conv, entries[i], total - 1 - i, passCtx, { animate: false });
+            addedNodes.push(el);
+            fragment.appendChild(el);
+        }
+        var earlierWrap = container.querySelector('#loadEarlierWrap');
+        var insertRef = earlierWrap ? earlierWrap.nextSibling : container.firstChild;
+        container.insertBefore(fragment, insertRef);
+        win.start = newStart;
+
+        trimMountedMessagesFromBottom(container, win, MSG_WINDOW_MAX_MOUNTED, anchor && anchor.el);
+        win.atTail = (win.end >= total);
+        syncMessageWindowBanners(container, win.start, win.end, total);
+        restoreVisibleMessageAnchor(container, anchor, win);
+        conv._lastRenderedVisibleCount = win.end - win.start;
+        mountFrontendFrames(container);
+        updateScrollToBottomButton();
+        return addedNodes.length > 0;
+    } finally {
+        win.shifting = false;
+    }
+}
+
+function shiftMessageWindowNewer(conv, container) {
+    conv = conv || getActiveConv();
+    container = container || dom.messagesContainer;
+    if (!conv || !container) return false;
+    var win = getMessageWindowState(conv);
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (!win.mounted || container.dataset.renderedConvId !== conv.id || win.shifting || win.end >= total) return false;
+
+    win.shifting = true;
+    try {
+        var anchor = captureVisibleMessageAnchor(container);
+        var newEnd = Math.min(total, win.end + MSG_WINDOW_BATCH);
+        var passCtx = createMessageRenderPassContext(conv);
+        var fragment = document.createDocumentFragment();
+        var addedCount = 0;
+        for (var i = win.end; i < newEnd; i++) {
+            fragment.appendChild(buildMessageElement(conv, entries[i], total - 1 - i, passCtx, { animate: false }));
+            addedCount += 1;
+        }
+        var newerWrap = container.querySelector('#loadNewerWrap');
+        var streamingNode = container.querySelector('#streamingMsg');
+        var insertRef = newerWrap || streamingNode || null;
+        if (insertRef) container.insertBefore(fragment, insertRef);
+        else container.appendChild(fragment);
+        win.end = newEnd;
+        win.atTail = (win.end >= total);
+
+        if (win.end === total && state.isGenerating && !container.querySelector('#streamingMsg')) {
+            container.appendChild(createStreamingPlaceholderElement(conv));
+            rehydrateStreamingBubbleFromState(conv);
+        }
+
+        trimMountedMessagesFromTop(container, win, MSG_WINDOW_MAX_MOUNTED, anchor && anchor.el);
+        syncMessageWindowBanners(container, win.start, win.end, total);
+        restoreVisibleMessageAnchor(container, anchor, win);
+        conv._lastRenderedVisibleCount = win.end - win.start;
+        mountFrontendFrames(container);
+        updateScrollToBottomButton();
+        return addedCount > 0;
+    } finally {
+        win.shifting = false;
+    }
+}
+
+function jumpMessagesToLatest(conv, container) {
+    conv = conv || getActiveConv();
+    container = container || dom.messagesContainer;
+    if (!conv || !container) return;
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (total === 0) return;
+    var win = getMessageWindowState(conv);
+    if (!win.mounted || container.dataset.renderedConvId !== conv.id || win.end < total) {
+        var start = Math.max(0, total - MSG_WINDOW_INITIAL);
+        renderMessageWindowSlice(conv, container, entries, start, total, {
+            animate: false,
+            beforeMount: function(c, w) {
+                markProgrammaticMessageScroll(w);
+                c.scrollTop = c.scrollHeight;
+            }
+        });
+    }
+    markProgrammaticMessageScroll(win);
+    container.scrollTop = container.scrollHeight;
+    updateScrollToBottomButton();
+}
+
+function focusMessageWindowAt(conv, visibleIdx) {
+    if (!conv || !dom.messagesContainer) return false;
+    var container = dom.messagesContainer;
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (visibleIdx < 0 || visibleIdx >= total) return false;
+    var win = getMessageWindowState(conv);
+    if (win.mounted && container.dataset.renderedConvId === conv.id &&
+        visibleIdx >= win.start && visibleIdx < win.end) {
+        return true;
+    }
+    var start = Math.max(0, visibleIdx - MSG_WINDOW_JUMP_BEFORE);
+    var end = Math.min(total, visibleIdx + MSG_WINDOW_JUMP_AFTER + 1);
+    if (end - start < MSG_WINDOW_INITIAL && total > end - start) {
+        if (start === 0) end = Math.min(total, MSG_WINDOW_INITIAL);
+        else if (end === total) start = Math.max(0, total - MSG_WINDOW_INITIAL);
+    }
+    renderMessageWindowSlice(conv, container, entries, start, end, { animate: false });
+    return true;
+}
+
+function patchRenderedMessage(conv, msg) {
+    if (!conv || !msg || !dom.messagesContainer) return false;
+    var activeConv = getActiveConv();
+    if (!activeConv || activeConv.id !== conv.id) return false;
+    var container = dom.messagesContainer;
+    var win = getMessageWindowState(conv);
+    if (!win.mounted || container.dataset.renderedConvId !== conv.id) return false;
+
+    if (_messageRenderCache) _messageRenderCache.delete(msg);
+    var entries = getVisibleMessageEntries(conv);
+    var visibleIdx = -1;
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].msg === msg || (msg.id && entries[i].msg.id === msg.id)) {
+            visibleIdx = i;
+            break;
+        }
+    }
+    if (visibleIdx < 0) return false;
+    var entry = entries[visibleIdx];
+    var existing = container.querySelector('.mes[data-message-id="' + entry.domId + '"]') ||
+                   container.querySelector('.mes[data-mesid="' + entry.actualIdx + '"]');
+    if (!existing) {
+        return visibleIdx < win.start || visibleIdx >= win.end;
+    }
+    var scrollSnapshot = captureMessagesScroll(container);
+    var passCtx = createMessageRenderPassContext(conv);
+    var nextEl = buildMessageElement(conv, entry, entries.length - 1 - visibleIdx, passCtx, { animate: false });
+    existing.replaceWith(nextEl);
+    if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+    mountFrontendFrames(nextEl);
+    restoreMessagesScroll(container, scrollSnapshot, false);
+    return true;
+}
+
+function syncMountedMessageIndices(conv, container, entries, win) {
+    if (!container || !entries || !win) return;
+    var nodes = getMountedMessageElements(container);
+    var count = Math.min(nodes.length, Math.max(0, win.end - win.start));
+    for (var i = 0; i < count; i++) {
+        var entry = entries[win.start + i];
+        if (!entry) continue;
+        var el = nodes[i];
+        var idxStr = String(entry.actualIdx);
+        el.setAttribute('data-mesid', idxStr);
+        el.setAttribute('mesid', idxStr);
+        el.setAttribute('data-message-id', entry.domId);
+        el.querySelectorAll('[data-msg-idx]').forEach(function(btn) {
+            btn.setAttribute('data-msg-idx', idxStr);
+        });
+    }
+}
+
+function deleteRenderedMessagesInPlace(conv, removedDomIds) {
+    var activeConv = getActiveConv();
+    if (!conv || !activeConv || activeConv.id !== conv.id || !dom.messagesContainer) return false;
+    var container = dom.messagesContainer;
+    var win = getMessageWindowState(conv);
+    if (!win.mounted || container.dataset.renderedConvId !== conv.id) return false;
+
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (total === 0) {
+        container.textContent = '';
+        win.start = 0;
+        win.end = 0;
+        win.mounted = false;
+        win.atTail = true;
+        conv._lastRenderedVisibleCount = 0;
+        if (dom.emptyState) dom.emptyState.style.display = '';
+        if (dom.tokenInfo) dom.tokenInfo.classList.add('hidden');
+        if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+        updateScrollToBottomButton();
+        return true;
+    }
+
+    var removedSet = Object.create(null);
+    (removedDomIds || []).forEach(function(id) { if (id) removedSet[String(id)] = true; });
+    var nodes = getMountedMessageElements(container);
+    var removedCount = 0;
+    for (var i = 0; i < nodes.length; i++) {
+        var domId = nodes[i].getAttribute('data-message-id');
+        if (domId && removedSet[domId]) {
+            nodes[i].remove();
+            removedCount += 1;
+        }
+    }
+    if (removedCount === 0) return false;
+
+    var remainingNodes = getMountedMessageElements(container);
+    if (!remainingNodes.length) {
+        var freshStart = Math.max(0, total - MSG_WINDOW_INITIAL);
+        renderMessageWindowSlice(conv, container, entries, freshStart, total, { animate: false });
+        return true;
+    }
+
+    var firstDomId = remainingNodes[0].getAttribute('data-message-id');
+    var newStart = -1;
+    for (var k = 0; k < total; k++) {
+        if (entries[k].domId === firstDomId) { newStart = k; break; }
+    }
+    if (newStart < 0 || newStart + remainingNodes.length > total) {
+        return false;
+    }
+    win.start = newStart;
+    win.end = newStart + remainingNodes.length;
+    win.atTail = (win.end >= total);
+
+    syncMountedMessageIndices(conv, container, entries, win);
+
+    // Ensure continue button reflects the new last main assistant message.
+    clearStaleContinueButtons(container);
+    var lastMain = findLastMainAssistantMessage(conv);
+    if (lastMain && !state.isGenerating) {
+        patchRenderedMessage(conv, lastMain);
+    }
+
+    // Top up window if deletions left too few bubbles mounted while hidden history exists.
+    if (win.end - win.start < MSG_WINDOW_INITIAL && win.end < total) {
+        shiftMessageWindowNewer(conv, container);
+    } else if (win.end - win.start < MSG_WINDOW_INITIAL && win.start > 0) {
+        shiftMessageWindowEarlier(conv, container);
+    } else {
+        syncMessageWindowBanners(container, win.start, win.end, total);
+        conv._lastRenderedVisibleCount = win.end - win.start;
+        if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+        updateScrollToBottomButton();
+    }
+    return true;
+}
+
+function appendUserMessageAndStreamingSlot(conv, userMsg) {
+    if (!conv || !dom.messagesContainer) return false;
+    var container = dom.messagesContainer;
+    var entries = getVisibleMessageEntries(conv);
+    var total = entries.length;
+    if (total === 0) return false;
+
+    if (dom.emptyState) dom.emptyState.style.display = 'none';
+    if (dom.tokenInfo) dom.tokenInfo.classList.remove('hidden');
+
+    var win = getMessageWindowState(conv);
+    var atTailBeforeAppend = win.mounted &&
+        container.dataset.renderedConvId === conv.id &&
+        win.end === total - 1 &&
+        entries[total - 1].msg === userMsg;
+
+    if (!atTailBeforeAppend) {
+        var start = Math.max(0, total - MSG_WINDOW_INITIAL);
+        renderMessageWindowSlice(conv, container, entries, start, total, { animate: false });
+        markProgrammaticMessageScroll(win);
+        container.scrollTop = container.scrollHeight;
+        updateScrollToBottomButton();
+        return true;
+    }
+
+    clearStaleContinueButtons(container);
+    var passCtx = createMessageRenderPassContext(conv);
+    var userEl = buildMessageElement(conv, entries[total - 1], 0, passCtx, { animate: true });
+    var existingStream = container.querySelector('#streamingMsg');
+    if (existingStream) {
+        container.insertBefore(userEl, existingStream);
+    } else {
+        container.appendChild(userEl);
+        if (state.isGenerating) {
+            container.appendChild(createStreamingPlaceholderElement(conv));
+        }
+    }
+    win.end = total;
+    win.atTail = true;
+    trimMountedMessagesFromTop(container, win, MSG_WINDOW_MAX_MOUNTED, userEl);
+    syncMessageWindowBanners(container, win.start, win.end, total);
+    patchDepthBoundaryMessages(conv, container, entries, win, passCtx);
+    conv._lastRenderedVisibleCount = win.end - win.start;
+    markProgrammaticMessageScroll(win);
+    container.scrollTop = container.scrollHeight;
+    updateScrollToBottomButton();
+    return true;
+}
+
+/** 加载更多历史消息（双向滑窗增量前插并回收底部超窗节点） */
+function loadMoreHistory(conv, container, silent) {
+    return shiftMessageWindowEarlier(conv || getActiveConv(), container || dom.messagesContainer);
 }
 
 function renderMessages() {
@@ -39694,22 +40743,35 @@ function renderMessages() {
     var container = dom.messagesContainer;
     if (!container) return;
 
-    // 【关键修复】对话切换时强制清空 DOM
-    // newConversation / loadConversation 都会把目标 conv 的 _lastRenderedVisibleCount 显式重置为 0，
-    // 但 requestRender('activeConvId') 只触发 renderMessagesOnly()，增量分支不会清空旧对话的 DOM 节点。
-    // 这里用“count===0 但容器仍有子节点”作为切换特征，立即 innerHTML='' 避免旧消息视觉残留。
-    if ((conv._lastRenderedVisibleCount || 0) === 0 && container.children.length > 0) {
-        container.innerHTML = '';
+    var win = getMessageWindowState(conv);
+    var renderedConvId = container.dataset ? container.dataset.renderedConvId : container._otRenderedConvId;
+    var forceRebuild = (conv._lastRenderedVisibleCount || 0) === 0 ||
+        !win.mounted ||
+        renderedConvId !== conv.id ||
+        win.resetToTail;
+
+    if (forceRebuild && container.children.length > 0 && renderedConvId !== conv.id) {
+        container.textContent = '';
     }
 
-    var allMessages = conv.messages.filter(function(m) {
-        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
-    });
+    var visibleMessages = getVisibleMessageEntries(conv);
+    var entries = visibleMessages;
+    var total = visibleMessages.length;
 
-    if (allMessages.length === 0) {
-        container.innerHTML = '';
+    if (total === 0) {
+        container.textContent = '';
+        if (container.dataset) container.dataset.renderedConvId = conv.id;
+        else container._otRenderedConvId = conv.id;
+        win.start = 0;
+        win.end = 0;
+        win.mounted = false;
+        win.atTail = true;
+        win.resetToTail = false;
+        conv._lastRenderedVisibleCount = 0;
         if (dom.emptyState) dom.emptyState.style.display = '';
         if (dom.tokenInfo) dom.tokenInfo.classList.add('hidden');
+        if (typeof pruneDetachedFrontendFrames === 'function') pruneDetachedFrontendFrames();
+        updateScrollToBottomButton();
         return;
     }
 
@@ -39717,205 +40779,74 @@ function renderMessages() {
     if (dom.tokenInfo) dom.tokenInfo.classList.remove('hidden');
 
     var scrollSnapshot = captureMessagesScroll(container);
-    var keepScrollDuringGeneration = state.isGenerating && container.children.length > 0 && !scrollSnapshot.nearBottom;
+    var sameConvInDom = (container.dataset ? container.dataset.renderedConvId : container._otRenderedConvId) === conv.id && win.mounted;
+    var keepScrollDuringGeneration = state.isGenerating && sameConvInDom && container.children.length > 0 && !scrollSnapshot.nearBottom;
 
-    // === 增量 DOM 更新 + Windowed Rendering (支持长对话历史) ===
-    // 默认只渲染最近 N 条以保持性能；用户向上滚动或点击按钮可加载更早消息
-    var DEFAULT_WINDOW = 150;
-    var historyWindow = conv._historyWindow || DEFAULT_WINDOW;
-
-    // 如果用户显式要求查看所有历史消息，则跳过截断
-    var showAll = !!conv._showAllMessages;
-    if (showAll) historyWindow = Infinity;
-
-    var startIdx = Math.max(0, allMessages.length - historyWindow);
-    var visibleMessages = allMessages.slice(startIdx);
-
-    // 尝试增量追加（最常见场景：只收到新消息）
-    var lastRenderedCount = conv._lastRenderedVisibleCount || 0;
-    var currentVisibleCount = visibleMessages.length;
-
-    // 增量追加条件：
-    // - 有新消息
-    // - 当前不在流式生成中
-    // - 没有处于“显示全部历史”模式
-    // - 上次渲染的计数有效（由删除/切换对话等操作正确重置）
-    var canIncremental = currentVisibleCount > lastRenderedCount &&
-                         !state.isGenerating &&
-                         !showAll;
-
-    if (canIncremental) {
-
-        // 增量追加新消息
-        var fragment = document.createDocumentFragment();
-        for (var i = lastRenderedCount; i < currentVisibleCount; i++) {
-            var msg = visibleMessages[i];
-            var isUser = msg.role === 'user';
-            var senderName = getMessageSenderName(msg, conv);
-            var actualIdx = conv.messages.indexOf(msg);
-
-            var msgDiv = document.createElement('div');
-            msgDiv.className = 'msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start');
-            msgDiv.setAttribute('data-mes', 'true');
-            msgDiv.setAttribute('data-mesid', String(actualIdx));
-            msgDiv.setAttribute('mesid', String(actualIdx));
-            msgDiv.setAttribute('data-message-id', getMessageDomId(msg, actualIdx));
-            msgDiv.innerHTML = `
-                <div class="max-w-[80%] msg-wrapper">
-                    ${!isUser ? renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv)) : ''}
-                    ${!isUser ? renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }) : ''}
-                    ${renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx)}
-                    <div class="msg-actions">${renderGreetingSwipeControls(msg, actualIdx)}
-                        <button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="${actualIdx}" title="${t('copy')}">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        </button>
-                        ${renderFavoriteStarHtml(msg, actualIdx)}
-                        ${renderSpeakButton(actualIdx)}
-                        <button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="${actualIdx}" title="${t('edit_msg')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                        ${isUser ? renderMessageEditedLabel(msg) : ''}
-                        ${!isUser ? `
-                        ${renderContinueButton(conv, msg, actualIdx)}
-                        <button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="${actualIdx}" title="${t('regenerate')}">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-                        </button>
-                        ${renderResponseHistoryButton(conv, msg, actualIdx)}` : ''}
-                        <button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="${actualIdx}" title="${t('delete_msg')}">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                        </button>
-                    </div>
-                    ${!isUser ? renderMsgTokenMeta(msg) : ''}
-                </div>`;
-
-            fragment.appendChild(msgDiv);
+    // 增量追加路径：当前已挂载窗口尾部连续增长时，只追加新增消息节点
+    if (!forceRebuild && sameConvInDom && !conv._showAllMessages && !state.isGenerating &&
+        win.end < total && win.end > win.start) {
+        var mountedNodes = getMountedMessageElements(container);
+        var tailMatches = mountedNodes.length === (win.end - win.start) &&
+            mountedNodes.length > 0 &&
+            mountedNodes[0].getAttribute('data-message-id') === visibleMessages[win.start].domId &&
+            mountedNodes[mountedNodes.length - 1].getAttribute('data-message-id') === visibleMessages[win.end - 1].domId;
+        if (tailMatches) {
+            clearStaleContinueButtons(container);
+            var passCtx = createMessageRenderPassContext(conv);
+            var fragment = document.createDocumentFragment();
+            var added = [];
+            for (var i = win.end; i < total; i++) {
+                var msgEl = buildMessageElement(conv, visibleMessages[i], visibleMessages.length - i - 1, passCtx, {
+                    animate: true,
+                    depth: visibleMessages.length - i - 1
+                });
+                added.push(msgEl);
+                fragment.appendChild(msgEl);
+            }
+            var newerWrap = container.querySelector('#loadNewerWrap');
+            if (newerWrap) container.insertBefore(fragment, newerWrap);
+            else container.appendChild(fragment);
+            win.end = total;
+            win.atTail = true;
+            trimMountedMessagesFromTop(container, win, MSG_WINDOW_MAX_MOUNTED, added[0]);
+            syncMessageWindowBanners(container, win.start, win.end, total);
+            patchDepthBoundaryMessages(conv, container, entries, win, passCtx);
+            added.forEach(function(el) { mountFrontendFrames(el); });
+            restoreMessagesScroll(container, scrollSnapshot, !keepScrollDuringGeneration);
+            conv._lastRenderedVisibleCount = win.end - win.start;
+            scheduleScrollToBottomButtonUpdate();
+            return;
         }
-        container.appendChild(fragment);
-        mountFrontendFrames(container);
-        restoreMessagesScroll(container, scrollSnapshot, !keepScrollDuringGeneration);
-
-        conv._lastRenderedVisibleCount = currentVisibleCount;
-
-        // 在增量追加后，确保顶部有加载更早历史的入口（如果有隐藏消息）
-        ensureHistoryLoadUI(container, conv, allMessages, startIdx);
-        return;
     }
 
-    // 否则走全量渲染（删除、重试、第一次渲染、流式等）
-    var html = '';
-
-    if (startIdx > 0) {
-        html += '<div class="flex justify-center py-3">';
-        html += '<button id="loadEarlierBtn" class="px-4 py-1.5 text-xs rounded-2xl glass hover:bg-white/10 text-zinc-400 hover:text-zinc-300 transition-all">';
-        html += '↑ 加载更早的消息 (' + startIdx + ' 条被隐藏)';
-        html += '</button>';
-        html += '</div>';
+    // 确定目标窗口区间（默认最多 MSG_WINDOW_INITIAL 条；保留当前阅读窗口除非重置到尾部）
+    var targetStart;
+    var targetEnd;
+    if (conv._showAllMessages) {
+        targetStart = 0;
+        targetEnd = total;
+    } else if (sameConvInDom && !win.resetToTail && !win.atTail && win.end > win.start && win.end < total) {
+        targetStart = Math.max(0, Math.min(win.start, total - 1));
+        targetEnd = Math.min(total, Math.max(targetStart + 1, Math.min(win.end, targetStart + MSG_WINDOW_MAX_MOUNTED)));
+    } else {
+        targetEnd = total;
+        targetStart = Math.max(0, total - MSG_WINDOW_INITIAL);
     }
 
-    for (var i = 0; i < visibleMessages.length; i++) {
-        var msg = visibleMessages[i];
-        var isUser = msg.role === 'user';
-        var senderName = getMessageSenderName(msg, conv);
-        var actualIdx = conv.messages.indexOf(msg);
-
-        html += '<div class="msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start') + '" data-mes="true" data-mesid="' + actualIdx + '" mesid="' + actualIdx + '" data-message-id="' + escapeHtml(getMessageDomId(msg, actualIdx)) + '">';
-        html += '<div class="max-w-[80%] msg-wrapper">';
-        if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
-        if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 });
-        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: visibleMessages.length - i - 1 }), msg, actualIdx);
-        html += '<div class="msg-actions">';
-        html += renderGreetingSwipeControls(msg, actualIdx);
-        html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-        html += renderFavoriteStarHtml(msg, actualIdx);
-        html += renderSpeakButton(actualIdx);
-        html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
-        if (isUser) html += renderMessageEditedLabel(msg);
-        if (!isUser) {
-            html += renderContinueButton(conv, msg, actualIdx);
-            html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
-            html += renderResponseHistoryButton(conv, msg, actualIdx);
+    renderMessageWindowSlice(conv, container, entries, targetStart, targetEnd, {
+        animate: !sameConvInDom,
+        beforeMount: function(c) {
+            restoreMessagesScroll(c, scrollSnapshot, !sameConvInDom || (!keepScrollDuringGeneration && targetEnd === total && scrollSnapshot.nearBottom));
         }
-        html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
-        html += '</div>';
-        if (!isUser) html += renderMsgTokenMeta(msg);
-        html += '</div></div>';
-    }
-
-    if (state.isGenerating) {
-        html += '<div id="streamingMsg" class="msg-assistant flex justify-start">';
-        html += '<div class="max-w-[80%]">';
-        // 流式时尽量使用当前群组发言者（如果有）
-        var streamingSpeaker = getCurrentGeneratingSpeakerName(conv);
-        html += renderAssistantNameAndAvatarHtml(streamingSpeaker, getCurrentSpeakerCharacter(conv));
-        html += '<div id="streamingCot"></div>';
-        html += '<div class="msg-bubble typing-cursor" id="streamingContent"></div>';
-        html += '</div></div>';
-    }
-
-    container.innerHTML = html;
-    mountFrontendFrames(container);
-    restoreMessagesScroll(container, scrollSnapshot, !keepScrollDuringGeneration);
-
-    conv._lastRenderedVisibleCount = currentVisibleCount;
-
-    // Wire the "load earlier" button (使用增量加载而非一次性全部加载，适合长对话)
-    var loadBtn = document.getElementById('loadEarlierBtn');
-    if (loadBtn) {
-        loadBtn.addEventListener('click', function() {
-            loadMoreHistory(conv, container);
-        });
-    }
-
-    // 确保滚动加载处理器已附加
-    ensureHistoryLoadUI(container, conv, allMessages, startIdx);
-
-    // Full re-render during generation recreates an empty #streamingContent — refill from live/draft state.
-    if (state.isGenerating) {
-        rehydrateStreamingBubbleFromState(conv);
-    }
+    });
 }
 
 // Fallback: render all messages (used when user explicitly wants older history)
 function renderMessagesFullHistory(conv) {
-    if (conv) {
-        conv._lastRenderedVisibleCount = 0;   // 全量渲染后增量计数失效
-    }
-    var container = dom.messagesContainer;
-    var messages = conv.messages.filter(function(m) {
-        return m.role !== 'system' && !isMessageHiddenForContinue(conv, m);
-    });
-
-    var html = '';
-    for (var i = 0; i < messages.length; i++) {
-        var msg = messages[i];
-        var isUser = msg.role === 'user';
-        var senderName = getMessageSenderName(msg, conv);
-        var actualIdx = conv.messages.indexOf(msg);
-
-        html += '<div class="msg-enter mes ot-message ' + (isUser ? 'msg-user flex justify-end' : 'msg-assistant flex justify-start') + '" data-mes="true" data-mesid="' + actualIdx + '" mesid="' + actualIdx + '" data-message-id="' + escapeHtml(getMessageDomId(msg, actualIdx)) + '">';
-        html += '<div class="max-w-[80%] msg-wrapper">';
-        if (!isUser) html += renderAssistantNameAndAvatarHtml(senderName, getMessageSpeakerCharacter(msg, conv));
-        if (!isUser) html += renderCotBlock(msg.cot, false, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 });
-        html += renderMessageBubbleShell(renderMessageBubbleContent(msg, isUser, { conv: conv, msg: msg, actualIdx: actualIdx, character: getMessageSpeakerCharacter(msg, conv), depth: messages.length - i - 1 }), msg, actualIdx);
-        html += '<div class="msg-actions">';
-        html += renderGreetingSwipeControls(msg, actualIdx);
-        html += '<button class="msg-action-btn copy-btn" data-action="copy" data-msg-idx="' + actualIdx + '" title="' + t('copy') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>';
-        html += renderFavoriteStarHtml(msg, actualIdx);
-        html += renderSpeakButton(actualIdx);
-        html += '<button class="msg-action-btn edit-btn" data-action="edit" data-msg-idx="' + actualIdx + '" title="' + t('edit_msg') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>';
-        if (isUser) html += renderMessageEditedLabel(msg);
-        if (!isUser) {
-            html += renderContinueButton(conv, msg, actualIdx);
-            html += '<button class="msg-action-btn retry-btn" data-action="retry" data-msg-idx="' + actualIdx + '" title="' + t('regenerate') + '"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>';
-            html += renderResponseHistoryButton(conv, msg, actualIdx);
-        }
-        html += '<button class="msg-action-btn del-btn" data-action="delete" data-msg-idx="' + actualIdx + '" title="' + t('delete_msg') + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
-        html += '</div>';
-        if (!isUser) html += renderMsgTokenMeta(msg);
-        html += '</div></div>';
-    }
-
-    container.innerHTML = html;
-    mountFrontendFrames(container);
-    container.scrollTop = container.scrollHeight;
+    if (!conv || !dom.messagesContainer) return;
+    conv._showAllMessages = true;
+    conv._lastRenderedVisibleCount = 0;
+    renderMessages();
 }
 
 function renderTopBar() {
@@ -40589,6 +41520,8 @@ async function saveCharacterEdits() {
     closeCharacterEditor();
 
     // 角色信息变更后显式触发相关渲染
+    if (typeof bumpMessageRenderEnvRevision === 'function') bumpMessageRenderEnvRevision();
+    conv._lastRenderedVisibleCount = 0;
     renderCharacterUI();
     renderMessagesOnly();
     renderConversationListOnly();
@@ -40657,6 +41590,7 @@ function confirmRegexListEnable(kind) {
 function rerenderMessagesAfterRegexChange() {
     // A message being streamed is drawn with the new scripts when it finishes.
     if (state.isGenerating || typeof renderMessages !== 'function') return;
+    if (typeof bumpMessageRenderEnvRevision === 'function') bumpMessageRenderEnvRevision();
     var conv = getActiveConv();
     if (conv) conv._lastRenderedVisibleCount = 0;
     renderMessages();
@@ -42076,11 +43010,14 @@ function highlightDialogue(text) {
 // untouched instead.
 function highlightDialogueInRenderedHtml(html) {
     if (!html || typeof document === 'undefined' || !document.createElement) return html || '';
+    var str = String(html);
+    if (!/[「『“]/.test(str)) return str;
 
     var template = document.createElement('template');
-    template.innerHTML = String(html);
+    template.innerHTML = str;
     var walker = document.createTreeWalker(template.content, 4);
     var groups = [];
+    var scopeMap = typeof Map === 'function' ? new Map() : null;
     var node;
     while ((node = walker.nextNode())) {
         var parent = node.parentElement;
@@ -42098,10 +43035,11 @@ function highlightDialogueInRenderedHtml(html) {
             ancestor = ancestor.parentElement;
         }
 
-        var group = groups.find(function(entry) { return entry.scope === scope; });
+        var group = scopeMap ? scopeMap.get(scope) : groups.find(function(entry) { return entry.scope === scope; });
         if (!group) {
             group = { scope: scope, nodes: [] };
             groups.push(group);
+            if (scopeMap) scopeMap.set(scope, group);
         }
         group.nodes.push(node);
     }
@@ -42146,9 +43084,11 @@ function highlightDialogueInRenderedHtml(html) {
 // inline Markdown elements such as <strong> and <em> intact.
 function normalizeRenderedMessageLayout(html) {
     if (!html || typeof document === 'undefined' || !document.createElement) return html || '';
+    var str = String(html);
+    if (!/<p[\s>]/i.test(str)) return str;
 
     var template = document.createElement('template');
-    template.innerHTML = String(html);
+    template.innerHTML = str;
     Array.from(template.content.childNodes).forEach(function(node) {
         if (node.nodeType === 3 && !/\S/.test(node.nodeValue || '')) node.remove();
     });
@@ -44159,128 +45099,366 @@ function handleFrontendRuntimeMessage(event) {
     });
 }
 
+var FRONTEND_IFRAME_PROXIMITY_PX = 400;
+var FRONTEND_IFRAME_ROOT_MARGIN = '400px 0px 400px 0px';
+var MAX_ACTIVE_FRONTEND_IFRAMES = 6;
+var _frontendFrameObserver = null;
+var _frontendFrameObserverRoot = null;
+
+function closeFrontendEntryPort(entry, frame, sendShutdown) {
+    if (!entry) return;
+    if (sendShutdown && frame && frame.contentWindow && entry.runtimeLevel === 'L3' && entry.runtimeOrigin) {
+        try { frame.contentWindow.postMessage({ type: 'ot-l3-shutdown', token: entry.token }, entry.runtimeOrigin); } catch (_) {}
+    }
+    if (entry.l3Port) {
+        try { entry.l3Port.close(); } catch (_) {}
+        entry.l3Port = null;
+    }
+}
+
+function pruneDetachedFrontendFrames() {
+    Object.keys(frontendMountedFrames).forEach(function(token) {
+        var frame = frontendMountedFrames[token];
+        if (!frame || !frame.isConnected) {
+            delete frontendMountedFrames[token];
+            closeFrontendEntryPort(frontendFrameSources[token], null, false);
+        }
+    });
+    if (typeof document === 'undefined') return;
+    var liveTokens = Object.create(null);
+    Object.keys(frontendMountedFrames).forEach(function(token) {
+        liveTokens[token] = true;
+    });
+    var container = typeof dom !== 'undefined' && dom ? dom.messagesContainer : null;
+    if (container && typeof container.querySelectorAll === 'function') {
+        container.querySelectorAll('[data-ot-frontend-token]').forEach(function(el) {
+            var token = el.getAttribute('data-ot-frontend-token');
+            if (token) liveTokens[token] = true;
+        });
+    }
+    Object.keys(frontendFrameSources).forEach(function(token) {
+        if (liveTokens[token]) return;
+        closeFrontendEntryPort(frontendFrameSources[token], null, false);
+        delete frontendFrameSources[token];
+    });
+}
+
+function getFrontendPlaceholderEligibility(placeholder, entry) {
+    if (!placeholder || !entry) return { eligible: false, autorun: false, trusted: false, trust: null };
+    var autorun = placeholder.getAttribute('data-ot-frontend-autorun') === '1' || entry.autorun === true;
+    var trust = frontendFrameTrust[entry.trustKey];
+    var trusted = !!(trust && trust.capabilities && trust.executableSource === entry.source && trust.executableScriptsCanonical === entry.pinnedCardScriptsCanonical && frontendAuthorizationRecords[trust.authKey] === trust);
+    return { eligible: !!(trusted || autorun), autorun: autorun, trusted: trusted, trust: trust };
+}
+
+function isFrontendElementNearViewport(el, container) {
+    if (!el || !container || container.clientHeight <= 0) return true;
+    var cRect = container.getBoundingClientRect();
+    var eRect = el.getBoundingClientRect();
+    return eRect.bottom >= (cRect.top - FRONTEND_IFRAME_PROXIMITY_PX) &&
+           eRect.top <= (cRect.bottom + FRONTEND_IFRAME_PROXIMITY_PX);
+}
+
+function isFrontendFrameProtectedFromHibernate(frame) {
+    if (!frame || !frame.isConnected) return false;
+    if (typeof document !== 'undefined') {
+        if (document.activeElement === frame) return true;
+        if (document.fullscreenElement && (document.fullscreenElement === frame || (typeof document.fullscreenElement.contains === 'function' && document.fullscreenElement.contains(frame)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hibernateFrontendFrame(token) {
+    var frame = frontendMountedFrames[token];
+    var entry = frontendFrameSources[token];
+    if (!frame) return false;
+    if (!frame.isConnected) {
+        delete frontendMountedFrames[token];
+        closeFrontendEntryPort(entry, null, false);
+        return true;
+    }
+    if (!entry || isFrontendFrameProtectedFromHibernate(frame)) return false;
+
+    var measured = Math.round(frame.getBoundingClientRect().height || parseFloat(frame.style.height) || 180);
+    var savedHeight = Math.max(96, Math.min(1200, measured || 180));
+    var hostNode = frame.closest('.ot-frontend-frame-mounted, .ot-frontend-frame-autorun') || frame;
+
+    if (_frontendFrameObserver) {
+        try { _frontendFrameObserver.unobserve(hostNode); } catch (_) {}
+    }
+    delete frontendMountedFrames[token];
+    closeFrontendEntryPort(entry, frame, true);
+
+    var shell = document.createElement('div');
+    shell.className = 'ot-frontend-frame ot-frontend-frame-placeholder ot-frontend-frame-hibernated' + (entry.autorun ? ' ot-frontend-frame-autorun' : '');
+    shell.setAttribute('data-ot-frontend-token', token);
+    if (entry.autorun) shell.setAttribute('data-ot-frontend-autorun', '1');
+    shell.setAttribute('data-ot-hibernated', '1');
+    shell.setAttribute('data-ot-hibernated-height', String(savedHeight));
+    shell.style.minHeight = savedHeight + 'px';
+    shell.textContent = typeof t === 'function' ? t('frontend_frame_hibernated') : 'Restores automatically when scrolled into view';
+    hostNode.replaceWith(shell);
+
+    var observer = ensureFrontendFrameObserver();
+    if (observer) {
+        try { observer.observe(shell); } catch (_) {}
+    }
+    return true;
+}
+
+function enforceActiveFrontendIframeCap(container, protectToken) {
+    if (!container) return;
+    var active = [];
+    Object.keys(frontendMountedFrames).forEach(function(token) {
+        var frame = frontendMountedFrames[token];
+        if (!frame || !frame.isConnected) {
+            delete frontendMountedFrames[token];
+            return;
+        }
+        if (typeof container.contains === 'function' && container.contains(frame)) {
+            active.push({ token: token, frame: frame });
+        }
+    });
+    if (active.length <= MAX_ACTIVE_FRONTEND_IFRAMES) return;
+
+    var cRect = container.clientHeight > 0 ? container.getBoundingClientRect() : null;
+    var centerY = cRect ? (cRect.top + cRect.height / 2) : 0;
+    var candidates = active.filter(function(item) {
+        return item.token !== protectToken && !isFrontendFrameProtectedFromHibernate(item.frame);
+    });
+    candidates.sort(function(a, b) {
+        if (!cRect) return 0;
+        var aRect = a.frame.getBoundingClientRect();
+        var bRect = b.frame.getBoundingClientRect();
+        var aVisible = aRect.bottom >= cRect.top && aRect.top <= cRect.bottom ? 0 : 1;
+        var bVisible = bRect.bottom >= cRect.top && bRect.top <= cRect.bottom ? 0 : 1;
+        if (aVisible !== bVisible) return bVisible - aVisible;
+        var aDist = Math.abs((aRect.top + aRect.height / 2) - centerY);
+        var bDist = Math.abs((bRect.top + bRect.height / 2) - centerY);
+        return bDist - aDist;
+    });
+
+    var excess = active.length - MAX_ACTIVE_FRONTEND_IFRAMES;
+    for (var i = 0; i < candidates.length && excess > 0; i++) {
+        if (hibernateFrontendFrame(candidates[i].token)) excess -= 1;
+    }
+}
+
+function ensureFrontendFrameObserver() {
+    var container = typeof dom !== 'undefined' && dom ? dom.messagesContainer : null;
+    if (!container || typeof IntersectionObserver !== 'function') return null;
+    if (_frontendFrameObserver && _frontendFrameObserverRoot === container) return _frontendFrameObserver;
+    if (_frontendFrameObserver) {
+        try { _frontendFrameObserver.disconnect(); } catch (_) {}
+    }
+    _frontendFrameObserverRoot = container;
+    _frontendFrameObserver = new IntersectionObserver(function(entries) {
+        for (var i = 0; i < entries.length; i++) {
+            var obs = entries[i];
+            var target = obs.target;
+            if (!target || !target.isConnected) continue;
+            var token = target.getAttribute('data-ot-frontend-token');
+            if (!token) continue;
+            if (obs.isIntersecting) {
+                if (target.classList && target.classList.contains('ot-frontend-frame-placeholder')) {
+                    mountSingleFrontendPlaceholder(target, { observe: true, container: container });
+                }
+            } else if (target.getAttribute('data-ot-frontend-mounted') === '1') {
+                hibernateFrontendFrame(token);
+            }
+        }
+    }, { root: container, rootMargin: FRONTEND_IFRAME_ROOT_MARGIN, threshold: 0 });
+    return _frontendFrameObserver;
+}
+
+function mountSingleFrontendPlaceholder(placeholder, options) {
+    if (!placeholder || !placeholder.isConnected) return null;
+    options = options || {};
+    var token = placeholder.getAttribute('data-ot-frontend-token');
+    var entry = frontendFrameSources[token];
+    if (!entry) return null;
+    var check = getFrontendPlaceholderEligibility(placeholder, entry);
+    if (!check.eligible) return null;
+    var autorun = check.autorun;
+    var trusted = check.trusted;
+    var trust = check.trust;
+
+    if (trusted) {
+        entry.capabilities = trust.capabilities;
+        entry.runtimeLevel = trust.manifest && trust.manifest.runtime && trust.manifest.runtime.level || 'L0';
+    } else {
+        entry.capabilities = Object.create(null);
+        entry.runtimeLevel = 'L0';
+    }
+    var savedHeight = Number(placeholder.getAttribute('data-ot-hibernated-height') || 0);
+    var frame = document.createElement('iframe');
+    frame.className = 'ot-frontend-frame-iframe';
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('allow', 'fullscreen');
+    frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
+    if (savedHeight >= 96 && !isViewportFrontend(entry.source)) {
+        frame.style.height = savedHeight + 'px';
+    }
+    var rpcContext = getFrontendRpcContext(entry);
+    var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
+    var frameSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
+        ? rewriteRegexRemoteHtmlReplacement(entry.source)
+        : entry.source;
+    var frameDocument = buildFrontendFrameDocument(
+        frameSource,
+        entry.token,
+        entry.messageId,
+        trusted && rpcContext.conv ? getMvuDataForMessage(rpcContext.conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId)) : createEmptyMvuData(),
+        trusted ? trust.bundledCompat : null,
+        trusted ? trust.pinnedRuntime : null,
+        entry.capabilities,
+        trusted ? trust.networkPolicy : null
+    );
+    if (entry.runtimeLevel === 'L3') {
+        var runtimeUrl = new URL(trust.networkPolicy.runtimeUrl);
+        entry.runtimeOrigin = runtimeUrl.origin;
+        var channel = new MessageChannel();
+        entry.l3Port = channel.port1;
+        entry.l3Port.onmessage = function(portEvent) {
+            handleFrontendRuntimeData(entry, portEvent.data, function(message) { entry.l3Port.postMessage(message); });
+        };
+        entry.l3Port.start();
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+        frame.setAttribute('title', 'Networked card runtime broker');
+        frame.addEventListener('load', function() {
+            frame.contentWindow.postMessage({
+                type: 'ot-l3-init',
+                token: entry.token,
+                parentOrigin: location.origin,
+                runtimeAbiVersion: FRONTEND_L3_ABI_VERSION,
+                document: frameDocument,
+                targets: trust.networkPolicy.targets,
+                quota: trust.networkPolicy.quota
+            }, entry.runtimeOrigin, [channel.port2]);
+        }, { once: true });
+        frame.src = runtimeUrl.href;
+    } else {
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.srcdoc = frameDocument;
+    }
+    frontendMountedFrames[token] = frame;
+    var mountedRoot;
+    if (entry.runtimeLevel === 'L2' || entry.runtimeLevel === 'L3') {
+        var mounted = document.createElement('div');
+        mounted.className = 'ot-frontend-frame ot-frontend-frame-mounted';
+        var toolbar = document.createElement('div');
+        toolbar.className = 'ot-frontend-frame-toolbar';
+        var label = document.createElement('span');
+        label.textContent = entry.runtimeLevel === 'L3'
+            ? 'L3 联网卡应用 · 独立 origin · 配额与审计已启用'
+            : 'L2 钉死第三方运行时 · 无运行期网络';
+        var actions = document.createElement('div');
+        actions.className = 'ot-frontend-frame-actions';
+        if (entry.runtimeLevel === 'L3') {
+            var audit = document.createElement('button');
+            audit.type = 'button';
+            audit.className = 'ot-frontend-frame-audit';
+            audit.setAttribute('data-action', 'frontend-network-audit');
+            audit.setAttribute('data-frontend-token', token);
+            var auditPrefix = String(trust.authKey || '').slice(0, 16);
+            audit.textContent = '网络审计 ' + loadFrontendNetworkAuditLog().filter(function(item) { return item.authKey === auditPrefix; }).length;
+            actions.appendChild(audit);
+        }
+        var revoke = document.createElement('button');
+        revoke.type = 'button';
+        revoke.className = 'ot-frontend-frame-revoke';
+        revoke.setAttribute('data-action', 'frontend-revoke');
+        revoke.setAttribute('data-frontend-token', token);
+        revoke.textContent = '撤销并停止';
+        toolbar.appendChild(label);
+        actions.appendChild(revoke);
+        toolbar.appendChild(actions);
+        mounted.appendChild(toolbar);
+        mounted.appendChild(frame);
+        decorateFrontendFrameMount(mounted, frame, entry, { skipChrome: true });
+        mountedRoot = mounted;
+    } else if (autorun && !trusted) {
+        var wrap = document.createElement('div');
+        wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+        wrap.appendChild(frame);
+        decorateFrontendFrameMount(wrap, frame, entry, { showEnable: true });
+        mountedRoot = wrap;
+    } else if (isViewportFrontend(entry.source)) {
+        var trustedWrap = document.createElement('div');
+        trustedWrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
+        trustedWrap.appendChild(frame);
+        decorateFrontendFrameMount(trustedWrap, frame, entry, { showEnable: false });
+        mountedRoot = trustedWrap;
+    } else {
+        mountedRoot = frame;
+    }
+    mountedRoot.setAttribute('data-ot-frontend-token', token);
+    mountedRoot.setAttribute('data-ot-frontend-mounted', '1');
+    if (_frontendFrameObserver) {
+        try { _frontendFrameObserver.unobserve(placeholder); } catch (_) {}
+    }
+    placeholder.replaceWith(mountedRoot);
+    if (options.observe) {
+        var observer = ensureFrontendFrameObserver();
+        if (observer) {
+            try { observer.observe(mountedRoot); } catch (_) {}
+        }
+        if (options.container) enforceActiveFrontendIframeCap(options.container, token);
+    }
+    return frame;
+}
+
 function mountFrontendFrames(root) {
     if (!root) return;
     if (!frontendRuntimeListenerBound) {
         window.addEventListener('message', handleFrontendRuntimeMessage);
         frontendRuntimeListenerBound = true;
     }
-    Object.keys(frontendMountedFrames).forEach(function(token) {
-        if (!frontendMountedFrames[token] || !frontendMountedFrames[token].isConnected) delete frontendMountedFrames[token];
-    });
-    root.querySelectorAll('.ot-frontend-frame-placeholder[data-ot-frontend-token]').forEach(function(placeholder) {
+    pruneDetachedFrontendFrames();
+
+    var container = typeof dom !== 'undefined' && dom ? dom.messagesContainer : null;
+    var inMessages = !!(container && (root === container || (typeof container.contains === 'function' && container.contains(root))));
+    var useProximity = !!(inMessages && typeof IntersectionObserver === 'function' && container.clientHeight > 0);
+    var observer = useProximity ? ensureFrontendFrameObserver() : null;
+
+    if (useProximity) {
+        Object.keys(frontendMountedFrames).forEach(function(token) {
+            var activeFrame = frontendMountedFrames[token];
+            if (!activeFrame || !activeFrame.isConnected) return;
+            if (typeof container.contains === 'function' && container.contains(activeFrame) && !isFrontendElementNearViewport(activeFrame, container)) {
+                hibernateFrontendFrame(token);
+            }
+        });
+    }
+
+    var placeholders = Array.prototype.slice.call(root.querySelectorAll('.ot-frontend-frame-placeholder[data-ot-frontend-token]'));
+    // Process bottom-to-top inside the chat list so newest / visible frames get priority under active cap.
+    if (inMessages) placeholders.reverse();
+
+    placeholders.forEach(function(placeholder) {
         var token = placeholder.getAttribute('data-ot-frontend-token');
         var entry = frontendFrameSources[token];
         if (!entry) return;
-        var autorun = placeholder.getAttribute('data-ot-frontend-autorun') === '1' || entry.autorun === true;
-        var trust = frontendFrameTrust[entry.trustKey];
-        var trusted = !!(trust && trust.capabilities && trust.executableSource === entry.source && trust.executableScriptsCanonical === entry.pinnedCardScriptsCanonical && frontendAuthorizationRecords[trust.authKey] === trust);
-        if (!trusted && !autorun) return;
-        if (trusted) {
-            entry.capabilities = trust.capabilities;
-            entry.runtimeLevel = trust.manifest && trust.manifest.runtime && trust.manifest.runtime.level || 'L0';
-        } else {
-            entry.capabilities = Object.create(null);
-            entry.runtimeLevel = 'L0';
-        }
-        var frame = document.createElement('iframe');
-        frame.className = 'ot-frontend-frame-iframe';
-        frame.setAttribute('referrerpolicy', 'no-referrer');
-        frame.setAttribute('allow', 'fullscreen');
-        frame.setAttribute('title', autorun && !trusted ? 'Status widget' : 'Card frontend');
-        var rpcContext = getFrontendRpcContext(entry);
-        var rpcMessage = getFrontendRpcMessage(entry, rpcContext.conv);
-        var frameSource = typeof rewriteRegexRemoteHtmlReplacement === 'function'
-            ? rewriteRegexRemoteHtmlReplacement(entry.source)
-            : entry.source;
-        var frameDocument = buildFrontendFrameDocument(
-            frameSource,
-            entry.token,
-            entry.messageId,
-            trusted && rpcContext.conv ? getMvuDataForMessage(rpcContext.conv, rpcMessage && (rpcMessage.id || rpcMessage.messageId)) : createEmptyMvuData(),
-            trusted ? trust.bundledCompat : null,
-            trusted ? trust.pinnedRuntime : null,
-            entry.capabilities,
-            trusted ? trust.networkPolicy : null
-        );
-        if (entry.runtimeLevel === 'L3') {
-            var runtimeUrl = new URL(trust.networkPolicy.runtimeUrl);
-            entry.runtimeOrigin = runtimeUrl.origin;
-            var channel = new MessageChannel();
-            entry.l3Port = channel.port1;
-            entry.l3Port.onmessage = function(portEvent) {
-                handleFrontendRuntimeData(entry, portEvent.data, function(message) { entry.l3Port.postMessage(message); });
-            };
-            entry.l3Port.start();
-            frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-            frame.setAttribute('title', 'Networked card runtime broker');
-            frame.addEventListener('load', function() {
-                frame.contentWindow.postMessage({
-                    type: 'ot-l3-init',
-                    token: entry.token,
-                    parentOrigin: location.origin,
-                    runtimeAbiVersion: FRONTEND_L3_ABI_VERSION,
-                    document: frameDocument,
-                    targets: trust.networkPolicy.targets,
-                    quota: trust.networkPolicy.quota
-                }, entry.runtimeOrigin, [channel.port2]);
-            }, { once: true });
-            frame.src = runtimeUrl.href;
-        } else {
-            frame.setAttribute('sandbox', 'allow-scripts');
-            frame.srcdoc = frameDocument;
-        }
-        frontendMountedFrames[token] = frame;
-        if (entry.runtimeLevel === 'L2' || entry.runtimeLevel === 'L3') {
-            var mounted = document.createElement('div');
-            mounted.className = 'ot-frontend-frame ot-frontend-frame-mounted';
-            var toolbar = document.createElement('div');
-            toolbar.className = 'ot-frontend-frame-toolbar';
-            var label = document.createElement('span');
-            label.textContent = entry.runtimeLevel === 'L3'
-                ? 'L3 联网卡应用 · 独立 origin · 配额与审计已启用'
-                : 'L2 钉死第三方运行时 · 无运行期网络';
-            var actions = document.createElement('div');
-            actions.className = 'ot-frontend-frame-actions';
-            if (entry.runtimeLevel === 'L3') {
-                var audit = document.createElement('button');
-                audit.type = 'button';
-                audit.className = 'ot-frontend-frame-audit';
-                audit.setAttribute('data-action', 'frontend-network-audit');
-                audit.setAttribute('data-frontend-token', token);
-                var auditPrefix = String(trust.authKey || '').slice(0, 16);
-                audit.textContent = '网络审计 ' + loadFrontendNetworkAuditLog().filter(function(item) { return item.authKey === auditPrefix; }).length;
-                actions.appendChild(audit);
+        var check = getFrontendPlaceholderEligibility(placeholder, entry);
+        if (!check.eligible) return;
+
+        if (useProximity) {
+            if (isFrontendElementNearViewport(placeholder, container)) {
+                mountSingleFrontendPlaceholder(placeholder, { observe: true, container: container });
+            } else {
+                if (!placeholder.style.minHeight) placeholder.style.minHeight = '140px';
+                if (observer) {
+                    try { observer.observe(placeholder); } catch (_) {}
+                }
             }
-            var revoke = document.createElement('button');
-            revoke.type = 'button';
-            revoke.className = 'ot-frontend-frame-revoke';
-            revoke.setAttribute('data-action', 'frontend-revoke');
-            revoke.setAttribute('data-frontend-token', token);
-            revoke.textContent = '撤销并停止';
-            toolbar.appendChild(label);
-            actions.appendChild(revoke);
-            toolbar.appendChild(actions);
-            mounted.appendChild(toolbar);
-            mounted.appendChild(frame);
-            decorateFrontendFrameMount(mounted, frame, entry, { skipChrome: true });
-            placeholder.replaceWith(mounted);
-        } else if (autorun && !trusted) {
-            var wrap = document.createElement('div');
-            wrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
-            wrap.appendChild(frame);
-            decorateFrontendFrameMount(wrap, frame, entry, { showEnable: true });
-            placeholder.replaceWith(wrap);
-        } else if (isViewportFrontend(entry.source)) {
-            var trustedWrap = document.createElement('div');
-            trustedWrap.className = 'ot-frontend-frame ot-frontend-frame-autorun';
-            trustedWrap.appendChild(frame);
-            decorateFrontendFrameMount(trustedWrap, frame, entry, { showEnable: false });
-            placeholder.replaceWith(trustedWrap);
-        } else {
-            placeholder.replaceWith(frame);
+            return;
         }
+        mountSingleFrontendPlaceholder(placeholder, { observe: inMessages, container: inMessages ? container : null });
     });
+
+    if (inMessages) enforceActiveFrontendIframeCap(container, null);
 }
 
 async function revokeFrontendFrameTrust(token) {
@@ -44307,6 +45485,9 @@ async function revokeFrontendFrameTrust(token) {
         if (mounted) mounted.remove();
         else frame.remove();
     }
+    if (typeof bumpMessageRenderEnvRevision === 'function') bumpMessageRenderEnvRevision();
+    var activeConvForRevoke = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    if (activeConvForRevoke) activeConvForRevoke._lastRenderedVisibleCount = 0;
     renderMessagesOnly();
     var revokedLevel = entry.runtimeLevel === 'L3' ? 'L3' : 'L2';
     await showGlassAlert('已卸载此卡片的 ' + revokedLevel + ' 脚本并删除本页授权。已发生的变量写入不会自动回滚，已经发送到站点的数据无法撤回；已验签的不可变依赖缓存和本机网络审计会保留，但没有新授权不会执行。', {
@@ -44576,6 +45757,9 @@ async function requestFrontendFrameTrust(token) {
         frontendAuthorizationRecords[trust.authKey] = trust;
         frontendFrameTrust[entry.trustKey] = trust;
     }
+    if (typeof bumpMessageRenderEnvRevision === 'function') bumpMessageRenderEnvRevision();
+    var activeConvForTrust = typeof getActiveConv === 'function' ? getActiveConv() : null;
+    if (activeConvForTrust) activeConvForTrust._lastRenderedVisibleCount = 0;
     renderMessagesOnly();
 }
 
@@ -44676,29 +45860,103 @@ function renderMessageAttachments(msg) {
     return html;
 }
 
+function getMessageAttachmentsCacheSig(msg) {
+    if (!msg || !Array.isArray(msg.attachments) || !msg.attachments.length) return '';
+    var parts = [String(msg.attachments.length)];
+    for (var i = 0; i < msg.attachments.length; i++) {
+        var a = msg.attachments[i];
+        if (!a) continue;
+        var src = a.dataUrl || a.url || '';
+        parts.push(String(a.type || '') + ':' + src.length + ':' + String(a.name || ''));
+    }
+    return parts.join('|');
+}
+
 function renderMessageBubbleContent(msg, isUser) {
-    var context = arguments[2] || {};
-    context = Object.assign({}, context, {
+    var rawContext = arguments[2] || {};
+    var canCache = !!(msg && typeof msg === 'object' && rawContext.passCtx && _messageRenderCache);
+    var bubbleSig = '';
+    var cacheRecord = null;
+    if (canCache) {
+        var depthInfo = getPassCharacterDepthInfo(rawContext.passCtx, rawContext.character);
+        var depthKey = computeDepthMatchKey(depthInfo.depthBounded, rawContext.depth);
+        bubbleSig = [
+            isUser ? 'u' : 'a',
+            msg.editedAt ? '1' : '0',
+            Array.isArray(rawContext.sharedStyleClasses) ? 's' : 'i',
+            depthInfo.envKey,
+            depthKey,
+            getMessageAttachmentsCacheSig(msg)
+        ].join('\x1e');
+        cacheRecord = _messageRenderCache.get(msg);
+        if (cacheRecord && cacheRecord.bubbleSig === bubbleSig && cacheRecord.content === msg.content && !cacheRecord.hasScriptWidget) {
+            if (Array.isArray(rawContext.sharedStyleClasses) && Array.isArray(cacheRecord.sharedStyleRawCss)) {
+                for (var si = 0; si < cacheRecord.sharedStyleRawCss.length; si++) {
+                    var cls = registerSharedCardStyle(cacheRecord.sharedStyleRawCss[si]);
+                    if (cls && rawContext.sharedStyleClasses.indexOf(cls) < 0) rawContext.sharedStyleClasses.push(cls);
+                }
+            }
+            return cacheRecord.bubbleHtml;
+        }
+    }
+
+    var sharedStyleRawCss = Array.isArray(rawContext.sharedStyleClasses) ? [] : null;
+    var context = Object.assign({}, rawContext, {
         messageRole: isUser ? 'user' : 'assistant',
         processingPhase: 'display',
-        sourcePlacement: isUser ? 'USER_INPUT' : 'AI_OUTPUT'
+        sourcePlacement: isUser ? 'USER_INPUT' : 'AI_OUTPUT',
+        sharedStyleRawCss: sharedStyleRawCss
     });
     var content = isUser
         ? escapeHtml(formatMessage(msg && msg.content, context))
         : renderAssistantContent(msg && msg.content, context);
-    return content + renderMessageAttachments(msg);
+    var result = content + renderMessageAttachments(msg);
+
+    if (canCache) {
+        var hasScriptWidget = result.indexOf('ot-frontend-frame-placeholder') >= 0;
+        var nextRec = cacheRecord || {};
+        nextRec.bubbleSig = bubbleSig;
+        nextRec.content = msg.content;
+        nextRec.hasScriptWidget = hasScriptWidget;
+        nextRec.bubbleHtml = hasScriptWidget ? '' : result;
+        nextRec.sharedStyleRawCss = (!hasScriptWidget && sharedStyleRawCss) ? sharedStyleRawCss : null;
+        _messageRenderCache.set(msg, nextRec);
+    }
+    return result;
 }
 
 function renderCotBlock(cot, streaming, context) {
     if (!cot || !state || !state.settings || state.settings.showCotEnabled === false) return '';
-    context = Object.assign({}, context || {}, {
+    var rawContext = context || {};
+    var msg = rawContext.msg;
+    var canCache = !streaming && !!(msg && typeof msg === 'object' && rawContext.passCtx && _messageRenderCache);
+    var cotSig = '';
+    var cacheRecord = null;
+    if (canCache) {
+        var depthInfo = getPassCharacterDepthInfo(rawContext.passCtx, rawContext.character);
+        var depthKey = computeDepthMatchKey(depthInfo.depthBounded, rawContext.depth);
+        cotSig = depthInfo.envKey + '\x1e' + depthKey + '\x1e' + (msg.editedAt ? '1' : '0');
+        cacheRecord = _messageRenderCache.get(msg);
+        if (cacheRecord && cacheRecord.cotSig === cotSig && cacheRecord.cot === cot) {
+            return cacheRecord.cotHtml;
+        }
+    }
+    context = Object.assign({}, rawContext, {
         messageRole: 'assistant',
         processingPhase: 'display',
         sourcePlacement: 'REASONING'
     });
     var formatted = formatMessage(cot, context);
     var cls = 'msg-cot' + (streaming ? ' streaming' : '');
-    return '<details class="' + cls + '"><summary>' + escapeHtml(t('cot_block_title') || 'Thinking') + '</summary><div class="msg-cot-content">' + escapeHtml(formatted) + '</div></details>';
+    var html = '<details class="' + cls + '"><summary>' + escapeHtml(t('cot_block_title') || 'Thinking') + '</summary><div class="msg-cot-content">' + escapeHtml(formatted) + '</div></details>';
+    if (canCache) {
+        var nextRec = cacheRecord || {};
+        nextRec.cotSig = cotSig;
+        nextRec.cot = cot;
+        nextRec.cotHtml = html;
+        _messageRenderCache.set(msg, nextRec);
+    }
+    return html;
 }
 
 function renderOptionsXml(raw) {
@@ -44950,6 +46208,7 @@ function deleteMessage(actualIdx) {
     var msg = conv.messages[actualIdx];
     if (!msg) return;
     var deletedMessageId = msg.id || msg.messageId || String(actualIdx);
+    var removedDomIds = [];
     if (msg.role === 'user') {
         var deleteCount = 1;
         var scanIdx = actualIdx + 1;
@@ -44958,25 +46217,35 @@ function deleteMessage(actualIdx) {
             scanIdx++;
             if (deleteCount >= 3) break;
         }
+        for (var r = 0; r < deleteCount; r++) {
+            removedDomIds.push(getMessageDomId(conv.messages[actualIdx + r], actualIdx + r));
+        }
         conv.messages.splice(actualIdx, deleteCount);
     } else {
         if (msg.stage !== 'second') {
+            getLinkedSecondStageMessages(conv, msg).forEach(function(linked) {
+                var lIdx = conv.messages.indexOf(linked);
+                removedDomIds.push(getMessageDomId(linked, lIdx));
+            });
             removeLinkedSecondStageMessages(conv, msg);
             actualIdx = conv.messages.indexOf(msg);
         }
+        removedDomIds.push(getMessageDomId(msg, actualIdx));
         conv.messages.splice(actualIdx, 1);
     }
     markStaleSummaries(conv);
     conv.updated = Date.now();
     if (conv) {
         conv._wiCache = null;
-        conv._lastRenderedVisibleCount = 0;   // 消息被删除 → 增量状态失效
         if (conv.mvu) rebuildMvuSnapshots(conv);
         pruneConversationFavorites(conv);
     }
     persistState();
     emitTavernEvent(frontendEventNames.MESSAGE_DELETED, { chatId: conv.id, messageId: deletedMessageId });
-    renderMessagesOnly();
+    if (!(typeof deleteRenderedMessagesInPlace === 'function' && deleteRenderedMessagesInPlace(conv, removedDomIds))) {
+        if (conv) conv._lastRenderedVisibleCount = 0;
+        renderMessagesOnly();
+    }
     renderConversationListOnly();
     updateFavoritesManagerButton();
 }
@@ -45244,9 +46513,10 @@ function renderSpeakButton(actualIdx) {
     return '<button class="msg-action-btn speak-btn" data-action="speak" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' + renderSpeechIcon(false) + '</button>';
 }
 
-function renderFavoriteStarHtml(msg, actualIdx) {
-    var conv = (typeof getActiveConv === 'function') ? getActiveConv() : null;
-    var on = isMessageFavorited(conv, msg, actualIdx);
+function renderFavoriteStarHtml(msg, actualIdx, passCtx) {
+    var on = passCtx
+        ? isMessageFavoritedFast(passCtx, msg, actualIdx)
+        : isMessageFavorited((typeof getActiveConv === 'function') ? getActiveConv() : null, msg, actualIdx);
     var label = t(on ? 'unfavorite_msg' : 'favorite_msg');
     return '<button type="button" class="msg-action-btn fav-btn msg-fav-btn' + (on ? ' is-on' : '') + '" data-action="favorite" data-msg-idx="' + actualIdx + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
         '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
@@ -45859,8 +47129,8 @@ function editMessage(actualIdx, triggerBtn) {
         conv.updated = Date.now();
         conv._wiCache = null;
         conv._wiBudgetWarning = false;
-        conv._lastRenderedVisibleCount = 0;
         if (regenerate) {
+            conv._lastRenderedVisibleCount = 0;
             prepareUserEditRegeneration(conv, msg, actualIdx);
             invalidateConversationAfterUserEdit(conv, actualIdx);
             generateAfterUserEdit(conv);
@@ -45870,7 +47140,10 @@ function editMessage(actualIdx, triggerBtn) {
         if (msg.role === 'assistant') syncActiveResponseVersion(conv, msg);
         persistState();
         emitTavernEvent(frontendEventNames.MESSAGE_UPDATED, { chatId: conv.id, messageId: msg.id, message: cloneJsonData(msg) });
-        renderMessagesOnly();
+        if (!(typeof patchRenderedMessage === 'function' && patchRenderedMessage(conv, msg))) {
+            conv._lastRenderedVisibleCount = 0;
+            renderMessagesOnly();
+        }
         renderConversationListOnly();
         renderTokenBar();
     }
@@ -46384,14 +47657,16 @@ function sendMessage() {
     };
     if (attachments.length) userMsg.attachments = attachments;
     conv.messages.push(userMsg);
-    if (conv.mvu) rebuildMvuSnapshots(conv);
+    if (conv.mvu) updateMvuForAppendedMessage(conv, userMsg);
     conv.updated = Date.now();
     conv._wiBudgetWarning = false; // clear previous budget warning on new turn
+    var prevTitle = conv.title;
     if (isAutoManagedConversationTitle(conv) && isPlaceholderConversationTitle(conv.title)) {
         conv.title = text
             ? (text.slice(0, 50) + (text.length > 50 ? '...' : ''))
             : t('composer_image_only_title');
     }
+    var titleChanged = conv.title !== prevTitle;
 
     // ===== 群组聊天 @ 指定功能（新气泡 UI，优先使用点击指定的角色，只允许一个） =====
     if (isGroupChat(conv)) {
@@ -46419,7 +47694,15 @@ function sendMessage() {
     dom.messageInput.style.height = 'auto';
     clearPendingGroupMention(); // 保险清除（防止异常情况残留）
     persistState();
-    requestFullRender();
+    if (currentView === 'chat' && typeof appendUserMessageAndStreamingSlot === 'function' && appendUserMessageAndStreamingSlot(conv, userMsg)) {
+        if (titleChanged) renderConversationListOnly();
+        renderTopBar();
+        renderTokenBar();
+        updateInputState();
+        renderWorldInfoBudgetWarning();
+    } else {
+        requestFullRender();
+    }
 
     var start = function() {
         streamChat(
@@ -46468,7 +47751,7 @@ function bindEvents() {
     if (dom.messagesContainer && dom.scrollToBottomBtn) {
         if (!dom.scrollToBottomBtn.dataset.scrollBound) {
             dom.scrollToBottomBtn.dataset.scrollBound = 'true';
-            dom.messagesContainer.addEventListener('scroll', scheduleScrollToBottomButtonUpdate, { passive: true });
+            dom.messagesContainer.addEventListener('scroll', handleMessagesContainerScroll, { passive: true });
             dom.scrollToBottomBtn.addEventListener('click', scrollMessagesToBottom);
             window.addEventListener('resize', scheduleScrollToBottomButtonUpdate);
         }
@@ -46604,6 +47887,21 @@ function bindEvents() {
 
     // Message action buttons (event delegation)
     dom.messagesContainer.addEventListener('click', function(e) {
+        var loadEarlierHit = e.target.closest('#loadEarlierBtn');
+        if (loadEarlierHit) {
+            loadMoreHistory(getActiveConv(), dom.messagesContainer);
+            return;
+        }
+        var loadNewerHit = e.target.closest('#loadNewerBtn');
+        if (loadNewerHit) {
+            shiftMessageWindowNewer(getActiveConv(), dom.messagesContainer);
+            return;
+        }
+        var jumpLatestHit = e.target.closest('#jumpLatestMessagesBtn');
+        if (jumpLatestHit) {
+            jumpMessagesToLatest(getActiveConv(), dom.messagesContainer);
+            return;
+        }
         var frontendTrustBtn = e.target.closest('[data-action="frontend-trust"]');
         if (frontendTrustBtn) {
             requestFrontendFrameTrust(frontendTrustBtn.getAttribute('data-frontend-token'));
